@@ -184,6 +184,7 @@ pub fn table(state: &Rc<State>) -> Table {
     install_url(&mut t);
     install_host(&mut t);
     crate::sqlite::install(&mut t);
+    crate::wasm::install(&mut t);
     t.constants.push(("platformInfo", platform_info()));
     t
 }
@@ -691,6 +692,10 @@ fn install_encoding(t: &mut Table) {
 }
 
 fn install_crypto(t: &mut Table) {
+    t.add("timingSafeEqual", |a| {
+        use subtle::ConstantTimeEq;
+        Ok(Val::Bool(bool::from(a.bytes(0)?.ct_eq(a.bytes(1)?))))
+    });
     t.add("cryptoOp", |a| Ok(crate::crypto::request(a.str(0)?).into()));
     t.add("randomBytes", |a| {
         let mut buf = vec![0u8; a.num(0)? as usize];

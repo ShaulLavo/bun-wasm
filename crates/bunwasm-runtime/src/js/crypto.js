@@ -53,6 +53,8 @@
   function buffer(data) {
     if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data))
       throw new TypeError("Expected an ArrayBuffer or ArrayBufferView");
+    if (data.byteLength > 0x7fffffff)
+      fail("OperationError", "Crypto input is too large");
     return internal.toUint8(data).slice();
   }
   const encode = (data) => native.base64Encode(buffer(data), true);
@@ -302,7 +304,9 @@
                 }
               : a,
           );
-    if (k.alg !== undefined && expected !== undefined && k.alg !== expected)
+    const matchesAlgorithm =
+      k.alg === expected || (a.name === "Ed25519" && k.alg === "Ed25519");
+    if (k.alg !== undefined && expected !== undefined && !matchesAlgorithm)
       fail("DataError", "JWK algorithm does not match");
   }
   function importKey(format, data, a, extractable, usages) {
@@ -437,7 +441,7 @@
         : r.algorithm.namedCurve === "P-384"
           ? 384
           : 256;
-    if (length === null && agreement) length = max;
+    if (length == null && agreement) length = max;
     integer(length, 0, 0x7fffffff, "derived length");
     if (length % 8)
       fail("OperationError", "Derived length must be a multiple of eight");
@@ -537,15 +541,23 @@
       return "SubtleCrypto";
     }
   }
+  const cryptoObject = globalThis.crypto;
+  const subtleInstance = Object.create(SubtleCrypto.prototype);
   class Crypto {
     constructor() {
       throw new TypeError("Illegal constructor");
     }
+    get subtle() {
+      if (this !== cryptoObject) throw new TypeError("Illegal invocation");
+      return subtleInstance;
+    }
+    set subtle(_value) {}
     get [Symbol.toStringTag]() {
       return "Crypto";
     }
   }
   internal.crypto = {
+    isKey: (value) => material.has(value),
     record,
     makeKey,
     generate,
@@ -566,6 +578,5 @@
     Object.setPrototypeOf(globalThis.crypto, Crypto.prototype);
     defineGlobal("CryptoKey", CryptoKey);
     defineGlobal("SubtleCrypto", SubtleCrypto);
-    globalThis.crypto.subtle = Object.create(SubtleCrypto.prototype);
   };
 });

@@ -127,7 +127,7 @@
     }
 
     function createHmac(algorithm, key) {
-      const keyBytes = key instanceof CryptoKey ? internal.crypto.decode(internal.crypto.record(key).key.k) : typeof key === "string" ? Buffer.from(key) : internal.toUint8(key && key.export ? key.export() : key).slice();
+      const keyBytes = internal.crypto.isKey(key) ? internal.crypto.decode(internal.crypto.record(key).key.k) : typeof key === "string" ? Buffer.from(key) : internal.toUint8(key && key.export ? key.export() : key).slice();
       try {
         return new Hash(algorithm, keyBytes);
       } catch {
@@ -168,9 +168,7 @@
       if (x.byteLength !== y.byteLength) {
         throw Object.assign(new RangeError("Input buffers must have the same byte length"), { code: "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH" });
       }
-      let diff = 0;
-      for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
-      return diff === 0;
+      return native.timingSafeEqual(x,y);
     }
 
     function randomFillSync(buffer, offset = 0, size) {

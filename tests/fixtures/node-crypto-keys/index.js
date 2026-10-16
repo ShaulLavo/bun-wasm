@@ -192,3 +192,78 @@ assert.equal(
   "rsa",
 );
 console.log("node JWK metadata ok");
+
+const ed = generateKeyPairSync("ed25519");
+assert.throws(() => sign("sha256", input, ed.privateKey), {
+  code: "ERR_OSSL_EVP_COMMAND_NOT_SUPPORTED",
+});
+console.log("node digest validation ok");
+
+assert.throws(
+  () =>
+    generateKeyPairSync("rsa", {
+      modulusLength: 512,
+      publicExponent: 4294967299,
+    }),
+  { code: "ERR_OUT_OF_RANGE" },
+);
+console.log("node exponent validation ok");
+
+assert.equal(types.isKeyObject(Object.create(KeyObject.prototype)), false);
+assert.equal(types.isCryptoKey(Object.create(CryptoKey.prototype)), false);
+assert(types.isCryptoKey(webSecret));
+console.log("node opaque key brands ok");
+
+const rsaEquality = generateKeyPairSync("rsa", {
+  modulusLength: 1024,
+}).privateKey;
+const equalityJwk = rsaEquality.export({ format: "jwk" });
+const readInteger = (value) =>
+  BigInt("0x" + Buffer.from(value, "base64url").toString("hex"));
+const p = readInteger(equalityJwk.p),
+  q = readInteger(equalityJwk.q),
+  qi = readInteger(equalityJwk.qi);
+let coefficient = (q - (((q * qi - 1n) / p) % q)).toString(16);
+if (coefficient.length % 2) coefficient = "0" + coefficient;
+const reordered = createPrivateKey({
+  key: {
+    ...equalityJwk,
+    p: equalityJwk.q,
+    q: equalityJwk.p,
+    dp: equalityJwk.dq,
+    dq: equalityJwk.dp,
+    qi: Buffer.from(coefficient, "hex").toString("base64url"),
+  },
+  format: "jwk",
+});
+assert(rsaEquality.equals(reordered));
+console.log("node key equality ok");
+const x = generateKeyPairSync("x25519");
+const peer = await crypto.subtle.generateKey("X25519", true, ["deriveBits"]);
+const xPrivate = createPrivateKey({
+  key: x.privateKey.export({ format: "der", type: "pkcs8" }),
+  format: "der",
+  type: "pkcs8",
+}).toCryptoKey("X25519", false, ["deriveBits"]);
+const xPublic = createPublicKey({
+  key: x.publicKey.export({ format: "der", type: "spki" }),
+  format: "der",
+  type: "spki",
+}).toCryptoKey("X25519", true, []);
+assert.deepEqual(
+  new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: "X25519", public: peer.publicKey },
+      xPrivate,
+      256,
+    ),
+  ),
+  new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: "X25519", public: xPublic },
+      peer.privateKey,
+      256,
+    ),
+  ),
+);
+console.log("node X25519 interop ok");

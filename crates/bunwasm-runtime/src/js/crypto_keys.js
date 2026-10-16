@@ -3,6 +3,7 @@
   return (Buffer, inputBytes, timingSafeEqual) => {
     const c = internal.crypto;
     const records = new WeakMap();
+    internal.nodeCryptoIsKeyObject = (value) => records.has(value);
     const constants = {
       RSA_PKCS1_PADDING: 1,
       RSA_NO_PADDING: 3,
@@ -55,6 +56,11 @@
       records.set(key, { ...r, algorithm });
       return key;
     }
+    function equalityBytes(key) {
+      const r = nodeRecord(key);
+      if (r.type === "secret") return Buffer.from(c.decode(r.key.k));
+      return createPublicKey(key).export({ format: "der", type: "spki" });
+    }
     class KeyObject {
       constructor() {
         throw new TypeError("Illegal constructor");
@@ -80,7 +86,7 @@
         if (a.modulusLength)
           return {
             modulusLength: a.modulusLength,
-            publicExponent: Array.from(a.publicExponent).reduce(
+            publicExponent: a.publicExponent.reduce(
               (n, b) => n * 256n + BigInt(b),
               0n,
             ),
@@ -141,8 +147,8 @@
         const r = nodeRecord(this),
           b = nodeRecord(other);
         if (r.type !== b.type) return false;
-        const aBytes = Buffer.from(JSON.stringify(r.key)),
-          bBytes = Buffer.from(JSON.stringify(b.key));
+        const aBytes = equalityBytes(this),
+          bBytes = equalityBytes(other);
         return (
           aBytes.length === bBytes.length && timingSafeEqual(aBytes, bBytes)
         );
@@ -194,7 +200,7 @@
         !(input instanceof KeyObject) &&
         !ArrayBuffer.isView(input) &&
         !(input instanceof ArrayBuffer) &&
-        !(input instanceof CryptoKey)
+        !c.isKey(input)
       ) {
         return { ...input };
       }
@@ -203,7 +209,7 @@
     function importAsymmetric(input, wantPrivate) {
       const options = parseInput(input),
         key = options.key;
-      if (key instanceof KeyObject || key instanceof CryptoKey) {
+      if (key instanceof KeyObject || c.isKey(key)) {
         const r = key instanceof KeyObject ? nodeRecord(key) : c.record(key);
         if (r.type === "secret" || (wantPrivate && r.type !== "private"))
           throw error("Invalid key object type");
@@ -276,15 +282,26 @@
     const createPublicKey = (input) => importAsymmetric(input, false);
     function generateKeyPairSync(type, options = {}) {
       let a;
+      const exponent = options.publicExponent ?? 65537;
+      if (
+        type === "rsa" &&
+        (!Number.isInteger(exponent) ||
+          exponent < 3 ||
+          exponent > 0xffffffff ||
+          exponent % 2 === 0)
+      )
+        throw Object.assign(new RangeError("Invalid publicExponent"), {
+          code: "ERR_OUT_OF_RANGE",
+        });
       if (type === "rsa")
         a = {
           name: "RSASSA-PKCS1-v1_5",
           modulusLength: options.modulusLength,
           publicExponent: new Uint8Array([
-            (options.publicExponent ?? 65537) >>> 24,
-            ((options.publicExponent ?? 65537) >>> 16) & 255,
-            ((options.publicExponent ?? 65537) >>> 8) & 255,
-            (options.publicExponent ?? 65537) & 255,
+            exponent >>> 24,
+            (exponent >>> 16) & 255,
+            (exponent >>> 8) & 255,
+            exponent & 255,
           ]),
           hash: options.hashAlgorithm || "SHA-256",
         };
@@ -342,6 +359,10 @@
       const r = nodeRecord(key),
         a = { ...r.algorithm };
       if (a.name === "X25519") throw error("Key cannot sign");
+      if (a.name === "Ed25519" && digest != null)
+        throw Object.assign(new Error("Ed25519 does not accept a digest"), {
+          code: "ERR_OSSL_EVP_COMMAND_NOT_SUPPORTED",
+        });
       if (a.name !== "Ed25519") a.hash = { name: hash(digest) };
       if (family(a) === "rsa") {
         a.name =
@@ -388,18 +409,17 @@
     }
     const { Writable } = internal.builtin("node:stream");
     class Sign extends Writable {
+      #chunks = [];
       constructor(algorithm, options) {
         super(options);
         this.algorithm = hash(algorithm);
-        this.chunks = [];
-        this.finalized = false;
       }
       update(data, encoding) {
-        if (this.finalized)
+        if (this.#chunks === null)
           throw Object.assign(new Error("Not initialised"), {
             code: "ERR_CRYPTO_INVALID_STATE",
           });
-        this.chunks.push(Buffer.from(inputBytes(data, encoding)));
+        this.#chunks.push(Buffer.from(inputBytes(data, encoding)));
         return this;
       }
       _write(data, encoding, callback) {
@@ -412,12 +432,13 @@
         callback();
       }
       finalize() {
-        if (this.finalized)
+        if (this.#chunks === null)
           throw Object.assign(new Error("Not initialised"), {
             code: "ERR_CRYPTO_INVALID_STATE",
           });
-        this.finalized = true;
-        return Buffer.concat(this.chunks);
+        const data = Buffer.concat(this.#chunks);
+        this.#chunks = null;
+        return data;
       }
       sign(key, encoding) {
         const result = sign(this.algorithm, this.finalize(), key);
