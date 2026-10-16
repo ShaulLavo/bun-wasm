@@ -17,6 +17,7 @@ use std::time::Instant;
 
 mod encoding;
 mod streams;
+mod crypto;
 mod glob;
 pub mod engine;
 #[cfg(feature = "engine-host")]
