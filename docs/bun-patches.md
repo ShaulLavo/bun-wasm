@@ -70,6 +70,28 @@ Each row has one class. A file with independent changes has separate rows.
 | [`src/js/bun_console_constructor.js`](#bun-console-constructor) | Port | Generate Bun's Console constructor with lexical engine-independent hooks. |
 | [`scripts/generate-bun-console.mjs`, `src/js/console_constructor.js`, global Console wiring](#bun-console-constructor) | Host feature | Original generation and runtime adapters expose the shared constructor and its streams. |
 
+| [`crates/bunwasm-runtime/src/js/net_address.js`, IP predicates](#tcp-and-ip-helpers) | Port | Adapt Bun's engine independent IPv4 and IPv6 predicates. |
+| [TCP adapters and HTTP upgrade sockets](#tcp-and-ip-helpers) | Host feature | Original adapters add duplex sockets and write-side shutdown over the existing host ABI. |
+
+## TCP and IP helpers
+
+The IP regular expressions in `crates/bunwasm-runtime/src/js/net_address.js` come
+from Bun `src/js/internal/net/isIP.ts` at
+`4ceda2c2868d3a7703c7737ddd9de7244ec384df`. The port removes TypeScript annotations
+and the module export wrapper. The predicates themselves are unchanged.
+
+The other address helpers, `node_net.js`, `bun_tcp.js`, and the changes to
+`net.js`, the Rust host and the browser hosts are original adapters. They share
+one byte transport with fetch, Bun.serve, and WebSockets. The added host slots
+provide write-side shutdown and the local endpoint. HTTP upgrade listeners get
+a real Socket with the bytes received after the request header.
+
+Bun's `src/js/node/net.ts` depends on native Bun sockets, private stream modules,
+and runtime intrinsics. Its BlockList and SocketAddress use native bindings.
+These adapters implement the public contracts over our host handles while those
+bindings remain unavailable. This is not a switch to Bun's full net module.
+The upstream comparisons are recorded in [TCP support](tcp.md).
+
 ## Portable semver host functions
 
 Class **Port** for the source selection in `crates/bunwasm-semver/src/lib.rs`.
