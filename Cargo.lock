@@ -1141,6 +1141,7 @@ dependencies = [
  "ghash",
  "hkdf",
  "hmac",
+ "libc",
  "libsqlite3-sys",
  "md-5",
  "miniz_oxide 0.8.9",
