@@ -1,6 +1,11 @@
+import encryptedVectors from "./encrypted-vectors.json";
 import assert from "node:assert/strict";
 import { types } from "node:util";
 import {
+  publicEncrypt,
+  privateDecrypt,
+  generateKeySync,
+  generateKey,
   generateKeyPairSync,
   generateKeyPair,
   KeyObject,
@@ -267,3 +272,96 @@ assert.deepEqual(
   ),
 );
 console.log("node X25519 interop ok");
+
+assert.equal(generateKeySync("hmac", { length: 129 }).symmetricKeySize, 16);
+for (const length of [128, 192, 256])
+  assert.equal(generateKeySync("aes", { length }).symmetricKeySize, length / 8);
+await new Promise((resolve, reject) =>
+  generateKey("aes", { length: 128 }, (err, key) => {
+    if (err) return reject(err);
+    assert.equal(key.symmetricKeySize, 16);
+    resolve();
+  }),
+);
+console.log("node secret generation ok");
+for (const [type, options] of [
+  ["rsa", { modulusLength: 1024 }],
+  ["ec", { namedCurve: "prime256v1" }],
+]) {
+  const pair = generateKeyPairSync(type, options);
+  const encodings = [
+    { format: "pem", type: "pkcs8" },
+    { format: "der", type: "pkcs8" },
+    { format: "pem", type: type === "rsa" ? "pkcs1" : "sec1" },
+  ];
+  for (const encoding of encodings) {
+    const password = Buffer.from("fixture passphrase 🔑");
+    const encrypted = pair.privateKey.export({
+      ...encoding,
+      cipher: "aes-256-cbc",
+      passphrase: password,
+    });
+    const imported = createPrivateKey({
+      key: encrypted,
+      ...encoding,
+      passphrase: password,
+    });
+    const publicKey = createPublicKey({
+      key: encrypted,
+      ...encoding,
+      passphrase: password,
+    });
+    assert(
+      verify("sha256", input, pair.publicKey, sign("sha256", input, imported)),
+    );
+    assert(publicKey.equals(pair.publicKey));
+    assert.throws(() =>
+      createPrivateKey({ key: encrypted, ...encoding, passphrase: "wrong" }),
+    );
+  }
+}
+console.log("node encrypted key formats ok");
+
+for (const v of encryptedVectors.vectors) {
+  const key = createPrivateKey({
+    key: Buffer.from(v.key, "base64url"),
+    format: v.format,
+    type: v.type,
+    passphrase: encryptedVectors.passphrase,
+  });
+  const pub = createPublicKey({
+    key: Buffer.from(v.publicKey, "base64url"),
+    format: "der",
+    type: "spki",
+  });
+  const data = Buffer.from(encryptedVectors.data, "base64url");
+  assert(verify("sha256", data, pub, Buffer.from(v.signature, "base64url")));
+  assert(verify("sha256", data, pub, sign("sha256", data, key)));
+}
+console.log("native encrypted vectors", encryptedVectors.vectors.length);
+
+const rsaCipher = generateKeyPairSync("rsa", { modulusLength: 1024 });
+const oaep = { oaepHash: "sha256", oaepLabel: new Uint8Array([0, 255, 128]) };
+const ciphertext = publicEncrypt({ ...oaep, key: rsaCipher.publicKey }, input);
+assert.deepEqual(
+  privateDecrypt({ ...oaep, key: rsaCipher.privateKey }, ciphertext),
+  input,
+);
+console.log("node RSA-OAEP interop ok");
+
+const constructorKeys = generateKeyPairSync("rsa", { modulusLength: 1024 });
+assert.throws(() => createPrivateKey(constructorKeys.privateKey), {
+  code: "ERR_INVALID_ARG_TYPE",
+});
+assert.throws(() => createPublicKey(constructorKeys.publicKey), {
+  code: "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE",
+});
+assert.throws(
+  () =>
+    sign("sha256", input, {
+      key: constructorKeys.privateKey,
+      dsaEncoding: "invalid",
+    }),
+  { code: "ERR_INVALID_ARG_VALUE" },
+);
+console.log("node key constructor boundaries ok");

@@ -59,7 +59,10 @@
     function equalityBytes(key) {
       const r = nodeRecord(key);
       if (r.type === "secret") return Buffer.from(c.decode(r.key.k));
-      return createPublicKey(key).export({ format: "der", type: "spki" });
+      return importAsymmetric(key, false).export({
+        format: "der",
+        type: "spki",
+      });
     }
     class KeyObject {
       constructor() {
@@ -99,10 +102,12 @@
       }
       export(options) {
         const r = nodeRecord(this);
-        if (options?.cipher !== undefined || options?.passphrase !== undefined)
+        const encrypted =
+          options?.cipher !== undefined || options?.passphrase !== undefined;
+        if (encrypted && (r.type !== "private" || options?.format === "jwk"))
           throw Object.assign(
-            new Error("Encrypted key export is not supported"),
-            { code: "ERR_NOT_SUPPORTED_IN_WASM" },
+            new TypeError("Key encoding does not support encryption"),
+            { code: "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS" },
           );
         if (r.type === "secret" && options?.format !== "jwk")
           return Buffer.from(c.decode(r.key.k));
@@ -120,6 +125,36 @@
             : publicUsages(r.algorithm),
           r.key,
         );
+        if (encrypted) {
+          if (
+            typeof options.cipher !== "string" ||
+            options.passphrase === undefined
+          )
+            throw Object.assign(
+              new TypeError(
+                `The property 'options.cipher' is invalid. Received ${String(options.cipher)}`,
+              ),
+              { code: "ERR_INVALID_ARG_VALUE" },
+            );
+          const mode =
+            format === "der"
+              ? type === "pkcs8"
+                ? 3
+                : undefined
+              : { pkcs8: 2, pkcs1: 4, sec1: 5 }[type];
+          if (mode === undefined)
+            throw Object.assign(
+              new TypeError("Key encoding does not support encryption"),
+              { code: "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS" },
+            );
+          const encoded = keyEncoding(
+            mode,
+            c.exportKey("pkcs8", key),
+            options.passphrase,
+            options.cipher,
+          );
+          return format === "pem" ? encoded.toString() : encoded;
+        }
         const der = Buffer.from(
           type === "pkcs1" || type === "sec1"
             ? c.decode(
@@ -144,6 +179,13 @@
         return `-----BEGIN ${label}-----\n${encoded}\n-----END ${label}-----\n`;
       }
       equals(other) {
+        if (!records.has(other))
+          throw Object.assign(
+            new TypeError(
+              `The "otherKeyObject" argument must be an instance of KeyObject. Received type ${typeof other} (${String(other)})`,
+            ),
+            { code: "ERR_INVALID_ARG_TYPE" },
+          );
         const r = nodeRecord(this),
           b = nodeRecord(other);
         if (r.type !== b.type) return false;
@@ -206,6 +248,74 @@
       }
       return { key: input };
     }
+    function keyEncoding(mode, data, password, cipher = "") {
+      const pass =
+        password === undefined ? Buffer.alloc(0) : inputBytes(password);
+      if (pass.byteLength > 1024)
+        throw Object.assign(new RangeError("Passphrase is too long"), {
+          code: "ERR_OUT_OF_RANGE",
+        });
+      try {
+        return Buffer.from(
+          c.decode(
+            c.backend(
+              "keyEncoding",
+              {},
+              { mode, data: c.encode(data), password: c.encode(pass), cipher },
+            ).data,
+          ),
+        );
+      } catch (error) {
+        throw Object.assign(
+          new Error(
+            mode <= 1
+              ? "Failed to decrypt private key"
+              : "Failed to encrypt private key",
+          ),
+          {
+            code:
+              mode <= 1 ? "ERR_OSSL_BAD_DECRYPT" : "ERR_CRYPTO_UNKNOWN_CIPHER",
+            cause: error,
+          },
+        );
+      }
+    }
+    function readPem(key, password) {
+      const pem = typeof key === "string" ? key : Buffer.from(key).toString();
+      if (
+        pem.includes("ENCRYPTED") ||
+        (password !== undefined && pem.includes("PRIVATE KEY"))
+      ) {
+        if (password === undefined && pem.includes("ENCRYPTED"))
+          throw Object.assign(
+            new Error("Passphrase required for encrypted key"),
+            { code: "ERR_MISSING_PASSPHRASE" },
+          );
+        return {
+          format: "pkcs8",
+          bytes: keyEncoding(0, Buffer.from(pem), password),
+          private: true,
+        };
+      }
+      const match =
+        /-----BEGIN (RSA PRIVATE KEY|RSA PUBLIC KEY|EC PRIVATE KEY|PRIVATE KEY|PUBLIC KEY)-----([\s\S]*?)-----END \1-----/.exec(
+          pem,
+        );
+      if (!match) throw error("Invalid PEM key");
+      const format =
+        match[1] === "RSA PRIVATE KEY" || match[1] === "RSA PUBLIC KEY"
+          ? "pkcs1"
+          : match[1] === "EC PRIVATE KEY"
+            ? "sec1"
+            : match[1] === "PRIVATE KEY"
+              ? "pkcs8"
+              : "spki";
+      return {
+        format,
+        bytes: Buffer.from(match[2].replace(/\s/g, ""), "base64"),
+        private: match[1].endsWith("PRIVATE KEY"),
+      };
+    }
     function importAsymmetric(input, wantPrivate) {
       const options = parseInput(input),
         key = options.key;
@@ -222,23 +332,21 @@
         isPrivateEncoding = wantPrivate;
       if (jwk) bytes = key;
       else if (typeof key === "string" || options.format !== "der") {
-        const pem = typeof key === "string" ? key : Buffer.from(key).toString();
-        const match =
-          /-----BEGIN (RSA PRIVATE KEY|RSA PUBLIC KEY|EC PRIVATE KEY|PRIVATE KEY|PUBLIC KEY)-----([\s\S]*?)-----END \1-----/.exec(
-            pem,
-          );
-        if (!match) throw error("Invalid PEM key");
-        format =
-          match[1] === "RSA PRIVATE KEY" || match[1] === "RSA PUBLIC KEY"
-            ? "pkcs1"
-            : match[1] === "EC PRIVATE KEY"
-              ? "sec1"
-              : match[1] === "PRIVATE KEY"
-                ? "pkcs8"
-                : "spki";
-        isPrivateEncoding = match[1].endsWith("PRIVATE KEY");
-        bytes = Buffer.from(match[2].replace(/\s/g, ""), "base64");
-      } else bytes = inputBytes(key);
+        const decoded = readPem(key, options.passphrase);
+        format = decoded.format;
+        bytes = decoded.bytes;
+        isPrivateEncoding = decoded.private;
+      } else {
+        bytes = inputBytes(key);
+        if (
+          options.passphrase !== undefined &&
+          (options.type === undefined || options.type === "pkcs8")
+        ) {
+          bytes = keyEncoding(1, bytes, options.passphrase);
+          format = "pkcs8";
+          isPrivateEncoding = true;
+        }
+      }
       const attempts = [
         { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
         { name: "ECDSA", namedCurve: "P-256" },
@@ -278,8 +386,62 @@
       for (const name of ["d", "p", "q", "dp", "dq", "qi"]) delete key[name];
       return make({ ...r, type: "public", key });
     }
-    const createPrivateKey = (input) => importAsymmetric(input, true);
-    const createPublicKey = (input) => importAsymmetric(input, false);
+    function createPrivateKey(input) {
+      const options = parseInput(input);
+      if (options.key instanceof KeyObject || c.isKey(options.key))
+        throw error("The key argument must be encoded key data");
+      return importAsymmetric(options, true);
+    }
+    function createPublicKey(input) {
+      const options = parseInput(input),
+        key = options.key;
+      const type =
+        key instanceof KeyObject
+          ? nodeRecord(key).type
+          : c.isKey(key)
+            ? c.record(key).type
+            : undefined;
+      if (type === "public")
+        throw Object.assign(
+          new TypeError("Invalid key object type public, expected private."),
+          { code: "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE" },
+        );
+      return importAsymmetric(options, false);
+    }
+    function generateKeySync(type, options) {
+      if (type !== "hmac" && type !== "aes")
+        throw Object.assign(new TypeError("Unsupported key type"), {
+          code: "ERR_INVALID_ARG_VALUE",
+        });
+      const length = options?.length;
+      if (typeof length !== "number")
+        throw error("options.length must be a number");
+      if (!Number.isInteger(length) || length < 8 || length > 0x7fffffff)
+        throw Object.assign(new RangeError("Invalid key length"), {
+          code: "ERR_OUT_OF_RANGE",
+        });
+      if (type === "aes" && ![128, 192, 256].includes(length))
+        throw Object.assign(new TypeError("Invalid AES key length"), {
+          code: "ERR_INVALID_ARG_VALUE",
+        });
+      return createSecretKey(
+        internal.native.randomBytes(Math.floor(length / 8)),
+      );
+    }
+    function generateKey(type, options, callback) {
+      if (typeof callback !== "function")
+        throw error("Callback must be a function");
+      setImmediate(() => {
+        let key;
+        try {
+          key = generateKeySync(type, options);
+        } catch (e) {
+          callback(e);
+          return;
+        }
+        callback(null, key);
+      });
+    }
     function generateKeyPairSync(type, options = {}) {
       let a;
       const exponent = options.publicExponent ?? 65537;
@@ -355,7 +517,7 @@
     }
     function signVerify(verify, digest, data, input, signature) {
       const options = parseInput(input);
-      const key = verify ? createPublicKey(options) : createPrivateKey(options);
+      const key = importAsymmetric(options, !verify);
       const r = nodeRecord(key),
         a = { ...r.algorithm };
       if (a.name === "X25519") throw error("Key cannot sign");
@@ -371,6 +533,16 @@
             : "RSASSA-PKCS1-v1_5";
         a.saltLength = options.saltLength ?? -2;
       }
+      if (
+        options.dsaEncoding !== undefined &&
+        !["der", "ieee-p1363"].includes(options.dsaEncoding)
+      )
+        throw Object.assign(
+          new TypeError(
+            `The property 'options.dsaEncoding' is invalid. Received '${options.dsaEncoding}'`,
+          ),
+          { code: "ERR_INVALID_ARG_VALUE" },
+        );
       a.der = options.dsaEncoding !== "ieee-p1363";
       const result = c.backend(verify ? "verify" : "sign", a, {
         key: r.key,
@@ -378,6 +550,36 @@
         ...(verify ? { signature: c.encode(inputBytes(signature)) } : {}),
       });
       return verify ? result.verified : Buffer.from(c.decode(result.data));
+    }
+    function rsaCrypt(decrypt, inputKey, data) {
+      const options = parseInput(inputKey);
+      if (
+        options.padding !== undefined &&
+        options.padding !== constants.RSA_PKCS1_OAEP_PADDING
+      )
+        throw Object.assign(
+          new Error("Only RSA-OAEP encryption is implemented"),
+          { code: "ERR_NOT_SUPPORTED_IN_WASM" },
+        );
+      const key = importAsymmetric(options, decrypt);
+      const r = nodeRecord(key);
+      if (r.key.kty !== "RSA") throw error("Expected an RSA key");
+      const algorithm = {
+        name: "RSA-OAEP",
+        hash: { name: hash(options.oaepHash || "sha1") },
+        label:
+          options.oaepLabel === undefined
+            ? ""
+            : c.encode(inputBytes(options.oaepLabel)),
+      };
+      return Buffer.from(
+        c.decode(
+          c.backend(decrypt ? "decrypt" : "encrypt", algorithm, {
+            key: r.key,
+            data: c.encode(inputBytes(data)),
+          }).data,
+        ),
+      );
     }
     function sign(algorithm, data, key, callback) {
       if (typeof callback !== "function")
@@ -515,8 +717,12 @@
       createSecretKey,
       createPrivateKey,
       createPublicKey,
+      generateKeySync,
+      generateKey,
       generateKeyPairSync,
       generateKeyPair,
+      publicEncrypt: (key, data) => rsaCrypt(false, key, data),
+      privateDecrypt: (key, data) => rsaCrypt(true, key, data),
       sign,
       verify,
       Sign,
