@@ -280,3 +280,12 @@ explicit color modes, preserve stderr trace messages, and exercise asynchronous
 write errors without leaking stdio error listeners. Native Bun 1.4.2 drops a
 Console trace's message; the Node-contract fixture is marked manual, and a
 minimal Bun/Node comparison is recorded in the owner's upstream bug report.
+
+
+## TCP and ws follow-up
+
+The [ws replay](ws-results.md) reruns the five projects previously blocked on
+Bun's missing ws builtin, including Vite React in the playground. All 18
+installs pass. The 33 complete commands still fail on later esbuild, module
+linking, HTTP/2 export or silent-exit blockers. The missing ws import is no
+longer the first blocker in any of the 22 affected QuickJS/JSC command rows.
