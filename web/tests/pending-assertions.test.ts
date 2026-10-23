@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { types } from "node:util";
+import { runInNewContext } from "node:vm";
 
 type Completion = { ok: true } | { error: unknown };
 type Observer = { track<T>(value: T): T; complete(result: { ok: true }, finish: (result: Completion) => void): Promise<void> };
@@ -51,3 +52,21 @@ test("pending assertion cleanup preserves a caller's constructor replacement", a
   await observer.complete({ ok: true }, result => expect(result).toEqual({ ok: true }));
   expect(promise.constructor).toBe(Replacement);
 });
+
+for (const replacement of ["x", Symbol("timer"), 1n]) {
+  test(`lazy matchers retain their saved timer when setTimeout is a ${typeof replacement}`, async () => {
+    const isolated: { pending(): Observer } = runInNewContext(factory, { setTimeout: replacement })({
+      isPromise: types.isPromise,
+      promiseState: Bun.peek.status,
+      timers: { setTimeout },
+    });
+    const observer = isolated.pending();
+    observer.track(Promise.resolve(1));
+    let completed = false;
+    await observer.complete({ ok: true }, result => {
+      expect(result).toEqual({ ok: true });
+      completed = true;
+    });
+    expect(completed).toBe(true);
+  });
+}
