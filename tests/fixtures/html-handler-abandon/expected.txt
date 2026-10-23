@@ -1,3 +1,5 @@
-abandoned promises reject and release handlers
+abandoned buffered rewrites reject and release their sessions
+abandoned streamed rewrites reject and release their sessions
+a held reader's read rejects when its handler promise is collected
 reachable handler promises settle normally
 thenable resolvers keep assimilation alive

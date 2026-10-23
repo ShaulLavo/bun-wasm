@@ -142,6 +142,10 @@ declare namespace BunWasm {
       Writable: new(options: { write(chunk: unknown, encoding: string, callback: (error?: unknown) => void): void; final(callback: () => void): void; destroy?(error: unknown, callback: (error?: unknown) => void): void }) => WorkerWritable;
     };
   }
+  interface Internal {
+    isPromise(value: unknown): value is Promise<unknown>;
+    promiseThen(value: Promise<unknown>, fulfilled: () => void, rejected: (error: unknown) => void): Promise<unknown>;
+  }
   interface Internal { web: { Response: { _setUrl(response: Response, url: string): void } } }
   type HTMLHandlerKind = "element" | "comments" | "text" | "doctype" | "end" | "endTag";
   interface HTMLStepEvent { handler: number; kind: HTMLHandlerKind }
@@ -160,6 +164,7 @@ declare namespace BunWasm {
     htmlStep(id: number, action: "write" | "end" | "resume", bytes: Uint8Array): HTMLStep;
     htmlToken<K extends keyof HTMLTokenValues>(id: number, action: K, value: string, html: boolean, extra?: string | number): HTMLTokenValues[K];
     htmlClose(id: number): void;
+    htmlRewriterCount(): number;
   }
 }
 

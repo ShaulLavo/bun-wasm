@@ -1,0 +1,1 @@
+This fixture reads native parser sessions through bun:internal-for-testing, which release builds of Bun do not expose. Native Bun passes the same abandonment cases in test/js/workerd/html-rewriter-leak.test.ts.

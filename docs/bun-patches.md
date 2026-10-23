@@ -2612,6 +2612,15 @@ attribute iterators detach when their handler ends. The wrapper is original bun-
 Bun's corresponding implementation, `src/runtime/api/html_rewriter.rs`, depends on Bun's
 JSC-specific generated classes and stream sinks and cannot run through the builtin loader.
 
+A handler promise that is collected while still pending rejects the output with Bun's
+`HTMLRewriter content handler returned a Promise that will never settle` and closes the
+parser session, as Bun's `RewriterPipe::abandon_suspension` does. The wrapper observes the
+promise with a `FinalizationRegistry` whose held value cannot reach it, and attaches its
+reactions through the engine's internal `then`. Like Bun, only real promises are observed
+without a `then` lookup; other thenables keep their existing assimilation. The read-only
+`htmlRewriterCount` diagnostic in `bun:internal-for-testing` reports open parser sessions for
+release measurements.
+
 `third_party/licenses/lol-html-LICENSE` is copied unchanged from that vendored crate.
 
 ## X509Certificate
