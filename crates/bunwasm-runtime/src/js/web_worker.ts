@@ -75,7 +75,7 @@
       const blob = blobs.get(specifier);
       if (!blob) return entryFailure(`ModuleNotFound resolving "${specifier}" (entry point)`);
       const path = blob instanceof File ? blob.name : /typescript/.test(blob.type) ? "worker.ts" : "worker.js";
-      try { return { filename: internal.native.workerSource(new TextDecoder().decode(blob._bytes()), path), eval: true }; }
+      try { return { filename: internal.native.workerSource(new TextDecoder().decode(blob._bytes()), path), eval: true, objectUrl: specifier }; }
       catch (error) { return { filename: `throw new SyntaxError(${JSON.stringify(error instanceof Error ? error.message : String(error))});`, eval: true }; }
     }
     const path = filePath(specifier);
@@ -108,7 +108,7 @@
         env: "env" in options ? options.env : undefined,
         execArgv: "execArgv" in options ? options.execArgv : undefined,
         workerData: "data" in options ? options.data : undefined,
-        eval: entry.eval, _web: { name, preload },
+        eval: entry.eval, _web: { name, preload, objectUrl: "objectUrl" in entry ? entry.objectUrl : undefined },
       });
       this.threadId = this.#worker.threadId;
       this.#worker.on("online", () => { if (this.#phase === "running") this.dispatchEvent(new Event("open")); });
@@ -142,6 +142,23 @@
     get [Symbol.toStringTag]() { return "Worker"; }
   }
 
+  // Bun reports a blob entry whose URL was revoked before the worker loaded it.
+  async function requireObjectUrl(url: string) {
+    if (!(await internal.objectURLs?.lookup(url))) throw new Error("BuildMessage: Blob URL is missing");
+  }
+  function objectUrlRecord(blob: Blob): BunWasm.ObjectUrlRecord {
+    const name = (blob as Blob & { name?: unknown }).name;
+    return { bytes: internal.native.base64Encode(blob._bytes(), false), type: blob.type, name: typeof name === "string" ? name : null };
+  }
+  function recordBlob(value: BunWasm.ObjectUrlRecord) {
+    const blob = new Blob([internal.native.base64Decode(value.bytes)], { type: value.type });
+    if (value.name !== null) Object.assign(blob, { name: value.name });
+    return blob;
+  }
+  internal.localObjectURL = url => {
+    const blob = blobs.get(url);
+    return blob ? objectUrlRecord(blob) : null;
+  };
   function initialize(port: BunWasm.WebParentPort, options: BunWasm.WebWorkerOptions, webMessageEvent: (event: MessageEvent) => MessageEvent) {
     const scope = new EventTarget();
     const initImportMeta = internal.initImportMeta;
@@ -150,6 +167,7 @@
     internal.initImportMeta = (meta, path) => {
       initImportMeta(meta, path, false);
       Object.defineProperty(meta, "__bunwasm_workerEntry", { value: ready, configurable: true });
+      Object.defineProperty(meta, "__bunwasm_objectURLAlive", { value: requireObjectUrl, configurable: true });
     };
     const runMain = internal.runMain;
     internal.runMain = async path => {
@@ -228,8 +246,21 @@
     createObjectURL(blob: Blob) {
       if (!(blob instanceof Blob)) throw new TypeError("Expected a Blob");
       const url = "blob:bun-wasm:" + internal.randomUUID();
-      blobs.set(url, blob); return url;
+      blobs.set(url, blob);
+      // Other guests find a worker's URLs through the root; the root's own stay local.
+      if (internal.objectURLs?.shared) internal.objectURLs.add(url, objectUrlRecord(blob));
+      return url;
     },
-    revokeObjectURL(url: string) { blobs.delete(String(url)); },
+    revokeObjectURL(url: string) {
+      blobs.delete(String(url));
+      internal.objectURLs?.revoke(String(url));
+    },
+    // The Blob behind an object URL created in this or any other guest, or null once revoked.
+    async resolveObjectURL(url: string) {
+      const local = blobs.get(url);
+      if (local) return local;
+      const value = await internal.objectURLs?.lookup(url);
+      return value ? recordBlob(value) : null;
+    },
   };
 })

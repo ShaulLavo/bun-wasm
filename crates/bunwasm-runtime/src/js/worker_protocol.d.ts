@@ -122,6 +122,15 @@ declare namespace BunWasm {
     isMessagePort?: (value: unknown) => boolean;
     isProxy?: (value: unknown) => boolean;
     isProcessEnv?: (value: unknown) => boolean;
+    /** The guest-shared object URL registry (worker_threads.ts). `shared` is true in workers. */
+    objectURLs?: {
+      shared: boolean;
+      add(url: string, value: ObjectUrlRecord): void;
+      revoke(url: string): void;
+      lookup(url: string): Promise<ObjectUrlRecord | null>;
+    };
+    /** The root's own object URLs, read for other guests' lookups (web_worker.ts). */
+    localObjectURL?: (url: string) => ObjectUrlRecord | null;
     isWasmMemoryBuffer?: (value: unknown) => boolean;
   }
 }
@@ -165,7 +174,9 @@ declare namespace BunWasm {
 }
 
 declare namespace BunWasm {
-  interface WebWorkerOptions { name: string; preload: string[]; }
+  interface WebWorkerOptions { name: string; preload: string[]; objectUrl?: string; }
+  /** An object URL's Blob as it crosses guests: base64 bytes, type and Bun's optional name. */
+  interface ObjectUrlRecord { bytes: string; type: string; name: string | null; }
   interface WebParentPort extends NodeEmitter, EventTarget {
     start(): void;
     postMessage(value: unknown, transfer?: unknown): void;
