@@ -1,0 +1,4 @@
+Pin existing Buffer behavior during type-only conversion. Native Bun 1.4.4 control
+is native-control.txt. Only empty-fill differs: Bun says "Buffer cannot be empty";
+this runtime says "The argument 'value' is invalid. Received <Buffer >".
+Keep that known difference visible. This conversion does not repair it.

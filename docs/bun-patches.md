@@ -115,7 +115,7 @@ Each row has one class. A file with independent changes has separate rows.
 | [`scripts/generate-node-path.ts`](#node-path) | Port | Extract Bun's relative-path computation with guest-resolved paths supplied by the adapter. |
 | [`vendor/bun/src/runtime/node/path.rs`](#node-path) | Port | Adapt the public path argument traversal and validation order to the JavaScript boundary. |
 | [`crates/bunwasm-runtime/src/js/path.ts`](#node-path) and `src/node_path.rs` | Host feature | Original adapters for JavaScript validation, guest cwd, and lossless UTF-16 transport. |
-| [`crates/bunwasm-runtime/src/js/buffer.js`](#node-buffer-fragments) | Port | Adapt Node Buffer construction and concatenation routines over typed arrays. |
+| [`crates/bunwasm-runtime/src/js/buffer.ts`](#node-buffer-fragments) | Port | Adapt Node Buffer construction and concatenation routines over typed arrays. |
 | [`crates/bunwasm-runtime/src/js/events.js`](#node-event-emitter) | Port | Adapt Node listener bookkeeping without native async hooks. |
 | [`event_emitter_async_resource.ts`](#node-event-emitter) | Port | Adapt Bun's async emitter to the guest AsyncResource context bridge. |
 | [`crates/bunwasm-runtime/src/js/events.js`, listener publication](#node-event-emitter) | Host feature | Original mutation hook publishes signal dispositions before user listener-removal callbacks. |
@@ -1201,9 +1201,20 @@ Windows separators, matching `src/js/node/path.ts` at the same revision.
 
 ### Node Buffer fragments
 
-`crates/bunwasm-runtime/src/js/buffer.js`. Class **Port**. Comparison sources are Node `lib/buffer.js` at the Node comparison revision, plus Bun `src/js/builtins/JSBufferConstructor.ts` and `src/node-fallbacks/buffer.js` at the Bun pin. The direct Node import revision is not recorded.
+`crates/bunwasm-runtime/src/js/buffer.ts`. Class **Port**. Comparison sources are Node `lib/buffer.js` at the Node comparison revision, plus Bun `src/js/builtins/JSBufferConstructor.ts` and `src/node-fallbacks/buffer.js` at the Bun pin. The direct Node import revision is not recorded.
 
 Retain recognizable Buffer constructor dispatch, `fromObject` array-like handling, and concatenation fragments. Adapt the FastBuffer pattern to locally allocated `Uint8Array` storage without Node's native binding, unsafe allocator, or pool. Local codecs, `DataView` numeric access, validation helpers, and factory wiring provide the remaining implementation. This is a mixed file with adapted routines, not an unmodified copy of Node's entire Buffer module.
+
+The TypeScript conversion keeps the approved PR140 implementation at
+`ac43127c85addabed7e0c2a4883247ae074e858c`. `buffer_types.d.ts` is a **Host feature**,
+an original declaration-only contract for the existing inspect dependency, normalized
+encodings, typed-array constructors and installed methods. No new upstream code is
+copied. The Node comparison revision remains unrecorded, rather than inferred from
+a later checkout. Original constructor dispatch, strict directive, validation order,
+coercion operations, sharing and copying are unchanged. A syntax fingerprint pins
+the original factory after real Node type erasure. Type assertions at JavaScript
+coercion and intrinsic-overload boundaries do not add validation or replace the
+coercion operation. Embedded error positions continue to match the TypeScript source.
 
 ### Node event emitter
 

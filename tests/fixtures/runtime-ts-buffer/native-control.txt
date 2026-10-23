@@ -1,0 +1,41 @@
+encoding:utf8 [[65,195,169,240,159,152,128,239,187,191],"Aé😀﻿",10]
+encoding:utf-8 [[65,195,169,240,159,152,128,239,187,191],"Aé😀﻿",10]
+encoding:utf16le [[65,0,233,0,61,216,0,222,255,254],"Aé😀﻿",10]
+encoding:ucs2 [[65,0,233,0,61,216,0,222,255,254],"Aé😀﻿",10]
+encoding:latin1 [[65,233,61,0,255],"Aé=\u0000ÿ",5]
+encoding:ascii [[65,233,61,0,255],"Ai=\u0000",5]
+encoding:hex [[97,255,10],"61ff0a",3]
+encoding:base64 [[97,255,10],"Yf8K",3]
+encoding:base64url [[97,255,10],"Yf8K",3]
+callable-constructor ["hello",true,true,true,[1,2,3]]
+numeric-coercion [[1,5],255,1.5,"prim"]
+lenient-codecs ["61","616263fb"]
+bom-and-surrogates ["﻿A","efbfbd"]
+write-boundaries [0,2,"2ee9002e2e"]
+integer-endian [[1,2,4,6,10,14],255,-128,65535,-32768,4275878552,-2147483648,4275878552]
+variable-integers [[6,12,18,24],281474976710654,20015998343868,-20015998343868,-20015998343868]
+float-endian [[4,8,16,24],1.25,-2.5,3.141592653589793,true,"0000a03fc0200000182d4454fb2109408000000000000000"]
+bigint-endian [[8,16,24,32],"-9223372036854775808n","-7n","18446744073709551615n","81985529216486895n"]
+views-and-copies [[1,8,9,4],[1,2,3,4],[3,4],true,true,true,true]
+overlap-copy [4,[1,1,2,3,4]]
+array-like-and-coercion [[1,255,2],"ok","030201"]
+fill-search-swap ["abababab",[1,6,true],[2,1,4,3]]
+byte-validation [true,false,true,false]
+error:from-number {"name":"TypeError","code":"ERR_INVALID_ARG_TYPE","message":"The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (1)"}
+error:from-null {"name":"TypeError","code":"ERR_INVALID_ARG_TYPE","message":"The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received null"}
+error:encoding {"name":"TypeError","code":"ERR_UNKNOWN_ENCODING","message":"Unknown encoding: nope"}
+error:size {"name":"RangeError","code":"ERR_OUT_OF_RANGE","message":"The value of \"size\" is out of range. It must be >= 0 && <= 4294967296. Received -1"}
+error:size-type {"name":"TypeError","code":"ERR_INVALID_ARG_TYPE","message":"The \"size\" argument must be of type number. Received type string ('1')"}
+error:array-offset {"name":"RangeError","code":"ERR_BUFFER_OUT_OF_BOUNDS","message":"\"offset\" is outside of buffer bounds"}
+error:array-length {"name":"RangeError","code":"ERR_BUFFER_OUT_OF_BOUNDS","message":"\"length\" is outside of buffer bounds"}
+error:read-short {"name":"RangeError","code":"ERR_BUFFER_OUT_OF_BOUNDS","message":"Attempt to access memory outside buffer bounds"}
+error:read-offset {"name":"RangeError","code":"ERR_OUT_OF_RANGE","message":"The value of \"offset\" is out of range. It must be >= 0 and <= 0. Received 1"}
+error:read-fraction {"name":"RangeError","code":"ERR_OUT_OF_RANGE","message":"The value of \"offset\" is out of range. It must be an integer. Received 0.5"}
+error:read-type {"name":"TypeError","code":"ERR_INVALID_ARG_TYPE","message":"The \"offset\" argument must be of type number. Received type string ('0')"}
+error:byte-length {"name":"RangeError","code":"ERR_OUT_OF_RANGE","message":"The value of \"byteLength\" is out of range. It must be >= 1 and <= 6. Received 7"}
+error:integer-range {"name":"RangeError","code":"ERR_OUT_OF_RANGE","message":"The value of \"value\" is out of range. It must be >= 0 and <= 255. Received 256"}
+error:bigint-type {"name":"TypeError","code":"ERR_INVALID_ARG_TYPE","message":"The \"value\" argument must be of type bigint. Received type number (1)"}
+error:bigint-range {"name":"RangeError","code":"ERR_OUT_OF_RANGE","message":"The value of \"value\" is out of range. It must be >= 0n and < 2n ** 64n. Received -1n"}
+error:swap-size {"name":"RangeError","code":"ERR_INVALID_BUFFER_SIZE","message":"Buffer size must be a multiple of 16-bits"}
+error:empty-fill {"name":"TypeError","code":"ERR_INVALID_ARG_VALUE","message":"Buffer cannot be empty"}
+error:copy-target {"name":"TypeError","code":"ERR_INVALID_ARG_TYPE","message":"The \"target\" argument must be an instance of Buffer or Uint8Array. Received an instance of Array"}
