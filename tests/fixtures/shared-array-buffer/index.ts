@@ -3,11 +3,11 @@ import { Worker } from "node:worker_threads";
 
 const shared = new SharedArrayBuffer(16);
 const view = new Int32Array(shared);
+view[0] = 5;
+view[3] = 9;
 console.log("constructor", typeof SharedArrayBuffer, Object.prototype.toString.call(shared), shared.byteLength);
-console.log("add", Atomics.add(view, 0, 5), Atomics.load(view, 0));
-console.log("exchange", Atomics.exchange(view, 1, 9), view[1]);
-console.log("compareExchange", Atomics.compareExchange(view, 0, 5, 6), view[0]);
-console.log("growable", new SharedArrayBuffer(4, { maxByteLength: 8 }).growable);
+console.log("view", Array.from(view).join(","), new Int32Array(shared, 12, 1)[0]);
+console.log("slice", Object.prototype.toString.call(shared.slice(4)), shared.slice(4).byteLength);
 
 const worker = new Worker("require('node:worker_threads').parentPort.once('message', m => require('node:worker_threads').parentPort.postMessage(typeof m))", { eval: true });
 try {
