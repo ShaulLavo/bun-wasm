@@ -353,7 +353,9 @@
       }
       validateExpectedCalls(expected);
       const context = new CallTrackerContext({ expected, stackTrace: new Error(), name: fn.name || "calls" });
+      // A null-prototype handler, so traps inherited from Object.prototype are never used.
       const tracked = new Proxy(fn, {
+        __proto__: null,
         apply(target, thisArg, argList) {
           context.track(thisArg, argList);
           return Reflect.apply(target, thisArg, argList);
