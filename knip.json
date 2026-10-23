@@ -27,12 +27,16 @@
         "scripts/vendor-node-streams.mjs",
         "scripts/wasm-size-breakdown.ts",
         "scripts/stream-polyfill-node-hooks.ts",
-        "scripts/http-suite-report.ts"
+        "scripts/http-suite-report.ts",
+        "tests/shell-consumer/{main,worker,fs-worker,sw}.ts"
       ],
       "project": [
         "src/**/*.ts",
         "scripts/**/*.{ts,mts,mjs,js}",
         "tests/package/**/*.ts"
+      ],
+      "ignoreDependencies": [
+        "^bash-web(?:/.*)?$"
       ]
     },
     "web": {
