@@ -121,6 +121,7 @@ declare namespace BunWasm {
     clonePorts?: (value: unknown, options: unknown) => unknown;
     isMessagePort?: (value: unknown) => boolean;
     isProxy?: (value: unknown) => boolean;
+    isProcessEnv?: (value: unknown) => boolean;
     isWasmMemoryBuffer?: (value: unknown) => boolean;
   }
 }
