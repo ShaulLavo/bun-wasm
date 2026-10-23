@@ -47,6 +47,7 @@ declare namespace BunWasm {
     execArgv: string[];
     execPath: string;
     exitCode?: number;
+    noDeprecation?: boolean;
     cwd(): string;
     exit(code?: number): never;
     on(event: string, callback: EventListener): unknown;
@@ -84,7 +85,7 @@ declare namespace BunWasm {
     /** 16-byte subscriptions in, 16-byte events out. */
     procPoll(subscriptions: Uint8Array, timeoutMs: number): Uint8Array | number;
     base64Encode(bytes: Uint8Array, url: boolean): string;
-    base64Decode(value: string): Uint8Array;
+    base64Decode(value: string): Uint8Array<ArrayBuffer>;
     transferArrayBuffers(buffers: ArrayBuffer[]): void;
     isWasmMemoryBuffer?(value: unknown): boolean;
     hostPoll(timeout: number): number;
@@ -160,6 +161,7 @@ declare namespace BunWasm {
   }
   interface Internal {
     builtin(name: "node:module"): { createRequire(path: string): (specifier: string) => unknown };
+    builtin(name: "node:tls"): Record<string, unknown>;
     workerNoWarnings?: boolean;
     require(name: "spawn"): { spawn(argv: string[], options: Record<string, unknown>): WorkerChild };
     require(name: "worker_stdio"): {
