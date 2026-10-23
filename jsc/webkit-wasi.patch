@@ -475,3 +475,160 @@ diff --git i/Source/JavaScriptCore/runtime/VMTraps.h w/Source/JavaScriptCore/run
  #if ENABLE(SIGNAL_BASED_VM_TRAPS)
      RefPtr<SignalSender> m_signalSender;
  #endif
+diff --git i/Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp w/Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp
+index 22d45910..2cacd102 100644
+--- i/Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp
++++ w/Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp
+@@ -3166,6 +3166,7 @@ RegisterID* PrefixNode::emitBytecode(BytecodeGenerator& generator, RegisterID* d
+ 
+ RegisterID* UnaryOpNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
+ {
++    WTF_RESERVE_WASM_FRAME(320);
+     if (dst == generator.ignoredResult()) {
+         // op_not is not user-observable. We can skip it completely if the result is not used.
+         // This is used in the wild, for example,
+@@ -3198,6 +3199,7 @@ RegisterID* UnaryPlusNode::emitBytecode(BytecodeGenerator& generator, RegisterID
+ 
+ void LogicalNotNode::emitBytecodeInConditionContext(BytecodeGenerator& generator, Label& trueTarget, Label& falseTarget, FallThroughMode fallThroughMode)
+ {
++    WTF_RESERVE_WASM_FRAME(320);
+     if (needsDebugHook()) [[unlikely]]
+         generator.emitDebugHook(this);
+ 
+diff --git i/Source/JavaScriptCore/parser/Parser.cpp w/Source/JavaScriptCore/parser/Parser.cpp
+index 87ad5a4b..16384853 100644
+--- i/Source/JavaScriptCore/parser/Parser.cpp
++++ w/Source/JavaScriptCore/parser/Parser.cpp
+@@ -748,6 +748,7 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseStatementList
+     // http://www.ecma-international.org/ecma-262/6.0/index.html#sec-statements
+     DepthManager statementDepth(&m_statementDepth);
+     m_statementDepth++;
++    WTF_RESERVE_WASM_FRAME(1000);
+     failIfStackOverflow();
+     TreeStatement result = 0;
+     bool shouldSetEndOffset = true;
+@@ -1153,6 +1154,7 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseArrowFun
+     JSTokenLocation location(tokenLocation());
+     JSTextPosition start = tokenStartPosition();
+ 
++    WTF_RESERVE_WASM_FRAME(1648);
+     failIfStackOverflow();
+     TreeExpression expr = parseAssignmentExpression(context);
+     failIfFalse(expr, "Cannot parse the arrow function expression");
+@@ -2104,6 +2106,7 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseStatement(Tre
+     DepthManager statementDepth(&m_statementDepth);
+     m_statementDepth++;
+     int nonTrivialExpressionCount = 0;
++    WTF_RESERVE_WASM_FRAME(400);
+     failIfStackOverflow();
+     TreeStatement result = 0;
+     bool shouldSetEndOffset = true;
+@@ -4284,6 +4287,7 @@ template <typename TreeBuilder> TreeExpression Parser<LexerType>::parseAssignmen
+ {
+     ASSERT(!hasError());
+     
++    WTF_RESERVE_WASM_FRAME(576);
+     failIfStackOverflow();
+ 
+     if (match(YIELD) && !canUseIdentifierYield())
+diff --git i/Source/JavaScriptCore/runtime/JSArray.cpp w/Source/JavaScriptCore/runtime/JSArray.cpp
+index fdc9f800..faebf85d 100644
+--- i/Source/JavaScriptCore/runtime/JSArray.cpp
++++ w/Source/JavaScriptCore/runtime/JSArray.cpp
+@@ -2455,6 +2455,7 @@ static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray*
+     VM& vm = globalObject->vm();
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
++    WTF_RESERVE_WASM_FRAME(208);
+     if (!vm.isSafeToRecurseSoft()) [[unlikely]] {
+         throwStackOverflowError(globalObject, scope);
+         return std::numeric_limits<uint64_t>::max();
+@@ -2543,6 +2544,7 @@ static uint64_t fastFlatIntoBuffer(JSGlobalObject* globalObject, T* resultBuffer
+     VM& vm = globalObject->vm();
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
++    WTF_RESERVE_WASM_FRAME(208);
+     if (!vm.isSafeToRecurseSoft()) [[unlikely]] {
+         throwStackOverflowError(globalObject, scope);
+         return std::numeric_limits<uint64_t>::max();
+diff --git i/Source/JavaScriptCore/runtime/JSONObject.cpp w/Source/JavaScriptCore/runtime/JSONObject.cpp
+index 2983184e..9f7b7d53 100644
+--- i/Source/JavaScriptCore/runtime/JSONObject.cpp
++++ w/Source/JavaScriptCore/runtime/JSONObject.cpp
+@@ -888,6 +888,9 @@ inline unsigned FastStringifier<CharType, bufferMode>::usableBufferSize(unsigned
+ #elif !defined(NDEBUG)
+     // Measured to be ~912 for a Debug build on arm64E, rounding up to 1280 for margin.
+     constexpr size_t maxRecursionFrameSize = 1280;
++#elif OS(WASI)
++    // bun-wasm: append() reserves 800 shadow bytes per level for its host frame.
++    constexpr size_t maxRecursionFrameSize = 1024;
+ #else
+     // Measured to be ~224 for a Release build on arm64E, rounding up to 384 for margin.
+     constexpr size_t maxRecursionFrameSize = 384;
+@@ -1345,6 +1348,7 @@ template<typename CharType, BufferMode bufferMode>
+ template<HasGap hasGap>
+ void FastStringifier<CharType, bufferMode>::append(JSValue value)
+ {
++    WTF_RESERVE_WASM_FRAME(800);
+     if constexpr (bufferMode == BufferMode::DynamicBuffer) {
+         if (std::bit_cast<uint8_t*>(currentStackPointer()) < m_stackLimit) [[unlikely]] {
+             recordFailure(FailureReason::StackOverflow, "stack overflow"_s);
+diff --git i/Source/JavaScriptCore/runtime/ProxyObject.cpp w/Source/JavaScriptCore/runtime/ProxyObject.cpp
+index 22302e4f..efc66d7f 100644
+--- i/Source/JavaScriptCore/runtime/ProxyObject.cpp
++++ w/Source/JavaScriptCore/runtime/ProxyObject.cpp
+@@ -457,6 +457,7 @@ bool ProxyObject::getOwnPropertySlotCommon(JSGlobalObject* globalObject, Propert
+ 
+     VM& vm = globalObject->vm();
+     auto scope = DECLARE_THROW_SCOPE(vm);
++    WTF_RESERVE_WASM_FRAME(320);
+     if (!vm.isSafeToRecurseSoft()) [[unlikely]] {
+         throwStackOverflowError(globalObject, scope);
+         return false;
+diff --git i/Source/JavaScriptCore/yarr/YarrInterpreter.cpp w/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+index 5dbb1462..5812f115 100644
+--- i/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
++++ w/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+@@ -2780,6 +2780,7 @@ public:
+ 
+     [[nodiscard]] std::optional<ErrorCode> emitDisjunction(PatternDisjunction* disjunction, CheckedUint32 inputCountAlreadyChecked, unsigned parenthesesInputCountAlreadyChecked, MatchDirection matchDirection = Forward)
+     {
++        WTF_RESERVE_WASM_FRAME(512);
+         if (!isSafeToRecurse()) [[unlikely]]
+             return ErrorCode::TooManyDisjunctions;
+ 
+diff --git i/Source/JavaScriptCore/yarr/YarrPattern.cpp w/Source/JavaScriptCore/yarr/YarrPattern.cpp
+index dda457d0..0de7d2cb 100644
+--- i/Source/JavaScriptCore/yarr/YarrPattern.cpp
++++ w/Source/JavaScriptCore/yarr/YarrPattern.cpp
+@@ -2940,6 +2940,7 @@ public:
+     // by leading literal and merge shared prefixes into nested groups.
+     void factorAlternatives(PatternDisjunction& disjunction)
+     {
++        WTF_RESERVE_WASM_FRAME(512);
+         if (!isSafeToRecurse()) [[unlikely]]
+             return;
+ 
+diff --git i/Source/WTF/wtf/StackBounds.h w/Source/WTF/wtf/StackBounds.h
+index 8e5c0046..7ae3dc83 100644
+--- i/Source/WTF/wtf/StackBounds.h
++++ w/Source/WTF/wtf/StackBounds.h
+@@ -34,6 +34,18 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+ 
+ namespace WTF {
+ 
++// bun-wasm: a wasm host keeps call frames outside linear memory, so stack checks see only the
++// C shadow stack. Recursive paths whose frames keep few locals in memory reserve shadow bytes
++// for their host frames, so one budget bounds the host stack on every path. The reservation is a
++// constant-size alloca whose address escapes; it lasts until the function returns. Sizes are
++// measured, see docs/stack-limits.md in bun-wasm.
++#if OS(WASI)
++inline void* volatile wasmFrameSink;
++#define WTF_RESERVE_WASM_FRAME(size) ((void)(::WTF::wasmFrameSink = __builtin_alloca(size)))
++#else
++#define WTF_RESERVE_WASM_FRAME(size) ((void)0)
++#endif
++
+ class StackBounds {
+     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(StackBounds);
+ public:
