@@ -179,6 +179,7 @@ declare namespace BunWasm {
   }
   interface Native {
     resolve(specifier: string, from: string, require: boolean): string;
+    exists(path: string): boolean;
     workerSource(source: string, path: string): string;
   }
   interface Internal {

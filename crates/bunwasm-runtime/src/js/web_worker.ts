@@ -59,6 +59,14 @@
   function entryFailure(message: string) {
     return { filename: `throw new Error(${JSON.stringify(`BuildMessage: ${message}`)});`, eval: true };
   }
+  // Like `bun <file>`, a bare name may still be a file relative to the working directory.
+  function resolveEntry(path: string): string | null {
+    try { return internal.native.resolve(path, process.cwd() + "/", false); }
+    catch { /* try it as a file below */ }
+    const file = internal.require("path").resolve(process.cwd(), path);
+    try { return internal.native.exists(file) ? file : null; }
+    catch { return null; }
+  }
   function target(value: unknown) {
     if (!(value instanceof URL) && typeof value !== "string") throw new TypeError("Worker requires a URL or path");
     const specifier = String(value);
@@ -71,9 +79,8 @@
       catch (error) { return { filename: `throw new SyntaxError(${JSON.stringify(error instanceof Error ? error.message : String(error))});`, eval: true }; }
     }
     const path = filePath(specifier);
-    let resolved: string;
-    try { resolved = internal.native.resolve(path, process.cwd() + "/", false); }
-    catch { return entryFailure(`ModuleNotFound resolving "${specifier}" (entry point)`); }
+    const resolved = resolveEntry(path);
+    if (resolved === null) return entryFailure(`ModuleNotFound resolving "${specifier}" (entry point)`);
     if (resolved.startsWith("node:") || resolved === "bun" || resolved.startsWith("bun:")) {
       return entryFailure(`Cannot use "${specifier}" as an entry point: it resolves to a builtin module`);
     }
