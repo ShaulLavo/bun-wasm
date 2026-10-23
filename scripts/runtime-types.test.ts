@@ -28,6 +28,10 @@ const invalid: [string, string][] = [
   ["boolean cwd", 'native.globScan("*", true, false, false, false, false, true);'],
   ["string flag", 'native.globScan("*", "/", "not a flag", false, false, false, true);'],
   ["string optional flag", 'native.globScan("*", "/", false, false, false, false, true, "not a flag");'],
+  ["builtin index text", 'native.bunBuiltinSource("module");'],
+  ["builtin hook object", 'native.bunBuiltinHookName({});'],
+  ["stack frame text", 'declare const internal: BunWasm.Internal; internal.formatCallSite("not a frame");'],
+  ["stack target primitive", 'Error.captureStackTrace(7);'],
   ["runtime type error", 'const value: number = "wrong";'],
 ];
 for (const [label, source] of invalid) {
@@ -37,3 +41,10 @@ for (const [label, source] of invalid) {
     expect(result.stdout.toString()).toContain("error TS");
   });
 }
+
+
+test("accepts builtin registry and structured stack contracts", () => {
+  const result = check('native.bunBuiltinSource(0);\nnative.evalScript("(function () {})", "bun-builtin:example")({});\ndeclare const internal: BunWasm.Internal;\ninternal.require("inspect").parseStack(undefined);\nError.captureStackTrace({});\nError.prepareStackTrace = (_target, raw) => raw;');
+  expect(result.stdout.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+});

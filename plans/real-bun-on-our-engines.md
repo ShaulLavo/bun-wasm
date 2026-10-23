@@ -207,15 +207,22 @@ links the exact artifacts and all 12 stage outcomes. PR #24's later WASI-host
 merge has separate verification before this lane's delivery.
 ## TypeScript follow-up
 
-Status: Approved. Execute after remaining runtime PRs #12, #14, #16, #18, #19 and #20 merge.
+Status: Approved, in progress. Convert small groups independently while the remaining runtime
+work lands. This group types the original stack-capture and builtin-loader adapters without
+changing executable statements. Red-first emission tests pin their parsed JavaScript and
+minified bundle sizes; all-engine fixture verification is tracked with the group PR.
 
+Other lanes own byte sinks, generated functions and streams; JSONL and node:test; and
+string_decoder and node:url. Leave their files with those lanes. Network, event and Next
+runtime files also have active owners.
 Convert the remaining runtime JavaScript to TypeScript in small module groups. Prefer replacing
 our implementations with Bun's own builtin modules where available. Extend `src/js/runtime.d.ts`
 with each native or engine contract used, keep strict checking enabled, and compare all three
 engines before and after each group. Regenerate copied/generated files from their generators
 rather than changing their output by hand. Reconcile this list with the merged tree first.
 
-Remaining files at this change:
+Remaining JavaScript at this change, 44 files. Generated/copied outputs need their
+generators migrated rather than hand edits.
 
 - `crates/bunwasm-runtime/src/js/array_buffer_sink.js`
 - `crates/bunwasm-runtime/src/js/assert.js`
@@ -223,13 +230,16 @@ Remaining files at this change:
 - `crates/bunwasm-runtime/src/js/buffer.js`
 - `crates/bunwasm-runtime/src/js/builtins.js`
 - `crates/bunwasm-runtime/src/js/bun.js`
-- `crates/bunwasm-runtime/src/js/bun_builtins.js`
 - `crates/bunwasm-runtime/src/js/bun_console_constructor.js`
 - `crates/bunwasm-runtime/src/js/bun_sqlite.js`
+- `crates/bunwasm-runtime/src/js/bun_tcp.js`
 - `crates/bunwasm-runtime/src/js/bun_test.js`
 - `crates/bunwasm-runtime/src/js/console.js`
 - `crates/bunwasm-runtime/src/js/console_constructor.js`
 - `crates/bunwasm-runtime/src/js/cookie.js`
+- `crates/bunwasm-runtime/src/js/crypto.js`
+- `crates/bunwasm-runtime/src/js/crypto_host_keys.js`
+- `crates/bunwasm-runtime/src/js/crypto_keys.js`
 - `crates/bunwasm-runtime/src/js/events.js`
 - `crates/bunwasm-runtime/src/js/formats.js`
 - `crates/bunwasm-runtime/src/js/function.js`
@@ -238,12 +248,18 @@ Remaining files at this change:
 - `crates/bunwasm-runtime/src/js/intl.js`
 - `crates/bunwasm-runtime/src/js/jsonl.js`
 - `crates/bunwasm-runtime/src/js/net.js`
+- `crates/bunwasm-runtime/src/js/net_address.js`
 - `crates/bunwasm-runtime/src/js/node_fs.js`
+- `crates/bunwasm-runtime/src/js/node_net.js`
+- `crates/bunwasm-runtime/src/js/node_stream_bindings.js`
+- `crates/bunwasm-runtime/src/js/node_stream_core.js`
+- `crates/bunwasm-runtime/src/js/node_stream_internals.js`
+- `crates/bunwasm-runtime/src/js/node_stream_web.js`
+- `crates/bunwasm-runtime/src/js/node_test.js`
 - `crates/bunwasm-runtime/src/js/node_url.js`
-- `crates/bunwasm-runtime/src/js/path.js`
 - `crates/bunwasm-runtime/src/js/process.js`
-- `crates/bunwasm-runtime/src/js/spawn.js`
-- `crates/bunwasm-runtime/src/js/stack_trace.js`
+- `crates/bunwasm-runtime/src/js/streams.js`
+- `crates/bunwasm-runtime/src/js/streams_polyfill.js`
 - `crates/bunwasm-runtime/src/js/string_decoder.js`
 - `crates/bunwasm-runtime/src/js/structured_clone.js`
 - `crates/bunwasm-runtime/src/js/temporal.js`
@@ -251,6 +267,7 @@ Remaining files at this change:
 - `crates/bunwasm-runtime/src/js/web.js`
 - `crates/bunwasm-runtime/src/js/webassembly.js`
 - `crates/bunwasm-runtime/src/js/websocket.js`
+- `crates/bunwasm-runtime/src/js/ws_builtin.js`
 
 ## Pristine process gate failures during small API verification
 
