@@ -22423,6 +22423,11 @@ typedef struct JSParseState {
     JSFunctionDef *cur_func;
     bool is_module; /* parsing a module */
     bool allow_html_comments;
+    /* bun-wasm: set once next_token() hits the stack limit. Lookahead such as
+       js_parse_skip_parens_token() ignores that failure and later tokens can be
+       read from shallower frames, so the parse would otherwise go on and replace
+       the RangeError with a SyntaxError. */
+    bool stack_overflow;
 } JSParseState;
 
 typedef struct JSOpCode {
@@ -23084,7 +23089,8 @@ static __exception int next_token(JSParseState *s)
     bool ident_has_escape;
     JSAtom atom;
 
-    if (js_check_stack_overflow(s->ctx->rt, 1000)) {
+    if (s->stack_overflow || js_check_stack_overflow(s->ctx->rt, 1000)) {
+        s->stack_overflow = true;
         JS_ThrowStackOverflow(s->ctx);
         return -1;
     }
@@ -38254,6 +38260,9 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
 
     err = js_parse_program(s);
     if (err) {
+        /* bun-wasm: report the overflow, not an error from the abandoned parse. */
+        if (s->stack_overflow)
+            JS_ThrowStackOverflow(ctx);
     fail:
         free_token(s, &s->token);
         js_free_function_def(ctx, fd);

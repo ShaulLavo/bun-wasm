@@ -6,6 +6,8 @@ const n = +process.argv[3];
 const nest = (open, close) => open.repeat(n) + close.repeat(n);
 function deepObject() { let o = {}; for (let i = 0; i < n; i++) o = { child: o }; return o; }
 function deepArray() { let a = []; for (let i = 0; i < n; i++) a = [a]; return a; }
+const transpile = source => new Bun.Transpiler({ loader: 'js' }).transformSync(source);
+const transpileExport = source => transpile(`export const x = ${source};`);
 const actions = {
   plain() { let d = 0; const f = () => (++d === n ? 0 : 1 + f()); f(); },
   getter() { let d = 0; const o = { get v() { return ++d === n ? 0 : 1 + o.v; } }; void o.v; },
@@ -31,6 +33,13 @@ const actions = {
   ternary() { (0, eval)('0?0:'.repeat(n) + '0'); },
   // oxlint-disable-next-line no-eval -- Exercise the runtime classic-script factory or engine evaluator.
   statement() { (0, eval)('if(0)'.repeat(n) + ';'); },
+  // Bun's transpiler parses and prints without the engine's parser.
+  transpile() { transpileExport(nest('[', ']')); },
+  transpileblock() { transpile(nest('{', '}')); },
+  transpilearrow() { transpileExport('(() => '.repeat(n) + '0' + ')'.repeat(n)); },
+  transpileunary() { transpileExport('!'.repeat(n) + '0'); },
+  transpileternary() { transpileExport('0?0:'.repeat(n) + '0'); },
+  transpilestatement() { transpile('if(0)'.repeat(n) + ';'); },
   regexpnc() { new RegExp(nest('(?:', ')')).exec('a'); },
   lookahead() { new RegExp('(?=a'.repeat(n) + ')'.repeat(n)).exec('a'); },
   reviver() { JSON.parse(nest('[', ']'), (k, v) => v); },

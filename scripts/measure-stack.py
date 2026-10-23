@@ -13,7 +13,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
 MODES = ['plain', 'getter', 'proxy', 'json', 'jsonplain', 'jsonparse', 'reviver', 'parse', 'block', 'arrow', 'unary', 'power',
-         'ternary', 'statement',
+         'ternary', 'statement', 'transpile', 'transpileblock', 'transpilearrow', 'transpileunary', 'transpileternary',
+         'transpilestatement',
          'regexpnc', 'lookahead', 'proxychain', 'isarray', 'bound', 'join', 'flat', 'tostring', 'async',
          'promise', 'console']
 
