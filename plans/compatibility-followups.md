@@ -67,6 +67,15 @@ scripts/bun-suite.sh --engine quickjs --network loopback --jobs 1 \
 Start at `yamlStringify` in
 `crates/bunwasm-runtime/src/js/formats.js`. Keep the upstream test unchanged.
 
+Status: Implemented for large-input errors. The boxed-primitive conversion is
+tracked separately in PR #112 and is not changed here.
+
+The public parse boundary now reports `ERR_OUT_OF_RANGE` and Bun's complete
+message before native parsing for inputs above 2,147,483,647 bytes.
+`scripts/formats-input-limit.test.ts` reproduces the previous uncoded error with
+a real 2 GiB virtual byte view, and preserves small views over a large backing
+buffer. The original upstream YAML test is unchanged.
+
 ## Integration with the separate HTTP/WebSocket lane
 
 `js/node/http/node-http-with-ws.test.ts` changes from 25 failures and a completed
