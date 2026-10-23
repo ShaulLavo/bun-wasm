@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 
-const nativeDirectories = ["crates/", "vendor/", "third_party/", "patches/", ".cargo/"];
+const nativeDirectories = ["tests/fixtures/source-cache/", "crates/", "vendor/", "third_party/", "patches/", ".cargo/"];
 const nativeFiles = new Set([
   "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "env.sh", "package.json", "bun.lock", ".github/workflows/ci.yml",
   "scripts/quality.ts", "scripts/quality-rust.ts", "scripts/quality-wasi.ts", "scripts/quality-wasi-probe.ts", "scripts/quality-command.ts", "scripts/quality-input-times.ts",
@@ -11,7 +11,7 @@ const nativeFiles = new Set([
 const nativeScripts = /^scripts\/(?:build[.-]|sync-|export-patches|generate-)/;
 
 export function needsRust(paths: readonly string[]): boolean {
-  return paths.some(path => nativeFiles.has(path) || nativeScripts.test(path) || nativeDirectories.some(root => path.startsWith(root)));
+  return paths.some(path => path.startsWith("web/tests/bun-runtime-proc-") || nativeFiles.has(path) || nativeScripts.test(path) || nativeDirectories.some(root => path.startsWith(root)));
 }
 
 export function changedPaths(base: string, head: string, pullRequest: boolean): string[] {

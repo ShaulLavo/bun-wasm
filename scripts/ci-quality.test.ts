@@ -24,7 +24,8 @@ test("native checks share one conditional job and the cached target directory", 
   expect(rust).toContain("restore-keys: native-v");
   expect(rust).not.toContain("Swatinem/rust-cache");
   expect(rust).toContain("bun run quality --native");
-  expect(rust).not.toContain("cargo test");
+  expect(rust.match(/cargo test /g)).toHaveLength(1);
+  expect(rust).toContain("--lib modules::tests::host_");
 });
 
 test("Rust tests are compiled and run once, with Clippy covering test targets", () => {
@@ -282,3 +283,16 @@ for (const fail of [false, true]) {
     }
   });
 }
+
+
+test("source cache runs in real browsers using one source-built host guest", () => {
+  const processes = workflow.split("\n  browser-process:\n")[1]!;
+  expect(rust).toContain("--no-default-features --features engine-host,bun-build");
+  expect(rust).toContain("uses: actions/upload-artifact@v4");
+  expect(processes).toContain("uses: actions/download-artifact@v4");
+  expect(processes).toContain("needs: [quality, rust]");
+  expect(processes).toContain("needs.rust.result == 'skipped'");
+  expect(processes).toContain("BUN_WASM_RUNTIME_PROC_SCENARIO: source-cache");
+  expect(processes).toContain("BUN_WASM_RUNTIME_PROC_PORT: \"4187\"");
+  expect(processes).toContain("bun tests/bun-runtime-proc-browser.ts ${{ matrix.browser }}");
+});
