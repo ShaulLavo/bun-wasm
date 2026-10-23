@@ -1,0 +1,3 @@
+abandoned promises reject and release handlers
+reachable handler promises settle normally
+thenable resolvers keep assimilation alive
