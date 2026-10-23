@@ -1,0 +1,6 @@
+constructor function [object SharedArrayBuffer] 16
+add 0 5
+exchange 0 9
+compareExchange 5 6
+growable true
+send DataCloneError
