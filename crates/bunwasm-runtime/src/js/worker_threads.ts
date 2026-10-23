@@ -536,12 +536,19 @@
     const preloads = web.preload.map(path => `await import(${JSON.stringify(path)});`).join("\n");
     return { argv: ["-e", preloads + "\n;import.meta.__bunwasm_workerEntry?.();\n" + target.argv[1]], name: target.name };
   }
+  // Node's TLS version flags set the worker's tls module defaults.
+  const tlsDefaults: Record<string, [string, string]> = {
+    "--tls-min-v1.0": ["DEFAULT_MIN_VERSION", "TLSv1"], "--tls-min-v1.1": ["DEFAULT_MIN_VERSION", "TLSv1.1"],
+    "--tls-min-v1.2": ["DEFAULT_MIN_VERSION", "TLSv1.2"], "--tls-min-v1.3": ["DEFAULT_MIN_VERSION", "TLSv1.3"],
+    "--tls-max-v1.2": ["DEFAULT_MAX_VERSION", "TLSv1.2"], "--tls-max-v1.3": ["DEFAULT_MAX_VERSION", "TLSv1.3"],
+  };
+  const execFlags = ["--no-warnings", "--no-deprecation", "--expose-gc", "--experimental-strip-types"].concat(Object.keys(tlsDefaults));
   function execArguments(value: unknown) {
     if (value === undefined) return process.execArgv.slice();
     if (!Array.isArray(value) || !value.every(arg => typeof arg === "string")) throw invalidArgument("execArgv");
     for (let index = 0; index < value.length; index++) {
       const arg = value[index];
-      if (["--no-warnings", "--expose-gc", "--experimental-strip-types"].includes(arg) || arg.startsWith("--require=")) continue;
+      if (execFlags.includes(arg) || arg.startsWith("--require=")) continue;
       if ((arg === "--require" || arg === "-r") && index + 1 < value.length) { index++; continue; }
       throw Object.assign(new Error(`Invalid execArgv flag: ${arg}`), { code: "ERR_WORKER_INVALID_EXEC_ARGV" });
     }
@@ -728,6 +735,8 @@
       if (arg.startsWith("--require=")) requirePreload(arg.slice(10));
       if (arg === "--expose-gc") Object.defineProperty(globalThis, "gc", { configurable: true, writable: true, value: () => native.gc() });
       if (arg === "--no-warnings") internal.workerNoWarnings = true;
+      if (arg === "--no-deprecation") process.noDeprecation = true;
+      if (Object.hasOwn(tlsDefaults, arg)) Reflect.set(internal.builtin("node:tls"), tlsDefaults[arg][0], tlsDefaults[arg][1]);
     }
     if (!config.web) parentChannel.send({ kind: "down", path: route.slice(0, -1), body: { kind: "online", child: route[route.length - 1] } });
   }
