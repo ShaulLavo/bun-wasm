@@ -46,7 +46,7 @@
     return makeError(
       TypeError,
       "ERR_INVALID_ARG_TYPE",
-      `The "${name}" argument must be ${type}. Received ${describeReceived(value)}`,
+      `The "${name}" ${name.includes(".") ? "property" : "argument"} must be ${type}. Received ${describeReceived(value)}`,
     );
   }
 
@@ -593,6 +593,63 @@
       },
     };
   };
+
+  // Node's EventEmitterAsyncResource, after Bun's src/js/node/events.ts: listeners run in the
+  // async scope captured when the emitter was created. Built on first use, like Bun's.
+  let eventEmitterAsyncResource;
+  function defineEventEmitterAsyncResource() {
+    const { AsyncResource } = internal.builtin("node:async_hooks");
+    class EventEmitterReferencingAsyncResource extends AsyncResource {
+      #eventEmitter;
+      constructor(emitter, type, options) {
+        super(type, options);
+        this.#eventEmitter = emitter;
+      }
+      get eventEmitter() {
+        return this.#eventEmitter;
+      }
+    }
+    return class EventEmitterAsyncResource extends EventEmitter {
+      #asyncResource;
+      constructor(options) {
+        let name;
+        if (typeof options === "string") {
+          name = options;
+          options = undefined;
+        } else {
+          if (new.target === eventEmitterAsyncResource && typeof options?.name !== "string") {
+            throw invalidArgType("options.name", "of type string", options?.name);
+          }
+          name = options?.name || new.target.name;
+        }
+        super(options);
+        this.#asyncResource = new EventEmitterReferencingAsyncResource(this, name, options);
+      }
+      get asyncId() {
+        return this.#asyncResource.asyncId();
+      }
+      get triggerAsyncId() {
+        return this.#asyncResource.triggerAsyncId();
+      }
+      get asyncResource() {
+        return this.#asyncResource;
+      }
+      emit(event, ...args) {
+        return this.#asyncResource.runInAsyncScope(super.emit, this, event, ...args);
+      }
+      emitDestroy() {
+        this.#asyncResource.emitDestroy();
+      }
+    };
+  }
+  Object.defineProperty(EventEmitter, "EventEmitterAsyncResource", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      eventEmitterAsyncResource ??= defineEventEmitterAsyncResource();
+      return eventEmitterAsyncResource;
+    },
+  });
 
   return EventEmitter;
 });
