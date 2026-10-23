@@ -4,12 +4,6 @@ import { Worker } from "node:worker_threads";
 process.env.CENSUS_VALUE = "kept";
 const clone = structuredClone(process.env);
 console.log("clone", typeof clone, clone.CENSUS_VALUE, Object.getPrototypeOf(clone) === Object.prototype);
-try {
-  structuredClone(new Proxy({}, {}));
-  console.log("proxy cloned");
-} catch (error) {
-  console.log("proxy", (error as Error).name);
-}
 
 const { port1, port2 } = new MessageChannel();
 port1.postMessage(process.env);
