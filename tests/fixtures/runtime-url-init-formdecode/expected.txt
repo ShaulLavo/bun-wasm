@@ -28,7 +28,7 @@ form ?a=%E2%82% [[["a","�%"]],"a=%EF%BF%BD%25"]
 form ?a=%25E2%2582%25AC [[["a","%E2%82%AC"]],"a=%25E2%2582%25AC"]
 form ?a=a+b%2Bc%20d [[["a","a b+c d"]],"a=a+b%2Bc+d"]
 form ?a=%26%3D%3F%23&x=y=z [[["a","&=?#"],["x","y=z"]],"a=%26%3D%3F%23&x=y%3Dz"]
-form ?a=%7e%2fNaN0%9f%98%80
+form ?a=%7e%2f%f0%9f%98%80 [[["a","~/😀"]],"a=%7E%2F%F0%9F%98%80"]
 form ?a=é😀&b=ASCII [[["a","é😀"],["b","ASCII"]],"a=%C3%A9%F0%9F%98%80&b=ASCII"]
 form ?a=%C3é%A9 [[["a","�é�"]],"a=%EF%BF%BD%C3%A9%EF%BF%BD"]
 form ?a=%ED%A0%80&a=next&&=empty&empty [[["a","���"],["a","next"],["","empty"],["empty",""]],"a=%EF%BF%BD%EF%BF%BD%EF%BF%BD&a=next&=empty&empty="]

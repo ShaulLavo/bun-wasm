@@ -6,7 +6,7 @@ function params(init: unknown): URLSearchParams {
 
 function show(label: string, init: unknown) {
   const value = params(init);
-  console.log(label, JSON.stringify([Array.from(value), value.toString()]));
+  console.log(label + " " + JSON.stringify([Array.from(value), value.toString()]));
 }
 
 show("callable empty", function () {});
