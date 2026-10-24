@@ -4,8 +4,10 @@ const realTimer = new Promise<string>(resolve => savedTimeout(() => resolve("rea
 Reflect.set(globalThis, "setTimeout", "x");
 const { expect, jest } = Bun.jest();
 
+function replacedTimeout() { throw new Error("replacement timer called"); }
+
 try {
-  for (const replacement of ["x", Symbol("timer"), 1n]) {
+  for (const replacement of ["x", Symbol("timer"), 1n, replacedTimeout]) {
     Reflect.set(globalThis, "setTimeout", replacement);
     jest.useFakeTimers({ now: 0 });
     expect(globalThis.setTimeout).toBe(replacement);

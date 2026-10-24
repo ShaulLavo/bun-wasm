@@ -7,7 +7,7 @@ type Completion = { ok: true } | { error: unknown };
 type Observer = { track<T>(value: T): T; complete(result: { ok: true }, finish: (result: Completion) => void): Promise<void> };
 const factory = new Bun.Transpiler({ loader: "ts", deadCodeElimination: false }).transformSync(readFileSync(new URL("../../crates/bunwasm-runtime/src/js/test_matchers.ts", import.meta.url), "utf8"));
 // oxlint-disable-next-line no-eval -- Exercise the runtime classic-script factory or engine evaluator.
-const support: { pending(): Observer } = (0, eval)(factory)({ isPromise: types.isPromise, promiseState: Bun.peek.status });
+const support: { pending(): Observer } = (0, eval)(factory)({ isPromise: types.isPromise, promiseState: Bun.peek.status, timers: { setTimeout } });
 
 test("pending assertion observers retain fulfilled accessor identity", async () => {
   let reads = 0;
@@ -18,6 +18,7 @@ test("pending assertion observers retain fulfilled accessor identity", async () 
   const original = Promise.resolve(value);
   const observer = support.pending();
   const adapter = { method() { return observer.track(original); } };
+  expect(adapter.method()).toBe(original);
   expect(await adapter.method()).toBe(value);
   expect(reads).toBe(1);
   await observer.complete({ ok: true }, result => expect(result).toEqual({ ok: true }));
@@ -53,7 +54,9 @@ test("pending assertion cleanup preserves a caller's constructor replacement", a
   expect(promise.constructor).toBe(Replacement);
 });
 
-for (const replacement of ["x", Symbol("timer"), 1n]) {
+function replacedTimeout() { throw new Error("replacement timer called"); }
+
+for (const replacement of ["x", Symbol("timer"), 1n, replacedTimeout]) {
   test(`lazy matchers retain their saved timer when setTimeout is a ${typeof replacement}`, async () => {
     const isolated: { pending(): Observer } = runInNewContext(factory, { setTimeout: replacement })({
       isPromise: types.isPromise,
@@ -70,3 +73,16 @@ for (const replacement of ["x", Symbol("timer"), 1n]) {
     expect(completed).toBe(true);
   });
 }
+
+test("lazy matchers do not read a replaced global timer accessor", async () => {
+  const globals = Object.defineProperty({}, "setTimeout", { get() { throw new Error("timer getter read"); } });
+  const isolated: { pending(): Observer } = runInNewContext(factory, globals)({
+    isPromise: types.isPromise,
+    promiseState: Bun.peek.status,
+    timers: { setTimeout },
+  });
+  const observer = isolated.pending();
+  const promise = Promise.resolve(1);
+  expect(observer.track(promise)).toBe(promise);
+  await observer.complete({ ok: true }, result => expect(result).toEqual({ ok: true }));
+});
