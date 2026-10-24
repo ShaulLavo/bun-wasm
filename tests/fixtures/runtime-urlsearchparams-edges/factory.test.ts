@@ -18,11 +18,13 @@ test("shared URLSearchParams and node:url match the native edge fixture", () => 
   const lines: string[] = [];
   const context = { Error, TypeError, RangeError, URIError, console: { log: (...items: unknown[]) => lines.push(items.map(String).join(" ")) } };
   const internal = {
-    native: { timeOrigin: () => 0, platformInfo: { version: "test", arch: "test" } },
+    native: { timeOrigin: () => 0, platformInfo: { version: "test", arch: "test" },
+      utf8Encode: (value: string) => new TextEncoder().encode(value),
+      utf8Decode: (bytes: Uint8Array) => Buffer.from(bytes).toString("utf8") },
     require: (name: string): unknown => {
       if (name === "web_brand") return () => {};
       const source = join(root, `crates/bunwasm-runtime/src/js/${name}.ts`);
-      if (name === "url_search_params") return runInNewContext(emitted(source), context)();
+      if (name === "url_search_params") return runInNewContext(emitted(source), context)(internal);
       return {};
     },
     describe: (input: object) => `an instance of ${input.constructor.name}`,

@@ -155,23 +155,13 @@
 
   // --- URLSearchParams / URL --------------------------------------------------
 
-  const { toUSVString, initFromObject } = internal.require("url_search_params");
+  const { toUSVString, initFromObject, formDecode } = internal.require("url_search_params");
 
   // application/x-www-form-urlencoded byte serializer.
   function formEncode(str) {
     return encodeURIComponent(str)
       .replace(/%20/g, "+")
       .replace(/[!'()~]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
-  }
-
-  function formDecode(str) {
-    const spaced = str.replace(/\+/g, " ");
-    try {
-      return decodeURIComponent(spaced);
-    } catch {
-      // Malformed escapes are kept literally, byte-wise.
-      return spaced.replace(/%([0-9a-fA-F]{2})/g, (m, hex) => String.fromCharCode(parseInt(hex, 16)));
-    }
   }
 
   function parseQuery(query) {
@@ -194,7 +184,7 @@
         this.#list = init.#list.map(([k, v]) => [k, v]);
         return;
       }
-      if (init !== null && typeof init === "object") {
+      if (init !== null && (typeof init === "object" || typeof init === "function")) {
         this.#list = initFromObject(init);
         return;
       }

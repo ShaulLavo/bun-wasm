@@ -1,10 +1,35 @@
-(function () {
+(function (internal: BunWasm.Internal) {
   "use strict";
   type Pair = [string, string];
 
   function toUSVString(value: unknown): string {
     if (typeof value === "symbol") throw new TypeError("Cannot convert a Symbol value to a string");
     return String(value).replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, part => part.length === 2 ? part : "\uFFFD");
+  }
+
+  function hexDigit(byte: number | undefined): number {
+    if (byte === undefined) return -1;
+    if (byte >= 48 && byte <= 57) return byte - 48;
+    if (byte >= 65 && byte <= 70) return byte - 55;
+    if (byte >= 97 && byte <= 102) return byte - 87;
+    return -1;
+  }
+
+  function formDecode(input: string): string {
+    const bytes = internal.native.utf8Encode(input.replace(/\+/g, " "));
+    const decoded = new Uint8Array(bytes.length);
+    let written = 0;
+    for (let index = 0; index < bytes.length; index++) {
+      const high = hexDigit(bytes[index + 1]);
+      const low = hexDigit(bytes[index + 2]);
+      if (bytes[index] === 37 && high !== -1 && low !== -1) {
+        decoded[written++] = high * 16 + low;
+        index += 2;
+        continue;
+      }
+      decoded[written++] = bytes[index];
+    }
+    return internal.native.utf8Decode(decoded.slice(0, written));
   }
 
   function sequence(value: object, iterator: Function): Iterable<unknown> {
@@ -40,5 +65,5 @@
     return Array.from(entries);
   }
 
-  return { toUSVString, initFromObject };
+  return { toUSVString, initFromObject, formDecode };
 })
