@@ -414,6 +414,8 @@
   // ---------------------------------------------------------------------------
 
   class FastBuffer extends (Uint8Array as BunWasm.BufferArrayConstructor) {
+    [key: string]: unknown;
+    declare fill: (...args: Parameters<BunWasm.BufferMethods["fill"]>) => this;
     // Explicit constructor so `new FastBuffer(ab, offset, length)` shares memory.
     constructor(bufferOrLength: number | ArrayBufferLike, byteOffset?: number, length?: number) {
       super(bufferOrLength, byteOffset, length);
@@ -501,7 +503,7 @@
     if (valueOf != null && valueOf !== value && (typeof valueOf === "string" || typeof valueOf === "object")) {
       return Buffer.from(valueOf, encodingOrOffset, length);
     }
-    const fromObj = fromObject(value as BunWasm.BufferObject);
+    const fromObj = fromObject(value);
     if (fromObj) return fromObj;
     if (typeof (value as BunWasm.BufferObject)[Symbol.toPrimitive] === "function") {
       const primitive = (value as Required<Pick<BunWasm.BufferObject, typeof Symbol.toPrimitive>>)[Symbol.toPrimitive]("string");
@@ -529,7 +531,7 @@
   Buffer.alloc = function alloc(size: unknown, fill?: unknown, encoding?: unknown) {
     validateSize(size);
     const buf = new FastBuffer(size);
-    if (fill !== undefined && fill !== 0 && size > 0) (buf as BunWasm.BufferInstance).fill(fill, 0, buf.length, encoding);
+    if (fill !== undefined && fill !== 0 && size > 0) buf.fill(fill, 0, buf.length, encoding);
     return buf;
   };
 
@@ -612,9 +614,9 @@
   // Prototype: strings, slicing, comparison
   // ---------------------------------------------------------------------------
 
-  const proto = Buffer.prototype as BunWasm.BufferInstance;
+  const proto: Record<string, unknown> = Buffer.prototype;
 
-  function defineMethods(target: object, methods: BunWasm.BufferMethodTable) {
+  function defineMethods(target: object, methods: BunWasm.BufferPropertyTable) {
     for (const key of Object.keys(methods)) {
       Object.defineProperty(target, key, {
         value: methods[key],
@@ -1147,7 +1149,7 @@
   // Lowercase `Uint` aliases (readUint8, writeBigUint64LE, ...).
   for (const key of Object.getOwnPropertyNames(proto)) {
     if (!/^(read|write)(Big)?UInt/.test(key)) continue;
-    defineMethods(proto, { [key.replace("UInt", "Uint")]: (proto as unknown as Record<string, BunWasm.BufferMethod>)[key] });
+    defineMethods(proto, { [key.replace("UInt", "Uint")]: proto[key] });
   }
 
   // Node's internal per-encoding helpers (used by some libraries directly).

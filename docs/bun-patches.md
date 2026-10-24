@@ -115,7 +115,7 @@ Each row has one class. A file with independent changes has separate rows.
 | [`scripts/generate-node-path.ts`](#node-path) | Port | Extract Bun's relative-path computation with guest-resolved paths supplied by the adapter. |
 | [`vendor/bun/src/runtime/node/path.rs`](#node-path) | Port | Adapt the public path argument traversal and validation order to the JavaScript boundary. |
 | [`crates/bunwasm-runtime/src/js/path.ts`](#node-path) and `src/node_path.rs` | Host feature | Original adapters for JavaScript validation, guest cwd, and lossless UTF-16 transport. |
-| [`crates/bunwasm-runtime/src/js/buffer.ts`](#node-buffer-fragments) | Port | Adapt Node Buffer construction and concatenation routines over typed arrays. |
+| [`crates/bunwasm-runtime/src/js/buffer.ts`](#node-buffer-fragments) | Port | Adapt Node Buffer construction and concatenation over typed arrays, with separate instance and prototype contracts. |
 | [`crates/bunwasm-runtime/src/js/events.js`](#node-event-emitter) | Port | Adapt Node listener bookkeeping without native async hooks. |
 | [`event_emitter_async_resource.ts`](#node-event-emitter) | Port | Adapt Bun's async emitter to the guest AsyncResource context bridge. |
 | [`crates/bunwasm-runtime/src/js/events.js`, listener publication](#node-event-emitter) | Host feature | Original mutation hook publishes signal dispositions before user listener-removal callbacks. |
@@ -1212,9 +1212,17 @@ encodings, typed-array constructors and installed methods. No new upstream code 
 copied. The Node comparison revision remains unrecorded, rather than inferred from
 a later checkout. Original constructor dispatch, strict directive, validation order,
 coercion operations, sharing and copying are unchanged. A syntax fingerprint pins
-the original factory after real Node type erasure. Type assertions at JavaScript
-coercion and intrinsic-overload boundaries do not add validation or replace the
-coercion operation. Embedded error positions continue to match the TypeScript source.
+the original factory after real Node type erasure. The prototype installation target
+has unknown property values, not typed-array instance slots or an all-callable property
+contract. The installed fill method returns its actual receiver. Tests compare every
+emitted runtime token's kind, text, line and column against the TypeScript source,
+and exercise getter order, coercion receivers and thrown-object identity.
+
+The approved erased operator views are limited to the original unary-plus operands
+for array-buffer offset, length, integer writes and float writes. The native constructor
+bridge is limited to number or ArrayBufferLike inputs with optional numeric offset
+and length. These do not approve the remaining inherited assertions, which still
+need contract repair before this conversion can be accepted.
 
 ### Node event emitter
 

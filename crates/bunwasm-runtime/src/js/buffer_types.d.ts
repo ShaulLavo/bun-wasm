@@ -22,6 +22,7 @@ declare namespace BunWasm {
   type BufferInstance = Uint8Array & BufferMethods;
   type BufferMethod = (this: BufferInstance, ...args: never[]) => unknown;
   type BufferMethodTable = Record<string, BufferMethod> & ThisType<BufferInstance>;
+  type BufferPropertyTable = Record<string, unknown> & ThisType<BufferInstance>;
   interface BufferMethods {
     toString(encoding?: unknown, start?: number, end?: number): string;
     toLocaleString(encoding?: unknown, start?: number, end?: number): string;
