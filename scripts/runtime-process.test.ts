@@ -23,6 +23,8 @@ function originalSyntax(text: string): string {
     [/\n  const \[pid, ppid\] = native\.procIdentity\(\);/g, "", 1],
     [/    pid,\n    ppid,/g, "    pid: 1,\n    ppid: 0,", 1],
     [/  function makeReader\(\) \{\n    return internal\.require\("process_stdin"\)\(\);\n  \}\n/g, readFileSync(join(root, "scripts/fixtures/process-reader-before.txt"), "utf8"), 1],
+    [/  function validateCursorCallback[\s\S]*?(?=  \/\/ stdout\/stderr:)/g, "", 1],
+    [/      clearLine,\n      clearScreenDown,\n      cursorTo,\n      moveCursor,\n/g, "", 1],
     [/\n  let execveWarned = false;\n/g, "\n", 1],
     [/\n    execve\(\) \{[\s\S]*?\n    \},/g, "", 1],
     [/const processBase\s*=/g, "const process =", 1],
@@ -53,7 +55,7 @@ function syntax(text: string): string {
 }
 const original = originalSyntax(emitted);
 
-test("only approved staging and captured-failure changes affect the pinned process AST", () => {
+test("only approved staging, captured-failure, execve and cursor changes affect the pinned process AST", () => {
   expect(createHash("sha256").update(syntax(original)).digest("hex")).toBe("392f346ac5d0efd2ad0b59a01bd8c8e34cb3e58a09f1d9fd2f53fbb4f37352d9");
   expect(emitted).toContain('"use strict";');
   expect(emitted).not.toContain("finally");
@@ -87,7 +89,6 @@ function setupSnapshot(source: string): ProcessSnapshot {
   const internal = {
     native: {
       platformInfo: { version: "test", revision: "test", arch: "wasm32" },
-      procIdentity: () => [71, 0],
       env: () => ({}), argv: () => ["bun", "fixture.ts"], execPath: () => "/bin/bun",
       hostSignal(number: number, mode: number) { assert.deepEqual([number, mode], [13, 1]); return 0; },
     },
@@ -159,8 +160,23 @@ for (const [name, mutate] of snapshotMutations) {
   });
 }
 
-test("original and converted factories preserve lifecycle, identity, descriptors and coercions", async () => {
-  expectProcessSnapshot(await controls(emitted), await controls(original));
+test("process controls change only execve and the four cursor own keys", async () => {
+  const previous = await controls(original);
+  for (const name of ["stdout", "stderr"]) {
+    const keys: string[] = previous.shapes[name];
+    const position = keys.indexOf("getColorDepth");
+    assert.ok(position >= 0);
+    keys.splice(position, 0, "clearLine", "clearScreenDown", "cursorTo", "moveCursor");
+  }
+  expectProcessSnapshot(await controls(emitted), previous);
+});
+
+test("stdout fixture pins the complete emitter capture-state key list", async () => {
+  const stdout = (await controls(emitted)).shapes.stdout;
+  assert.ok(stdout);
+  const expected = readFileSync(join(root, "tests/fixtures/runtime-ts-process/expected.txt"), "utf8")
+    .split("\n").find(line => line.startsWith("stdout keys "));
+  expect(expected).toBe(`stdout keys ${stdout.join(",")}`);
 });
 
 const mutations: readonly [string, string, string][] = [
