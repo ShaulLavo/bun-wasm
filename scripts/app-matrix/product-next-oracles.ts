@@ -140,7 +140,7 @@ async function stabilize(options: IsrOptions, major: string, samples: IsrSample[
     const current = await readGeneration(options, major, "warm", samples, signal);
     if (current !== previous) { previous = current; continue; }
     const repeated = await readGeneration(options, major, "repeat", samples, signal);
-    if (repeated !== current) throw new OracleProblem("fail", "/isr immediate repeat changed after warm stabilization");
+    if (repeated !== current) { previous = repeated; continue; }
     return current;
   }
   throw new OracleProblem("fail", "/isr did not stabilize a cached generation");
@@ -213,7 +213,7 @@ async function checkStream(stream: ProductionStream, major: string, evidence: Pp
     const state = inspectPpr(html, major);
     if (shellBoundary && state.deferred) return;
     if (state.anyDeferred && (!state.shell || !state.fallback)) throw new OracleProblem("fail", "PPR deferred markup arrived before the shell/fallback");
-    if (state.anyDeferred) throw new OracleProblem("blocked", "PPR shell and deferred markup were coalesced; no earlier shell-only read boundary was observed");
+    if (!shellBoundary && state.anyDeferred) throw new OracleProblem("blocked", "PPR shell and deferred markup were coalesced; no earlier shell-only read boundary was observed");
     if (state.shell && state.fallback) shellBoundary = true;
   }
   if (!html) throw new OracleProblem("blocked", "Production PPR stream is unavailable or empty");
@@ -228,7 +228,10 @@ async function readPpr(options: PprOptions, major: string, evidence: PprEvidence
   try {
     if (stream.status !== 200) throw new OracleProblem("fail", `/ppr returned HTTP ${stream.status}`);
     await checkStream(stream, major, evidence, signal);
-  } finally { await stream.close(); }
+  } finally {
+    try { await stream.close(); }
+    catch { /* Adapter cleanup must not replace the measured outcome. */ }
+  }
 }
 
 /**

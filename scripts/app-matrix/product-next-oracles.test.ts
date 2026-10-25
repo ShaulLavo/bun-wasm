@@ -124,10 +124,29 @@ function expectProblem(result: Awaited<ReturnType<typeof measureNextIsr>> | Awai
   expect(result.blocker).toContain(reason);
 }
 
-test("ISR rejects an immediate repeat changing after stabilization", async () => {
-  const run = isrRun("next-15-pages", [100, 100, 101, 102]);
-  expectProblem(await run.clock.finish(run.promise), "fail", "immediate repeat");
-  expect(run.reads.length).toBe(3);
+for (const major of ["14", "15", "16"]) {
+  test(`Next ${major} ISR restabilizes when regeneration appears on the immediate repeat`, async () => {
+    const run = isrRun(`next-${major}-pages`, [100, 100, 101, 101, 101, 101, 102]);
+    const result = await run.clock.finish(run.promise);
+    expect(result.status).toBe("pass");
+    expect(result.evidence.map(sample => sample.phase)).toEqual(["warm", "warm", "repeat", "warm", "repeat", "trigger", "poll"]);
+    const [repeat, trigger] = result.evidence.slice(4, 6);
+    if (!repeat || !trigger) throw new Error("Missing restabilized repeat/trigger evidence");
+    expect(repeat.generation).toEndWith("generation:101");
+    expect(trigger.generation).toBe(repeat.generation);
+    expect(trigger.atMs - repeat.atMs).toBeGreaterThan(1000);
+    expect(run.reads.length).toBe(7);
+    expect(run.clock.timers.size).toBe(0);
+  });
+}
+
+test("ISR repeated immediate mismatches exhaust the stabilization deadline", async () => {
+  const run = isrRun("next-15-pages", Array.from({ length: 220 }, (_value, index) => Math.floor(index / 2)));
+  const result = await run.clock.finish(run.promise);
+  expectProblem(result, "fail", "deadline");
+  expect(result.evidence.some(sample => sample.phase === "repeat")).toBe(true);
+  expect(result.evidence.some(sample => sample.phase === "trigger")).toBe(false);
+  expect(run.clock.now()).toBe(10_000);
   expect(run.clock.timers.size).toBe(0);
 });
 
@@ -257,6 +276,27 @@ test("PPR handles markup split across raw stream read boundaries", async () => {
   expect(run.closed()).toBe(1);
 });
 
+for (const id of ["next-15-app-ppr-experimental", "next-16-app-ppr"]) {
+  test(`${id} continues after a deferred opening tag following an observed shell boundary`, async () => {
+    const html = pprHtml(id);
+    const split = html.deferred.indexOf(">", html.deferred.indexOf("data-ppr-deferred")) + 1;
+    const run = pprRun(id, html.shell, [html.shell, html.deferred.slice(0, split), html.deferred.slice(split)]);
+    const result = await run.clock.finish(run.promise);
+    expect(result.status).toBe("pass");
+    expect(result.evidence.chunks.length).toBe(3);
+    expect(run.closed()).toBe(1);
+    expect(run.clock.timers.size).toBe(0);
+  });
+
+  test(`${id} rejects a deferred opening tag coalesced with the first shell`, async () => {
+    const html = pprHtml(id);
+    const split = html.deferred.indexOf(">", html.deferred.indexOf("data-ppr-deferred")) + 1;
+    const run = pprRun(id, html.shell, [html.shell + html.deferred.slice(0, split), html.deferred.slice(split)]);
+    expectProblem(await run.clock.finish(run.promise), "blocked", "coalesced");
+    expect(run.closed()).toBe(1);
+  });
+}
+
 test("PPR ignores deferred strings in artifact scripts but not real deferred markup", async () => {
   const id = "next-16-app-ppr";
   const html = pprHtml(id);
@@ -294,6 +334,35 @@ for (const status of [200, 503]) {
     });
     expectProblem(result, status === 200 ? "blocked" : "fail", status === 200 ? "reader unavailable" : "HTTP 503");
     expect(closed).toBe(1);
+  });
+}
+
+for (const outcome of ["http", "reader", "proof"]) {
+  test(`PPR rejecting close preserves the primary ${outcome} outcome`, async () => {
+    const id = "next-16-app-ppr";
+    const html = pprHtml(id);
+    const pending = [html.shell, html.deferred];
+    const clock = new Clock();
+    let closed = 0;
+    let reads = 0;
+    const result = await clock.finish(measureNextPpr({
+      ...fixture(id), clock, readArtifact: async () => html.shell,
+      openStream: async () => ({
+        status: outcome === "http" ? 503 : 200,
+        read: async () => {
+          reads++;
+          if (outcome === "reader") throw new Error("primary read error");
+          return pending.shift() ?? null;
+        },
+        close: async () => { closed++; throw new Error("secondary close error"); },
+      }),
+    }));
+    if (outcome === "http") expectProblem(result, "fail", "HTTP 503");
+    if (outcome === "reader") expectProblem(result, "blocked", "primary read error");
+    if (outcome === "proof") expect(result.status).toBe("pass");
+    expect(reads).toBe(outcome === "http" ? 0 : outcome === "reader" ? 1 : 2);
+    expect(closed).toBe(1);
+    expect(clock.timers.size).toBe(0);
   });
 }
 
