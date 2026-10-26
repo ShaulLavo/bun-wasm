@@ -46,19 +46,20 @@ function initialize(graph?: Graph) {
   interval = setInterval(() => runtime.pump(), 1);
   ready();
 }
+function child(index: number) { const value = children[index]; assert(value); return value; }
 function setupRoot() {
   const first = new runtime.MessageChannel(), second = new runtime.MessageChannel(), cross = new runtime.MessageChannel();
   const middle = startup({ sibling: cross.port1 }, first.port2, [cross.port1]);
   const sibling = startup({ data: cross.port2 }, second.port2, [cross.port2]);
-  runtime.__fixtureChild(children[0], middle, 0, [0]);
-  runtime.__fixtureChild(children[1], sibling, 1, [1]);
+  runtime.__fixtureChild(child(0), middle, 0, [0]);
+  runtime.__fixtureChild(child(1), sibling, 1, [1]);
   host.postMessage({ kind: "initial", role: "middle", graph: middle });
   host.postMessage({ kind: "initial", role: "sibling", graph: sibling });
 }
 function setupMiddle() {
   const control = new runtime.MessageChannel(), data = new runtime.MessageChannel();
   const graph = startup({ data: data.port2 }, control.port2, [data.port2]);
-  runtime.__fixtureChild(children[0], graph, 0, [0, 0]);
+  runtime.__fixtureChild(child(0), graph, 0, [0, 0]);
   target = data.port1;
   host.postMessage({ kind: "initial", role: "leaf", graph });
 }
