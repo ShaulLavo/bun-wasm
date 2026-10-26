@@ -17,7 +17,7 @@ interface PortsRuntime {
   BroadcastChannel: new(name: string) => { postMessage(value: unknown): void; close(): void };
   parentPort: SourcePort;
   workerData: SourcePort;
-  __fixtureChild(channel: Channel, graph: Graph): void;
+  __fixtureChild(channel: Channel, graph: Graph, id?: number, owner?: number[]): void;
   __fixturePacket(port: SourcePort, sequence: number, graph: Graph): void;
 }
 const native = {
@@ -57,17 +57,17 @@ function childOverlay(source: string) {
   const target = "return exports;";
   if (source.split(target).length !== 2) throw new Error("Fixture child hook is no longer unique");
   return source.replace(target, `return Object.assign(exports, {
-    __fixtureChild(channel, graph) {
-      children.set(0, { ref: true, send: frame => channel.send(frame), pump: () => channel.pump(incoming), watch: () => channel.subscriptions(), event() {} });
-      claimTransferred(graph, [0]);
+    __fixtureChild(channel, graph, id = 0, owner = [0]) {
+      children.set(id, { ref: true, send: frame => channel.send(frame), pump: () => channel.pump(incoming), watch: () => channel.subscriptions(), event() {} });
+      root({ kind: "claim", graph, owner });
     },
     __fixturePacket(port, sequence, graph) { portOps.receivePacket(port, "port-data", sequence, graph); }
   });`);
 }
-export function sourcePorts(options: { sharedObjects?: SharedObjects; channel?: Channel; graph?: Graph } = {}) {
+export function sourcePorts(options: { sharedObjects?: SharedObjects; channel?: Channel; graph?: Graph; route?: number[] } = {}) {
   let codec: Codec | undefined;
   let pump: (() => void) | undefined;
-  const env = options.graph ? { BUNWASM_WORKER_INIT: JSON.stringify({ route: [0], envGroup: "fixture", argv: ["bun", "child.ts"], execArgv: [], graph: options.graph }), BUNWASM_WORKER_CONTROL: JSON.stringify({ input: 3, output: 4 }) } : {};
+  const env = options.graph ? { BUNWASM_WORKER_INIT: JSON.stringify({ route: options.route ?? [0], envGroup: "fixture", argv: ["bun", "child.ts"], execArgv: [], graph: options.graph }), BUNWASM_WORKER_CONTROL: JSON.stringify({ input: 3, output: 4 }) } : {};
   const modules = new Map<string, unknown>([
     ["process", { env, execArgv: [], execPath: "bun", cwd: () => "/" }],
     ["events", EventEmitter], ["structured_clone", { structuredClone }], ["net", {}],
