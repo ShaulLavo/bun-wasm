@@ -587,6 +587,20 @@ pub fn install(table: &mut Table) {
             .into())
     });
     let rt = runtime.clone();
+    table.add("wasm.memoryView", move |a| {
+        let rt = rt.borrow();
+        let memory = rt.memory(a.u32(0)?)?;
+        let data = memory.data(&rt.store);
+        Ok(Record::new()
+            .set("address", Val::Num(data.as_ptr() as usize as f64))
+            .set("length", Val::Num(data.len() as f64))
+            .set(
+                "generation",
+                Val::BigUint(memory.growth_generation(&rt.store)),
+            )
+            .into())
+    });
+    let rt = runtime.clone();
     table.add("wasm.memoryIdentity", move |a| {
         let mut rt = rt.borrow_mut();
         let memory = rt.guest(a.u32(0)?)?.memory(&rt.store, a.str(1)?)?;

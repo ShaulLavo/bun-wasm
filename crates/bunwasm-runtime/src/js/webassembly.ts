@@ -1,9 +1,12 @@
 (function (internal: BunWasm.WasmInternal) {
   'use strict';
-  type MemoryState = { resource: number; buffer: ArrayBuffer; generation: bigint | undefined };
+  // An aliased state's buffer is the guest memory itself (address set); otherwise it is a copy
+  // that every call flushes into the guest and refreshes from it.
+  type MemoryState = { resource: number; buffer: ArrayBuffer; generation: bigint | undefined; address?: number; copied?: boolean };
   type Callback = { callback: (...args: unknown[]) => unknown; results: BunWasm.WasmType[] };
   type Callable = (...args: unknown[]) => unknown;
   const native = internal.native.wasm;
+  const aliasBuffer = internal.native.aliasBuffer;
   const modules = new WeakMap<Module, BunWasm.WasmModule>();
   const memoryStates = new WeakMap<Memory, MemoryState>();
   const tableStates = new WeakMap<Table, BunWasm.WasmTable>();
@@ -161,7 +164,9 @@
     if (!state) throw new TypeError('Expected a WebAssembly.Memory');
     return state;
   }
-  function flushMemory(memory: MemoryState) { native.writeMemory(memory.resource, byteView(memory.buffer)); }
+  function flushMemory(memory: MemoryState) {
+    if (memory.address === undefined) native.writeMemory(memory.resource, byteView(memory.buffer));
+  }
   function sync(action: (state: MemoryState) => void) {
     for (const [resource, reference] of memoryResources) {
       const state = reference.deref();
@@ -177,16 +182,33 @@
     memories.set(resource, reference);
     memoryCleanup.register(memory, { resource, reference });
   }
+  function replaceBuffer(memory: MemoryState, buffer: ArrayBuffer, generation: bigint) {
+    memoryBufferStates.delete(memory.buffer);
+    memory.buffer.transfer(0);
+    memory.buffer = buffer;
+    memoryBufferStates.set(buffer, memory);
+    memoryBuffers.add(buffer);
+    memory.generation = generation;
+  }
+  // Copying the whole memory both ways on every call and import made programs with large
+  // memories and chatty imports (SWC through wasm-bindgen) spend nearly all their time copying.
+  // Engines that share the guest's linear memory alias it instead; only growth, which can move
+  // the bytes, replaces the buffer.
+  function aliasMemory(memory: MemoryState) {
+    const { address, length, generation } = native.memoryView(memory.resource);
+    if (memory.address === address && memory.generation === generation && memory.buffer.byteLength === length) return true;
+    const buffer = length ? aliasBuffer?.(address, length) : new ArrayBuffer(0);
+    if (!buffer) return false;
+    replaceBuffer(memory, buffer, generation);
+    memory.address = address;
+    return true;
+  }
   function refreshMemory(memory: MemoryState) {
+    if (!memory.copied && aliasMemory(memory)) return;
+    memory.copied = true;
+    memory.address = undefined;
     const { bytes: data, generation } = native.readMemory(memory.resource);
-    if (memory.generation !== generation || memory.buffer.byteLength !== data.byteLength) {
-      memoryBufferStates.delete(memory.buffer);
-      memory.buffer.transfer(0);
-      memory.buffer = new ArrayBuffer(data.byteLength);
-      memoryBufferStates.set(memory.buffer, memory);
-      memoryBuffers.add(memory.buffer);
-      memory.generation = generation;
-    }
+    if (memory.generation !== generation || memory.buffer.byteLength !== data.byteLength) replaceBuffer(memory, new ArrayBuffer(data.byteLength), generation);
     new Uint8Array(memory.buffer).set(data);
   }
   function execute(action: () => BunWasm.WasmCall) {

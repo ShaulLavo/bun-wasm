@@ -154,6 +154,20 @@ pub(crate) fn value_natives<E: Engine>(core: &Rc<Core<E>>) -> Vec<(&'static str,
         }),
     ));
     list.push((
+        "aliasBuffer",
+        Rc::new(|e: &E, args: &[E::Value]| {
+            let (Val::Num(address), Val::Num(length)) =
+                (e.to_val(&arg(e, args, 0)), e.to_val(&arg(e, args, 1)))
+            else {
+                return Err(
+                    e.error_value(&NativeError::type_error("expected an address and a length"))
+                );
+            };
+            e.alias_buffer(address as usize, length as usize)
+                .unwrap_or_else(|| Ok(e.undefined()))
+        }),
+    ));
+    list.push((
         "gc",
         Rc::new(|e: &E, _: &[E::Value]| {
             e.gc();

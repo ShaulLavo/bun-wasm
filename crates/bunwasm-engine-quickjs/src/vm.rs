@@ -394,6 +394,23 @@ impl Engine for QuickJs {
         unsafe { qjs::JS_DetachArrayBuffer(self.raw(), v.as_raw()) }
     }
 
+    fn alias_buffer(&self, address: usize, length: usize) -> Option<Result<V, V>> {
+        // SAFETY: QuickJS shares the core's linear memory. Without a realloc function the buffer
+        // never frees or resizes `address`; its owner detaches it before the bytes move.
+        let raw = unsafe {
+            qjs::JS_NewArrayBuffer(
+                self.raw(),
+                address as *mut u8,
+                length,
+                0,
+                None,
+                std::ptr::null_mut(),
+                false,
+            )
+        };
+        Some(self.wrap(raw))
+    }
+
     fn proxy_target(&self, v: &V) -> V {
         if !v.is_proxy() {
             return self.undefined();

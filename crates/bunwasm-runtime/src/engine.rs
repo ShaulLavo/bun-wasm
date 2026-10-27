@@ -120,6 +120,15 @@ pub trait Engine: Sized + 'static {
     fn is_proxy(&self, v: &Self::Value) -> bool;
     fn is_detachable_buffer(&self, v: &Self::Value) -> bool;
     fn detach_buffer(&self, v: &Self::Value);
+    /// An ArrayBuffer over `length` bytes at `address` in the shared linear memory, without
+    /// copying and never freed by the engine. `None` when the engine cannot alias memory.
+    fn alias_buffer(
+        &self,
+        _address: usize,
+        _length: usize,
+    ) -> Option<Result<Self::Value, Self::Value>> {
+        None
+    }
     fn proxy_target(&self, v: &Self::Value) -> Self::Value;
     fn is_error(&self, v: &Self::Value) -> bool;
     /// Remaining entries of a Map/Set iterator without advancing it.

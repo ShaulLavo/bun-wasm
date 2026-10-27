@@ -31,12 +31,13 @@ declare namespace BunWasm {
     createMemory(initial: number, maximum?: number): number;
     memoryIdentity(id: number, name: string): number;
     readMemory(id: number): { bytes: Uint8Array; generation: bigint };
+    memoryView(id: number): { address: number; length: number; generation: bigint };
     writeMemory(id: number, bytes: Uint8Array): void;
     growMemory(id: number, count: number): number;
     global(id: number, name: string, value?: WasmValue): WasmValue;
   }
   interface WasmInternal {
-    native: { wasm: WasmNative };
+    native: { wasm: WasmNative; aliasBuffer?: (address: number, length: number) => ArrayBuffer | undefined };
     isWasmMemoryBuffer?: (value: unknown) => boolean;
   }
   interface Native { wasm: WasmNative }
