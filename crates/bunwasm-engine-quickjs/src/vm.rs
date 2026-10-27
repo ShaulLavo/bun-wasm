@@ -401,7 +401,7 @@ impl Engine for QuickJs {
             qjs::JS_NewArrayBuffer(
                 self.raw(),
                 address as *mut u8,
-                length,
+                length as qjs::size_t,
                 0,
                 None,
                 std::ptr::null_mut(),
