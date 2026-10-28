@@ -185,11 +185,26 @@ async function runBunShell(fixture: Fixture) {
     await readProject("/home/guest/bun-shell/create-app/index.html");
     return output;
   });
-  // Piped stdin: interactive terminal input for non-shell programs is not available yet.
   await stage(fixture, "bun-repl", async () => requireLines(
     await command(`printf '%s\\n' '1 + 2' 'const answer: number = 40' 'answer + 2' "await Promise.resolve('awaited')" '.exit' | bun repl | cat`),
     ["3", "40", "42", '"awaited"'],
   ));
+  // Keyboard input: each line is typed after the REPL shows what it waits for. The shell's
+  // terminal session delivers the keys to bun, not to bash; .exit returns to the prompt.
+  await stage(fixture, "bun-repl-interactive", async () => {
+    assert.ok(page);
+    const steps = [
+      { expect: "Type .help", send: "1 + 2" },
+      { expect: "3", send: "const answer: number = 40" },
+      { expect: "40", send: "answer + 2" },
+      { expect: "42", send: ".exit" },
+    ];
+    const result = await page.evaluate(({ steps, timeout }) => globalThis.shellProduct.interactive("bun repl", steps, timeout), { steps, timeout });
+    const output = `bun repl\n${result.output}`;
+    assert.equal(result.code, 0, output);
+    assert.ok(!/command not found|syntax error/.test(output), `Typed REPL input reached bash: ${output}`);
+    return output;
+  });
   // package.json scripts through bash-web: hooks, &&, pipes, lifecycle env, a #!/usr/bin/env node
   // bin with arguments, npm run rewriting, and a failing script's status.
   await stage(fixture, "bun-scripts", async () => {
