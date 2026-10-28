@@ -18,9 +18,40 @@ interface Disposable {
 export interface ProductPage {
   addInitScript(script: () => void): Promise<Disposable>;
   exposeBinding(name: string, callback: (source: unknown, value: unknown) => void): Promise<Disposable>;
-  evaluate<T>(pageFunction: () => T): Promise<T>;
+  evaluate<T, Arg = undefined>(pageFunction: (arg: Arg) => T | Promise<T>, arg?: Arg): Promise<Awaited<T>>;
   locator(selector: string): Locator;
   goto(url: string, options: { timeout: number }): Promise<Response | null>;
+}
+
+interface PreviewProbeResult {
+  status: number;
+  body: string;
+}
+
+async function probePreviewUntilReady({ url, deadline, last503Body }: { url: string; deadline: number; last503Body: string }): Promise<PreviewProbeResult> {
+  while (Date.now() < deadline) {
+    const response = await fetch(url, { cache: "no-store", redirect: "error" });
+    const body = await response.text();
+    if (response.status !== 503) return { status: response.status, body };
+    last503Body = body;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise(resolve => setTimeout(resolve, Math.min(100, remaining)));
+  }
+  return { status: 503, body: last503Body };
+}
+
+export async function waitForPreviewReady(page: Pick<ProductPage, "evaluate" | "goto">, url: string, deadline: number): Promise<void> {
+  const response = await page.goto(url, { timeout: Math.max(1, deadline - Date.now()) });
+  if (!response) throw new Error(`No response for preview ${url}`);
+  const body = await response.text();
+  if (response.status() === 503) {
+    const result = await page.evaluate(probePreviewUntilReady, { url, deadline, last503Body: body });
+    if (result.status === 503) throw new Error(`Preview HTTP 503 before readiness deadline: ${result.body}`);
+    if (result.status < 200 || result.status >= 300) throw new Error(`Preview HTTP ${result.status}: ${result.body}`);
+    return;
+  }
+  if (!response.ok()) throw new Error(`Preview HTTP ${response.status()}: ${body}`);
 }
 export interface GuestSource {
   read(path: string): Promise<string | null>;
