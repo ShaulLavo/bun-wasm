@@ -206,6 +206,7 @@ declare namespace BunWasm {
     require(name: "node_url"): { fileURLToPath(url: URL): string };
     addIoWaiter<W extends IoWaiter>(waiter: W): W;
     workerPump?: () => boolean;
+    workerRoutes?: () => { owners: string[]; pending: string[] };
     workerError?: (error: unknown) => void;
     workerErrorData?: (error: unknown) => WorkerErrorData;
     workerExit?: (code: number) => void;

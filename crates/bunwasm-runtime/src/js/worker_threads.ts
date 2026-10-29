@@ -174,10 +174,34 @@
     root({ kind: "closed", id: snapshot.id });
     for (const [, graph] of snapshot.pending) discardPendingTransfers(graph);
   }
+  /**
+   * A group message that will never be decoded. Its sender already published the `moving` of
+   * every port it carries, so retire them here, or the root keeps them ownerless and queues their
+   * peers' packets forever; and give back its pins. Tolerates a malformed graph.
+   */
+  function dropUndelivered(graph: unknown) {
+    codec.discard(graph);
+    for (const id of movedPorts(graph)) root({ kind: "closed", id });
+  }
+  function movedPorts(graph: unknown, ids: string[] = []): string[] {
+    const nodes = graph && typeof graph === "object" ? (graph as { nodes?: unknown }).nodes : undefined;
+    if (!Array.isArray(nodes)) return ids;
+    for (const node of nodes) {
+      if (!Array.isArray(node) || node[0] !== "port" || !node[1] || typeof node[1] !== "object") continue;
+      const { id, pending } = node[1] as { id?: unknown; pending?: unknown };
+      if (typeof id === "string") ids.push(id);
+      for (const nested of Array.isArray(pending) ? pending : []) movedPorts(Array.isArray(nested) ? nested[1] : undefined, ids);
+    }
+    return ids;
+  }
   function routePacket(body: Record<string, unknown>) {
     if (typeof body.id !== "string") return;
     const endpoint = owners.get(body.id);
-    if (!endpoint) return;
+    if (!endpoint) {
+      // The destination port is gone for good: nobody will decode this packet.
+      if (groupTransfer && body.kind === "port-data") dropUndelivered(body.graph);
+      return;
+    }
     if (!endpoint.owner || !endpoint.ready) {
       const packets = pending.get(body.id) || [];
       packets.push(body); pending.set(body.id, packets); return;
@@ -258,6 +282,7 @@
   }
   function decodeReceived(graph: Graph) {
     const routes = internal.sharedObjects?.routes;
+    if (groupTransfer && !restoringLocally) return decodeGroupPacket(graph);
     if (!routes?.enabled || restoringLocally) return messagePacket(codec.decode(graph));
     if (!routes.tryTransaction(() => registerLocalTransfers(graph), () => {})) return null;
     const created: MessagePort[] = [];
@@ -266,6 +291,14 @@
     catch (error) { for (const port of created) portOps.discard(port); discardPendingTransfers(graph); throw error; }
     finally { restoredPorts = null; restoringLocally = false; }
   }
+  /** A group packet that fails to decode (a receipt failed, say) is dropped like an undelivered one. */
+  function decodeGroupPacket(graph: Graph) {
+    const created: MessagePort[] = [];
+    restoredPorts = created;
+    try { return messagePacket(codec.decode(graph)); }
+    catch (error) { for (const port of created) portOps.discard(port); dropUndelivered(graph); throw error; }
+    finally { restoredPorts = null; }
+  }
   function sharedLanes(creating = false) {
     const shared = internal.sharedObjects;
     if (shared?.routes?.enabled) return shared.lanes;
@@ -273,7 +306,7 @@
   }
   function carriesPorts(graph: Graph) { return graph.nodes.some(node => node[0] === "port"); }
   function discardLane(io: BunWasm.SharedLane) {
-    try { io.drain(text => codec.discard((JSON.parse(text) as { graph?: unknown }).graph)); }
+    try { io.drain(text => dropUndelivered((JSON.parse(text) as { graph?: unknown }).graph)); }
     catch { /* a corrupt ring holds nothing this process can release */ }
   }
   function pump() {
@@ -472,7 +505,7 @@
     }
     static #receivePacket(port: MessagePort, kind: string, sequence: number, graph: unknown, defer = false) {
       const state = port.#state;
-      if (!state || state.phase === "closed") { if (kind === "port-data") codec.discard(graph); return; }
+      if (!state || state.phase === "closed") { if (groupTransfer && kind === "port-data") dropUndelivered(graph); return; }
       if (kind === "port-close") {
         // A broker terminal can count fewer packets than the lane carried: take the lane's first.
         MessagePort.#drainLane(port, true);
@@ -484,7 +517,10 @@
         if (!Array.isArray(value.nodes) || typeof value.root !== "number") throw new Error("Invalid graph");
         state.pending.set(sequence, graph as Graph);
         if (!defer) port.#accept();
-      } catch (error) { internal.realTimers.setImmediate(() => port.dispatchEvent(new MessageEvent("messageerror", { data: error }))); }
+      } catch (error) {
+        if (groupTransfer) dropUndelivered(graph);
+        internal.realTimers.setImmediate(() => port.dispatchEvent(new MessageEvent("messageerror", { data: error })));
+      }
     }
     #accept() {
       const state = this.#value();
@@ -643,7 +679,7 @@
       this.#attachmentWait?.(); this.#attachmentWait = null;
       this.#closeLane(true);
       // Messages that arrived while closing are never read: release what they pinned here.
-      for (const graph of state.pending.values()) codec.discard(graph);
+      if (groupTransfer) for (const graph of state.pending.values()) dropUndelivered(graph);
       state.queue = []; state.pending.clear(); this.unref(); localPorts.delete(state.id);
       root({ kind: "closed", id: state.id });
       internal.realTimers.setImmediate(() => this.#finishClose(state));
@@ -1091,6 +1127,8 @@
   });
   internal.require("net");
   internal.workerPump = pump;
+  // Diagnostics: the root's port ownership and parked packets, by port id.
+  internal.workerRoutes = () => ({ owners: Array.from(owners.keys()), pending: Array.from(pending.keys()) });
   internal.workerEnvChange = (key, value) => { if (!applyingEnv) root({ kind: "env", source: route, group: envGroup, key, value }); };
   internal.addIoWaiter({
     get ref() { return Boolean(parentChannel && (parentChannel.pending || parentPort?.hasRef()) || Array.from(children.values()).some(child => child.ref)); },

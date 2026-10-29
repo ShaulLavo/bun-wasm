@@ -35,7 +35,7 @@ function source(root: string, name: string) {
 
 /** Group words. CHILD_STAGE: 1 when pid 2 first tried to accept, 2 when it first blocked reading its pipe. */
 export const CHILD_STAGE = 1, STAGE_WAITING = 2;
-const STAGE_ACCEPT = 1, WAKE = 2, WATCHES = 128, MEMBERS = 64, PINS = 16, PIN_SLOTS = 56;
+const STAGE_ACCEPT = 1, WAKE = 2, FAIL_ACCEPT = 4, WATCHES = 128, MEMBERS = 64, PINS = 16, PIN_SLOTS = 56;
 const PIPES = 8, PIPE_HEADER = 4, READ = 0, WRITE = 1, WRITER_CLOSED = 2, READER_CLOSED = 3;
 const AGAIN = -6, EBADF = 8, EPIPE = -64, FUTEX = 7, FIRST_FD = 100;
 export const LANE_BYTES = 32 + 2 * 1024 * 1024;
@@ -77,6 +77,8 @@ export function counters(group: Group) {
   for (let pid = 0; pid < MEMBERS; pid++) watches += Atomics.load(group.words, WATCHES + pid);
   return { pins, watches };
 }
+/** Member `pid`'s next shmAccept fails with EBADF, as a receipt of a pin it does not own would. */
+export function failNextAccept(group: Group, pid: number) { Atomics.store(group.words, FAIL_ACCEPT, pid); }
 /** A member exit, as the host settles it: its pins and watches are dropped. */
 function releaseMember(group: Group, pid: number) {
   for (let slot = 0; slot < PIN_SLOTS; slot++) Atomics.compareExchange(group.words, PINS + slot * 2, pid, 0);
@@ -196,7 +198,7 @@ function natives(group: Group, pid: number) {
     },
     shmAccept(pin: number) {
       if (pid === 2 && Atomics.load(words, CHILD_STAGE) === 0) { Atomics.store(words, CHILD_STAGE, STAGE_ACCEPT); Atomics.notify(words, CHILD_STAGE); }
-      if (!owned(pin)) throw failure("SharedArrayBuffer receipt");
+      if (!owned(pin) || Atomics.compareExchange(words, FAIL_ACCEPT, pid, 0) === pid) throw failure("SharedArrayBuffer receipt");
       const region = Atomics.load(words, pinOwner(pin) + 1);
       Atomics.store(words, pinOwner(pin), 0);
       return pool[region];
@@ -223,7 +225,7 @@ interface Threads {
   MessageChannel: new () => { port1: EventEmitter & { postMessage(value: unknown, transfer?: unknown[]): void; close(): void }; port2: EventEmitter & { postMessage(value: unknown, transfer?: unknown[]): void; close(): void } };
   Worker: new (filename: string, options: object) => EventEmitter & { postMessage(value: unknown, transfer?: unknown[]): void; terminate(): Promise<number> };
 }
-export interface Member { threads: Threads; loop: { stop(): void }; release(): void }
+export interface Member { threads: Threads; loop: { stop(): void }; release(): void; routes(): { owners: string[]; pending: string[] } }
 export interface ChildSpec { pid: number; fds: { input: number; output: number }; env: Record<string, string> }
 
 /**
@@ -286,7 +288,8 @@ export function groupRuntime(options: { group: Group; pid: number; env?: Record<
     setImmediate(turn);
   }
   setImmediate(turn);
-  return { threads, loop: { stop() { running = false; } }, release() { running = false; releaseMember(group, options.pid); } };
+  const routes = () => (internal.workerRoutes as () => { owners: string[]; pending: string[] })();
+  return { threads, loop: { stop() { running = false; } }, release() { running = false; releaseMember(group, options.pid); }, routes };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { once } from "node:events";
-import { allocate, counters, createGroup, groupRuntime, LANE_BYTES, startChild, type Member } from "./fixtures/shared-objects/group-runtime";
+import { allocate, counters, createGroup, failNextAccept, groupRuntime, LANE_BYTES, startChild, type Member } from "./fixtures/shared-objects/group-runtime";
 
 // SolidStart's esbuild sync API on a memory group (design.md "What the consumers need", item 3):
 // main blocks in Atomics.wait, the worker posts its reply on a MessagePort and notifies, and main
@@ -109,6 +109,46 @@ test("messages to a closing or closed worker port give back their pins", async (
   // Now the lane reports the peer closed: nothing is pinned at all.
   worker.postMessage({ sab: allocate(group, 16) });
   expect(counters(group).pins).toBe(0);
+});
+
+// A port moved in a packet whose destination never decodes it must be retired at the root: its
+// sender already published `moving`, so otherwise the root keeps it ownerless and parks its
+// surviving peer's packets (including that peer's close) forever.
+async function retired(parent: Member, before: string[], what: string) {
+  await until(() => parent.routes().owners.every(id => before.includes(id)) && !parent.routes().pending.length, what);
+  return parent.routes();
+}
+
+test("a port moved to a destination that closes during delivery is retired at the root", async () => {
+  const { mainPort, call } = await esbuildShape();
+  const parent = running!.parent;
+  const closing = call({ replies: [], closePort: true });
+  expect(closing.status).toBe("ok");
+  const before = parent.routes().owners;
+  const { port1: moved, port2: survivor } = new parent.threads.MessageChannel();
+  // The worker's port is closing but the worker is blocked: this packet (it carries a port, so
+  // it takes the control pipe) reaches a port that never reads it.
+  mainPort.postMessage({ moved }, [moved]);
+  closing.release();
+  survivor.close();
+  const routes = await retired(parent, before, "the moved port's retirement");
+  expect(routes.pending).toEqual([]);
+});
+
+test("a port moved in a packet that fails to decode is retired and its pins released", async () => {
+  const { group, worker, call } = await esbuildShape();
+  const parent = running!.parent;
+  // One answered call first: the worker has decoded its own startup buffers.
+  call({ replies: [] }).release();
+  const before = parent.routes().owners;
+  const { port1: moved, port2: survivor } = new parent.threads.MessageChannel();
+  failNextAccept(group, 2);
+  // The receipt of `sab` fails in the worker after the parent published `moved`'s move.
+  worker.postMessage({ sab: allocate(group, 16), moved }, [moved]);
+  await until(() => counters(group).pins === 0, "the failed packet's pin");
+  survivor.close();
+  const routes = await retired(parent, before, "the moved port's retirement");
+  expect(routes.pending).toEqual([]);
 });
 
 test("a worker posts a SharedArrayBuffer to its parent over parentPort", async () => {

@@ -13,6 +13,8 @@ interface Request {
   delayMs?: number;
   /** Close parentPort, then signal; later requests to this worker are dropped. */
   closeParent?: boolean;
+  /** Close the workerData port, then signal; packets already headed to it are never read. */
+  closePort?: boolean;
   /** Post a new region holding 73 to the parent on parentPort. */
   shareBack?: boolean;
 }
@@ -34,6 +36,7 @@ function answer(request: Request) {
     parentPort.postMessage({ shared });
   }
   if (request.closeParent) parentPort.close();
+  if (request.closePort) (port as unknown as { close(): void }).close();
   Atomics.add(view, 0, 1);
   Atomics.notify(view, 0);
   // Stay busy until the parent has read: nothing posted above may still depend on this thread.
