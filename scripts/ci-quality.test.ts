@@ -77,14 +77,19 @@ test("Rust tests are compiled and run once, with Clippy covering test targets", 
 });
 
 test("Rust tests select every workspace member and the patched crates without --workspace", () => {
+  const workspace = readFileSync(new URL("../Cargo.toml", import.meta.url), "utf8");
+  const quickjsPackage = readFileSync(new URL("../crates/bunwasm-engine-quickjs/Cargo.toml", import.meta.url), "utf8");
+  expect(workspace).toContain('members = ["crates/*"]');
+  expect(quickjsPackage).toContain('name = "bunwasm-engine-quickjs"');
   const metadata = {
     packages: [
       { id: "path+file:///repo/crates/bunwasm-runtime#0.0.53", name: "bunwasm-runtime" },
+      { id: "path+file:///repo/crates/bunwasm-engine-quickjs#0.0.53", name: "bunwasm-engine-quickjs" },
       { id: "path+file:///repo/crates/bunwasm-cli#0.0.53", name: "bunwasm-cli" },
     ],
-    workspace_members: ["path+file:///repo/crates/bunwasm-runtime#0.0.53", "path+file:///repo/crates/bunwasm-cli#0.0.53"],
+    workspace_members: ["path+file:///repo/crates/bunwasm-runtime#0.0.53", "path+file:///repo/crates/bunwasm-engine-quickjs#0.0.53", "path+file:///repo/crates/bunwasm-cli#0.0.53"],
   };
-  expect(rustTestPackages(metadata)).toEqual(["-p", "bunwasm-cli", "-p", "bunwasm-runtime", "-p", "wasmi_core"]);
+  expect(rustTestPackages(metadata)).toEqual(["-p", "bunwasm-cli", "-p", "bunwasm-engine-quickjs", "-p", "bunwasm-runtime", "-p", "wasmi_core"]);
   expect(rustTestPackages(metadata)).not.toContain("--workspace");
   expect(() => rustTestPackages({ packages: [], workspace_members: ["missing"] })).toThrow("workspace members");
 });
