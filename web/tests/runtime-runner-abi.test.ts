@@ -1,6 +1,6 @@
 import { createNotifyObserver } from "./notify-observer";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
-import type { Runtime } from "waffle";
+import type { ProcessRuntime } from "../../src/process-runtime.js";
 import { expect, spyOn, test } from "bun:test";
 import { createFilesystemIdentity, revokeFilesystem } from "waffle/fs";
 import { createWorkerProcessTransport, WorkerProcessClient, workerProcessState, type WorkerProcessMessage } from "waffle/proc/worker-client";
@@ -22,7 +22,7 @@ function imported(name: string, namespace = "runtime_proc"): WebAssembly.Module 
   const imports = [1].concat(text(namespace), text(name), [0, 0]);
   return new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 2, imports.length].concat(imports)));
 }
-function fixture(module: WebAssembly.Module, options: Partial<RunOptions> | ((runtime: Runtime) => Partial<RunOptions>) = {}) {
+function fixture(module: WebAssembly.Module, options: Partial<RunOptions> | ((runtime: ProcessRuntime) => Partial<RunOptions>) = {}) {
   const originalWorker = globalThis.Worker;
   const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const originalIsolation = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated");

@@ -39,6 +39,7 @@
     "prepare.ts",
     "README.md",
     "src/index.ts",
+    "src/process-runtime.ts",
     "src/assets.ts",
     "src/quickjs-program.ts",
     "src/engine-kind.ts",

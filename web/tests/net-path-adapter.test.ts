@@ -75,8 +75,8 @@ test("invalid UTF-8, out-of-range path bytes, and reserved flags report EINVAL w
   } finally { fixture.dispose(); }
 });
 
-test("Bun request admission forwards Unix requests and rejects malformed fields", () => {
-  const helper = new NetHelper(createRing());
+test("Bun request admission forwards Unix requests and rejects malformed fields", async () => {
+  const helper = await NetHelper.create(createRing());
   const seen: unknown[] = [];
   const handle = spyOn(helper, "handle").mockImplementation(request => { seen.push(request); });
   try {
@@ -110,9 +110,9 @@ test("path call trampolines preserve their three- and two-argument signatures", 
 });
 
 
-test("Bun forwards the trusted guest scope without putting it in guest requests", () => {
+test("Bun forwards the trusted guest scope without putting it in guest requests", async () => {
   const ring = createRing();
-  const helper = new NetHelper(ring);
+  const helper = await NetHelper.create(ring);
   let captured: unknown;
   const network: RuntimeNetwork = {
     lookup: () => [],

@@ -1,13 +1,28 @@
 // Bun's network policy adapter. Generic I/O and ring handling belong to the runtime;
 // only Bun's installer download cache is selected here.
-import { NetHelper as RuntimeNetHelper, type NetHelperHooks } from "waffle/browser/net/helper";
+import { NetHelper as RuntimeNetHelper, NetNamespace, type NetHelperHooks } from "waffle/browser/net/helper";
 import { installFetch } from "./install-cache.js";
 
 export type { ConnectionSink, NetFetch, NetHelperHooks, PreviewConnection, PreviewSink } from "waffle/browser/net/helper";
 
 export class NetHelper extends RuntimeNetHelper {
-  constructor(sab: SharedArrayBuffer, hooks: NetHelperHooks = {}) {
-    super(sab, installFetch, hooks);
+  private released = false;
+
+  static async create(sab: SharedArrayBuffer, hooks: NetHelperHooks = {}): Promise<NetHelper> {
+    const namespace = await NetNamespace.create();
+    try { return new NetHelper(sab, hooks, namespace); }
+    catch (error) { namespace.dispose(); throw error; }
+  }
+
+  private constructor(sab: SharedArrayBuffer, hooks: NetHelperHooks, private readonly ownedNamespace: NetNamespace) {
+    super(sab, installFetch, hooks, ownedNamespace);
+  }
+
+  override dispose(): void {
+    if (this.released) return;
+    this.released = true;
+    try { super.dispose(); }
+    finally { this.ownedNamespace.dispose(); }
   }
 }
 

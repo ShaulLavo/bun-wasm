@@ -1,4 +1,4 @@
-import type { Runtime } from "waffle";
+import type { ProcessRuntime } from "../../src/process-runtime.js";
 import { createFilesystemIdentity, revokeFilesystem } from "waffle/fs";
 import { DescriptorTable } from "waffle/core/descriptors";
 import { createWorkerProcessTransport, WorkerProcessClient, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/proc/worker-client";
@@ -20,7 +20,7 @@ export function rootFixture(options?: SubprocessBrokerOptions & { activate?: () 
     revoke: revokeFilesystem, client: { sweep() {} },
     async quiesce(identity: Parameters<typeof revokeFilesystem>[0]) { revokeFilesystem(identity); },
   } as unknown as SharedFilesystem;
-  const runtime: Runtime = processRuntimeFixture(filesystem, { activate: options?.activate });
+  const runtime: ProcessRuntime = processRuntimeFixture(filesystem, { activate: options?.activate });
   const root: WorkerProcessTransport = createWorkerProcessTransport({ pid: runtime.identities.pid(), job: runtime.identities.job(), identity: runtime.identities.buffer });
   root.data = { filesystem: createFilesystemIdentity() };
   const broker = new SubprocessBroker("http://localhost/worker.js", runtime, options);

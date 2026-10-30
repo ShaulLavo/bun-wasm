@@ -198,7 +198,7 @@ test("Bun helper keeps installer cache policy outside the generic runtime", asyn
     },
   };
   const sab = createRing();
-  const helper = new NetHelper(sab);
+  const helper = await NetHelper.create(sab);
   const host = new RuntimeNetHost(sab, (request) => helper.handle(request));
   try {
     Object.defineProperty(globalThis, "caches", { configurable: true, value: { async open(name: string) { opened.push(name); return cache; } } });
@@ -292,7 +292,7 @@ test("network request guard accepts lookup options and refuses malformed lookup 
 
 
 test("the exact guest lookup factory decodes the real runtime helper result and closes once", async () => {
-  const owner = createRuntimeNetwork(() => {});
+  const owner = await createRuntimeNetwork(() => {});
   const ring = createRing();
   const helper = createBunNetworkHelper(owner.network, ring);
   const host = new NetHost(ring, req => dispatchBunNetwork(helper, { type: "net", req }));
@@ -335,4 +335,52 @@ test("the exact guest lookup factory decodes the real runtime helper result and 
     expect(closed).toHaveLength(1);
     expect(slots.lookup_head!(closed[0]!, 65536, 0)).toBe(BADF);
   } finally { helper.dispose(); owner.dispose(); }
+});
+
+
+test("standalone helpers own isolated network namespaces and release them once", async () => {
+  const firstRing = createRing();
+  const secondRing = createRing();
+  const stopped: number[] = [];
+  const first = await NetHelper.create(firstRing, { stopped: port => stopped.push(port) });
+  const second = await NetHelper.create(secondRing);
+  const a = new RuntimeNetHost(firstRing, request => first.handle(request), undefined, { shared: true });
+  const b = new RuntimeNetHost(secondRing, request => second.handle(request), undefined, { shared: true });
+  try {
+    const listener = a.listen("localhost", 0);
+    expect(listener).toBeGreaterThan(0);
+    const port = a.localPort(listener);
+    expect(b.listen("localhost", port)).toBeGreaterThan(0);
+    first.dispose();
+    first.dispose();
+    expect(stopped).toEqual([port]);
+    expect(b.connect("localhost", port)).toBeGreaterThan(0);
+  } finally {
+    a.dispose();
+    b.dispose();
+    first.dispose();
+    second.dispose();
+  }
+});
+
+
+test("process fixtures share their real network owner and revoke its capabilities on disposal", async () => {
+  const runtime = processRuntimeFixture({});
+  try {
+    const [first, second] = await Promise.all([runtime.network(), runtime.network()]);
+    expect(second).toBe(first);
+    expect(first.lookup("localhost", { family: 4 })).toEqual([{ address: "127.0.0.1", family: 4 }]);
+    const ring = createRing();
+    const helper = createBunNetworkHelper(first, ring);
+    const disposal = runtime.dispose();
+    expect(runtime.dispose()).toBe(disposal);
+    await disposal;
+    expect(() => first.createHelper({ ring, fetch: async () => new Response("unused") })).toThrow("disposed");
+    expect(() => helper.handle({ type: "close", id: 1 })).toThrow("disposed");
+  } finally { await runtime.dispose(); }
+});
+
+
+test("standalone helper construction releases its owned namespace on invalid ring input", async () => {
+  await expect(NetHelper.create(new SharedArrayBuffer(0))).rejects.toBeInstanceOf(RangeError);
 });

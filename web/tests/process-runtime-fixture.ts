@@ -1,5 +1,4 @@
-import { NetHelper, NetNamespace } from "waffle/browser/net/helper";
-import type { RuntimeNetwork } from "waffle";
+import { createRuntimeNetwork } from "../node_modules/waffle/browser/net/runtime.ts";
 import { BrowserProcessBroker } from "waffle/browser/process-broker";
 import { MemFS } from "waffle/fs/memory";
 import { connectFilesystemIdentity, type FilesystemIdentity } from "waffle/fs";
@@ -9,7 +8,8 @@ import { ProcessTable } from "waffle/proc/table";
 import { compileInterruptible } from "waffle/interrupt/loader";
 import { getVfsDescriptor } from "waffle";
 import { createProcessIdentity } from "waffle/browser/process-context";
-import type { Runtime, GuestLauncher, ProcessService, RuntimeFilesystem, RuntimeConsumer } from "waffle";
+import type { GuestLauncher, ProcessService, RuntimeFilesystem, RuntimeConsumer } from "waffle";
+import type { ProcessRuntime } from "../../src/process-runtime.js";
 
 /** A process-only fixture: no page owner, filesystem worker, browser cache or service locator.
  * Production composition is covered by the runtime facade tests; these inject explicit owners
@@ -17,7 +17,7 @@ import type { Runtime, GuestLauncher, ProcessService, RuntimeFilesystem, Runtime
  */
 export function processRuntimeFixture(overrides: Partial<RuntimeFilesystem>, options: {
   activate?: () => Promise<typeof import("waffle/proc")>;
-} = {}): Runtime {
+} = {}): ProcessRuntime {
   const unused = (): never => { throw new Error("Unexpected filesystem operation in process-only fixture"); };
   let filesystem: RuntimeFilesystem = {
     vfs: getVfsDescriptor("memory"), state: { status: "ready" }, workspace: undefined, resolvePath: unused, ownershipLost: false, createIdentity: unused, fork: unused, connect: unused,
@@ -40,19 +40,18 @@ export function processRuntimeFixture(overrides: Partial<RuntimeFilesystem>, opt
   let activation: Promise<ProcessService> | undefined;
   let disposed = false;
   let disposal: Promise<void> | undefined;
-  const namespace = new NetNamespace();
-  const helpers = new Set<NetHelper>();
-  const network: RuntimeNetwork = { lookup() { throw new Error("Unexpected network lookup in process-only fixture"); }, createHelper({ ring, fetch, hooks }) {
-    if (disposed) throw new Error("Runtime is disposed");
-    const helper = new NetHelper(ring, fetch, hooks, namespace);
-    helpers.add(helper);
-    return helper;
-  } };
+  const assertLive = () => { if (disposed) throw new Error("Runtime is disposed"); };
+  let networkOwner: ReturnType<typeof createRuntimeNetwork> | undefined;
   const consumers = new Set<RuntimeConsumer>();
   let service!: ProcessService;
   return {
     hostIdentity: null, filesystem, identities,
-    async network() { if (disposed) throw new Error("Runtime is disposed"); return network; },
+    async network() {
+      assertLive();
+      const owner = await (networkOwner ??= createRuntimeNetwork(assertLive));
+      assertLive();
+      return owner.network;
+    },
     get disposed() { return disposed; },
     retainConsumer(consumer) {
       if (disposed) throw new Error("Runtime is disposed");
@@ -115,8 +114,8 @@ export function processRuntimeFixture(overrides: Partial<RuntimeFilesystem>, opt
           const stops = await Promise.allSettled(retained.map(consumer => Promise.resolve().then(() => consumer.stop())));
           for (const result of stops) if (result.status === "rejected") errors.push(result.reason);
           consumers.clear();
-          for (const helper of helpers) helper.dispose();
-          helpers.clear();
+          try { await networkOwner?.then(owner => owner.dispose(), () => {}); }
+          catch (error) { errors.push(error); }
         }
         try {
           if (failures.length) await broker?.quiesce();

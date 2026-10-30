@@ -11,16 +11,26 @@ declare const self: Worker;
 type Init = { type: "init"; ring: SharedArrayBuffer };
 
 let helper: NetHelper | null = null;
+let startup: Promise<NetHelper | null> | undefined;
 const servers = new Map<number, ReturnType<typeof Bun.serve>>();
 
 self.onmessage = (event: MessageEvent<Init | NetRequest>) => {
   const msg = event.data;
   if (msg.type === "init") {
-    helper = new NetHelper(msg.ring, { listening: serve, stopped: unserve });
+    startup = NetHelper.create(msg.ring, { listening: serve, stopped: unserve }).then(
+      ready => helper = ready,
+      reportWorkerError,
+    );
     return;
   }
-  helper?.handle(msg);
+  if (helper) helper.handle(msg);
+  else void startup?.then(ready => ready?.handle(msg)).catch(reportWorkerError);
 };
+
+function reportWorkerError(error: unknown): null {
+  queueMicrotask(() => { throw error; });
+  return null;
+}
 
 function serve(port: number): void {
   if (!helper) return;
