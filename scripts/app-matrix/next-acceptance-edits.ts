@@ -77,7 +77,7 @@ async function waitCompileError(page: Page, url: string, deadline: number) {
   let lastPoll: { requestSequence: number; status: number; bytes: number; matched: boolean } | undefined;
   while (Date.now() < deadline) {
     try {
-      const response = await requestProbe(page, { url, deadline, expectedStatus: null, sequence: ++requestSequence });
+      const response = await requestProbe(page, { url, deadline, expectedStatus: null, sequence: ++requestSequence, headers: { "x-bun-error-phase-probe": `compile-error-${requestSequence}` } });
       const matched = response.status === 500 && /broken|Unexpected token|Parsing ecmascript/i.test(response.body);
       lastPoll = { requestSequence, status: response.status, bytes: response.bytesRead, matched };
       if (matched) return;

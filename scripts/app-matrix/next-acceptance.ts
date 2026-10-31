@@ -21,6 +21,7 @@ import { runAcceptancePhase } from "./next-acceptance-phase";
 import { acceptanceBudget, acceptanceTimeouts, timeoutOptions } from "./next-acceptance-options";
 import { routeCases, runRouteCase, overlappingRequests } from "./next-acceptance-cases";
 import { fixtureSources, stageFixture } from "./next-acceptance-fixture";
+import { applyBrowserErrorPhaseObserver } from "./next-acceptance-observer";
 import { registryReceipt } from "./next-acceptance-registry";
 import { verifyAcceptanceAssets } from "./next-acceptance-assets";
 import { emptyMemory, memoryGate, parseMemory, resultTable, type AcceptanceEngine, type MemorySample, type Outcome, type PhaseResult } from "./next-acceptance-model";
@@ -33,6 +34,7 @@ const { values } = parseArgs({ options: {
   phases: { type: "string", default: "install,build,start,dev" },
   ...timeoutOptions, "idle-ms": { type: "string", default: "1500" },
   "min-headroom-mib": { type: "string", default: "32" }, "max-growth-mib": { type: "string", default: "16" },
+  "phase-observation": { type: "boolean", default: false },
 } });
 if (values.engine !== "quickjs" && values.engine !== "jsc" && values.engine !== "browser") throw new Error("--engine quickjs|jsc|browser is required");
 if (!values["web-root"] || !values.output || !/^[a-f0-9]{40}$/.test(values["runtime-revision"] ?? "")) throw new Error("--web-root, --output and --runtime-revision <full SHA> are required");
@@ -55,9 +57,11 @@ const idle = numeric("idle-ms", 1000, 60000);
 const port = numeric("port", 1024, 65535);
 const minHeadroom = numeric("min-headroom-mib", 1, 4096);
 const maxGrowth = numeric("max-growth-mib", 0, 4096);
+const phaseObservation = values["phase-observation"] === true;
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const sources = fixtureSources(fixture);
 const staged = stageFixture(sources);
+if (engine === "browser" && phaseObservation) applyBrowserErrorPhaseObserver(staged.files);
 const rows: PhaseResult[] = [];
 const samples: MemorySample[] = [];
 const external: string[] = [];
@@ -91,7 +95,7 @@ function save() {
     schema: 1, engine, observedEngine, browser: { name: "chromium", version: browserVersion },
     fixture: { path: "examples/next-acceptance", sourceRevision, sha256: digest(JSON.stringify(sources)), lockSha256: digest(sources["bun.lock"] ?? ""), stagedSha256: digest(JSON.stringify(staged.files)), config: staged.config, dependencies: JSON.parse(sources["package.json"] ?? "{}").dependencies },
     runtime: { revision: values["runtime-revision"], revisionSource: "caller supplied; compare to producer receipt", assets, webRoot, receipt: values["runtime-receipt"] ? resolve(values["runtime-receipt"]) : null },
-    parameters: { cycles, ...timeouts, idleMs: idle, minHeadroomMiB: minHeadroom, maxGrowthMiB: maxGrowth, phases: Array.from(phases) },
+    parameters: { cycles, ...timeouts, idleMs: idle, minHeadroomMiB: minHeadroom, maxGrowthMiB: maxGrowth, phases: Array.from(phases), phaseObservation },
     completedCycles, devProcessId, droppedSamples, samplerErrors, failedAllocations, rebuilds, rows, samples,
     network: { mode: mirror ? "registry replay" : "live npm (diagnostic)", external, mirror: mirror?.snapshot() }, cleanup,
     acceptance: rows.length > 0 && rows.every(row => row.status === "pass") && cleanup === "pass" && !samplerErrors.length && !droppedSamples,
@@ -231,12 +235,142 @@ async function stopServer(page: Page, mode: string) {
   writeFileSync(join(output, `${mode}.log`), await terminalText(page));
 }
 
+function observerRecords(terminal: string, probe: string) {
+  return terminal.split("\n").flatMap(line => {
+    const prefix = "[guest-error-phase] ";
+    if (!line.startsWith(prefix)) return [];
+    try {
+      const value: unknown = JSON.parse(line.slice(prefix.length));
+      if (!value || typeof value !== "object") return [];
+      const record = value as Record<string, unknown>;
+      if (record.probe !== probe || typeof record.stage !== "string") return [];
+      return [record];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function requirePhaseRecords(terminal: string, probe: string, expected: readonly { stage: string; field?: string; value?: string }[]) {
+  const records = observerRecords(terminal, probe);
+  for (const requirement of expected) {
+    const record = records.find(item => item.stage === requirement.stage && (!requirement.field || item[requirement.field] === requirement.value));
+    assert.ok(record, `Observer evidence ${probe}/${requirement.stage}${requirement.field ? ` ${requirement.field}=${requirement.value}` : ""}; records: ${records.map(item => String(item.stage)).join(",") || "none"}`);
+  }
+  return records;
+}
+
+function requireServingObserver(responseBody: string): void {
+  const observed: unknown = JSON.parse(responseBody);
+  assert.ok(observed && typeof observed === "object" && "observer" in observed, "Context route must acknowledge the Browser phase observer");
+  const observer = (observed as Record<string, unknown>).observer;
+  assert.ok(observer && typeof observer === "object", "Observer acknowledgement must be an object");
+  const observerRecord = observer as Record<string, unknown>;
+  assert.equal(observerRecord.servingContext, true, "Observer must run in the Next serving worker");
+  assert.equal(observerRecord.registered, true, "Observer register() must run");
+  assert.ok(observerRecord.registration && typeof observerRecord.registration === "object", "Observer acknowledgement must include registration");
+  const registration = observerRecord.registration as Record<string, unknown>;
+  assert.equal(registration.nextWorker, true, "Observer registration must identify the Next worker");
+  assert.equal(registration.moduleCacheAccess, true, "Observer must use the public CommonJS cache provider");
+  assert.equal(registration.provider, "module.createRequire", "Observer must use the qualified public provider");
+  const modules = registration.modules;
+  assert.ok(Array.isArray(modules), "Observer must report cached Next modules");
+  const expectedModules = [
+    ["base-server", "/next/dist/server/base-server.js", "BaseServer"],
+    ["next-server", "/next/dist/server/next-server.js", "NextNodeServer"],
+    ["next-dev-server", "/next/dist/server/dev/next-dev-server.js", "DevServer"],
+  ] as const;
+  for (const [label, suffix, constructor] of expectedModules) {
+    const module = modules.find(value => value && typeof value === "object" && value.label === label) as Record<string, unknown> | undefined;
+    assert.ok(module, `Missing cached module ${label}`);
+    assert.equal(typeof module.path, "string");
+    assert.ok((module.path as string).endsWith(suffix), `Unexpected cached module path for ${label}`);
+    assert.equal(module.defaultConstructor, constructor, `Unexpected cached constructor for ${label}`);
+  }
+  const hooks = registration.hooks;
+  assert.ok(Array.isArray(hooks), "Observer must report cached hook installation");
+  for (const target of ["handle-request-base", "handle-request-dev", "find-page-components-dev", "find-page-components-parent", "ensure-page", "error-render", "error-render-base", "render-components", "send-render-result"]) {
+    const hook = hooks.find(value => value && typeof value === "object" && value.target === target) as Record<string, unknown> | undefined;
+    assert.ok(hook, `Missing installed hook ${target}`);
+    assert.ok(Array.isArray(hook.installed) && hook.installed.includes(target), `Hook was not installed ${target}`);
+  }
+}
+
+function verifyTaggedPhases(terminal: string, probe: string, requireCompile: boolean) {
+  const names = ["handle-request-dev", "handle-request-base", "find-page-components-dev", "find-page-components-parent", "render-components", "send-render-result"];
+  if (requireCompile) names.push("ensure-page");
+  const records = requirePhaseRecords(terminal, probe, [{ stage: "request-event" }, { stage: "request" }, { stage: "end:return" }]);
+  const ids = new Set(records.map(item => item.requestId));
+  assert.equal(ids.size, 1, `Each ${probe} phase must belong to one request object`);
+  assert.equal(typeof records[0]?.requestId, "number", `Missing request identity ${probe}`);
+  assert.ok(records.every(item => item.correlation === "request-object-async-context"), `Missing exact identity ${probe}`);
+  for (const name of names) verifyInterval(records, name, probe);
+  return records;
+}
+
+function verifyInterval(records: Record<string, unknown>[], name: string, probe: string) {
+  const entries = records.filter(item => item.stage === `${name}:entry`);
+  assert.ok(entries.length, `Missing ${probe}/${name}:entry`);
+  for (const entry of entries) {
+    const returned = records.find(item => item.stage === `${name}:return` && item.callId === entry.callId);
+    const resolved = records.find(item => item.stage === `${name}:resolve` && item.callId === entry.callId);
+    assert.ok(returned && resolved, `Missing same-call successful interval ${probe}/${name}`);
+    assert.ok(Number(resolved.at) >= Number(entry.at), `Invalid interval ${probe}/${name}`);
+  }
+}
+
+async function runPhaseObservationControl(page: Page, base: string, timeout: number, owner: Page, output: string) {
+  const acknowledgement = await requestProbe(page, { url: new URL("api/context", base).href, deadline: Date.now() + timeout });
+  writeFileSync(join(output, "serving-observer.json"), acknowledgement.body);
+  requireServingObserver(acknowledgement.body);
+  const dynamic = await requestProbe(page, { url: new URL("dynamic", base).href, deadline: Date.now() + timeout, headers: { "x-bun-writer-probe": "phase-normal-dynamic" } });
+  assert.equal(dynamic.status, 200);
+  assert.ok(dynamic.body.includes("server-original"));
+  const missing = await requestProbe(page, { url: new URL("missing-acceptance", base).href, deadline: Date.now() + timeout, expectedStatus: 404, headers: { "x-bun-writer-probe": "phase-normal-missing" } });
+  assert.equal(missing.status, 404);
+  assert.ok(missing.body.includes("NEXT-01 missing"));
+  const deadline = Date.now() + timeout;
+  const probes = ["phase-overlap-a", "phase-overlap-b"];
+  await page.evaluate(probes => { for (const probe of probes) document.cookie = `next-marker-${probe}=${probe}; path=/`; }, probes);
+  const responses = await Promise.all(probes.map(probe => requestProbe(page, { url: new URL("dynamic", base).href, deadline,
+    headers: { "x-bun-writer-probe": probe, "x-next-marker": probe } })));
+  await page.evaluate(probes => { for (const probe of probes) document.cookie = `next-marker-${probe}=; max-age=0; path=/`; }, probes);
+  writeFileSync(join(output, "overlap-responses.json"), JSON.stringify(responses));
+  for (const [index, response] of responses.entries()) verifyOverlapBody(response.body, probes[index] ?? "");
+  const terminal = await terminalText(owner);
+  writeFileSync(join(output, "phase-control.log"), terminal);
+  verifyTaggedPhases(terminal, "phase-normal-dynamic", false);
+  verifyTaggedPhases(terminal, "phase-normal-missing", true);
+  const [first, second] = probes.map(probe => verifyTaggedPhases(terminal, probe, false));
+  assert.ok(first && second);
+  assert.notEqual(first[0]?.requestId, second[0]?.requestId, "Overlapping same-URL requests need distinct object identities");
+  const start = (records: Record<string, unknown>[]) => Number(records.find(item => item.stage === "request")?.at);
+  const end = (records: Record<string, unknown>[]) => Number(records.find(item => item.stage === "end:return")?.at);
+  assert.ok(Math.max(start(first), start(second)) < Math.min(end(first), end(second)), "Tagged requests must actually overlap");
+  writeFileSync(join(output, "phase-coverage-qualified.json"), JSON.stringify({ identity: "request-object-async-context", probes, invalidEditAllowed: true, at: Date.now() }));
+}
+
+function verifyOverlapBody(body: string, probe: string) {
+  const normalized = body.replaceAll("&quot;", '"');
+  for (const field of ["header", "cookie", "after", "cookieAfter"]) assert.ok(normalized.includes(`"${field}":"${probe}"`), `Overlap ${probe} lost ${field}`);
+}
+
 async function serverCases(owner: Page, page: Page, base: string, mode: "start" | "dev", source: GuestSource, traffic: Awaited<ReturnType<typeof observeNativeProductTraffic>>) {
-  await phase(`${mode}:http-ready`, async () => {
+  const httpReady = await phase(`${mode}:http-ready`, async () => {
     const probe = await page.context().newPage();
     try { await waitForPreviewReady(probe, base, Date.now() + timeout, 1000); }
     finally { await probe.close(); }
   }, mode);
+  if (phaseObservation) {
+    if (mode !== "dev" || !httpReady) return;
+    record("dev:warm", { status: "pass", detail: "Bounded phase observation skips broad route warm-up" });
+    await phase("dev:process", async () => { devProcessId = await serverPid(page, base); }, "dev:warm");
+    const controlPassed = await phase("dev:phase-observer-control", () => runPhaseObservationControl(page, base, timeout, owner, output), "dev:warm");
+    if (!controlPassed) return;
+    await phase("dev:compile-recovery", () => compileErrorRecovery(page, base, source, timeout), "dev:warm");
+    await phase("dev:application-recovery", () => runRouteCase("application-error", page, base, timeout), "dev:warm");
+    return;
+  }
   for (const name of routeCases) await phase(`${mode}:${name}`, async () => { await alive(owner); await runRouteCase(name, page, base, timeout); await alive(owner); }, `${mode}:http-ready`);
   if (mode !== "dev") return;
   const warmed = routeCases.every(name => rows.find(row => row.phase === `dev:${name}`)?.status === "pass");
