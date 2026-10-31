@@ -83,6 +83,8 @@ pub extern "C" fn quickjs_memory_telemetry_refresh() -> *const QuickJsMemoryTele
 }
 
 unsafe extern "C" {
+    fn JS_bunwasm_GcTriggerBefore(rt: *mut qjs::JSRuntime);
+    fn JS_bunwasm_GcTriggerAfterEmit(rt: *mut qjs::JSRuntime);
     fn JS_bunwasm_MemoryTelemetry(rt: *mut qjs::JSRuntime) -> *const QuickJsMemoryTelemetry;
     fn JS_bunwasm_RefreshMemoryTelemetry(rt: *mut qjs::JSRuntime) -> *const QuickJsMemoryTelemetry;
     fn JS_bunwasm_GetAllocationFailure(
@@ -532,7 +534,11 @@ impl Engine for QuickJs {
     }
 
     fn gc(&self) {
+        // SAFETY: the runtime is live; snapshots do not allocate or enter JS.
+        unsafe { JS_bunwasm_GcTriggerBefore(self.0.runtime_raw) };
         self.ctx().run_gc();
+        // SAFETY: capture follows the existing collection, before bounded output.
+        unsafe { JS_bunwasm_GcTriggerAfterEmit(self.0.runtime_raw) };
     }
 
     fn memory_usage(&self) -> Val {
@@ -745,6 +751,547 @@ fn unerase<'js>(v: V) -> Value<'js> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GC_TRIGGER_LOG: usize = 32;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct GcFiring {
+        ordinal: u64,
+        pre: u64,
+        threshold_before: u64,
+        post: u64,
+        threshold_after: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct GcSnapshot {
+        size: u64,
+        count: u64,
+        threshold: u64,
+        run_gc_entries: u64,
+        trigger_entered: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct GcRecord {
+        owner_runtime: u64,
+        foreign_events: u64,
+        object_operand: u64,
+        run_gc_entries: u64,
+        trigger_entered: u64,
+        trigger_returned: u64,
+        sum_pre: u64,
+        sum_post: u64,
+        emit_ordinal: u64,
+        emit_failed: bool,
+        invalid: bool,
+        before: GcSnapshot,
+        after: GcSnapshot,
+        log: [GcFiring; GC_TRIGGER_LOG],
+    }
+
+    const EMPTY_FIRING: GcFiring = GcFiring {
+        ordinal: 0,
+        pre: u64::MAX,
+        threshold_before: u64::MAX,
+        post: u64::MAX,
+        threshold_after: u64::MAX,
+    };
+
+    type TestWrite = unsafe extern "C" fn(i32, *const std::ffi::c_void, usize) -> isize;
+
+    unsafe extern "C" {
+        fn JS_bunwasm_GcTriggerTestRecord() -> *mut GcRecord;
+        fn JS_bunwasm_GcTriggerTestSnapshot(rt: *mut qjs::JSRuntime) -> GcSnapshot;
+        fn JS_bunwasm_GcTriggerTestAfterEmit(rt: *mut qjs::JSRuntime, fd: i32);
+        fn JS_bunwasm_GcTriggerTestEmit(fd: i32);
+        fn JS_bunwasm_GcTriggerTestSetWrite(writer: Option<TestWrite>);
+    }
+
+    #[derive(Debug, Default)]
+    struct WriteState {
+        actions: std::collections::VecDeque<isize>,
+        calls: usize,
+        bytes: Vec<u8>,
+        observations: Vec<GcSnapshot>,
+    }
+
+    thread_local! {
+        static TEST_WRITE_STATE: RefCell<WriteState> = RefCell::new(WriteState::default());
+        static TEST_WRITE_RUNTIME: Cell<*mut qjs::JSRuntime> = const { Cell::new(std::ptr::null_mut()) };
+    }
+
+    unsafe extern "C" fn scripted_write(
+        _fd: i32,
+        buffer: *const std::ffi::c_void,
+        length: usize,
+    ) -> isize {
+        TEST_WRITE_STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.calls += 1;
+            let runtime = TEST_WRITE_RUNTIME.with(Cell::get);
+            if !runtime.is_null() {
+                state.observations.push(snapshot(runtime));
+            }
+            let action = state.actions.pop_front().unwrap_or(-2);
+            if action <= 0 {
+                return action;
+            }
+            let written = length.min(action as usize);
+            // SAFETY: QuickJS supplies a live buffer of `length` bytes for this call.
+            let bytes = unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), written) };
+            state.bytes.extend_from_slice(bytes);
+            written as isize
+        })
+    }
+
+    fn use_writes(actions: &[isize]) {
+        TEST_WRITE_STATE.with(|state| {
+            *state.borrow_mut() = WriteState {
+                actions: actions.iter().copied().collect(),
+                calls: 0,
+                bytes: Vec::new(),
+                observations: Vec::new(),
+            };
+        });
+        // SAFETY: the callback is synchronous and its thread-local state outlives the call.
+        unsafe { JS_bunwasm_GcTriggerTestSetWrite(Some(scripted_write)) };
+    }
+
+    fn take_writes() -> WriteState {
+        // SAFETY: clears this thread's test callback without entering QuickJS.
+        unsafe { JS_bunwasm_GcTriggerTestSetWrite(None) };
+        TEST_WRITE_RUNTIME.with(|runtime| runtime.set(std::ptr::null_mut()));
+        TEST_WRITE_STATE.with(|state| state.take())
+    }
+
+    fn record() -> GcRecord {
+        // SAFETY: native controls copy the current thread's fixed-layout record.
+        unsafe { *JS_bunwasm_GcTriggerTestRecord() }
+    }
+
+    fn set_record(value: GcRecord) {
+        // SAFETY: native controls replace the current thread's record between emissions.
+        unsafe { *JS_bunwasm_GcTriggerTestRecord() = value };
+    }
+
+    fn snapshot(rt: *mut qjs::JSRuntime) -> GcSnapshot {
+        // SAFETY: the raw runtime is live and no JS is executing.
+        unsafe { JS_bunwasm_GcTriggerTestSnapshot(rt) }
+    }
+
+    fn before(rt: *mut qjs::JSRuntime) {
+        // SAFETY: the raw runtime is live and no JS is executing.
+        unsafe { JS_bunwasm_GcTriggerBefore(rt) };
+    }
+
+    fn run_gc(rt: *mut qjs::JSRuntime) {
+        // SAFETY: the raw runtime is live and no JS is executing.
+        unsafe { qjs::JS_RunGC(rt) };
+    }
+
+    fn emit_after(rt: *mut qjs::JSRuntime, actions: &[isize]) -> WriteState {
+        use_writes(actions);
+        TEST_WRITE_RUNTIME.with(|runtime| runtime.set(rt));
+        // SAFETY: the raw runtime is live; the host-only fd is consumed by the test writer.
+        unsafe { JS_bunwasm_GcTriggerTestAfterEmit(rt, 2) };
+        take_writes()
+    }
+
+    fn emit_current(actions: &[isize]) -> WriteState {
+        use_writes(actions);
+        // SAFETY: the host-only fd is consumed by the test writer.
+        unsafe { JS_bunwasm_GcTriggerTestEmit(2) };
+        take_writes()
+    }
+
+    struct RawRuntime(*mut qjs::JSRuntime);
+
+    impl RawRuntime {
+        fn new() -> Self {
+            // SAFETY: creates an independent native runtime.
+            let runtime = unsafe { qjs::JS_NewRuntime() };
+            assert!(!runtime.is_null());
+            Self(runtime)
+        }
+
+        fn raw(&self) -> *mut qjs::JSRuntime {
+            self.0
+        }
+    }
+
+    impl Drop for RawRuntime {
+        fn drop(&mut self) {
+            // SAFETY: contexts are dropped first; this runtime is owned by the guard.
+            unsafe { qjs::JS_FreeRuntime(self.0) };
+        }
+    }
+
+    struct RawContext {
+        _runtime: RawRuntime,
+        raw: *mut qjs::JSContext,
+    }
+
+    impl RawContext {
+        fn new() -> Self {
+            let runtime = RawRuntime::new();
+            // SAFETY: creates a context owned by the new runtime.
+            let raw = unsafe { qjs::JS_NewContext(runtime.raw()) };
+            assert!(!raw.is_null());
+            Self {
+                _runtime: runtime,
+                raw,
+            }
+        }
+
+        fn runtime(&self) -> *mut qjs::JSRuntime {
+            self._runtime.raw()
+        }
+    }
+
+    impl Drop for RawContext {
+        fn drop(&mut self) {
+            // SAFETY: the context is live and belongs to the guarded runtime.
+            unsafe { qjs::JS_FreeContext(self.raw) };
+        }
+    }
+
+    fn make_cycle(context: &RawContext) {
+        // SAFETY: all values belong to this live context; the property retains one self-reference.
+        unsafe {
+            let object = qjs::JS_NewObject(context.raw);
+            assert!(!qjs::JS_IsException(object));
+            let key = b"other\0";
+            let result = qjs::JS_SetPropertyStr(
+                context.raw,
+                object,
+                key.as_ptr().cast(),
+                qjs::JS_DupValue(context.raw, object),
+            );
+            assert!(result >= 0);
+            qjs::JS_FreeValue(context.raw, object);
+        }
+    }
+
+    fn fixture(label: &str, bytes: &[u8]) {
+        assert!(bytes.len() <= 4096);
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        assert!(!bytes[..bytes.len() - 1].contains(&b'\n'));
+        let line = std::str::from_utf8(bytes).unwrap();
+        assert!(line.is_ascii());
+        println!("QJS_TRIGGER_FIXTURE {label} {}", &line[..line.len() - 1]);
+    }
+
+    fn assert_firing(firing: GcFiring, object_operand: u64) {
+        assert!((firing.pre as u128) + (object_operand as u128) > firing.threshold_before as u128);
+        assert_eq!(firing.threshold_after, firing.post + firing.post / 2);
+    }
+
+    fn assert_record_g4(value: &GcRecord) {
+        assert_ne!(value.owner_runtime, 0);
+        assert_eq!(value.foreign_events, 0);
+        assert_eq!(value.trigger_entered, value.trigger_returned);
+        let count = (value.trigger_entered as usize).min(GC_TRIGGER_LOG);
+        let first = value.trigger_entered - count as u64;
+        for index in 0..count {
+            let firing = value.log[(first as usize + index) % GC_TRIGGER_LOG];
+            assert_eq!(firing.ordinal, first + index as u64 + 1);
+            assert_firing(firing, value.object_operand);
+        }
+        if count == 0 {
+            assert_eq!(value.before.threshold, 262144);
+            return;
+        }
+        let newest = value.log[(value.trigger_entered as usize - 1) % GC_TRIGGER_LOG];
+        assert_eq!(value.before.threshold, newest.threshold_after);
+    }
+
+    fn assert_explicit_relations(value: &GcRecord, immediate: GcSnapshot) {
+        assert_eq!(value.after, immediate);
+        assert_eq!(value.after.run_gc_entries - value.before.run_gc_entries, 1);
+        assert_eq!(value.after.trigger_entered, value.before.trigger_entered);
+        assert_eq!(value.after.threshold, value.before.threshold);
+        assert_eq!(value.before.run_gc_entries, value.before.trigger_entered);
+        assert_eq!(value.before.trigger_entered, value.trigger_entered);
+        assert_eq!(value.after.trigger_entered, value.trigger_entered);
+    }
+
+    fn assert_write_snapshots(writes: &WriteState, immediate: GcSnapshot) {
+        assert!(!writes.observations.is_empty());
+        for observation in &writes.observations {
+            assert_eq!(*observation, immediate);
+        }
+    }
+
+    fn raw_runtime_control() {
+        let runtime = RawRuntime::new();
+        before(runtime.raw());
+        let value = record();
+        assert_eq!(value.owner_runtime, runtime.raw() as u64);
+        assert_eq!(value.foreign_events, 0);
+        assert_eq!(value.run_gc_entries, 0);
+        assert_eq!(value.trigger_entered, 0);
+        assert_eq!(value.trigger_returned, 0);
+        assert_eq!(value.before.threshold, 262144);
+        assert!(value.before.count > 0);
+        for firing in value.log {
+            assert_eq!(firing, EMPTY_FIRING);
+        }
+    }
+
+    fn firing_history_control() {
+        let context = RawContext::new();
+        before(context.runtime());
+        let initial = record();
+        let target = initial.trigger_entered + 40;
+        // SAFETY: test-only threshold control makes the next object cross immediately.
+        unsafe { qjs::JS_SetGCThreshold(context.runtime(), initial.before.size + 1) };
+        let mut seen = initial.trigger_entered;
+        let mut observed_pre = 0_u64;
+        let mut observed_post = 0_u64;
+        let mut iterations = 0;
+        while seen < target {
+            make_cycle(&context);
+            let current = record();
+            assert!(current.trigger_entered <= target);
+            while seen < current.trigger_entered {
+                seen += 1;
+                let firing = current.log[(seen as usize - 1) % GC_TRIGGER_LOG];
+                assert_eq!(firing.ordinal, seen);
+                assert_firing(firing, current.object_operand);
+                observed_pre = observed_pre.checked_add(firing.pre).unwrap();
+                observed_post = observed_post.checked_add(firing.post).unwrap();
+            }
+            iterations += 1;
+            assert!(
+                iterations < 20_000,
+                "automatic collection did not reach 40 new firings"
+            );
+        }
+        before(context.runtime());
+        let final_record = record();
+        assert_eq!(final_record.trigger_entered, target);
+        assert_eq!(final_record.trigger_returned, target);
+        assert_eq!(final_record.run_gc_entries, target);
+        assert_eq!(final_record.sum_pre - initial.sum_pre, observed_pre);
+        assert_eq!(final_record.sum_post - initial.sum_post, observed_post);
+        assert_record_g4(&final_record);
+    }
+
+    fn non_object_crossing_control() {
+        let context = RawContext::new();
+        before(context.runtime());
+        let initial = record();
+        // SAFETY: the next object is exactly at the boundary; strings do not use its preflight.
+        unsafe {
+            qjs::JS_SetGCThreshold(
+                context.runtime(),
+                initial.before.size + initial.object_operand,
+            );
+        }
+        let source = vec![b'x'; 64 * 1024];
+        // SAFETY: the source is live for the call and QuickJS copies it into a retained string.
+        let text = unsafe {
+            qjs::JS_NewStringLen(context.raw, source.as_ptr().cast(), source.len() as u64)
+        };
+        // SAFETY: the value was returned by this live context.
+        assert!(unsafe { !qjs::JS_IsException(text) });
+        before(context.runtime());
+        let crossed = record();
+        assert_eq!(crossed.trigger_entered, initial.trigger_entered);
+        assert!(crossed.before.size + crossed.object_operand > crossed.before.threshold);
+        // SAFETY: this object performs the unchanged creation preflight exactly once.
+        let object = unsafe { qjs::JS_NewObject(context.raw) };
+        // SAFETY: the value was returned by this live context.
+        assert!(unsafe { !qjs::JS_IsException(object) });
+        before(context.runtime());
+        let fired = record();
+        assert_eq!(fired.trigger_entered, initial.trigger_entered + 1);
+        assert_eq!(fired.trigger_returned, fired.trigger_entered);
+        assert_record_g4(&fired);
+        // SAFETY: release the native references before context teardown.
+        unsafe {
+            qjs::JS_FreeValue(context.raw, object);
+            qjs::JS_FreeValue(context.raw, text);
+        }
+    }
+
+    fn no_reclaim_control() {
+        let runtime = RawRuntime::new();
+        before(runtime.raw());
+        run_gc(runtime.raw());
+        let immediate = snapshot(runtime.raw());
+        let writes = emit_after(runtime.raw(), &[4096]);
+        let value = record();
+        assert_eq!(writes.calls, 1);
+        assert!(!value.emit_failed);
+        assert_explicit_relations(&value, immediate);
+        assert_write_snapshots(&writes, immediate);
+        assert_eq!(value.before.size, value.after.size);
+        assert_eq!(value.before.threshold, 262144);
+        assert_record_g4(&value);
+        fixture("no_reclaim", &writes.bytes);
+    }
+
+    fn positive_reclaim_control() {
+        let context = RawContext::new();
+        for _ in 0..16 {
+            make_cycle(&context);
+        }
+        before(context.runtime());
+        run_gc(context.runtime());
+        let immediate = snapshot(context.runtime());
+        let writes = emit_after(context.runtime(), &[4096]);
+        let value = record();
+        assert!(value.after.size < value.before.size);
+        assert!(!value.emit_failed);
+        assert_explicit_relations(&value, immediate);
+        assert_write_snapshots(&writes, immediate);
+        assert_record_g4(&value);
+        fixture("positive_reclaim", &writes.bytes);
+    }
+
+    fn foreign_runtime_control() {
+        let owner = RawRuntime::new();
+        let foreign = RawRuntime::new();
+        let initial = record();
+        run_gc(foreign.raw());
+        let mut expected = initial;
+        expected.foreign_events += 1;
+        assert_eq!(record(), expected);
+        before(owner.raw());
+        assert_eq!(record().foreign_events, expected.foreign_events);
+    }
+
+    fn failed_write_control(actions: &[isize], expected_bytes: usize) {
+        let runtime = RawRuntime::new();
+        before(runtime.raw());
+        run_gc(runtime.raw());
+        let writes = emit_after(runtime.raw(), actions);
+        let value = record();
+        assert!(value.emit_failed);
+        assert_eq!(writes.calls, 8.min(actions.len()));
+        assert_eq!(writes.bytes.len(), expected_bytes);
+    }
+
+    fn emission_controls() {
+        failed_write_control(&[0], 0);
+        failed_write_control(&[-1], 0);
+        failed_write_control(&[1; 8], 8);
+
+        let partial = RawRuntime::new();
+        before(partial.raw());
+        run_gc(partial.raw());
+        let immediate = snapshot(partial.raw());
+        let writes = emit_after(partial.raw(), &[1, 2, 3, 4, 5, 6, 7, 4096]);
+        let value = record();
+        assert_eq!(writes.calls, 8);
+        assert!(!value.emit_failed);
+        assert_explicit_relations(&value, immediate);
+        assert_write_snapshots(&writes, immediate);
+        fixture("partial_complete", &writes.bytes);
+        drop(partial);
+
+        let closed = RawRuntime::new();
+        before(closed.raw());
+        run_gc(closed.raw());
+        take_writes();
+        // SAFETY: fd -1 deterministically fails in the real host write path.
+        unsafe { JS_bunwasm_GcTriggerTestAfterEmit(closed.raw(), -1) };
+        assert!(record().emit_failed);
+        let recovered = emit_current(&[4096]);
+        assert_eq!(recovered.calls, 1);
+        assert!(!record().emit_failed);
+        let line = std::str::from_utf8(&recovered.bytes).unwrap();
+        assert!(line.contains(" failed_prev=1 "));
+        fixture("failure_followup", &recovered.bytes);
+        drop(closed);
+
+        let overflow = RawRuntime::new();
+        let mut value = record();
+        value.emit_ordinal = u64::MAX;
+        set_record(value);
+        let writes = emit_current(&[4096]);
+        assert_eq!(writes.calls, 0);
+        assert!(writes.bytes.is_empty());
+        assert!(record().invalid);
+        assert!(record().emit_failed);
+        drop(overflow);
+
+        let invalid = RawRuntime::new();
+        let mut value = record();
+        value.invalid = true;
+        set_record(value);
+        let writes = emit_current(&[4096]);
+        assert_eq!(writes.calls, 0);
+        assert!(writes.bytes.is_empty());
+        assert!(record().emit_failed);
+        drop(invalid);
+
+        let maximum = RawRuntime::new();
+        let owner = maximum.raw() as u64;
+        let mut value = record();
+        let max_snapshot = GcSnapshot {
+            size: u64::MAX,
+            count: u64::MAX,
+            threshold: u64::MAX,
+            run_gc_entries: u64::MAX,
+            trigger_entered: u64::MAX,
+        };
+        value.owner_runtime = u64::MAX;
+        value.foreign_events = u64::MAX;
+        value.object_operand = u64::MAX;
+        value.run_gc_entries = u64::MAX;
+        value.trigger_entered = u64::MAX;
+        value.trigger_returned = u64::MAX;
+        value.sum_pre = u64::MAX;
+        value.sum_post = u64::MAX;
+        value.emit_ordinal = u64::MAX - 1;
+        value.emit_failed = true;
+        value.invalid = false;
+        value.before = max_snapshot;
+        value.after = max_snapshot;
+        for index in 0..GC_TRIGGER_LOG {
+            let ordinal = u64::MAX - 31 + index as u64;
+            let slot = ((ordinal - 1) % GC_TRIGGER_LOG as u64) as usize;
+            value.log[slot] = GcFiring {
+                ordinal,
+                pre: u64::MAX,
+                threshold_before: u64::MAX,
+                post: u64::MAX,
+                threshold_after: u64::MAX,
+            };
+        }
+        set_record(value);
+        let writes = emit_current(&[4096]);
+        assert_eq!(writes.calls, 1);
+        assert!(writes.bytes.len() <= 4096);
+        fixture("max_width", &writes.bytes);
+        let mut value = record();
+        value.owner_runtime = owner;
+        set_record(value);
+    }
+
+    fn production_gc_control() {
+        let engine = QuickJs::new(Rc::new(InterruptHost::new(InterruptMode::Continue)));
+        engine.gc();
+        std::mem::forget(engine);
+    }
+
+    #[test]
+    fn gc_trigger_source_controls() {
+        raw_runtime_control();
+        firing_history_control();
+        non_object_crossing_control();
+        no_reclaim_control();
+        positive_reclaim_control();
+        foreign_runtime_control();
+        emission_controls();
+        production_gc_control();
+    }
 
     enum InterruptMode {
         Continue,

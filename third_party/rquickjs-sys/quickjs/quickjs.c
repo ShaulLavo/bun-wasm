@@ -1707,8 +1707,283 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
     return js_dup(v);
 }
 
+/* Diagnostic-only branch on original3cd; not public memory telemetry. */
+#define JS_BUNWASM_GC_LOG 32
+#define JS_BUNWASM_GC_LINE 4096
+
+typedef struct JSBunwasmGcFiring {
+    uint64_t ordinal, pre, threshold_before, post, threshold_after;
+} JSBunwasmGcFiring;
+
+typedef struct JSBunwasmGcSnapshot {
+    uint64_t size, count, threshold, run_gc_entries, trigger_entered;
+} JSBunwasmGcSnapshot;
+
+typedef struct JSBunwasmGcTriggerRecord {
+    uint64_t owner_runtime, foreign_events, object_operand;
+    uint64_t run_gc_entries, trigger_entered, trigger_returned;
+    uint64_t sum_pre, sum_post, emit_ordinal;
+    bool emit_failed, invalid;
+    JSBunwasmGcSnapshot before, after;
+    JSBunwasmGcFiring log[JS_BUNWASM_GC_LOG];
+} JSBunwasmGcTriggerRecord;
+
+#if defined(__wasm__)
+#define JS_BUNWASM_GC_STORAGE static
+#else
+#define JS_BUNWASM_GC_STORAGE static _Thread_local
+#endif
+JS_BUNWASM_GC_STORAGE JSBunwasmGcTriggerRecord js_bunwasm_gc_record;
+JS_BUNWASM_GC_STORAGE char js_bunwasm_gc_line[JS_BUNWASM_GC_LINE];
+
+#if !defined(__wasm__)
+typedef ssize_t JSBunwasmGcTestWrite(int fd, const void *buffer, size_t length);
+JS_BUNWASM_GC_STORAGE JSBunwasmGcTestWrite *js_bunwasm_gc_test_write;
+#endif
+
+static bool js_bunwasm_gc_add(uint64_t *value, uint64_t increment)
+{
+    if (increment > UINT64_MAX - *value) {
+        js_bunwasm_gc_record.invalid = true;
+        return false;
+    }
+    *value += increment;
+    return true;
+}
+
+static bool js_bunwasm_gc_owner(JSRuntime *rt)
+{
+    if (js_bunwasm_gc_record.owner_runtime == (uintptr_t)rt)
+        return true;
+    js_bunwasm_gc_add(&js_bunwasm_gc_record.foreign_events, 1);
+    return false;
+}
+
+static void js_bunwasm_gc_bind(JSRuntime *rt)
+{
+    JSBunwasmGcTriggerRecord *r = &js_bunwasm_gc_record;
+    if (r->owner_runtime)
+        return;
+    memset(r, 0, sizeof(*r));
+    r->owner_runtime = (uintptr_t)rt;
+    r->object_operand = sizeof(JSObject);
+    for (size_t i = 0; i < JS_BUNWASM_GC_LOG; i++)
+        r->log[i] = (JSBunwasmGcFiring){0, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX};
+}
+
+static uint64_t js_bunwasm_gc_enter(JSRuntime *rt)
+{
+    JSBunwasmGcTriggerRecord *r = &js_bunwasm_gc_record;
+    if (!js_bunwasm_gc_owner(rt) || r->invalid)
+        return 0;
+    if (!js_bunwasm_gc_add(&r->trigger_entered, 1))
+        return 0;
+    uint64_t k = r->trigger_entered;
+    r->log[(k - 1) % JS_BUNWASM_GC_LOG] = (JSBunwasmGcFiring){
+        k, rt->malloc_state.malloc_size, rt->malloc_gc_threshold, UINT64_MAX, UINT64_MAX
+    };
+    return k;
+}
+
+static void js_bunwasm_gc_return(JSRuntime *rt, uint64_t ordinal)
+{
+    JSBunwasmGcTriggerRecord *r = &js_bunwasm_gc_record;
+    if (!ordinal || r->invalid)
+        return;
+    JSBunwasmGcFiring *f = &r->log[(ordinal - 1) % JS_BUNWASM_GC_LOG];
+    if (f->ordinal != ordinal) {
+        r->invalid = true;
+        return;
+    }
+    f->post = rt->malloc_state.malloc_size;
+    f->threshold_after = rt->malloc_gc_threshold;
+    js_bunwasm_gc_add(&r->sum_pre, f->pre);
+    js_bunwasm_gc_add(&r->sum_post, f->post);
+    js_bunwasm_gc_add(&r->trigger_returned, 1);
+}
+
+static JSBunwasmGcSnapshot js_bunwasm_gc_snapshot(JSRuntime *rt)
+{
+    return (JSBunwasmGcSnapshot){
+        rt->malloc_state.malloc_size, rt->malloc_state.malloc_count,
+        rt->malloc_gc_threshold, js_bunwasm_gc_record.run_gc_entries,
+        js_bunwasm_gc_record.trigger_entered
+    };
+}
+
+static bool js_bunwasm_gc_text(size_t *used, const char *text)
+{
+    size_t length = strlen(text);
+    if (length > sizeof(js_bunwasm_gc_line) - *used)
+        return false;
+    memcpy(js_bunwasm_gc_line + *used, text, length);
+    *used += length;
+    return true;
+}
+
+static bool js_bunwasm_gc_number(size_t *used, uint64_t value)
+{
+    char digits[21];
+    char *end = digits + sizeof(digits) - 1;
+    *end = '\0';
+    do {
+        *--end = '0' + value % 10;
+        value /= 10;
+    } while (value);
+    return js_bunwasm_gc_text(used, end);
+}
+
+static bool js_bunwasm_gc_field(size_t *used, const char *key, uint64_t value)
+{
+    return js_bunwasm_gc_text(used, key) && js_bunwasm_gc_number(used, value);
+}
+
+static bool js_bunwasm_gc_snapshot_text(size_t *used, const char *key,
+                                      const JSBunwasmGcSnapshot *s)
+{
+    return js_bunwasm_gc_field(used, key, s->size) &&
+        js_bunwasm_gc_field(used, ",", s->count) &&
+        js_bunwasm_gc_field(used, ",", s->threshold) &&
+        js_bunwasm_gc_field(used, ",", s->run_gc_entries) &&
+        js_bunwasm_gc_field(used, ",", s->trigger_entered);
+}
+
+static bool js_bunwasm_gc_log_text(size_t *used)
+{
+    JSBunwasmGcTriggerRecord *r = &js_bunwasm_gc_record;
+    uint64_t count = r->trigger_entered < JS_BUNWASM_GC_LOG ? r->trigger_entered : JS_BUNWASM_GC_LOG;
+    uint64_t first = r->trigger_entered - count;
+    for (uint64_t i = 0; i < count; i++) {
+        JSBunwasmGcFiring *f = &r->log[(first + i) % JS_BUNWASM_GC_LOG];
+        if (!js_bunwasm_gc_field(used, i ? ";" : "", f->ordinal) ||
+            !js_bunwasm_gc_field(used, ":", f->pre) ||
+            !js_bunwasm_gc_field(used, ":", f->threshold_before) ||
+            !js_bunwasm_gc_field(used, ":", f->post) ||
+            !js_bunwasm_gc_field(used, ":", f->threshold_after))
+            return false;
+    }
+    return true;
+}
+
+static size_t js_bunwasm_gc_format(void)
+{
+    JSBunwasmGcTriggerRecord *r = &js_bunwasm_gc_record;
+    size_t used = 0;
+    if (r->invalid ||
+        !js_bunwasm_gc_text(&used, "BUNWASM_QJS_GC_TRIGGER v=1") ||
+        !js_bunwasm_gc_field(&used, " emit=", r->emit_ordinal) ||
+        !js_bunwasm_gc_field(&used, " owner=", r->owner_runtime) ||
+        !js_bunwasm_gc_field(&used, " foreign=", r->foreign_events) ||
+        !js_bunwasm_gc_field(&used, " s=", r->object_operand) ||
+        !js_bunwasm_gc_snapshot_text(&used, " before=", &r->before) ||
+        !js_bunwasm_gc_snapshot_text(&used, " after=", &r->after) ||
+        !js_bunwasm_gc_field(&used, " entered=", r->trigger_entered) ||
+        !js_bunwasm_gc_field(&used, " returned=", r->trigger_returned) ||
+        !js_bunwasm_gc_field(&used, " sum_pre=", r->sum_pre) ||
+        !js_bunwasm_gc_field(&used, " sum_post=", r->sum_post) ||
+        !js_bunwasm_gc_field(&used, " failed_prev=", r->emit_failed) ||
+        !js_bunwasm_gc_text(&used, " log=") || !js_bunwasm_gc_log_text(&used))
+        return 0;
+    size_t prefix = used;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < prefix; i++)
+        hash = (hash ^ (uint8_t)js_bunwasm_gc_line[i]) * UINT64_C(1099511628211);
+    char hex[17];
+    hex[16] = '\0';
+    for (size_t i = 0; i < 16; i++) {
+        hex[15 - i] = "0123456789abcdef"[hash & 15];
+        hash >>= 4;
+    }
+    if (!js_bunwasm_gc_field(&used, " len=", prefix) ||
+        !js_bunwasm_gc_text(&used, " fnv=") ||
+        !js_bunwasm_gc_text(&used, hex) || !js_bunwasm_gc_text(&used, "\n"))
+        return 0;
+    return used;
+}
+
+static ssize_t js_bunwasm_gc_write(int fd, const void *buffer, size_t length)
+{
+#if !defined(__wasm__)
+    if (js_bunwasm_gc_test_write)
+        return js_bunwasm_gc_test_write(fd, buffer, length);
+#endif
+    return write(fd, buffer, length);
+}
+
+static void js_bunwasm_gc_emit(int fd)
+{
+    JSBunwasmGcTriggerRecord *r = &js_bunwasm_gc_record;
+    if (!js_bunwasm_gc_add(&r->emit_ordinal, 1)) {
+        r->emit_failed = true;
+        return;
+    }
+    size_t length = js_bunwasm_gc_format();
+    r->emit_failed = true;
+    if (!length)
+        return;
+    size_t sent = 0;
+    for (size_t attempt = 0; attempt < 8; attempt++) {
+        ssize_t result = js_bunwasm_gc_write(fd, js_bunwasm_gc_line + sent, length - sent);
+        if (result <= 0 || (size_t)result > length - sent)
+            return;
+        sent += result;
+        if (sent == length) {
+            r->emit_failed = false;
+            return;
+        }
+    }
+}
+
+void JS_bunwasm_GcTriggerBefore(JSRuntime *rt)
+{
+    if (js_bunwasm_gc_owner(rt))
+        js_bunwasm_gc_record.before = js_bunwasm_gc_snapshot(rt);
+}
+
+static void js_bunwasm_gc_after_emit(JSRuntime *rt, int fd)
+{
+    if (!js_bunwasm_gc_owner(rt))
+        return;
+    js_bunwasm_gc_record.after = js_bunwasm_gc_snapshot(rt);
+    js_bunwasm_gc_emit(fd);
+}
+
+void JS_bunwasm_GcTriggerAfterEmit(JSRuntime *rt)
+{
+    js_bunwasm_gc_after_emit(rt, 2);
+}
+
+#if !defined(__wasm__)
+/* Native controls only: no additional wasm symbols or imports. */
+JSBunwasmGcTriggerRecord *JS_bunwasm_GcTriggerTestRecord(void)
+{
+    return &js_bunwasm_gc_record;
+}
+
+JSBunwasmGcSnapshot JS_bunwasm_GcTriggerTestSnapshot(JSRuntime *rt)
+{
+    return js_bunwasm_gc_snapshot(rt);
+}
+
+void JS_bunwasm_GcTriggerTestAfterEmit(JSRuntime *rt, int fd)
+{
+    js_bunwasm_gc_after_emit(rt, fd);
+}
+
+void JS_bunwasm_GcTriggerTestEmit(int fd)
+{
+    js_bunwasm_gc_emit(fd);
+}
+
+void JS_bunwasm_GcTriggerTestSetWrite(JSBunwasmGcTestWrite *writer)
+{
+    js_bunwasm_gc_test_write = writer;
+}
+#endif
+
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
+    uint64_t bunwasm_firing;
     bool force_gc;
 #ifdef FORCE_GC_AT_MALLOC
     force_gc = true;
@@ -1717,6 +1992,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
                 rt->malloc_gc_threshold);
 #endif
     if (force_gc) {
+        bunwasm_firing = js_bunwasm_gc_enter(rt);
 #ifdef ENABLE_DUMPS // JS_DUMP_GC
         if (check_dump_flag(rt, JS_DUMP_GC)) {
             printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
@@ -1725,6 +2001,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
         JS_RunGC(rt);
         rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
             (rt->malloc_state.malloc_size >> 1);
+        js_bunwasm_gc_return(rt, bunwasm_firing);
     }
 }
 
@@ -2417,6 +2694,7 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
     rt = mf->js_calloc(opaque, 1, sizeof(JSRuntime));
     if (!rt)
         return NULL;
+    js_bunwasm_gc_bind(rt);
     rt->bunwasm_memory_telemetry = (JSBunwasmMemoryTelemetry) {
         .abi_version = 1, .byte_size = sizeof(JSBunwasmMemoryTelemetry),
         .malloc_size = UINT64_MAX, .memory_used_size = UINT64_MAX,
@@ -2936,6 +3214,8 @@ void JS_FreeRuntime(JSRuntime *rt)
     leak &= check_dump_flag(rt, JS_ABORT_ON_LEAKS);
 
     js_arena_free_all(rt);
+    if (js_bunwasm_gc_record.owner_runtime == (uintptr_t)rt)
+        memset(&js_bunwasm_gc_record, 0, sizeof(js_bunwasm_gc_record));
 
     {
         JSMallocState *ms = &rt->malloc_state;
@@ -7646,6 +7926,8 @@ static void gc_free_cycles(JSRuntime *rt)
 
 void JS_RunGC(JSRuntime *rt)
 {
+    if (js_bunwasm_gc_owner(rt))
+        js_bunwasm_gc_add(&js_bunwasm_gc_record.run_gc_entries, 1);
     /* decrement the reference of the children of each object. mark =
        1 after this pass. */
     gc_decref(rt);
