@@ -1,5 +1,5 @@
 import { labelsForHost, loadArmRegistry, parseArmRegistry, verifyMeasurementInput, type ArmRegistry } from "./engine-arm-registry.ts";
-import { censusArms, censusChild, verifyCensusProvenance } from "./app-matrix/engine-arms.ts";
+import { censusArms, censusChild, verifyCensusProvenance, type ChromiumSample } from "./app-matrix/engine-arms.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -166,5 +166,24 @@ export function registrySizes(registry: ArmRegistry, host: "native" | "chromium"
     rawBytes: arm.program.core.bytes + (arm.program.kind === "single" ? 0 : arm.program.side.bytes),
     gzipBytes: arm.servedGzip.core.bytes + (arm.servedGzip.kind === "single" ? 0 : arm.servedGzip.side.bytes),
     commonCoreDeltaBytes: null, guestHeap: null, backingStores: null, swc: null, concurrentHeadroom: null,
+  }));
+}
+
+export function reduceChromiumSamples(samples: readonly ChromiumSample[], registry: ArmRegistry, workloads: readonly string[]) {
+  const labels = registry.chromiumArms.map(arm => arm.label);
+  const cells = new Set<string>();
+  for (const sample of samples) {
+    assert.ok(labels.includes(sample.engine) && workloads.includes(sample.workload), "unregistered Chromium sample");
+    assert.ok(Number.isSafeInteger(sample.round) && sample.round >= 0 && sample.round < registry.chromiumRounds, "unregistered Chromium round");
+    const key = `${sample.engine}/${sample.workload}/${sample.round}`;
+    assert.ok(!cells.has(key), "duplicate Chromium sample");
+    cells.add(key);
+  }
+  return labels.flatMap(engine => workloads.map(workload => {
+    const rows = samples.filter(sample => sample.engine === engine && sample.workload === workload);
+    const passed = rows.filter(row => row.status === "pass");
+    return { engine, workload, ...counts(rows.map<Outcome>(row => row.status).concat(Array<Outcome>(registry.chromiumRounds - rows.length).fill("not-run"))),
+      wallMs: distribution(passed.flatMap(row => row.wallMs === null ? [] : [row.wallMs])),
+      compileMs: distribution(passed.flatMap(row => row.compileMs === null ? [] : [row.compileMs])) };
   }));
 }

@@ -1,4 +1,5 @@
 import { assertBalancedRounds, childEnvironment, loadArmRegistry, object, williamsSchedule, type ArmDescriptor, type ArmRegistry } from "./engine-arm-registry.ts";
+import { compileDuration, compileRequest, type CompileRequest } from "./engine-compile-observation.ts";
 import { programKind, programProfile, verifyProgramSide, type ProgramFiles } from "../src/engine-kind.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -40,12 +41,27 @@ interface Execution {
   error: string | null;
 }
 
-interface Sample extends Execution {
+interface BlockedExecution {
+  startedAt: string;
+  command: string[];
+  stdout: string;
+  stderr: string;
+  wallMs: null;
+  peakRssBytes: null;
+  innerMs: InnerTimes;
+  compileMs: null;
+  status: "blocked";
+  error: string;
+}
+interface SampleIdentity {
   engine: string;
   workload: string;
   round: number;
   precompiled: boolean;
 }
+
+type Sample = (Execution | BlockedExecution) & SampleIdentity;
+type MeasuredSample = Execution & SampleIdentity;
 
 interface Summary {
   engine: string;
@@ -54,6 +70,9 @@ interface Summary {
   pass: number;
   fail: number;
   measurementError: number;
+  blocked: number;
+  notRun: number;
+  expected: number | null;
   wallMs: number | null;
   peakRssBytes: number | null;
   compileMs: number | null;
@@ -82,6 +101,7 @@ interface LaunchRequest {
   fixtureDir: string;
   cacheDir?: string;
   compilePhasePath?: string;
+  compileRequest?: CompileRequest;
 }
 
 interface EngineAdapter {
@@ -90,11 +110,11 @@ interface EngineAdapter {
 
 export function nativeLauncherAdapter(launcher: string): EngineAdapter {
   return {
-    launch({ engine, workload, fixtureDir, cacheDir, compilePhasePath }) {
+    launch({ engine, workload, fixtureDir, cacheDir, compilePhasePath, compileRequest }) {
       return {
         command: [launcher, "--wasm", engine.path, "--dir", `${fixtureDir}::/`, "--env", "PWD=/"].concat(
           engine.arm ? Object.entries(engine.arm.environment).flatMap(([key, value]) => ["--env", `${key}=${value}`]) : [], ["--"], workload.args),
-        env: { ...(engine.arm ? childEnvironment(engine.arm, process.env) : process.env), BUN_WASM_CACHE_DIR: cacheDir ?? "off", BUN_WASM_COMPILE_PHASE_PATH: compilePhasePath },
+        env: { ...(engine.arm ? childEnvironment(engine.arm, process.env) : process.env), BUN_WASM_CACHE_DIR: cacheDir ?? "off", BUN_WASM_COMPILE_PHASE_PATH: compilePhasePath, BUN_WASM_COMPILE_PHASE_REQUEST: compileRequest ? JSON.stringify(compileRequest) : undefined },
       };
     },
   };
@@ -175,10 +195,10 @@ export function engineOrder(engines: readonly EngineBuild[], round: number): rea
   return rows[round % rows.length]!;
 }
 
-export function summarize(samples: readonly Sample[], engines: readonly EngineBuild[]): Summary[] {
+export function summarize(samples: readonly Sample[], engines: readonly EngineBuild[], rounds?: number): Summary[] {
   return engines.flatMap(engine => workloads.map(workload => {
     const selected = samples.filter(sample => sample.engine === engine.name && sample.workload === workload.name);
-    const passed = selected.filter(sample => sample.status === "pass");
+    const passed = selected.filter((sample): sample is MeasuredSample => sample.status === "pass");
     const innerMs = Object.fromEntries(microNames.flatMap(name => {
       const values = passed.flatMap(sample => sample.innerMs[name] === undefined ? [] : [sample.innerMs[name]]);
       return values.length ? [[name, median(values)]] : [];
@@ -186,7 +206,7 @@ export function summarize(samples: readonly Sample[], engines: readonly EngineBu
     return {
       engine: engine.name,
       workload: workload.name,
-      runs: selected.length,
+      runs: selected.length, expected: rounds ?? null, notRun: rounds === undefined ? 0 : rounds - selected.length, blocked: selected.filter(sample => sample.status === "blocked").length,
       pass: passed.length, fail: selected.filter(sample => sample.status === "fail").length, measurementError: selected.filter(sample => sample.status === "measurement-error").length,
       wallMs: distribution(passed.map(sample => sample.wallMs))?.median ?? null,
       peakRssBytes: distribution(passed.map(sample => sample.peakRssBytes))?.median ?? null,
@@ -199,7 +219,8 @@ export function summarize(samples: readonly Sample[], engines: readonly EngineBu
 }
 
 function execute(adapter: EngineAdapter, request: LaunchRequest): Execution {
-  const { command, env } = adapter.launch(request);
+  const observationRequest = request.engine.arm && request.compilePhasePath ? compileRequest(request.engine.arm, "launcher", request.compilePhasePath) : undefined;
+  const { command, env } = adapter.launch({ ...request, compileRequest: observationRequest });
   const startedAt = new Date().toISOString();
   const started = performance.now();
   const child = Bun.spawnSync({ cmd: command, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 180_000 });
@@ -207,14 +228,15 @@ function execute(adapter: EngineAdapter, request: LaunchRequest): Execution {
   const stdout = child.stdout.toString();
   const stderr = child.stderr.toString();
   const phase = request.compilePhasePath && existsSync(request.compilePhasePath) ? readFileSync(request.compilePhasePath, "utf8") : null;
-  const outcome = executionOutcome(child.exitCode, stdout, stderr, request.workload, phase);
+  const outcome = executionOutcome(child.exitCode, stdout, stderr, request.workload, phase, observationRequest);
   return { startedAt, command, stdout, stderr, wallMs, peakRssBytes: child.resourceUsage.maxRSS, ...outcome };
 }
 
-export function executionOutcome(exitCode: number, stdout: string, stderr: string, workload: Pick<Workload, "output">, phase: unknown = null): Pick<Execution, "innerMs" | "compileMs" | "status" | "error"> {
+export function executionOutcome(exitCode: number, stdout: string, stderr: string, workload: Pick<Workload, "output">, phase: unknown = null, expectedCompile?: CompileRequest): Pick<Execution, "innerMs" | "compileMs" | "status" | "error"> {
   if (exitCode !== 0) return { innerMs: {}, compileMs: null, status: "fail", error: `launcher exit ${exitCode}: ${stderr}` };
   try {
-    return { innerMs: workload.output(stdout), compileMs: parseCompilePhase(typeof phase === "string" ? JSON.parse(phase) : phase), status: "pass", error: null };
+    const observation: unknown = typeof phase === "string" ? JSON.parse(phase) : phase;
+    return { innerMs: workload.output(stdout), compileMs: expectedCompile ? compileDuration(observation, expectedCompile) : parseCompilePhase(observation), status: "pass", error: null };
   } catch (error) {
     return { innerMs: {}, compileMs: null, status: "measurement-error", error: String(error) };
   }
@@ -277,21 +299,31 @@ async function prepareEngine(engine: EngineBuild, adapter: EngineAdapter, fixtur
   assert.ok(entries.some(entry => entry.isFile()), `${engine.name} populated its compiled-module cache`);
 }
 
+async function prepareEngines(engines: readonly EngineBuild[], adapter: EngineAdapter, fixtureDir: string, scratch: string): Promise<Map<string, string>> {
+  const blockers = new Map<string, string>();
+  for (const engine of engines) {
+    try { await prepareEngine(engine, adapter, fixtureDir, scratch); }
+    catch (error) { blockers.set(engine.name, `Precompiled cache warmup unavailable: ${String(error)}`); }
+  }
+  return blockers;
+}
+
 async function measureWorkload(engineList: readonly EngineBuild[], workload: Workload, round: number, context: {
   adapter: EngineAdapter;
   fixtureDir: string;
   scratch: string;
   nativeControl: boolean;
+  precompiledBlockers: ReadonlyMap<string, string>;
   report: Report;
   output?: string;
 }): Promise<void> {
   for (const engine of engineOrder(engineList, round)) {
     const cacheDir = workload.precompiled && !context.nativeControl ? join(context.scratch, "cache", engine.name) : undefined;
     const compilePhasePath = join(context.scratch, `${engine.name}-${workload.name}-${round}.compile.json`);
-    const execution = execute(context.adapter, { engine, workload, fixtureDir: context.fixtureDir, cacheDir, compilePhasePath });
-    context.report.samples.push({ ...execution, engine: engine.name, workload: workload.name, round, precompiled: workload.precompiled });
+    const sample = nativeMeasurementCell(context.adapter, { engine, workload, fixtureDir: context.fixtureDir, cacheDir, compilePhasePath }, round, workload.precompiled ? context.precompiledBlockers.get(engine.name) : undefined);
+    context.report.samples.push(sample);
     await persist(context.report, context.output);
-    console.error(`${engine.name}/${workload.name} round ${round + 1}: ${execution.wallMs.toFixed(2)} ms, ${(execution.peakRssBytes / 1024 ** 2).toFixed(2)} MiB`);
+    console.error(`${engine.name}/${workload.name} round ${round + 1}: ${sample.status}, ${sample.wallMs?.toFixed(2) ?? "unavailable"} ms`);
   }
 }
 
@@ -360,6 +392,8 @@ async function createRegistration(report: Report, registry: ArmRegistry | undefi
 async function main(): Promise<void> {
   const { values } = parseArgs({ options: {
     engine: { type: "string", multiple: true },
+    host: { type: "string", default: "native" },
+    url: { type: "string" },
     runs: { type: "string" },
     registry: { type: "string" },
     launcher: { type: "string" },
@@ -370,9 +404,12 @@ async function main(): Promise<void> {
     help: { type: "boolean", default: false },
   } });
   if (values.help) {
-    console.log("Usage: bun scripts/bench-engines.ts [--registry admitted-registry.json] [--runs 8] [--launcher path] [--output NEW.json] [--protocol protocol.md] [--producer-manifest manifest.json] [--native-control]");
+    console.log("Usage: bun scripts/bench-engines.ts [--host native|chromium] [--url http://admitted-playground/] [--registry admitted-registry.json] [--runs 8] [--launcher path] [--output NEW.json] [--protocol protocol.md] [--producer-manifest manifest.json] [--native-control]");
     return;
   }
+  assert.ok(values.host === "native" || values.host === "chromium", "--host must be native or chromium");
+  if (values.host === "chromium") return chromiumMain(values);
+  assert.ok(!values.url, "--url requires --host chromium");
   assert.ok(values["native-control"] || values.registry, "Wasm measurement requires --registry with same-source admission and Browser receipt");
   assert.ok(!values.registry || (!values.engine?.length && !values["native-control"]), "registry owns arm selection");
   const registry = values.registry ? await loadArmRegistry(resolve(values.registry)) : undefined;
@@ -408,18 +445,18 @@ async function main(): Promise<void> {
     registered = true;
     if (!output) console.log(JSON.stringify({ registration: report.registration }));
     const adapter = values["native-control"] ? nativeControlAdapter(launcher) : nativeLauncherAdapter(launcher);
-    if (!values["native-control"]) for (const engine of engines) await prepareEngine(engine, adapter, fixtureDir, scratch);
+    const precompiledBlockers = values["native-control"] ? new Map<string, string>() : await prepareEngines(engines, adapter, fixtureDir, scratch);
     await persist(report, output);
-    for (let round = 0; round < runs; round++) await measureRound(engines, round, { adapter, fixtureDir, scratch, report, output, nativeControl: values["native-control"] });
+    for (let round = 0; round < runs; round++) await measureRound(engines, round, { adapter, fixtureDir, scratch, report, output, precompiledBlockers, nativeControl: values["native-control"] });
     report.environment.loadAfter = loadavg();
     if (report.samples.some(sample => sample.status !== "pass")) report.error = "One or more registered samples failed; none were dropped";
-    report.summaries = summarize(report.samples, engines);
+    report.summaries = summarize(report.samples, engines, runs);
     await persist(report, output);
     console.log(formatSummaries(report.summaries));
     if (report.error) process.exitCode = 1;
   } catch (error) {
     report.error = error instanceof Error ? error.stack ?? error.message : String(error);
-    report.summaries = summarize(report.samples, engines);
+    report.summaries = summarize(report.samples, engines, runs);
     if (registered) await persist(report, output);
     throw error;
   } finally {
@@ -455,4 +492,35 @@ export function parseCompilePhase(value: unknown): number | null {
   assert.equal(phase.clock, "monotonic", "phase must use monotonic time");
   assert.ok(typeof phase.durationMs === "number" && Number.isFinite(phase.durationMs) && phase.durationMs >= 0, "invalid compile duration");
   return phase.durationMs;
+}
+
+async function chromiumMain(values: { registry?: string; url?: string; output?: string; runs?: string; launcher?: string; engine?: string[]; "native-control"?: boolean; protocol?: string; "producer-manifest"?: string }) {
+  assert.ok(values.registry && values.url && values.output, "Chromium measurement requires --registry, --url and --output");
+  assert.ok(!values["native-control"] && !values.engine && !values.launcher && !values.runs && !values.protocol && !values["producer-manifest"], "Chromium registry owns arms and rounds; native options do not apply");
+  const registry = await loadArmRegistry(resolve(values.registry));
+  assert.equal(await Bun.file(values.output).exists(), false, "choose a new output identity");
+  const scratch = await mkdtemp(join(tmpdir(), "bun-wasm-chromium-fixtures-"));
+  try {
+    const large = await bundleLargeWorkload(scratch);
+    const files = { "/home/user/hello.ts": await readFile(join(root, "tests/bench/hello.ts"), "utf8"),
+      "/home/user/micro.js": await readFile(join(root, "tests/bench/micro.js"), "utf8"), "/home/user/large-bundle.js": await readFile(large.path, "utf8") };
+    const selected = workloads.map(workload => ({ name: workload.name, files,
+      command: "bun " + workload.args.map(arg => `'${(arg.startsWith("/") ? `/home/user${arg}` : arg).replaceAll("'", "'\\''")}'`).join(" "),
+      check(stdout: string) { workload.output(stdout); } }));
+    const { runChromiumBenchmark } = await import("./engine-chromium-bench.ts");
+    await runChromiumBenchmark(registry, values.url, resolve(values.output), selected);
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+}
+
+export function nativeMeasurementCell(adapter: EngineAdapter, request: LaunchRequest, round: number, blocker?: string): Sample {
+  const cell = { engine: request.engine.name, workload: request.workload.name, round, precompiled: request.workload.precompiled };
+  try {
+    if (blocker) return { ...cell, ...blockedExecution(blocker) };
+    return { ...cell, ...execute(adapter, request) };
+  } catch (error) {
+    return { ...cell, ...blockedExecution(String(error)) };
+  }
+}
+function blockedExecution(error: string): BlockedExecution {
+  return { status: "blocked", error, startedAt: new Date().toISOString(), command: [], stdout: "", stderr: "", wallMs: null, peakRssBytes: null, innerMs: {}, compileMs: null };
 }

@@ -6,7 +6,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { isDeepStrictEqual } from "node:util";
 import { verifyGuestBuildReceipt } from "./guest-build-receipt.ts";
-import { parseProgramFiles, programKind, verifyProgramSide, type ProgramFiles } from "../src/engine-kind.ts";
+import { parseProgramFiles, programKind, verifyProgramSide, type ProgramFiles, type Engine } from "../src/engine-kind.ts";
 
 // Measurement labels, not another engine-kind registry. PBL shares the interpreter program.
 export const nativeArmLabels = ["quickjs", "jsc", "spidermonkey-interp", "spidermonkey-pbl"] as const;
@@ -22,7 +22,7 @@ export interface SourceIdentity { readonly sourceCommit: string; readonly source
 export interface Admission { readonly admitted: true; readonly manifest: FileIdentity; readonly receipt: FileIdentity }
 export interface ArmDescriptor extends SourceIdentity {
   readonly label: ArmLabel;
-  readonly engineKind: ReturnType<typeof measurementKind>;
+  readonly engineKind: Engine;
   readonly tier: "interp" | "pbl" | null;
   readonly native: boolean;
   readonly chromium: true;
@@ -81,7 +81,7 @@ function admission(value: unknown): Admission {
   assert.equal(entry.admitted, true, "unadmitted artifacts cannot enter measurement");
   return { admitted: true, manifest: parseFileIdentity(entry.manifest), receipt: parseFileIdentity(entry.receipt) };
 }
-function measurementKind(program: ProgramFiles<unknown>) { return program.kind === "single" ? "browser" : program.kind; }
+function measurementKind(program: ProgramFiles<unknown>): Engine { return program.kind === "single" ? "browser" : program.kind; }
 function parseLabel(value: unknown): ArmLabel {
   const label = labelsForHost("chromium").find(label => label === value);
   assert.ok(label, "unknown or retired arm label");

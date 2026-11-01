@@ -282,3 +282,86 @@ test("actual QuickJS and JSC Wasm bytes cannot pass a forged SpiderMonkey progra
     await expect(verifyArmProgram(forged)).rejects.toThrow("actual core engine profile differs");
   }
 }));
+
+test("playground requests use authoritative kinds, per-command tiers and distinct arm cache identities", () => withFixture(async registry => {
+  const { playgroundCommand, playgroundURL } = await import("./engine-playground-driver.ts");
+  for (const arm of registry.chromiumArms) {
+    const child = censusChild(arm, "chromium", {});
+    const url = new URL(playgroundURL("http://127.0.0.1/?wasm=unverified.wasm", child));
+    expect(url.searchParams.get("engine")).toBe(arm.engineKind);
+    expect(url.searchParams.get("measurement-arm")).toBe(arm.label);
+    expect(url.searchParams.has("wasm")).toBe(false);
+    const command = playgroundCommand(child, "bun hello.ts");
+    expect(command).toBe(arm.tier ? `BUN_WASM_SPIDERMONKEY_TIER=${arm.tier} bun hello.ts` : "bun hello.ts");
+  }
+}));
+
+test("direct host compiler spans bind source, bytes, arm and invocation and cover both modules", () => withFixture(async registry => {
+  const { compileRequest, compileDuration } = await import("./engine-compile-observation.ts");
+  const request = compileRequest(registry.nativeArms[0]!, "launcher", "one-sample");
+  const observation = { ...request, spans: [{ part: "core", startMs: 1, endMs: 4 }, { part: "side", startMs: 2, endMs: 7 }] };
+  expect(compileDuration(null, request)).toBeNull();
+  expect(compileDuration(observation, request)).toBe(8);
+  for (const change of [{ source: "guest" }, { runId: "other" }, { armLabel: "jsc" }, { sourceTree: "c".repeat(40) }, { program: registry.nativeArms[1]!.program }]) {
+    expect(() => compileDuration({ ...observation, ...change }, request)).toThrow("differs");
+  }
+  expect(() => compileDuration({ ...observation, spans: observation.spans.slice(0, 1) }, request)).toThrow("every module");
+  expect(() => compileDuration({ ...observation, spans: [observation.spans[0], observation.spans[0]] }, request)).toThrow("duplicate");
+  expect(() => compileDuration({ ...observation, spans: [{ part: "core", startMs: 4, endMs: 1 }, observation.spans[1]] }, request)).toThrow("end");
+  expect(executionOutcome(0, "hello", "", { output: () => ({}) }, JSON.stringify(observation), request).compileMs).toBe(8);
+  expect(executionOutcome(0, "hello", "", { output: () => ({}) }, JSON.stringify({ ...observation, runId: "stale" }), request).status).toBe("measurement-error");
+  const browser = compileRequest(registry.chromiumArms.at(-1)!, "chromium", "browser-sample");
+  expect(compileDuration({ ...browser, spans: [{ part: "core", startMs: 0, endMs: 2 }] }, browser)).toBe(2);
+}));
+
+test("unconfirmed cleanup during driver.open stops before the next context and retains every outcome", () => withFixture(async registry => {
+  const { HarnessCleanupError } = await import("./app-matrix/cleanup.ts");
+  const { chromiumMeasurements } = await import("./engine-chromium-bench.ts");
+  let opens = 0;
+  const checkpoints: number[] = [];
+  const result = await chromiumMeasurements(registry, ["hello"], { async open() {
+    opens++;
+    throw new HarnessCleanupError([{ operation: "context-open", timedOut: true, error: "synthetic close deadline" }]);
+  } }, async samples => { checkpoints.push(samples.length); });
+  expect(opens).toBe(1);
+  expect(result.samples).toHaveLength(50);
+  expect(result.samples.every(sample => sample.status === "blocked")).toBe(true);
+  expect(result.cleanupError).toContain("context-open");
+  expect(checkpoints).toEqual([1, 50]);
+}));
+
+test("Chromium reduction preserves missing, failed and blocked cells for every arm and rejects duplicates", () => withFixture(async registry => {
+  const { reduceChromiumSamples } = await import("./engine-comparison.ts");
+  const sample = { engine: registry.chromiumArms[0]!.label, round: 0, workload: "hello", status: "pass", wallMs: 3, compileMs: null, error: null } as const;
+  const results = reduceChromiumSamples([sample, { ...sample, round: 1, status: "blocked", wallMs: null, error: "synthetic blocked" }], registry, ["hello"]);
+  expect(results).toHaveLength(5);
+  expect(results[0]).toMatchObject({ expected: 10, pass: 1, blocked: 1, notRun: 8, wallMs: { n: 1, median: 3 }, compileMs: null });
+  expect(results[4]).toMatchObject({ expected: 10, pass: 0, notRun: 10, wallMs: null });
+  expect(() => reduceChromiumSamples([sample, sample], registry, ["hello"])).toThrow("duplicate");
+  expect(() => reduceChromiumSamples([{ ...sample, round: 10 }], registry, ["hello"])).toThrow("round");
+  expect(() => reduceChromiumSamples([sample], registry, ["unknown"])).toThrow("unregistered");
+}));
+
+test("Chromium checkpoints each observed cell before waiting for context cleanup", () => withFixture(async registry => {
+  const checkpoints: number[] = [];
+  const result = await runChromiumSchedule(registry, ["one", "two"], { async open() {
+    return { async measure() { return { wallMs: 1, compileMs: null }; }, async close() {
+      expect(checkpoints.at(-1)! % 2).toBe(0);
+    } };
+  } }, { cleanupTimeoutMs: 10, checkpoint: async samples => { checkpoints.push(samples.length); } });
+  expect(result).toHaveLength(100);
+  expect(checkpoints.slice(0, 3)).toEqual([1, 2, 2]);
+}));
+
+test("an interrupted Chromium schedule blocks remaining contexts instead of reopening after teardown", () => withFixture(async registry => {
+  const controller = new AbortController();
+  let opens = 0;
+  const samples = await runChromiumSchedule(registry, ["hello"], { async open() {
+    opens++;
+    return { async measure() { controller.abort("synthetic interrupt"); return { wallMs: 1, compileMs: null }; }, async close() {} };
+  } }, { cleanupTimeoutMs: 10, signal: controller.signal });
+  expect(opens).toBe(1);
+  expect(samples).toHaveLength(50);
+  expect(samples[0]?.status).toBe("pass");
+  expect(samples.slice(1).every(sample => sample.status === "blocked" && sample.error?.includes("synthetic interrupt"))).toBe(true);
+}));
