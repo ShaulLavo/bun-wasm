@@ -49,6 +49,15 @@ test("call wrappers preserve receiver, arguments, synchronous identity and falsy
   }
 });
 
+test("settlement inspection cannot replace a returned revoked or trapping proxy", () => {
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  expect(observeCall(() => revoked.proxy, () => {})()).toBe(revoked.proxy);
+  const original = {};
+  const trapped = new Proxy({}, { getPrototypeOf() { throw original; } });
+  expect(observeCall(() => trapped, () => {})()).toBe(trapped);
+});
+
 function assertThrownIdentity(operation: () => unknown, expected: unknown): void {
   let caught = false;
   try { operation(); } catch (actual) { caught = true; expect(actual).toBe(expected); }
@@ -159,6 +168,7 @@ function restoreEnvironment(name: string, value: string | undefined): void {
   else process.env[name] = value;
 }
 async function exerciseInstalled(dev: DevServer, sockets: Socket[]): Promise<void> {
+  exerciseMetadataReflection(dev);
   const returned = {};
   expect(dev.ensurePage({ result: returned })).toBe(returned);
   for (const value of [undefined, null, false, 0, "", returned]) assertThrownIdentity(() => dev.ensurePage({ fail: true, error: value }), value);
@@ -173,6 +183,31 @@ async function exerciseInstalled(dev: DevServer, sockets: Socket[]): Promise<voi
   }
   expect(rows[0]?.[0]?.details.requestId).not.toBe(rows[1]?.[0]?.details.requestId);
 }
+function exerciseMetadataReflection(dev: DevServer): void {
+  const productError = {};
+  const observerError = {};
+  for (const name of ["originalRequest", "req", "page", "url", "pathname", "shouldEnsure"]) {
+    let reads = 0;
+    let calls = 0;
+    const argument = { get fail() { calls++; return true; }, error: productError };
+    Object.defineProperty(argument, name, { get() { reads++; throw observerError; } });
+    assertThrownIdentity(() => dev.ensurePage(argument), productError);
+    expect(reads).toBe(0);
+    expect(calls).toBe(1);
+  }
+  const trapped = new Proxy({ fail: true, error: productError }, { getOwnPropertyDescriptor() { throw observerError; } });
+  assertThrownIdentity(() => dev.ensurePage(trapped), productError);
+  let metadataReads = 0;
+  const metadata = { get toJSON() { metadataReads++; throw observerError; } };
+  const objectArgument = { page: metadata, fail: true, error: productError };
+  assertThrownIdentity(() => dev.ensurePage(objectArgument), productError);
+  expect(metadataReads).toBe(0);
+  let reads = 0;
+  const argument = { get page() { return ++reads; }, get result() { return this.page; } };
+  expect(dev.ensurePage(argument)).toBe(1);
+  expect(reads).toBe(1);
+}
+
 async function taggedRequest(dev: DevServer, sockets: Socket[], probe: string): Promise<void> {
   const socket = new Socket();
   sockets.push(socket);

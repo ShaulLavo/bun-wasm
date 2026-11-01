@@ -17,16 +17,29 @@ function property(value: unknown, name: string): unknown {
   return value !== null && (typeof value === "object" || typeof value === "function") ? Reflect.get(value, name) : undefined;
 }
 
+function metadataProperty(value: unknown, name: string): unknown {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return;
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, name);
+    return descriptor && "value" in descriptor ? descriptor.value : undefined;
+  } catch { return; }
+}
+
+function metadataScalar(value: unknown, name: string): string | boolean | undefined {
+  const field = metadataProperty(value, name);
+  return typeof field === "string" || typeof field === "boolean" ? field : undefined;
+}
+
 function contextForRequest(value: unknown): RequestContext | undefined {
   if (!value || typeof value !== "object") return;
   const direct = contexts.get(value);
   if (direct) return direct;
-  const original = property(value, "originalRequest");
+  const original = metadataProperty(value, "originalRequest");
   if (original && typeof original === "object") return contexts.get(original);
 }
 
 function identify(args: unknown[]): RequestContext | undefined {
-  return contextForRequest(args[0]) ?? contextForRequest(property(args[0], "req")) ?? scope.getStore();
+  return contextForRequest(args[0]) ?? contextForRequest(metadataProperty(args[0], "req")) ?? scope.getStore();
 }
 
 function phaseRecord(context: RequestContext | undefined, stage: string, details: Record<string, unknown>): void {
@@ -35,7 +48,7 @@ function phaseRecord(context: RequestContext | undefined, stage: string, details
 
 function callDetails(args: unknown[]): Record<string, unknown> {
   const first = args[0];
-  return { page: property(first, "page"), url: property(first, "url"), pathname: property(first, "pathname"), shouldEnsure: property(first, "shouldEnsure") };
+  return { page: metadataScalar(first, "page"), url: metadataScalar(first, "url"), pathname: metadataScalar(first, "pathname"), shouldEnsure: metadataScalar(first, "shouldEnsure") };
 }
 
 function observePhase(original: Function, name: string, coverage: string): Function {

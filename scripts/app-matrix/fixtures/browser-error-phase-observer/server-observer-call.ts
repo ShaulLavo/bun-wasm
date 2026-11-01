@@ -19,9 +19,9 @@ export function observeCall<Method extends Function>(method: Method, observe: (e
 }
 
 function observeSettlement(result: unknown, observe: (event: CallEvent) => void): void {
-  if (!(result instanceof Promise)) return;
   // Side observation adds reactions and marks the original handled. Neither handler returns the observed value.
   try {
+    if (!(result instanceof Promise)) return;
     Promise.prototype.then.call(result,
       (value: unknown) => { notify(observe, { stage: "resolve", value }); },
       (value: unknown) => { notify(observe, { stage: "reject", value }); });
