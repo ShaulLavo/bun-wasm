@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { requiredIrregexpUnits } from "./native-source-closure.ts";
 
 const recipe = dirname(fileURLToPath(import.meta.url));
 const repo = dirname(recipe);
@@ -50,7 +51,7 @@ function checkGeneratedCustody(): Record<string, unknown> {
 export function nativeInputs() {
   const adapter = files(join(recipe, "irregexp-icu")).map((path) => `spidermonkey/irregexp-icu/${path}`);
   const glue = files(join(repo, "crates/bunwasm-spidermonkey/src/glue")).map((path) => `crates/bunwasm-spidermonkey/src/glue/${path}`);
-  const recipes = ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "check-message-generation.ts", "mozconfig.in", "spidermonkey-wasi.patch", "generate-special-case.ts"];
+  const recipes = ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "native-source-closure.ts", "check-message-generation.ts", "mozconfig.in", "spidermonkey-wasi.patch", "generate-special-case.ts"];
   return {
     profile: { intlApi: false, irregexpUnicode: "icu4x-subset", specialCase: "selected-data-generated", jit: false, sharedMemory: false, intlProvider: "FormatJS" },
     unicode: { engineTables: "17.0.0", icu4xData: "18.0.0" },
@@ -102,6 +103,15 @@ function hasDefine(args: readonly string[], name: string): boolean {
   return args.some((arg, index) => arg === `-D${name}` || arg.startsWith(`-D${name}=`) ||
     arg === "-D" && (args[index + 1] === name || args[index + 1]?.startsWith(name + "=")));
 }
+function flagOperands(args: readonly string[], flag: string): string[] {
+  return args.flatMap((arg, index) => arg === flag ? [args[index + 1] ?? ""] : arg.startsWith(flag) ? [arg.slice(flag.length)] : []);
+}
+export function requireEmbedProfile(args: readonly string[], source: string): void {
+  const name = "BUNWASM_EMBED";
+  const definitions = flagOperands(args, "-D").filter(value => value.split("=")[0] === name);
+  assert(definitions.length > 0 && definitions.every(value => value === name || value === `${name}=1`), `missing or conflicting embed define: ${source}`);
+  assert(!flagOperands(args, "-U").some(value => value.split("=")[0] === name), `conflicting embed undefine: ${source}`);
+}
 export function checkUnicodeCommands(entries: readonly CompileCommand[], root: string) {
   const irregexp = join(root, "firefox/js/src/irregexp") + "/";
   const subset = irregexp + "bunwasm-icu/include";
@@ -114,16 +124,19 @@ export function checkUnicodeCommands(entries: readonly CompileCommand[], root: s
     const includesSubset = entry.arguments.includes(subset) || entry.arguments.includes("-I" + subset);
     assert(owned || !includesSubset, `subset include outside irregexp: ${path}`);
     if (!owned) continue;
+    requireEmbedProfile(entry.arguments, path);
     assert(hasDefine(entry.arguments, "V8_INTL_SUPPORT"), `missing V8_INTL_SUPPORT: ${path}`);
     assert(hasDefine(entry.arguments, "BUNWASM_IRREGEXP_ICU4X") && includesSubset, `missing subset profile: ${path}`);
     units.push(path.slice(irregexp.length));
   }
-  for (const name of ["RegExpAPI.cpp", "RegExpShim.cpp", "RegExpNativeMacroAssembler.cpp", "bunwasm-icu/icu_subset.cpp", "bunwasm-icu/allocator.cpp", "bunwasm-icu/generated/special-case.cc", "util/ZoneShimFFI.cpp"]) {
+  for (const name of requiredIrregexpUnits) {
     assert(units.includes(name), `missing compiled irregexp unit: ${name}`);
   }
   assert(!units.includes("imported/special-case.cc"), "original generated support compiled");
   assert(!units.includes("imported/gen-regexp-special-case.cc"), "host generator compiled");
-  return units.sort();
+  assert.equal(new Set(units).size, units.length, "duplicate irregexp source recipe");
+  assert.deepEqual(units.sort(), requiredIrregexpUnits.toSorted(), "unexpected irregexp source recipe");
+  return units;
 }
 export function symbolSets(text: string) {
   const defined = new Set<string>();
@@ -138,6 +151,7 @@ export function symbolSets(text: string) {
   }
   return { defined, undefinedSymbols };
 }
+export const embedHooks = ["bunsm_stack_base", "bunsm_poll_interrupt", "bunsm_pbl_entry", "bunsm_vm_fatal"];
 const rustRequirements = ["mozilla_properties_glue_has_property", "mozilla_properties_glue_add_property_ranges", "bunsm_ucd_simple_fold", "bunsm_ucd_is_letter", "bunsm_ucd_close_over_scf", "bunsm_ucd_value_enum", "bunsm_ucd_property_ranges"];
 export function checkSymbolDelta(currentText: string, baselineText: string) {
   const current = symbolSets(currentText);
@@ -149,6 +163,7 @@ export function checkSymbolDelta(currentText: string, baselineText: string) {
   assert.deepEqual(unresolvedIcu, [], "unresolved ICU4C calls");
   assert.deepEqual(added.filter((name) => !rustRequirements.includes(name)), [], "undocumented new native requirement");
   for (const name of rustRequirements) assert(unresolved.includes(name), `missing Rust requirement: ${name}`);
+  for (const name of embedHooks) assert(unresolved.includes(name), `missing embed hook requirement: ${name}`);
   const subsetDefinitions = Array.from(current.defined).filter((name) => /^u_/.test(name) || /^_ZNK?3icu/.test(name)).sort();
   assert(subsetDefinitions.length > 20, "missing subset C++ definitions");
   for (const name of ["u_foldCase", "u_getPropertyEnum", "u_getPropertyValueEnum", "u_isalpha", "bunsm_icu_is_exact_property_alias", "bunsm_icu_is_exact_property_value_alias"]) assert(current.defined.has(name), `missing subset definition: ${name}`);

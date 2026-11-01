@@ -8,7 +8,7 @@ engine adapter or claim runtime correctness. The separate [G2 record](spidermonk
 | --- | --- | --- | --- |
 | `spidermonkey/fetch-spidermonkey.sh`, generated `firefox/Cargo.toml` | Original adapter using an upstream build transformation | `js/src/make-source-package.py`, `rsync_filter_list`, `is_mozjs_cargo_member`, `is_mozjs_crates_io_local_patch`, and `copy_cargo_toml` at the pin | Reverse the source packager's first-match filters for Git's last-match sparse rules. Include `Cargo.toml` and `CLOBBER`, which the packager handles separately. Invoke its three unmodified manifest helpers to remove browser-only workspace members and local crate patches. No copied helper implementation is checked in. |
 | `spidermonkey/common.sh`, `spidermonkey/mozconfig.in`, `spidermonkey/build.sh` | Original adapter | Mozilla's `js/src/devtools/automation/variants/wasi` and `wasi-pbl` at the pin are configuration references | Use the existing consumer sysroot, wasi-sdk 34, PIC, no C++ exceptions, at most four build jobs, and lane-private build state. Compile PBL without forcing it on. Define `BUNWASM_EMBED=1` for the existing G2 stack, interrupt and fatal hooks. Do not build a shell, JIT, shared memory, or Intl. |
-| `spidermonkey/check-build.ts` | Original adapter | Generated `js/src/build/libjs_static_a.list` and support-directory `backend.mk` files at the pin | Pack the generated JS object list and the memory, mozalloc, mfbt, mozglue, and fmt support objects. Keep only C/C++ objects, with no Rust staticlib or sysroot archive. Check object headers, exception tags, PIC compile flags, relocations, and target identity. Hash the exported headers and build inputs. |
+| `spidermonkey/check-build.ts`, `spidermonkey/native-source-closure.ts` | Original adapter | Generated `js/src/build/libjs_static_a.list` and support-directory `backend.mk` files at the pin | Pack the generated JS object list and the memory, mozalloc, mfbt, mozglue, and fmt support objects. Keep only C/C++ objects, with no Rust staticlib or sysroot archive. Check object headers, exception tags, PIC compile flags, relocations, and target identity. Hash the exported headers and build inputs. |
 | `spidermonkey/spidermonkey-wasi.patch` | Host feature and port | Interpreter, PBL, native stack, assertion and error-format-table files at the pin | G1 needed no source patch. G2 adds guarded interrupt polls, embedder stack bounds, a catchable recursion RangeError and fatal routing. The G2 record classifies each change. Without `BUNWASM_EMBED`, the original WASI behavior remains. |
 
 The support-object selection is re-derived from the pinned build's generated
@@ -50,3 +50,18 @@ and overlay idempotence. These are original checks, not upstream code.
 
 N1 is library proof only. Final side imports and size, both-tier VM behavior,
 bootstrap, complete ES RegExp support, and producer admission remain separate.
+
+## Native-profile verification
+
+The compiler gate requires the effective embed define on every target recipe
+and rejects conflicting undefines. The archive must retain all four G2 embed
+hook requirements. Unicode recipes must match the complete 26-source set at
+the pinned revision. Normal and unified source ownership is reconstructed from
+the generated backend and unified include files, then checked against both the
+archive object list and actual member bytes. These source/object inputs remain
+part of replay evidence. A configured recipe is not a compiled-library result.
+
+Receipt creation writes the exported-header manifest. Artifact replay reads and
+compares the saved manifest without repairing or replacing it, including on
+failure. Missing or changed headers and missing or corrupt manifests fail closed.
+The profile tests have a feature-owned blocking quality manifest under scripts.

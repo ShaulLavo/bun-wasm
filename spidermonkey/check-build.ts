@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkUnicodeCommands, commands, nativeSymbols, record, verifyOverlay } from "./native-profile.ts";
+import { checkIrregexpClosure, type ArchiveMember } from "./native-source-closure.ts";
+import { checkUnicodeCommands, commands, nativeSymbols, record, requireEmbedProfile, verifyOverlay } from "./native-profile.ts";
 
 const pin = "a5df22d986d4b626f771b4f8885241941601c35c";
 const recipe = dirname(fileURLToPath(import.meta.url));
@@ -69,24 +70,44 @@ export function checkObject(bytes: Buffer): void {
   }
 }
 
-export function checkArchive(bytes: Buffer): { wasmObjects: number; objectsReferencingMemoryBase: number } {
+export function archiveMembers(bytes: Buffer): ArchiveMember[] {
   assert.equal(bytes.subarray(0, 8).toString(), "!<arch>\n", "expected regular archive");
   let offset = 8;
-  let wasmObjects = 0;
-  let objectsReferencingMemoryBase = 0;
+  let names: Buffer = Buffer.alloc(0);
+  const members: ArchiveMember[] = [];
   while (offset < bytes.length) {
-    const name = bytes.subarray(offset, offset + 16).toString().trim();
+    let name = bytes.subarray(offset, offset + 16).toString().trim();
     const size = Number(bytes.subarray(offset + 48, offset + 58).toString().trim());
     assert(Number.isSafeInteger(size) && size >= 0 && offset + 60 + size <= bytes.length, "invalid archive member");
-    const member = bytes.subarray(offset + 60, offset + 60 + size);
+    let member = bytes.subarray(offset + 60, offset + 60 + size);
     offset += 60 + size + (size % 2);
-    if (["/", "//", "/SYM64/"].includes(name)) continue;
-    checkObject(member);
-    wasmObjects++;
-    if (member.includes(Buffer.from("__memory_base"))) objectsReferencingMemoryBase++;
+    if (name === "//") { names = member; continue; }
+    if (["/", "/SYM64/"].includes(name)) continue;
+    if (/^\/\d+$/.test(name)) {
+      const index = Number(name.slice(1));
+      const end = names.indexOf(10, index);
+      assert(index < names.length && end >= index, "invalid archive filename index");
+      name = names.subarray(index, end).toString().replace(/\/$/, "");
+    } else if (name.startsWith("#1/")) {
+      const length = Number(name.slice(3));
+      assert(Number.isSafeInteger(length) && length > 0 && length <= member.length, "invalid archive extended filename");
+      name = member.subarray(0, length).toString().replace(/\0+$/, "");
+      member = member.subarray(length);
+    } else name = name.replace(/\/$/, "");
+    assert(name.endsWith(".o"), "unexpected native archive member");
+    members.push({ name, bytes: member });
   }
-  assert(wasmObjects > 0 && objectsReferencingMemoryBase > 0, "expected PIC Wasm objects");
-  return { wasmObjects, objectsReferencingMemoryBase };
+  return members;
+}
+export function checkArchive(bytes: Buffer): { wasmObjects: number; objectsReferencingMemoryBase: number } {
+  const members = archiveMembers(bytes);
+  let objectsReferencingMemoryBase = 0;
+  for (const member of members) {
+    checkObject(member.bytes);
+    if (member.bytes.includes(Buffer.from("__memory_base"))) objectsReferencingMemoryBase++;
+  }
+  assert(members.length > 0 && objectsReferencingMemoryBase > 0, "expected PIC Wasm objects");
+  return { wasmObjects: members.length, objectsReferencingMemoryBase };
 }
 
 export function checkCommands(raw: unknown, sdk: string, sysroot: string): number {
@@ -98,6 +119,7 @@ export function checkCommands(raw: unknown, sdk: string, sysroot: string): numbe
     const args = entry.arguments;
     assert(args.every((arg: unknown) => typeof arg === "string"));
     if (!args[0]?.startsWith(join(sdk, "bin") + "/")) continue;
+    requireEmbedProfile(args, entry.file);
     assert(args.includes("-fPIC"), `missing PIC: ${entry.file}`);
     assert(args.includes("-fno-exceptions"), `missing no-exceptions: ${entry.file}`);
     assert(args.includes(sysroot), `wrong sysroot: ${entry.file}`);
@@ -165,7 +187,7 @@ function pack(root: string, sdk: string): { library: string; inputs: string[]; o
   return { library, inputs, objects };
 }
 
-function headerIdentity(root: string): { count: number; sha256: string } {
+export function headerIdentity(root: string, mode: "write" | "verify" = "write"): { count: number; sha256: string } {
   const include = join(root, "obj/dist/include");
   const headers = readdirSync(include, { recursive: true, encoding: "utf8" })
     .filter((path) => /\.(?:h|hpp|inc)$/.test(path) && statSync(join(include, path)).isFile());
@@ -173,7 +195,9 @@ function headerIdentity(root: string): { count: number; sha256: string } {
   assert(headers.length > 0, "no exported headers");
   const manifest = headers.map((path) => ({ path, sha256: fileHash(join(include, path)) }));
   const bytes = JSON.stringify(manifest, null, 2) + "\n";
-  writeFileSync(join(root, "receipt/headers.json"), bytes);
+  const saved = join(root, "receipt/headers.json");
+  if (mode === "verify") assert.equal(readFileSync(saved, "utf8"), bytes, "saved header manifest changed");
+  else writeFileSync(saved, bytes);
   return { count: headers.length, sha256: hash(bytes) };
 }
 
@@ -202,11 +226,12 @@ function main(): void {
   const packed = process.argv.includes("--verify") ? retainedPack(root) : pack(root, sdk);
   const archive = readFileSync(packed.library);
   const objects = checkArchive(archive);
+  const irregexpClosure = checkIrregexpClosure({ root, sources: irregexpUnits, objects: packed.objects, members: archiveMembers(archive) });
   const relocations = output("llvm-readobj", ["--relocs", packed.library]);
   const relocationCounts = checkRelocations(relocations);
   const receipt = {
     gate: "N1", scope: "fresh native library only; not N2, VM execution, G3 or complete ES RegExp", revision,
-    source: sourceIdentity(root), ...profile, irregexpUnits,
+    source: sourceIdentity(root), ...profile, irregexpUnits, irregexpClosure,
     irregexpBackendSha256: fileHash(join(obj, "js/src/irregexp/backend.mk")),
     toolchain: [join(sdk, "bin/clang++"), join(sdk, "bin/clang++.cfg"), join(sdk, "bin/llvm-ar"), join(sdk, "bin/llvm-nm"), join(sysroot, "bun-wasm-sysroot.json")].map((path) => ({ path, sha256: fileHash(path) })),
     commandInputs: { sdk, sysroot, cargoHome: process.env.CARGO_HOME },
@@ -216,11 +241,11 @@ function main(): void {
     cbindgenSha256: fileHash(join(process.env.CARGO_HOME ?? "", "bin/cbindgen")),
     library: packed.library, bytes: archive.length, sha256: hash(archive), ...objects,
     compileCommandsSha256: fileHash(compileCommands), targetCommandsWithPic: targetCommands,
-    headers: headerIdentity(root), confdefsSha256: fileHash(confdefs), configureStatusSha256: fileHash(join(obj, "config.status")),
-    recipeInputs: ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "mozconfig.in"].map((path) => ({ path, sha256: fileHash(join(recipe, path)) })),
+    headers: headerIdentity(root, process.argv.includes("--verify") ? "verify" : "write"), confdefsSha256: fileHash(confdefs), configureStatusSha256: fileHash(join(obj, "config.status")),
+    recipeInputs: ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "native-source-closure.ts", "check-message-generation.ts", "mozconfig.in"].map((path) => ({ path, sha256: fileHash(join(recipe, path)) })),
     patchSha256: fileHash(join(recipe, "spidermonkey-wasi.patch")), mozconfigSha256: fileHash(join(root, "mozconfig")),
     cargoManifestSha256: fileHash(join(root, "firefox/Cargo.toml")),
-    objectLists: packed.inputs.map((path) => ({ path, sha256: fileHash(path) })),
+    objectLists: packed.inputs.concat(irregexpClosure.inputs).map((path) => ({ path, sha256: fileHash(path) })),
     archiveObjectsSha256: hash(packed.objects.join("\n") + "\n"), relocationCounts,
     exceptionTagSections: 0, exceptionTagImports: 0, nonPicCodeRelocations: 0, absoluteLibcStateRelocations: 0,
     rustStaticlibIncluded: false,

@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkMessageGeneration } from "../spidermonkey/check-message-generation.ts";
-import { checkArchive, checkCommands, checkObject, checkRelocations, supportObjectNames } from "../spidermonkey/check-build.ts";
+import { archiveMembers, checkArchive, checkCommands, checkObject, checkRelocations, headerIdentity, supportObjectNames } from "../spidermonkey/check-build.ts";
 
 const header = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
 const sdk = "/work/cache/sdk";
 const sysroot = "/work/cache/sysroot";
-const command = { file: "vm.cpp", arguments: [sdk + "/bin/clang++", "--sysroot", sysroot, "-fPIC", "-fno-exceptions", "-c", "vm.cpp"] };
+const command = { file: "vm.cpp", arguments: [sdk + "/bin/clang++", "--sysroot", sysroot, "-fPIC", "-fno-exceptions", "-DBUNWASM_EMBED=1", "-c", "vm.cpp"] };
 
-function archive(member: Buffer): Buffer {
-  const entry = "test.o/".padEnd(16) + "0".padEnd(12) + "0".padEnd(6) + "0".padEnd(6) + "644".padEnd(8) + String(member.length).padEnd(10) + "`\n";
+function archive(member: Buffer, name = "test.o/"): Buffer {
+  const entry = name.padEnd(16) + "0".padEnd(12) + "0".padEnd(6) + "0".padEnd(6) + "644".padEnd(8) + String(member.length).padEnd(10) + "`\n";
   return Buffer.concat([Buffer.from("!<arch>\n" + entry), member, Buffer.alloc(member.length % 2, 10)]);
 }
 
@@ -98,4 +98,51 @@ test("message preflight executes the selected upstream function and rejects inva
     writeFileSync(parser, 'def messages(path):\n    raise AssertionError("generator rejected input")\n');
     assert.throws(() => checkMessageGeneration(root), /generator rejected input/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test("every target compiler recipe requires effective embed hooks", () => {
+  const removed = { ...command, arguments: command.arguments.filter(arg => arg !== "-DBUNWASM_EMBED=1") };
+  assert.throws(() => checkCommands([removed], sdk, sysroot), /embed/);
+  for (const flags of [["-UBUNWASM_EMBED"], ["-U", "BUNWASM_EMBED"], ["-DBUNWASM_EMBED=0"]]) {
+    assert.throws(() => checkCommands([{ ...command, arguments: command.arguments.concat(flags) }], sdk, sysroot), /embed/);
+  }
+});
+
+test("header replay never creates or replaces missing, corrupt or changed evidence", () => {
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-header-replay-"));
+  try {
+    mkdirSync(join(root, "obj/dist/include"), { recursive: true });
+    mkdirSync(join(root, "receipt"));
+    const header = join(root, "obj/dist/include/control.h");
+    const manifest = join(root, "receipt/headers.json");
+    writeFileSync(header, "original header");
+    assert.throws(() => headerIdentity(root, "verify"));
+    assert(!existsSync(manifest), "missing saved evidence was recreated");
+    headerIdentity(root, "write");
+    const original = readFileSync(manifest);
+    assert.deepEqual(headerIdentity(root, "verify"), headerIdentity(root, "verify"));
+    assert(readFileSync(manifest).equals(original));
+    writeFileSync(manifest, "corrupt manifest");
+    assert.throws(() => headerIdentity(root, "verify"));
+    assert.equal(readFileSync(manifest, "utf8"), "corrupt manifest");
+    writeFileSync(manifest, original);
+    writeFileSync(header, "changed header");
+    assert.throws(() => headerIdentity(root, "verify"));
+    assert(readFileSync(manifest).equals(original), "changed headers replaced original evidence");
+    assert.equal(readFileSync(header, "utf8"), "changed header");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test("archive ownership reads GNU and BSD long filenames without altering member bytes", () => {
+  const name = "Unified_cpp_js_src_irregexp0.o";
+  const payload = Buffer.from("synthetic ownership payload only");
+  const table = archive(Buffer.from(name + "/\n"), "//");
+  const named = archive(payload, "/0");
+  const gnu = Buffer.concat([table, named.subarray(8)]);
+  assert.deepEqual(archiveMembers(gnu), [{ name, bytes: payload }]);
+  const extended = archive(Buffer.concat([Buffer.from(name), payload]), `#1/${name.length}`);
+  assert.deepEqual(archiveMembers(extended), [{ name, bytes: payload }]);
+  assert.throws(() => archiveMembers(named), /filename index/);
 });
