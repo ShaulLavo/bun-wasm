@@ -17,7 +17,6 @@
 #include "js/Context.h"
 #include "js/Conversions.h"
 #include "js/Equality.h"
-#include "js/EnvironmentChain.h"
 #include "js/Exception.h"
 #include "js/GCAPI.h"
 #include "js/GlobalObject.h"
@@ -301,19 +300,49 @@ bool metadata(JSContext*, JS::HandleObject module, JS::HandleObject meta) {
   return ok || restore_exception(exception);
 }
 
-bool module_evaluate_handler(JSContext* cx, unsigned argc, JS::Value* vp) {
-  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
-  JS::RootedObject module(cx, &js::GetFunctionNativeReserved(&args.callee(), 0).toObject());
-  if (!JS::ModuleLink(cx, module)) return false;
-  return JS::ModuleEvaluate(cx, module, args.rval());
-}
-
-JSObject* module_handler(JS::HandleObject module, JSNative callback, const char* name) {
+JSObject* module_handler(JS::HandleObject target, JSNative callback, const char* name) {
   JS::RootedFunction function(context, js::NewFunctionWithReserved(context, callback, 1, 0, name));
   if (!function) return nullptr;
   JS::RootedObject handler(context, JS_GetFunctionObject(function));
-  js::SetFunctionNativeReserved(handler, 0, JS::ObjectValue(*module));
+  js::SetFunctionNativeReserved(handler, 0, JS::ObjectValue(*target));
   return handler;
+}
+
+bool module_fulfilled(JSContext* cx, unsigned argc, JS::Value* vp) {
+  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+  JS::RootedObject promise(cx, &js::GetFunctionNativeReserved(&args.callee(), 0).toObject());
+  args.rval().setUndefined();
+  return JS::ResolvePromise(cx, promise, JS::UndefinedHandleValue);
+}
+
+bool module_rejected(JSContext* cx, unsigned argc, JS::Value* vp) {
+  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+  JS::RootedObject promise(cx, &js::GetFunctionNativeReserved(&args.callee(), 0).toObject());
+  JS::RootedValue reason(cx, args.get(0));
+  args.rval().setUndefined();
+  return JS::RejectPromise(cx, promise, reason);
+}
+
+bool reject_module_failure(JSContext* cx, JS::HandleObject promise) {
+  if (!JS_IsExceptionPending(cx)) return false;
+  JS::RootedValue exception(cx);
+  if (!JS_GetPendingException(cx, &exception)) return false;
+  JS_ClearPendingException(cx);
+  return JS::RejectPromise(cx, promise, exception);
+}
+
+bool module_evaluate_handler(JSContext* cx, unsigned argc, JS::Value* vp) {
+  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+  JS::RootedObject module(cx, &js::GetFunctionNativeReserved(&args.callee(), 0).toObject());
+  JS::RootedObject promise(cx, &js::GetFunctionNativeReserved(&args.callee(), 1).toObject());
+  args.rval().setUndefined();
+  JS::RootedValue evaluation(cx);
+  if (!JS::ModuleLink(cx, module) || !JS::ModuleEvaluate(cx, module, &evaluation)) return reject_module_failure(cx, promise);
+  JS::RootedObject evaluated(cx, &evaluation.toObject());
+  JS::RootedObject fulfilled(cx, module_handler(promise, module_fulfilled, "moduleFulfilled"));
+  JS::RootedObject rejected(cx, module_handler(promise, module_rejected, "moduleRejected"));
+  if (!fulfilled || !rejected || !JS::AddPromiseReactions(cx, evaluated, fulfilled, rejected)) return reject_module_failure(cx, promise);
+  return true;
 }
 
 bool namespace_handler(JSContext* cx, unsigned argc, JS::Value* vp) {
@@ -329,10 +358,13 @@ bool evaluate_module(JS::HandleObject module, bsm_handle* out) {
   JS::RootedValue hostDefined(context, JS::ObjectValue(*module));
   JS::RootedObject loading(context);
   if (!JS::LoadRequestedModules(context, module, hostDefined, &loading)) return failure(out);
-  JS::RootedObject handler(context, module_handler(module, module_evaluate_handler, "moduleEvaluate"));
-  if (!handler) return failure(out);
-  JS::RootedObject evaluation(context, JS::CallOriginalPromiseThen(context, loading, handler, nullptr));
+  JS::RootedObject evaluation(context, JS::NewPromiseObject(context, nullptr));
   if (!evaluation) return failure(out);
+  JS::RootedObject handler(context, module_handler(module, module_evaluate_handler, "moduleEvaluate"));
+  JS::RootedObject rejected(context, module_handler(evaluation, module_rejected, "moduleLoadRejected"));
+  if (!handler || !rejected) return failure(out);
+  js::SetFunctionNativeReserved(handler, 1, JS::ObjectValue(*evaluation));
+  if (!JS::AddPromiseReactions(context, loading, handler, rejected)) return failure(out);
   *out = hold_object(evaluation);
   return true;
 }
@@ -372,6 +404,12 @@ bool commonjs_body(const char* source, size_t length, int32_t line, std::string_
   return true;
 }
 
+std::string commonjs_source(const char* source, size_t length, std::string_view body) {
+  std::string adjusted(source, length);
+  adjusted.erase(static_cast<size_t>(body.data() - source) - 1, 1);
+  return adjusted;
+}
+
 bool compile_commonjs(const char* source, size_t length, const char* filename, int32_t line, bsm_handle* out) {
   std::string_view body;
   if (!commonjs_body(source, length, line, &body)) {
@@ -379,27 +417,19 @@ bool compile_commonjs(const char* source, size_t length, const char* filename, i
     *out = bsm_error(2, message, sizeof(message) - 1);
     return false;
   }
-  const char* parameters[] = {"exports", "require", "module", "__filename", "__dirname"};
+  // Remove one synthetic header newline: line zero plus one newline puts the unchanged body at line one.
+  const std::string adjusted = commonjs_source(source, length, body);
+  JS::SourceText<mozilla::Utf8Unit> text;
+  if (!text.init(context, adjusted.data(), adjusted.size(), JS::SourceOwnership::Borrowed)) return failure(out);
   JS::CompileOptions options(context);
-  // CompileFunction inserts one header newline. Its body therefore starts at line 1.
   options.setFileAndLine(filename, 0);
-  JS::EnvironmentChain scope(context, JS::SupportUnscopables::No);
-  // CompileFunction has no named-expression binding. Keep the wrapper's private self name.
-  JS::RootedObject nameScope(context, JS_NewObjectWithGivenProto(context, nullptr, nullptr));
-  if (!nameScope || !scope.append(nameScope)) return failure(out);
-  JS::RootedFunction function(context, JS::CompileFunctionUtf8(context, scope, options,
-      "__bunwasm_cjs__", 5, parameters, body.data(), body.size()));
-  if (!function) return failure(out);
-  JS::RootedObject compiled(context, JS_GetFunctionObject(function));
-  JS::RootedValue self(context, JS::ObjectValue(*compiled));
-  if (!JS_DefineProperty(context, nameScope, "__bunwasm_cjs__", self, JSPROP_READONLY | JSPROP_PERMANENT)) return failure(out);
+  JS::RootedScript script(context, JS::Compile(context, options, text));
+  if (!script) return failure(out);
   JS::RootedString name(context, utf8(filename, strlen(filename)));
   if (!name) return failure(out);
-  JS::RootedScript script(context, JS_GetFunctionScript(context, function));
-  if (!script) return failure(out);
   JS::SetScriptPrivate(script, JS::StringValue(name));
-  *out = hold_object(compiled);
-  return true;
+  JS::RootedValue output(context);
+  return result(JS_ExecuteScript(context, script, &output), output, out);
 }
 
 bool is_external_buffer(JS::HandleObject obj) {

@@ -11,7 +11,7 @@ The existing integration is recorded in `spidermonkey-engine-program.md`.
 The adapter targets `mozilla-firefox/firefox` revision
 `a5df22d986d4b626f771b4f8885241941601c35c`. Its API inputs are
 `js/public/Modules.h`, `Promise.h`, `WeakMap.h`, `Stack.h`,
-`EnvironmentChain.h`, `CompilationAndEvaluation.h`, `ArrayBuffer.h`, and
+`CompilationAndEvaluation.h`, `ArrayBuffer.h`, and
 `experimental/TypedData.h`. Relevant implementation contracts were checked in
 `js/src/vm/Modules.cpp`, `CompilationAndEvaluation.cpp`, `JSFunction.h`,
 `ArrayBufferObject.cpp`, and `frontend/TokenStream.cpp`. No upstream file changes.
@@ -19,7 +19,8 @@ The adapter targets `mozilla-firefox/firefox` revision
 ## Changes and reasons
 
 - Module evaluation waits on `LoadRequestedModules` before linking and evaluating.
-  Top-level import adds the namespace reaction afterward. Dynamic imports keep
+  Internal reactions forward evaluation settlement without adopting its promise
+  through public `then`. Top-level import adds the namespace reaction afterward. Dynamic imports keep
   the existing native load hook and opaque payload. Cached module names retain
   one module identity instead of allocating an unused persistent root.
 - Job callbacks retain their existing captured async frame. Draining stops on an
@@ -33,11 +34,11 @@ The adapter targets `mozilla-firefox/firefox` revision
   identity after detachment without keeping unreachable buffers alive. Unrelated
   detached buffers are no longer accepted as host-owned memory.
 - Classic scripts preserve nonnegative first lines, including zero. The exact
-  runtime CommonJS wrapper with first line -1 uses native function compilation
-  over its unchanged body. The function compiler inserts one header newline,
-  so compilation starts at zero. Its private self-name uses a null-prototype,
-  immutable enclosing binding because standalone function compilation does not
-  create a named-expression binding. Name, formals, receiver, and body stay intact.
+  runtime CommonJS wrapper with first line -1 keeps its original named function
+  expression. Removing one synthetic header newline and compiling at line zero
+  puts the unchanged body at line one, with its original columns. The declarative
+  self binding preserves strict and sloppy recursive-call receivers and assignment
+  behavior. No enclosing object or extra function is introduced.
 - Other negative script shapes return a RangeError. Arbitrary signed classic
   offsets remain an unresolved Engine contract gap. Unsigned overflow and silent
   clamping are not substitutes for implementing that contract.

@@ -24,7 +24,7 @@ test("module evaluation waits for graph loading and keeps the namespace reaction
   const evaluate = definition(shim, "bool evaluate_module(");
   expect(evaluate).toContain("JS::LoadRequestedModules(context, module, hostDefined, &loading)");
   expect(evaluate).toContain("module_evaluate_handler");
-  expect(evaluate).toContain("JS::CallOriginalPromiseThen(context, loading");
+  expect(evaluate).toContain("JS::AddPromiseReactions(context, loading");
   expect(definition(shim, "bool module_evaluate_handler(")).toContain("JS::ModuleLink");
   expect(definition(shim, "bool module_evaluate_handler(")).toContain("JS::ModuleEvaluate");
   expect(definition(shim, 'extern "C" bool bsm_import(')).toContain("namespace_promise");
@@ -48,7 +48,7 @@ test("native errors use captured constructors and CommonJS compilation keeps bod
   expect(definition(shim, 'extern "C" bsm_handle bsm_error(')).not.toContain("JS_GetProperty");
   expect(shim).toContain("js::SetStackFormat(context, js::StackFormat::V8)");
   expect(definition(shim, 'extern "C" bool bsm_eval_script(')).not.toContain("line > 0 ? line : 1");
-  expect(shim).toContain("JS::CompileFunctionUtf8");
+  expect(definition(shim, "bool compile_commonjs(")).toContain("JS::Compile(context, options, text)");
 });
 
 test("interrupt exit consumes the latched engine outcome, not a second host poll", () => {
@@ -87,6 +87,7 @@ test("the real CommonJS wrapper keeps its exact body and other negative shapes r
 #include <string_view>
 #include <cstdint>
 ${definition(shim, "bool commonjs_body(")}
+${definition(shim, "std::string commonjs_source(")}
 int main() {
   const std::string prefix = "(function __bunwasm_cjs__(exports, require, module, __filename, __dirname) {\n\n";
   const std::string source = prefix + "return this;\n// body unchanged" + "\n})";
@@ -94,6 +95,11 @@ int main() {
   assert(commonjs_body(source.data(), source.size(), -1, &body));
   assert(body == "return this;\n// body unchanged");
   assert(body.data() == source.data() + prefix.size());
+  const std::string adjusted = commonjs_source(source.data(), source.size(), body);
+  assert(adjusted.size() == source.size() - 1);
+  assert(adjusted.substr(prefix.size() - 1, body.size()) == body);
+  assert(adjusted.substr(0, prefix.size() - 1) == prefix.substr(0, prefix.size() - 1));
+  assert(adjusted.substr(adjusted.size() - 3) == "\n})");
   assert(!commonjs_body(source.data(), source.size(), -2, &body));
   assert(!commonjs_body(source.data(), source.size(), 0, &body));
   assert(!commonjs_body(source.data(), source.size(), 17, &body));
@@ -155,4 +161,20 @@ fn main() {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("module evaluation forwards settlement without adopting its internal promise", () => {
+  const evaluate = definition(shim, "bool evaluate_module(");
+  const handler = definition(shim, "bool module_evaluate_handler(");
+  expect(evaluate).toContain("JS::NewPromiseObject");
+  expect(evaluate).toContain("JS::AddPromiseReactions");
+  expect(handler).toContain("JS::AddPromiseReactions");
+  expect(handler).not.toContain("args.rval())");
+});
+
+test("CommonJS uses its original named expression, not a with-object self binding", () => {
+  const compile = definition(shim, "bool compile_commonjs(");
+  expect(compile).not.toContain("nameScope");
+  expect(compile).not.toContain("JS::EnvironmentChain");
+  expect(compile).toContain("JS::Compile(context, options, text)");
 });

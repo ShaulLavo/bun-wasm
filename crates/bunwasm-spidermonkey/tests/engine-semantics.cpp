@@ -56,7 +56,31 @@ Value import(const char* specifier) {
   return Value(out);
 }
 
+void module_promise_poisoning(bool useImport, bool throwingGetter) {
+  const std::string name = std::string("poison-") + (useImport ? "import" : "eval") + (throwingGetter ? "-getter" : "-removed");
+  sources[name] = "export let answer; await new Promise(r => globalThis.resumeSlow = r); answer = 42;";
+  Value saved(script("globalThis.moduleThenReads = 0; globalThis.savedThenDescriptor = Object.getOwnPropertyDescriptor(Promise.prototype, 'then');"));
+  const char* poison = throwingGetter
+      ? "Object.defineProperty(Promise.prototype, 'then', { configurable: true, get() { moduleThenReads++; throw 'public then'; } });"
+      : "Promise.prototype.then = undefined;";
+  Value changed(script(poison));
+  bsm_handle out = 0;
+  if (useImport) check(bsm_import(name.data(), name.size(), &out), "poisoned module import");
+  else check(bsm_eval_module(sources[name].data(), sources[name].size(), name.data(), name.size(), &out), "poisoned direct module eval");
+  Value pending(out);
+  jobs();
+  check(bsm_promise_state(pending.handle) == 0, "internal evaluation waits for unresolved TLA");
+  Value resume(script("resumeSlow();"));
+  jobs();
+  check(bsm_promise_state(pending.handle) == 1, "internal evaluation fulfills with public then still changed");
+  Value restore(script("Object.defineProperty(Promise.prototype, 'then', savedThenDescriptor); if (moduleThenReads !== 0) throw new Error('internal promise used public then');"));
+}
+
 void modules() {
+  module_promise_poisoning(true, false);
+  module_promise_poisoning(true, true);
+  module_promise_poisoning(false, false);
+  module_promise_poisoning(false, true);
   sources["dep"] = "export const answer = await Promise.resolve(42);";
   sources["entry"] = "import {answer} from 'dep'; export {answer}; globalThis.executions = (globalThis.executions || 0) + 1;";
   sources["dynamic"] = "export default import('entry').then(ns => ns.answer);";
@@ -149,7 +173,25 @@ void buffers() {
   memory[1] = 7;
 }
 
+void commonjs_self_calls(const char* body) {
+  const std::string wrapper = std::string("(function __bunwasm_cjs__(exports, require, module, __filename, __dirname) {\n\n") + body + "\n})";
+  Value ordinary(script(wrapper.c_str(), "commonjs-self.cts", 1));
+  Value adjusted(script(wrapper.c_str(), "commonjs-self.cts", -1));
+  Value receiver(bsm_new_object());
+  bsm_handle baseline = 0;
+  bsm_handle actual = 0;
+  check(bsm_call(ordinary.handle, receiver.handle, nullptr, 0, &baseline), "ordinary named self call");
+  Value expected(baseline);
+  check(bsm_call(adjusted.handle, receiver.handle, nullptr, 0, &actual), "adjusted named self call");
+  Value observed(actual);
+  check(bsm_same_value(expected.handle, observed.handle), "named self binding preserves recursive receiver and assignment");
+}
+
 void errors_and_lines() {
+  commonjs_self_calls("\"use strict\"; if (exports) return this; return __bunwasm_cjs__(true);");
+  commonjs_self_calls("if (exports) return this; return __bunwasm_cjs__(true);");
+  commonjs_self_calls("\"use strict\"; try { __bunwasm_cjs__ = null; return false; } catch (e) { return e instanceof TypeError; }");
+  commonjs_self_calls("const original = __bunwasm_cjs__; __bunwasm_cjs__ = null; return __bunwasm_cjs__ === original;");
   Value poison(script("globalThis.savedTypeError = TypeError; globalThis.TypeError = function () { throw 'poison'; };"));
   Value error(bsm_error(1, "native", 6));
   install("nativeError", error.handle);
