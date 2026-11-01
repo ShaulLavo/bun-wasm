@@ -226,22 +226,31 @@ for name in "${names[@]}"; do
       failed+=("$name")
       continue
     fi
+    specialized=0
     case "$name" in
       http-response-lifecycle|worker-review|fs-empty-read|stdout-busy-loop|fs-writev-partial|pipe-closed-output)
-        printf 'FAIL %s (specialized harness has no explicit SpiderMonkey program/tier contract)\n' "$name"
-        fail=$((fail + 1))
-        failed+=("$name")
-        continue ;;
+        specialized=1 ;;
     esac
-    if [[ ! -d "$root/tests/fixtures/$name" || ! -f "$root/tests/fixtures/$name/expected.txt" ]]; then
+    if [[ $specialized == 0 && (! -d "$root/tests/fixtures/$name" || ! -f "$root/tests/fixtures/$name/expected.txt") ]]; then
       printf 'FAIL %s (missing fixture or expected.txt)\n' "$name"
       fail=$((fail + 1))
       failed+=("$name")
       continue
     fi
   fi
+  harness_tier=()
+  harness_env=()
+  if [[ $engine == spidermonkey ]]; then
+    harness_tier=(--tier "$tier")
+    harness_env=(
+      "BUN_WASM_LAUNCHER=$launcher"
+      "BUN_WASM_SHELL=$shell_wasm"
+      "BUN_WASM_ENV_UTILITY=$env_wasm"
+      "BUN_WASM_SPIDERMONKEY_TIER=$tier"
+    )
+  fi
   if [[ $update == 0 && "$name" == http-response-lifecycle ]]; then
-    if BUN_WASM_LAUNCHER="$launcher" bun "$root/scripts/http-response-lifecycle.ts" "$engine" "$scratch/http-response-lifecycle"; then
+    if env "${harness_env[@]}" BUN_WASM_LAUNCHER="$launcher" bun "$root/scripts/http-response-lifecycle.ts" "$engine" "$scratch/http-response-lifecycle" --wasm "$wasm" "${harness_tier[@]}"; then
       pass=$((pass + 1))
     else
       fail=$((fail + 1))
@@ -250,7 +259,7 @@ for name in "${names[@]}"; do
     continue
   fi
   if [[ $update == 0 && "$name" == worker-review ]]; then
-    if node "$root/tests/check-worker-regressions.ts" --engine "$engine" --wasm "$wasm"; then
+    if env "${harness_env[@]}" node "$root/tests/check-worker-regressions.ts" --engine "$engine" --wasm "$wasm" "${harness_tier[@]}"; then
       pass=$((pass + 1))
     else
       fail=$((fail + 1))
@@ -259,7 +268,7 @@ for name in "${names[@]}"; do
     continue
   fi
   if [[ $update == 0 && "$name" == fs-empty-read ]]; then
-    if python3 "$root/tests/test-empty-stdin.py" --engine "$engine" --wasm "$wasm"; then
+    if env "${harness_env[@]}" python3 "$root/tests/test-empty-stdin.py" --engine "$engine" --wasm "$wasm" "${harness_tier[@]}"; then
       pass=$((pass + 1))
     else
       fail=$((fail + 1))
@@ -268,7 +277,7 @@ for name in "${names[@]}"; do
     continue
   fi
   if [[ $update == 0 && "$name" == stdout-busy-loop ]]; then
-    if node --no-warnings "$root/tests/test-stdout-busy-loop.ts" --engine "$engine" --wasm "$wasm"; then
+    if env "${harness_env[@]}" node --no-warnings "$root/tests/test-stdout-busy-loop.ts" --engine "$engine" --wasm "$wasm" "${harness_tier[@]}"; then
       pass=$((pass + 1))
     else
       fail=$((fail + 1))
@@ -277,7 +286,7 @@ for name in "${names[@]}"; do
     continue
   fi
   if [[ $update == 0 && "$name" == fs-writev-partial ]]; then
-    if python3 "$root/tests/test-writev-partial.py" --engine "$engine" --wasm "$wasm"; then
+    if env "${harness_env[@]}" python3 "$root/tests/test-writev-partial.py" --engine "$engine" --wasm "$wasm" "${harness_tier[@]}"; then
       pass=$((pass + 1))
     else
       fail=$((fail + 1))
@@ -287,10 +296,11 @@ for name in "${names[@]}"; do
   fi
   if [[ $update == 0 && "$name" == pipe-closed-output ]]; then
     pipe_hosts=(node)
-    [[ $engine != browser ]] && pipe_hosts=(native node)
+    [[ $engine != browser && $engine != spidermonkey ]] && pipe_hosts=(native node)
+    [[ $engine == spidermonkey ]] && pipe_hosts=(native)
     pipe_ok=1
     for pipe_host in "${pipe_hosts[@]}"; do
-      python3 "$root/tests/test-closed-output.py" --engine "$engine" --wasm "$wasm" --host "$pipe_host" || pipe_ok=0
+      env "${harness_env[@]}" python3 "$root/tests/test-closed-output.py" --engine "$engine" --wasm "$wasm" --host "$pipe_host" "${harness_tier[@]}" || pipe_ok=0
     done
     if [[ $pipe_ok == 1 ]]; then
       pass=$((pass + 1))
