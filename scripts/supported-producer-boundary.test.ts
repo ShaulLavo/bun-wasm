@@ -89,3 +89,11 @@ test("explicit opt-in SpiderMonkey ProgramFiles parsing remains valid", () => {
     return value;
   })).toEqual({ kind: "spidermonkey", core: "core", side: "side" });
 });
+
+test("explicit initializer CLI rejects opt-in engine before reading inputs or writing output", () => {
+  const result = cli("src/engine-explicit-init", ["spidermonkey", "/nonexistent-boundary-side", "/nonexistent-boundary-output"]);
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr.toString()).toContain("usage: engine-explicit-init.ts quickjs|jsc|core");
+  expect(result.stderr.toString()).not.toContain("ENOENT");
+  expect(result.stdout.toString()).toBe("");
+});
