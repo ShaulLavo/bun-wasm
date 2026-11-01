@@ -46,3 +46,27 @@ These are unfinished work, not proven implementations.
 The next worker must first revisit the no-Intl design with the coordinator. Reuse
 `spidermonkey/prepare-engine-inputs.ts` to verify the original G1 and G2 inputs. Do not
 relabel their receipts or start G4, a producer generation, or browser registration.
+
+## Unicode N1 stopped after two fresh native attempts
+
+The separately released N1 work starts at `f6132b16338a581c6ae57f0b43345ae69fb13da0`.
+The fetch now installs the exact reviewed ICU4X subset and generated support in a
+fresh Mozilla tree. New checks cover the profile, private include paths, native
+symbol requirements, input identities, PIC, and exception tags. The checker tests
+pass, but an actual N1 archive has not passed or even been produced.
+
+The first fresh attempt stopped during configure because the approved overlay
+source list was not sorted. The integration correction sorts those four entries.
+The second fresh attempt configured successfully, then stopped generating
+`selfhosted.out.h`. Pinned `js/src/builtin/embedjs.py:168` rejects preprocessor
+lines in `ErrorNumbers.msg`. The existing G2 patch adds `#if`, `#else`, and `#endif`
+around `JSMSG_OVER_RECURSED` at local patched lines 207 to 211. This happens before
+native library compilation and is independent of the selected Unicode data.
+
+The bounded source-only reproducer runs the pinned `messages` function. The
+unpatched 820-message file passes; the patched file raises `AssertionError`.
+The native two-round limit is reached. No third build, patched message-parser
+fallback, old generated-header reuse, N2 side link, VM probe, or producer ran.
+A fresh native attempt requires the Engines coordinator's separate decision after
+fixing this build-input contract. The external N1 report retains exact logs,
+compiler recipes from the failed configuration, input hashes, and cleanup proof.
