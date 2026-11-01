@@ -19,6 +19,8 @@ export function verifyCensusProvenance(provenance: Record<string, unknown>, regi
   assert.equal(provenance.engineKind, arm.engineKind, "census engine differs");
   assert.equal(provenance.tier, arm.tier, "census tier differs");
   assert.deepEqual(provenance.program, arm.program, "census program bytes differ");
+  assert.deepEqual(provenance.servedGzip, arm.servedGzip, "census served bytes differ");
+  assert.deepEqual(provenance.producerAdmission, arm.producerAdmission, "census admission identities differ");
   assert.equal(provenance.manifestSha256, arm.producerAdmission.manifest.sha256, "census generation differs");
   assert.equal(provenance.admissionSha256, arm.producerAdmission.receipt.sha256, "census admission differs");
 }

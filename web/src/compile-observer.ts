@@ -6,13 +6,14 @@ export interface CompileObservationRequest {
   readonly [key: string]: unknown;
 }
 
-interface Span { readonly part: string; readonly startMs: number; readonly endMs: number }
-interface ActiveObservation { readonly request: CompileObservationRequest; readonly spans: Span[] }
+export interface Span { readonly part: string; readonly startMs: number; readonly endMs: number }
+interface ActiveObservation { readonly request: CompileObservationRequest; readonly spans: Span[]; failed: boolean }
 
 declare global {
+  var __bunwasmCompileRequest: CompileObservationRequest | undefined;
   var __bunwasmCompileObserver: {
     begin(request: CompileObservationRequest): void;
-    end(request: CompileObservationRequest): Record<string, unknown> | null;
+    end(request: CompileObservationRequest): (CompileObservationRequest & { readonly spans: readonly Span[] }) | null;
   } | undefined;
 }
 
@@ -25,43 +26,49 @@ export function installCompileObserver(): void {
     begin(request) {
       if (!request.runId) throw new Error("compile observation runId is required");
       if (active) throw new Error("compile observation is already active");
-      active = { request, spans: [] };
+      active = { request, spans: [], failed: false };
     },
     end(request) {
       if (!active || active.request.runId !== request.runId) return null;
       const current = active;
       active = undefined;
       const parts = current.request.program.kind === "single" ? ["core"] : ["core", "side"];
-      if (current.spans.length !== parts.length || parts.some(part => current.spans.filter(span => span.part === part).length !== 1)) return null;
+      if (current.failed || current.spans.length !== parts.length || parts.some(part => current.spans.filter(span => span.part === part).length !== 1)) return null;
       return { ...current.request, spans: current.spans };
     },
   };
+  if (globalThis.__bunwasmCompileRequest) {
+    globalThis.__bunwasmCompileObserver.begin(globalThis.__bunwasmCompileRequest);
+    delete globalThis.__bunwasmCompileRequest;
+  }
 }
 
 /** Measure one compiler call while preserving the native WebAssembly API. */
 export async function observeCompile<T>(part: string, operation: () => Promise<T>): Promise<T> {
-  if (!active) return operation();
+  const observation = active;
+  if (!observation) return operation();
   const startMs = performance.now();
   try {
-    return await operation();
-  } finally {
-    active.spans.push({ part, startMs, endMs: performance.now() });
+    const result = await operation();
+    observation.spans.push({ part, startMs, endMs: performance.now() });
+    return result;
+  } catch (error) {
+    observation.failed = true;
+    throw error;
   }
 }
 
-/** Attribute the two direct paired-module compiles without observing tools or guest workers. */
-export async function observeCompileParts<T>(parts: readonly string[], operation: () => Promise<T>): Promise<T> {
-  if (!active) return operation();
-  const original = WebAssembly.compile;
-  let index = 0;
-  WebAssembly.compile = source => {
-    const part = parts[index++];
-    if (part === undefined) return original(source);
-    return observeCompile(part, () => original(source));
-  };
-  try {
-    return await operation();
-  } finally {
-    WebAssembly.compile = original;
-  }
+/** Waffle owns additional linker compiles; this boundary cannot report a complete pair. */
+export function withoutCompileSpans<T>(operation: () => Promise<T>): Promise<T> {
+  if (active) active.failed = true;
+  return operation();
+}
+
+/** The experimental shell receives its tier before its first worker starts. */
+export function measurementEnvironment(params: URLSearchParams): Record<string, string> {
+  const tier = params.get("measurement-tier");
+  if (tier === null) return {};
+  if (params.get("engine") !== "spidermonkey" || !["interp", "pbl"].includes(tier)
+    || params.get("measurement-arm") !== `spidermonkey-${tier}`) throw new Error("invalid measurement tier selection");
+  return { BUN_WASM_SPIDERMONKEY_TIER: tier };
 }

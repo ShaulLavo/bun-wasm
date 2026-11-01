@@ -37,17 +37,17 @@ The census registrar and CLI reducer consume the registry. The reducer retains a
 
 ## Compile-phase attribution
 
-The native runner requests a host-only `BUN_WASM_COMPILE_PHASE_PATH` outside the guest mount and sends its bound `BUN_WASM_COMPILE_PHASE_REQUEST`. A future launcher emitter must return that request identity with the direct core and side compiler spans described below. Cache deserialization and bootstrap are not compiler spans.
+The native runner requests a host-only `BUN_WASM_COMPILE_PHASE_PATH` outside the guest mount and sends its bound `BUN_WASM_COMPILE_PHASE_REQUEST`. An emitter that reports a number must return that request identity with the direct core and side compiler spans described below. Cache deserialization and bootstrap are not compiler spans.
 
-The current launcher has no emitter. Its compile value stays null. Guest stderr cannot supply this evidence, and cold wall time minus precompiled wall time is never treated as compile time. The Chromium driver likewise needs a direct host compile-phase measurement. Page-to-ready wall time is not an alternative.
+The current launcher validates the host request and explicitly writes null. The direct primary calls are in `linked::Programs::load`, outside the released measurement write set, so native compiler coverage is not claimed. Guest stderr cannot supply this evidence, and cold wall time minus precompiled wall time is never treated as compile time. The Chromium driver likewise needs a direct host compile-phase measurement. Page-to-ready wall time is not an alternative.
 
 ## Remaining owner hooks
 
 - Production kinds stay authoritative in `src/engine-kind.ts`. The exact no-Hermes interface checkpoint `9b1a24dd3caf359c61bc51f988cc8f6fa4d5ba04` registers only QuickJS and JSC. Its parser correctly rejects SpiderMonkey. The later reviewed G3 integration must register SpiderMonkey before this planned registry can admit it. No cast or duplicate kind table bypasses that gate.
 - The producer owner must support the no-Hermes generation and admission extension above. The frozen producer does not yet satisfy this contract.
 - The package and browser owner must pass the selected guest tier before the first worker starts. `censusChild` supplies the exact engine kind, label, tier, environment, program identities, and cache identity.
-- The real Chromium timing driver now consumes these requests. Product app-matrix selectors must still consume them and return the provenance checked by `verifyCensusProvenance`. Their source remains outside this write scope. No legacy command pretends a PBL label is a production engine kind.
-- The launcher and browser instrumentation owners must emit real compile-phase observations. Until then, compile measurements remain unavailable.
+- Both the Chromium timing driver and the app-matrix census selectors consume typed requests. `scripts/app-matrix.sh --product --census-plan=PLAN --arm=LABEL` selects one admitted arm. The plan owns its host, launcher, catalog and tier. No measurement label becomes an engine kind.
+- Native direct compiler hooks still need a release of the exact calls in `crates/bunwasm-host/src/linked.rs`. Browser paired linking also lacks complete direct compiler hooks. Neither path reports a partial time.
 
 Independent review and CI are still required before integration into PR 455. This source setup is not runtime qualification.
 
@@ -63,10 +63,24 @@ The adapter verifies the actual page build fingerprints and the actual served ra
 
 `engine-compile-observation.ts` defines the disjoint instrumentation interface. `compileRequest` binds the source, complete `ProgramFiles`, measurement label, host, and unique invocation. A host observation copies those fields and supplies `spans`, exactly one `{ part, startMs, endMs }` entry for each core or side module. Times use the host monotonic clock. The metric is the sum of direct compiler span durations, not elapsed wall time across overlapping spans. Download, cache deserialization, and bootstrap do not count. Missing instrumentation returns null. A cache-only invocation must not invent compiler spans.
 
-The native adapter supplies `BUN_WASM_COMPILE_PHASE_REQUEST` and the existing host-only `BUN_WASM_COMPILE_PHASE_PATH`. The file remains outside the guest mount. The Chromium adapter accepts an optional `HostCompileObserver` with `begin(page, request)` and `end(page, request)`. The CLI installs no observer because no authoritative emitter exists. Guest stderr, performance marks that include streaming/download time, and page-ready wall time cannot fill that gap.
+The native adapter supplies `BUN_WASM_COMPILE_PHASE_REQUEST` and the existing host-only `BUN_WASM_COMPILE_PHASE_PATH`. The file remains outside the guest mount. The Chromium adapter accepts an optional `HostCompileObserver` with `begin(page, request)` and `end(page, request)`. The CLI installs the optional observer. An init script carries the startup request into the new document before its loader starts. Guest stderr, performance marks that include streaming/download time, and page-ready wall time cannot fill that gap.
 
 The authoritative interface references are `272bb7d2f92b23a5ae15eb541e3a13f3fe51e6fe`, tree `9d498d3521fc34dbca679a02bab5cff90889ca7a`, and its update `5fe2443502cf9ea05cfd4426445a1b2dededbe20`, tree `d2cfd8412f75d69e33b71ca3b13069e4f8535c66`. Explicit measurement parsing consumes their broad `Engine` and `ProgramFiles` definitions. Normal `pairedEngines` publication stays QJS and JSC. Neither intermediate host commit is integrated here. A read-only virtual module supplies the relayed file during reference checks without editing host-owned source.
 
 The real-browser check uses Chromium and the existing playground controls against an eight-byte synthetic file and a tiny synthetic terminal page. It checks command success, command failure, gzip readback refusal, and context/process cleanup. It is not Bun runtime or SM acceptance. No actual benchmark fixture bundle, producer generation, app campaign, or timing table was generated.
 
-The product app census still has a separate host integration dependency. Its existing `scripts/app-matrix/run.mjs` selectors and `browserHost.runApp` path do not accept the new typed tier request. They cannot safely be relabeled as SM runs. This change leaves their source untouched and keeps all unobserved census cells visible. The real G3 producer admission, Browser receipt and bytes, full host/semantics integration, actual app runs, and actual compile emitters remain blocked.
+The product app census accepts typed requests and retains complete program, gzip, admission, source and page identities. It refuses a changed catalog, duplicate typed requests, a different core/side/launcher and stale page bytes. The shell receives the selected tier before worker creation. The normal menu and producer defaults are unchanged. No app census has run against admitted engine artifacts.
+
+## Completion of the transferred checkpoint
+
+The transfer started at commit `37a3497a7f309e2098edc6550c91c3cddebd59ca`, tree `4af51727d371763ad9612b9d6464e9ba2972fed9`. All twelve file identities in the transfer manifest were checked and preserved in a separate local commit before refinement. The native module, browser observer, census helper and focused regression file were all retained.
+
+The incomplete native checkpoint timed an arbitrary closure and tested it with sleep. That is not compiler evidence. The final module instead validates the host-only request, writes null and removes both observer environment fields from the guest environment, including explicit and inherited assignments. No native positive compiler control has run, and no native compiler coverage is claimed. Instrumenting `linked::Programs::load` and proving it with a tiny matching Wasmtime control remain integration work, not permission to rebuild the launcher here.
+
+The browser loader records a direct `WebAssembly.compile` call only for a cached single module. Fresh streaming compilation stays null because the API completion includes download and decompression waits. Paired preparation stays null because `engineLinkPlan` performs preliminary compiles before Waffle prepares the actual link plan. Wrapping the first two global compile calls would undercount the program and temporarily mutate a shared browser API, so that partial approach was removed. The preserved transfer commit retains it for review.
+
+A tiny Chromium control uses the actual `loadWasm` cached-single path and the actual page observer, with the request installed before navigation. It asserts a non-null direct compiler duration. A second invocation exercises actual streaming load and asserts null. These controls compile an eight-byte synthetic module, never instantiate a Bun guest and do not qualify any engine packet. Unit controls also reject failed, incomplete and unsupported paired observations. No download time is subtracted from wall time.
+
+Actual native four-arm and Chromium five-arm campaigns remain blocked on an admitted same-source side/core/launcher cohort, Browser bytes and receipt, complete compiler observers and G3 acceptance. No byte admission, benchmark table or default decision is claimed.
+
+The bounded source checks pass for scripts and the changed browser files. The complete web type gate is blocked by the pre-existing `web/scripts/node-host.ts:16` import of `./node-install-net.mjs`; the tracked implementation is `node-install-net.ts`. With frozen root, web and sandbox dependencies, `tsc -p web/tsconfig.quality.json` reports only TS2307 for that import. The same import exists at the original `37a3497a` checkpoint. This fenced host source was not changed by measurement work.

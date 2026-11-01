@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { parseArmRegistry, verifyMeasurementInput, type ArmDescriptor, type ArmRegistry, type MeasurementHost } from "../engine-arm-registry.ts";
+import { parseArmRegistry, verifyMeasurementInput, type ArmDescriptor, type ArmRegistry, type MeasurementHost, sha256 } from "../engine-arm-registry.ts";
 import { censusArms, censusChild, verifyCensusProvenance } from "./engine-arms.ts";
 
 export type CensusHost = "native" | "playground";
@@ -10,6 +10,8 @@ export type CensusPlan = {
   readonly host: CensusHost;
   readonly armRegistry: ArmRegistry;
   readonly children: readonly unknown[];
+  readonly sourceCatalog: readonly unknown[];
+  readonly fixturesSha256: string;
 };
 export type CensusSelection = {
   readonly plan: CensusPlan;
@@ -44,9 +46,11 @@ function planValue(value: unknown): CensusPlan {
   assert.equal(entry.schemaVersion, 2, "census plan requires an arm-aware schema");
   assert.equal(entry.kind, "experimental-app-census", "census plan kind is invalid");
   if (!Array.isArray(entry.children)) throw new TypeError("census plan is missing typed arm requests");
+  assert.ok(Array.isArray(entry.sourceCatalog) && entry.sourceCatalog.length > 0, "census plan is missing its catalog");
+  assert.ok(typeof entry.fixturesSha256 === "string" && entry.fixturesSha256 === sha256(JSON.stringify(entry.sourceCatalog)), "census catalog digest differs");
   const registry = parseArmRegistry(entry.armRegistry);
   return { schemaVersion: 2, kind: "experimental-app-census", host: host(entry.host), armRegistry: registry,
-    children: entry.children };
+    children: entry.children, sourceCatalog: entry.sourceCatalog, fixturesSha256: entry.fixturesSha256 };
 }
 
 function typedArmRequest(selection: CensusSelection, candidate: unknown): void {
@@ -54,6 +58,7 @@ function typedArmRequest(selection: CensusSelection, candidate: unknown): void {
   const request = record(candidate);
   assert.equal(request.label, expected.label, "typed census request label differs");
   assert.equal(request.engine, expected.engine, "typed census request engine differs");
+  assert.equal(request.cacheIdentity, expected.cacheIdentity, "typed census request cache identity differs");
   assert.equal(request.tier, expected.tier, "typed census request tier differs");
   assert.equal(request.sourceCommit, expected.sourceCommit, "typed census request source differs");
   assert.equal(request.sourceTree, expected.sourceTree, "typed census request tree differs");
@@ -70,6 +75,8 @@ export function selectCensusArm(value: unknown, label: string): CensusSelection 
   const arm = censusArms(plan.armRegistry, measurementHost).find(candidate => candidate.label === label);
   if (!arm) throw new Error(`census arm ${label} is not registered for ${plan.host}`);
   const child = censusChild(arm, measurementHost, {});
+  const labels = censusArms(plan.armRegistry, measurementHost).map(arm => arm.label);
+  assert.deepEqual(plan.children.map(labelOf).sort(), labels.toSorted(), "census typed requests must cover every arm exactly once");
   const candidate = plan.children.find(request => labelOf(request) === label);
   if (!candidate) throw new Error(`census plan has no typed request for ${label}`);
   const selection = { plan, registry: plan.armRegistry, arm, child, measurementHost };
@@ -81,6 +88,7 @@ export function selectCensusArm(value: unknown, label: string): CensusSelection 
 export function censusProvenance(selection: Pick<CensusSelection, "registry" | "arm">): Record<string, unknown> {
   return { sourceCommit: selection.registry.sourceCommit, sourceTree: selection.registry.sourceTree, armLabel: selection.arm.label,
     engineKind: selection.arm.engineKind, tier: selection.arm.tier, program: selection.arm.program,
+    servedGzip: selection.arm.servedGzip, producerAdmission: selection.arm.producerAdmission,
     manifestSha256: selection.arm.producerAdmission.manifest.sha256, admissionSha256: selection.arm.producerAdmission.receipt.sha256 };
 }
 
@@ -88,4 +96,8 @@ export async function loadCensusSelection(path: string, label: string): Promise<
   const selection = selectCensusArm(JSON.parse(await readFile(path, "utf8")), label);
   await verifyMeasurementInput(selection.registry);
   return selection;
+}
+
+export function verifyCensusCatalog(selection: CensusSelection, selected: readonly unknown[]): void {
+  assert.equal(sha256(JSON.stringify(selected)), selection.plan.fixturesSha256, "executed census catalog differs from the registered fixtures");
 }

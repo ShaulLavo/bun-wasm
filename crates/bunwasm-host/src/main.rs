@@ -225,9 +225,11 @@ fn guest_pwd(cwd: &Path, dirs: &[(PathBuf, String)]) -> Option<String> {
 
 fn run(options: Options) -> Result<i32> {
     let wasm = wasm_path(&options);
+    let observation = compile_observation::from_env()?;
     let engine = engine()?;
     let mut linked = linked::Programs::default();
     let module = linked.load(&engine, &wasm)?;
+    compile_observation::unavailable(observation)?;
 
     let cwd = std::env::current_dir().context("reading the current directory")?;
     let dirs = if options.dirs.is_empty() {
@@ -246,7 +248,7 @@ fn run(options: Options) -> Result<i32> {
         env.push(("PWD".into(), pwd));
     }
     env.extend(options.env);
-    env.retain(|(name, _)| name != "BUNWASM_EXEC_PATH");
+    env.retain(|(name, _)| name != "BUNWASM_EXEC_PATH" && !compile_observation::host_only(name));
     env.push(("BUNWASM_EXEC_PATH".into(), "/bin/bun".into()));
     let mut runtime = process::Runtime::new(engine.clone(), module, dirs)?;
     Arc::get_mut(&mut runtime).unwrap().tools_path = Some(wasm.with_file_name("bun-tools.wasm"));

@@ -9,7 +9,7 @@ import { assertBalancedRounds, childEnvironment, labelsForHost, loadArmRegistry,
 import { executionOutcome, nativeLauncherAdapter, nativeRegistryBuilds, parseCompilePhase, summarize } from "./bench-engines.ts";
 import { parseMatrixReport, reduceArmCensus, registerArmCensus, registrySizes } from "./engine-comparison.ts";
 import { censusChild, runChromiumSchedule } from "./app-matrix/engine-arms.ts";
-import { censusProvenance, selectCensusArm } from "./app-matrix/census-request.ts";
+import { censusProvenance, selectCensusArm, verifyCensusCatalog } from "./app-matrix/census-request.ts";
 
 const source = { sourceCommit: "a".repeat(40), sourceTree: "b".repeat(40) };
 
@@ -179,8 +179,7 @@ test("app registration and reducer keep all five arms and all blocked or absent 
   expect(plan.children.map(child => child.tier)).toEqual([null, null, "interp", "pbl", null]);
   expect(plan.stageTimeoutMs).toBe(90_000);
   const arm = registry.chromiumArms[0]!;
-  const provenance = { ...source, armLabel: arm.label, engineKind: arm.engineKind, tier: arm.tier, program: arm.program,
-    manifestSha256: arm.producerAdmission.manifest.sha256, admissionSha256: arm.producerAdmission.receipt.sha256 };
+  const provenance = censusProvenance({ registry, arm });
   const report = parseMatrixReport({ provenance, results: [{ app: "fixture", engine: arm.label, host: "playground", stage: "dev", status: "blocked" }] });
   const apps = [{ id: "fixture", stages: ["dev", "build"] }];
   const summary = reduceArmCensus([report], apps, "playground", registry);
@@ -194,12 +193,17 @@ test("app registration and reducer keep all five arms and all blocked or absent 
 }));
 
 test("typed census selectors preserve labels while keeping engine kinds authoritative", () => withFixture(registry => {
-  const plan = { schemaVersion: 2, kind: "experimental-app-census", host: "playground", armRegistry: registry,
-    children: registry.chromiumArms.map(arm => censusChild(arm, "chromium", {})) };
+  const plan = registerArmCensus(registry, ["hono"], "playground");
   const selection = selectCensusArm(plan, "spidermonkey-pbl");
   expect(selection.child.label).toBe("spidermonkey-pbl");
   expect(selection.child.engine).toBe("spidermonkey");
   expect(censusProvenance(selection).armLabel).toBe("spidermonkey-pbl");
+  expect(censusProvenance(selection).servedGzip).toEqual(selection.arm.servedGzip);
+  expect(censusProvenance(selection).producerAdmission).toEqual(selection.arm.producerAdmission);
+  verifyCensusCatalog(selection, plan.sourceCatalog);
+  expect(() => verifyCensusCatalog(selection, [])).toThrow("catalog differs");
+  expect(() => selectCensusArm({ ...plan, children: plan.children.concat([plan.children[0]!]) }, "spidermonkey-pbl")).toThrow("exactly once");
+  expect(() => selectCensusArm({ ...plan, sourceCatalog: [] }, "spidermonkey-pbl")).toThrow("catalog");
   expect(() => selectCensusArm({ ...plan, children: plan.children.map(child => child.label === "spidermonkey-pbl" ? { ...child, engine: "jsc" } : child) }, "spidermonkey-pbl")).toThrow("engine differs");
 }));
 
@@ -376,3 +380,21 @@ test("an interrupted Chromium schedule blocks remaining contexts instead of reop
   expect(samples[0]?.status).toBe("pass");
   expect(samples.slice(1).every(sample => sample.status === "blocked" && sample.error?.includes("synthetic interrupt"))).toBe(true);
 }));
+
+test("census integration consumes the typed request at both host selectors and strips host-only observer values", async () => {
+  const [runner, browser, launcher, nativeObserver] = await Promise.all([
+    readFile(new URL("./app-matrix/run.mjs", import.meta.url), "utf8"),
+    readFile(new URL("./app-matrix/browser.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../crates/bunwasm-host/src/main.rs", import.meta.url), "utf8"),
+    readFile(new URL("../crates/bunwasm-host/src/compile_observation.rs", import.meta.url), "utf8"),
+  ]);
+  expect(runner).toContain("censusSelection?.registry.launcher.path");
+  expect(runner).toContain("Object.entries(censusSelection.child.environment)");
+  expect(runner).toContain("measurement: censusSelection?.child");
+  expect(runner).toContain("verifyCensusCatalog(censusSelection, selected)");
+  expect(browser).toContain("measurementURL(base, measurement)");
+  expect(browser).toContain("await verifyServed(page)");
+  expect(launcher).toContain("!compile_observation::host_only(name)");
+  expect(nativeObserver).toContain('fs::write(&request.path, b"null\\n")');
+  expect(nativeObserver).not.toContain("Instant::now");
+});

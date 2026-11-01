@@ -108,8 +108,7 @@ async function main() {
     assert.equal(Number(values.rounds), 1, "register one census round");
     const registry = await loadArmRegistry(resolve(values.registry));
     const plan = registerArmCensus(registry, values.apps?.split(",") ?? [], values.host);
-    // These are typed launch requests, not legacy --engines aliases. The old
-    // matrix selector needs its owning track's integration before execution.
+    // The app runner consumes one admitted request with --census-plan and --arm.
     await writeFile(output, JSON.stringify(plan, null, 2) + "\n", { flag: "wx" });
     return;
   }
