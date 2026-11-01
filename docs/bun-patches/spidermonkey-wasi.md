@@ -29,7 +29,7 @@ in a fresh source tree. The independent C0-C2 controls and known holds are descr
 
 | Patched upstream path at the same pin | Class | Change and reason |
 | --- | --- | --- |
-| `js/src/irregexp/moz.build` | Port | For WASI without native Intl, select the shipping `V8_INTL_SUPPORT` path and compile the ICU4X-backed subset, its checked allocator, and selected-data generated special-case support instead of the original empty supplementary table. Keep ICU headers private to irregexp. |
+| `js/src/irregexp/moz.build` | Port | For WASI without native Intl, select the shipping `V8_INTL_SUPPORT` path and compile the ICU4X-backed subset, its checked allocator, and selected-data generated special-case support instead of the original empty supplementary table. Keep ICU headers private to irregexp. The overlay sources follow Mozilla's alphabetical `UNIFIED_SOURCES` requirement. |
 | `js/src/moz.build` | Port | Generate the existing properties-glue header in the WASI no-Intl profile. The side still supplies Rust code through one staticlib, not `libjsrust.a`. |
 | `js/src/irregexp/imported/regexp-parser.cc` | Port | In the subset arm, use strict alias predicates and distinguish errors from successful empty sets. Other profiles keep their original ICU4C alias enumeration and empty-set behavior. |
 

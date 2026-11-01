@@ -170,10 +170,10 @@ index b26a32f2e..691424f65 100644
 +    CXXFLAGS += ["-DV8_INTL_SUPPORT", "-DBUNWASM_IRREGEXP_ICU4X"]
 +    LOCAL_INCLUDES += ["bunwasm-icu/include"]
 +    UNIFIED_SOURCES += [
-+        "bunwasm-icu/generated/special-case.cc",
-+        "util/ZoneShimFFI.cpp",
-+        "bunwasm-icu/icu_subset.cpp",
 +        "bunwasm-icu/allocator.cpp",
++        "bunwasm-icu/generated/special-case.cc",
++        "bunwasm-icu/icu_subset.cpp",
++        "util/ZoneShimFFI.cpp",
 +    ]
 
  if CONFIG["JS_JITSPEW"]:

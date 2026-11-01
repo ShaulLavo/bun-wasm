@@ -198,7 +198,7 @@ function main(): void {
   assert(!/^#define ENABLE_PORTABLE_BASELINE_INTERP_FORCE /m.test(header), "PBL must remain selectable");
   assert(!/^#define (?:JS_HAS_INTL_API|JS_HAS_SHARED_MEMORY|JS_JIT) /m.test(header), "forbidden native profile");
   const profile = verifyOverlay(root);
-  const irregexpUnits = checkUnicodeCommands(commands(commandsRaw(root)), root);
+  const irregexpUnits = checkUnicodeCommands(commands(rawCommands), root);
   const packed = process.argv.includes("--verify") ? retainedPack(root) : pack(root, sdk);
   const archive = readFileSync(packed.library);
   const objects = checkArchive(archive);
@@ -207,6 +207,9 @@ function main(): void {
   const receipt = {
     gate: "N1", scope: "fresh native library only; not N2, VM execution, G3 or complete ES RegExp", revision,
     source: sourceIdentity(root), ...profile, irregexpUnits,
+    irregexpBackendSha256: fileHash(join(obj, "js/src/irregexp/backend.mk")),
+    toolchain: [join(sdk, "bin/clang++"), join(sdk, "bin/clang++.cfg"), join(sdk, "bin/llvm-ar"), join(sdk, "bin/llvm-nm"), join(sysroot, "bun-wasm-sysroot.json")].map((path) => ({ path, sha256: fileHash(path) })),
+    commandInputs: { sdk, sysroot, cargoHome: process.env.CARGO_HOME },
     symbols: nativeSymbols(packed.library, requiredBaseline(), sdk),
     target, compiler: output(join(sdk, "bin/clang++"), ["--version"]).trim(),
     cbindgen: output(join(process.env.CARGO_HOME ?? "", "bin/cbindgen"), ["--version"]).trim(),
@@ -228,9 +231,6 @@ function main(): void {
   process.stdout.write(JSON.stringify({ gate: receipt.gate, sha256: receipt.sha256, bytes: receipt.bytes, headers: receipt.headers, irregexpUnits: irregexpUnits.length, addedRequirements: receipt.symbols.added, replay: process.argv.includes("--verify") }) + "\n");
 }
 
-function commandsRaw(root: string): unknown {
-  return JSON.parse(readFileSync(join(root, "obj/clangd/compile_commands.json"), "utf8"));
-}
 function requiredBaseline(): string {
   const path = process.env.SPIDERMONKEY_BASELINE_LIB;
   assert(path, "set SPIDERMONKEY_BASELINE_LIB to the immutable G2 native archive");
