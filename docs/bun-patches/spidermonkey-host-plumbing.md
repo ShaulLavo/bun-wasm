@@ -15,7 +15,7 @@ bun-wasm code. They do not copy or modify Mozilla, Bun, Node, or WebKit code.
 | `web/src/memory-telemetry.ts` | No refresh calls for engines without a known telemetry record. |
 | `scripts/spidermonkey-host-plumbing.test.ts`, `web/tests/fixtures/spidermonkey-tier-worker.ts`, `web/tests/fixtures/spidermonkey-node-host.ts` | Tiny paired initialization, loader rejection, staging, and concurrent child transport checks. |
 | `tests/package/adapter.test.ts`, `tests/package/engine-kind.test.ts`, `tests/package/payload.test.ts`, `tests/package/fixtures/paired-asset-brand.ts` | Package registration, validation, and execution through Node and Bun package exports. |
-| `web/tests/runner-process.test.ts`, `scripts/no-hermes-publication.test.ts` | Browser runner and unchanged normal publication regressions. |
+| `web/tests/runner-process.test.ts`, `web/tests/tools-integrity.test.ts`, `scripts/no-hermes-publication.test.ts` | Browser runner and unchanged normal publication regressions. |
 | `checks/quality-spidermonkey-host-plumbing.json` | One blocking quality owner for the focused source checks. |
 | `docs/spidermonkey-host-plumbing.md` | Selection, child environment, telemetry, and acceptance boundaries. |
 
