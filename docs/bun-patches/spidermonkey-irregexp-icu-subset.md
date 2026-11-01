@@ -1,0 +1,52 @@
+# SpiderMonkey irregexp Unicode controls
+
+These sources implement the ICU-shaped subset used by the pinned irregexp.
+They do not enable native `Intl`. C0-C2 are controls only. No new Mozilla
+library generation, native hello, or complete ES RegExp support is established.
+
+## Classification
+
+The Mozilla pin is `a5df22d986d4b626f771b4f8885241941601c35c`.
+ICU4X dependencies and Unicode data are pinned to 2.4.0 and Unicode 18.0.0.
+SpiderMonkey's own tables remain Unicode 17.0.0.
+
+| Local source | Class | Upstream source and change |
+| --- | --- | --- |
+| `crates/bunwasm-spidermonkey/src/glue/properties.rs` | Adapted from Mozilla | `js/src/irregexp/properties_glue/src/lib.rs` at the Mozilla pin. Retain CWCF/CWKCF lookup, full case closure, and complement order. Extract helpers to keep nesting at three levels, and document unsafe entry contracts. C1 compares every exported mode with the upstream algorithm. Original source SHA-256: `5eff5dd636859c16d8a826b2fdd8a5f69593c56f13cc737d3451e19dec184831`. |
+| `crates/bunwasm-spidermonkey/src/glue/ucd.rs` | Original adapter | Calls ICU4X's strict property parsers, property range iterators, Basic Emoji strings, and default simple folding. Close a code point over the filtered ICU4X closure of its simple-fold key. Preserve surrogates as themselves. Return validity separately from callback counts. No Rust allocation occurs in these query paths. |
+| `spidermonkey/irregexp-icu/include/unicode/{uchar,utypes,utf16}.h` | Adapted API definitions | Numeric constants and signatures from `intl/icu/source/common/unicode/{uchar,umachine,utypes,uset,utf16}.h` at the Mozilla pin. Provide only irregexp's names, UTF-16 iteration, and simple-fold flags. No ICU4C implementation or data is linked. |
+| `spidermonkey/irregexp-icu/{icu_subset.cpp,allocator.cpp,property_data.h,ucd.h,include/unicode/{uniset,unistr,usetiter,locid}.h}` | Original adapter | ICU4C API shape only, as consumed by `js/src/irregexp`. Sorted ranges and separately owned UTF-16 strings use checked SpiderMonkey allocation. The fatal path calls `AutoEnterOOMUnsafeRegion::crash`, not a bogus or silently empty set. Strict property names live in one sorted table. |
+| `crates/bunwasm-spidermonkey/src/glue/special_case.rs` | Adapted generator algorithm | `PrintSpecial`, `Canonicalize`, and `RemoveSupplementary` from `js/src/irregexp/imported/gen-regexp-special-case.cc` at the Mozilla pin. Use full-domain inverse simple-fold groups and ICU4X ROOT uppercase data instead of ICU4C. Preserve the special-add invariant check and exclude surrogates from BMP classification. Host-only, not linked into the Wasm side. |
+| `spidermonkey/irregexp-icu/templates/{gen-regexp-special-case.cc,special-case.cc,irregexp/imported/special-case.h,LICENSE.v8}` | Copied | Exact pinned generator, original generated support, predicate header, and `js/src/irregexp/LICENSE.v8`. Preserve original bytes. The generator and template hashes are checked before generation. |
+| `spidermonkey/irregexp-icu/generated/{special-case.cc,special-case.inputs.json}` | Generated, adapted from the pinned V8 template | `spidermonkey/generate-special-case.ts` renders the two computed sets into the pinned template. ROOT uppercase and simple folding use ICU4X 2.4.0. The receipt binds both generator implementations, the upstream files, Cargo.lock, exact crate checksums, source/data manifests, and the output hash. `--check` rejects stale output or custody. |
+| `spidermonkey/generate-special-case.ts`, `crates/bunwasm-spidermonkey/examples/unicode-special-case.rs` | Original generator driver | Run the host-only adapted algorithm and render its computed sets. No character exceptions are embedded in the generator. |
+| `spidermonkey/irregexp-icu/tests/`, `src/glue/ucd_tests.rs` | Original controls with adapted reference algorithm | Execute the unchanged pinned C++ predicate header against both original and generated support. The host `RegExpShim.h` substitutes only types, assertions, and static initialization. The allocator substitutes only `js/Utility.h`; it proves the allocator-to-fatal entry and exit 134, not a new native engine's fatal route. |
+| `spidermonkey/irregexp-icu/probe.cpp`, `spidermonkey/relink-unicode-c2.sh`, `spidermonkey/unicode-c2-receipt.ts`, `spidermonkey/check-irregexp-unicode.ts` | Original controls | Inventory all compiled irregexp units. Reconstruct the retained early G3 side from its recorded execution sources and immutable native archive, then retain all Unicode paths and complete adapter objects through explicit probe exports. No `mach`, native library build, or engine bootstrap runs. |
+
+## Selected-data correction and holds
+
+The original C1d control failed. The pinned generated source has an empty
+SupplementaryEquivalentsSet, but selected Unicode 18 folds U+00DF, U+1E9E,
+and U+1DF95 together. The pinned generator comments already describe that
+Unicode 18 group. The table is live: `special-case.h:98-99` feeds BMP atom
+desugaring in `regexp-parser.cc:226-239`. An empty predicate bypasses
+supplementary expansion before the single-unit assumption in
+`regexp-compiler.cc:1562-1604`. The interpreter bytecode compiler shares it.
+
+The coordinator-corrected control therefore generates selected-data support.
+The computed IgnoreSet remains identical at 67 members. The supplementary
+BMP set contains U+00DF and U+1E9E. The actual C++ predicate matches the
+selected-data reference for all 65,536 BMP units, while original generated
+support fails at exactly those two members. No original Mozilla tree, parser
+semantics, or selected Unicode data changed. The WASI patch selects the new
+source only for a future fresh native generation. Literal, class, and
+backreference behavior still requires later both-tier native proof.
+
+The resolved ICU4X 2.4.0 character-closure implementation does not recurse.
+Its exception helper emits characters and a string directly. The adapter
+ignores full-fold string callbacks, and C1 checks simple-fold closure against
+inverse groups over all 1,114,112 code points. This is not string-closure proof.
+
+The six U2 sequence properties and U3 Final_Sigma remain explicit gaps.
+Test262 string/data classification, N1-N5, and native acceptance remain later
+work. The adapter is not wired into the ordinary native fetch by this change.

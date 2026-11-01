@@ -7,6 +7,11 @@ extern crate encoding_c_mem;
 )]
 #[path = "glue/normalizer.rs"]
 mod normalizer;
+#[path = "glue/properties.rs"]
+#[allow(unsafe_op_in_unsafe_fn)]
+mod properties;
+#[path = "glue/ucd.rs"]
+mod ucd;
 use core::ffi::c_char;
 pub type Handle = u32;
 

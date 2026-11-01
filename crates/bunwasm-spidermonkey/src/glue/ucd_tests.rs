@@ -1,0 +1,269 @@
+use super::*;
+use icu_properties::props::ParseableEnumeratedProperty;
+use std::collections::BTreeMap;
+use std::ffi::CString;
+
+extern "C" {
+    fn bunsm_icu_host_controls() -> i32;
+    fn bunsm_icu_host_oom();
+    fn bunsm_icu_alias_value(property: i32, name: *const c_char) -> i32;
+}
+
+unsafe extern "C" fn capture(context: *mut c_void, first: u32, last: u32) {
+    let output = &mut *context.cast::<Vec<u32>>();
+    output.extend(first..=last);
+}
+fn closure(cp: u32, output: &mut Vec<u32>) {
+    output.clear();
+    let range = CodePointRange {
+        first: cp,
+        last: cp,
+    };
+    unsafe { bunsm_ucd_close_over_scf(&range, 1, capture, (output as *mut Vec<u32>).cast()) };
+    output.sort_unstable();
+    output.dedup();
+}
+fn inverse_groups() -> BTreeMap<u32, Vec<u32>> {
+    let mut groups = BTreeMap::<u32, Vec<u32>>::new();
+    for cp in 0..=0x10ffff {
+        let folded = simple_fold(cp);
+        if folded == cp {
+            continue;
+        }
+        groups
+            .entry(folded)
+            .or_insert_with(|| vec![folded])
+            .push(cp);
+    }
+    for group in groups.values_mut() {
+        group.sort_unstable();
+    }
+    groups
+}
+
+#[test]
+fn glue_full_domain_simple_fold_inverse() {
+    let groups = inverse_groups();
+    let mut actual = Vec::new();
+    for cp in 0..=0x10ffff {
+        closure(cp, &mut actual);
+        let singleton = [cp];
+        let expected = groups
+            .get(&simple_fold(cp))
+            .map_or(singleton.as_slice(), Vec::as_slice);
+        assert_eq!(actual, expected, "simple-fold closure U+{cp:04X}");
+    }
+    println!("C1a checked 1,114,112 code points including 2,048 surrogate code points; inverse groups built once");
+}
+
+fn check_aliases<T: ParseableEnumeratedProperty>(
+    property: i32,
+    number: impl Fn(T) -> u32,
+) -> usize {
+    let mut count = 0;
+    for (alias, _) in T::SINGLETON.map.iter() {
+        let alias = CString::new(alias).unwrap();
+        let parsed = PropertyParser::<T>::new()
+            .get_strict_utf8(alias.as_bytes())
+            .unwrap();
+        let expected = i32::try_from(number(parsed)).unwrap();
+        assert_eq!(
+            unsafe { bunsm_icu_alias_value(property, alias.as_ptr()) },
+            expected
+        );
+        count += 1;
+    }
+    count
+}
+#[test]
+fn glue_exhaustive_strict_aliases() {
+    let gc = check_aliases::<GeneralCategory>(GENERAL_CATEGORY as i32, |value| value as u32);
+    let masks = check_aliases::<GeneralCategoryGroup>(GENERAL_CATEGORY_MASK as i32, u32::from);
+    let script = check_aliases::<Script>(SCRIPT as i32, TrieValue::to_u32);
+    let scx = check_aliases::<Script>(SCRIPT_EXTENSIONS as i32, TrieValue::to_u32);
+    println!("C1b strict values: gc {gc}, masks {masks}, sc {script}, scx {scx}; all 60 property names checked by C++");
+    for (property, name) in [
+        (GENERAL_CATEGORY_MASK, "digit"),
+        (GENERAL_CATEGORY_MASK, "punct"),
+        (GENERAL_CATEGORY_MASK, "Combining_Mark"),
+        (SCRIPT, "Qaac"),
+    ] {
+        let name = CString::new(name).unwrap();
+        assert_ne!(
+            unsafe { bunsm_icu_alias_value(property as i32, name.as_ptr()) },
+            -1
+        );
+    }
+}
+
+#[path = "special_case.rs"]
+mod special_case;
+extern "C" {
+    fn bunsm_icu_cpp_supplementary(cp: u32) -> bool;
+    fn bunsm_icu_old_cpp_supplementary(cp: u32) -> bool;
+    fn bunsm_icu_cpp_ignore(cp: u32) -> bool;
+    fn bunsm_icu_old_cpp_ignore(cp: u32) -> bool;
+}
+#[test]
+fn glue_generated_special_case_cpp_full_bmp() {
+    let selected = special_case::compute();
+    assert_eq!(selected.ignore.len(), 67);
+    let mut old_mismatches = Vec::new();
+    for cp in 0..0x10000 {
+        let expected = selected.supplementary.contains(&cp);
+        assert_eq!(
+            unsafe { bunsm_icu_cpp_supplementary(cp) },
+            expected,
+            "selected C++ predicate U+{cp:04X}"
+        );
+        assert_eq!(
+            unsafe { bunsm_icu_cpp_ignore(cp) },
+            selected.ignore.contains(&cp),
+            "selected C++ IgnoreSet U+{cp:04X}"
+        );
+        assert_eq!(
+            unsafe { bunsm_icu_old_cpp_ignore(cp) },
+            selected.ignore.contains(&cp),
+            "old 67-member IgnoreSet preserved U+{cp:04X}"
+        );
+        if unsafe { bunsm_icu_old_cpp_supplementary(cp) } != expected {
+            old_mismatches.push(cp);
+        }
+    }
+    assert_eq!(
+        old_mismatches,
+        [0xdf, 0x1e9e],
+        "old generated support is the failing baseline"
+    );
+    println!("C1d complete BMP: selected actual C++ predicate and 67-member IgnoreSet match; old actual C++ predicate fails at {old_mismatches:x?}");
+}
+
+#[test]
+fn glue_adapter_controls() {
+    assert_eq!(unsafe { bunsm_icu_host_controls() }, 4);
+}
+
+#[test]
+fn glue_allocator_failure_child() {
+    if std::env::var_os("BUNSM_ICU_OOM_CHILD").is_some() {
+        unsafe { bunsm_icu_host_oom() };
+        panic!("fatal allocator returned");
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ucd::tests::glue_allocator_failure_child",
+            "--nocapture",
+        ])
+        .env("BUNSM_ICU_OOM_CHILD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(child.status.code(), Some(134));
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    assert!(
+        stderr.contains("AutoEnterOOMUnsafeRegion::crash: bunwasm ICU subset allocation failure")
+    );
+    println!(
+        "C1e allocation 1 forced through production allocator.cpp; host fatal seam exited 134"
+    );
+}
+
+unsafe extern "C" fn discard_string(_: *mut c_void, _: *const u16, _: usize) {}
+fn copied_property(name: &str, negate: bool, folding: bool) -> Vec<u32> {
+    let name = CString::new(name).unwrap();
+    let mut result = Vec::<u32>::new();
+    let mut sink: RangeSink = capture;
+    let ok = unsafe {
+        crate::properties::mozilla_properties_glue_add_property_ranges(
+            (&mut result as *mut Vec<u32>).cast(),
+            (&mut sink as *mut RangeSink).cast(),
+            name.as_ptr(),
+            negate,
+            folding,
+        )
+    };
+    assert!(ok);
+    result
+}
+#[test]
+fn glue_copied_cwcf_cwkcf_upstream_behavior() {
+    for name in [
+        "CWCF",
+        "CWKCF",
+        "Changes_When_Casefolded",
+        "Changes_When_NFKC_Casefolded",
+    ] {
+        let c_name = CString::new(name).unwrap();
+        assert!(unsafe {
+            crate::properties::mozilla_properties_glue_has_property(c_name.as_ptr())
+        });
+        let data = CodePointSetData::new_for_ecma262(name.as_bytes()).unwrap();
+        for folding in [false, true] {
+            let mut builder = initial_property_builder(data);
+            if folding {
+                add_upstream_closure(data, &mut builder);
+            }
+            check_copied_complement(name, folding, builder);
+        }
+    }
+    assert!(!unsafe {
+        crate::properties::mozilla_properties_glue_has_property(c"ID_Start".as_ptr())
+    });
+    println!(
+        "C1c upstream CWCF/CWKCF: all four aliases, positive/complement and default case closure"
+    );
+}
+fn initial_property_builder(
+    data: icu_properties::CodePointSetDataBorrowed<'_>,
+) -> icu_collections::codepointinvlist::CodePointInversionListBuilder {
+    let mut builder = icu_collections::codepointinvlist::CodePointInversionListBuilder::new();
+    for range in data.iter_ranges() {
+        builder.add_range32(range);
+    }
+    builder
+}
+fn add_upstream_closure(
+    data: icu_properties::CodePointSetDataBorrowed<'_>,
+    builder: &mut icu_collections::codepointinvlist::CodePointInversionListBuilder,
+) {
+    for range in data.iter_ranges() {
+        for cp in range {
+            if let Some(ch) = char::from_u32(cp) {
+                CaseMapperBorrowed::new().add_case_closure_to(ch, builder);
+            }
+        }
+    }
+}
+fn check_copied_complement(
+    name: &str,
+    folding: bool,
+    mut builder: icu_collections::codepointinvlist::CodePointInversionListBuilder,
+) {
+    let expected: Vec<_> = builder.clone().build().iter_ranges().flatten().collect();
+    assert_eq!(copied_property(name, false, folding), expected);
+    builder.complement();
+    let expected: Vec<_> = builder.build().iter_ranges().flatten().collect();
+    assert_eq!(copied_property(name, true, folding), expected);
+}
+#[test]
+fn glue_valid_empty_string_only_and_unknown_values() {
+    let mut ranges = Vec::<u32>::new();
+    let sink = Sink {
+        context: (&mut ranges as *mut Vec<u32>).cast(),
+        range: capture,
+        string: discard_string,
+    };
+    assert!(property_ranges(GENERAL_CATEGORY_MASK, b"", 0, sink));
+    assert!(ranges.is_empty());
+    assert!(!property_ranges(GENERAL_CATEGORY, b"", 0x100, sink));
+    assert!(!property_ranges(GENERAL_CATEGORY_MASK, b"", -1, sink));
+    assert!(!property_ranges(0xdead, b"", 1, sink));
+    let set = EmojiSetData::new::<BasicEmoji>().static_to_owned();
+    for string in set
+        .to_code_point_inversion_list_string_list()
+        .strings()
+        .iter()
+    {
+        assert!(string.encode_utf16().count() <= 4);
+    }
+}

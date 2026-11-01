@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SPIDERMONKEY_G2_DIR");
     println!("cargo:rerun-if-env-changed=SPIDERMONKEY_NATIVE_DIR");
     if env::var("TARGET").unwrap() != "wasm32-wasip1" {
+        build_unicode_controls();
         return;
     }
     let standalone = env::var_os("CARGO_FEATURE_STANDALONE").is_some();
@@ -82,4 +83,29 @@ fn main() {
     println!("cargo:rustc-link-arg-examples=-zstack-size=8388608");
     let maximum = max_memory::MAX_MEMORY_BYTES;
     println!("cargo:rustc-link-arg-examples=--max-memory={maximum}");
+}
+
+fn build_unicode_controls() {
+    if env::var_os("CARGO_FEATURE_UNICODE_CONTROLS").is_none() {
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spidermonkey/irregexp-icu");
+    cc::Build::new()
+        .cpp(true)
+        .include(root.join("tests/platform"))
+        .include(root.join("templates"))
+        .include(root.join("include"))
+        .file(root.join("allocator.cpp"))
+        .file(root.join("icu_subset.cpp"))
+        .file(root.join("tests/controls.cpp"))
+        .file(root.join("generated/special-case.cc"))
+        .file(root.join("tests/special-case-control.cpp"))
+        .file(root.join("tests/old-special-case-control.cpp"))
+        .define("V8_INTL_SUPPORT", "1")
+        .flag("-std=c++20")
+        .flag("-fno-exceptions")
+        .flag("-fno-rtti")
+        .define("BUNSM_ICU_CONTROLS", "1")
+        .compile("bunwasm_icu_controls");
+    println!("cargo:rerun-if-changed=../../spidermonkey/irregexp-icu");
 }

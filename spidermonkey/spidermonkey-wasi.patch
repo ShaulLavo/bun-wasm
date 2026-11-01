@@ -160,3 +160,78 @@ index b26a32f2e..691424f65 100644
    aFilename = MOZ_StripRelativeComponents(aFilename);
    MOZ_FUZZING_HANDLE_CRASH_EVENT4("MOZ_CRASH", aFilename, aLine, aReason);
  #if defined(DEBUG) || defined(MOZ_ASAN) || defined(FUZZING)
+--- a/js/src/irregexp/moz.build
++++ b/js/src/irregexp/moz.build
+@@ -59,6 +59,15 @@
+         "imported/special-case.cc",
+         "util/ZoneShimFFI.cpp",
+     ]
++elif CONFIG["OS_TARGET"] == "WASI":
++    CXXFLAGS += ["-DV8_INTL_SUPPORT", "-DBUNWASM_IRREGEXP_ICU4X"]
++    LOCAL_INCLUDES += ["bunwasm-icu/include"]
++    UNIFIED_SOURCES += [
++        "bunwasm-icu/generated/special-case.cc",
++        "util/ZoneShimFFI.cpp",
++        "bunwasm-icu/icu_subset.cpp",
++        "bunwasm-icu/allocator.cpp",
++    ]
+
+ if CONFIG["JS_JITSPEW"]:
+     CXXFLAGS += ["-DV8_ENABLE_REGEXP_DIAGNOSTICS"]
+--- a/js/src/moz.build
++++ b/js/src/moz.build
+@@ -342,6 +342,8 @@
+         "builtin/intl/locale_glue",
+         "irregexp/properties_glue",
+     ]
++elif CONFIG["OS_TARGET"] == "WASI":
++    DIRS += ["irregexp/properties_glue"]
+
+ CXXFLAGS += CONFIG["MOZ_ZLIB_CFLAGS"]
+
+--- a/js/src/irregexp/imported/regexp-parser.cc
++++ b/js/src/irregexp/imported/regexp-parser.cc
+@@ -2148,6 +2148,9 @@
+ namespace {
+
+ bool IsExactPropertyAlias(const char* property_name, UProperty property) {
++#ifdef BUNWASM_IRREGEXP_ICU4X
++  return bunsm_icu_is_exact_property_alias(property_name, property);
++#else
+   const char* short_name = u_getPropertyName(property, U_SHORT_PROPERTY_NAME);
+   if (short_name != nullptr && strcmp(property_name, short_name) == 0) {
+     return true;
+@@ -2159,10 +2162,14 @@
+     if (strcmp(property_name, long_name) == 0) return true;
+   }
+   return false;
++#endif
+ }
+
+ bool IsExactPropertyValueAlias(const char* property_value_name,
+                                UProperty property, int32_t property_value) {
++#ifdef BUNWASM_IRREGEXP_ICU4X
++  return bunsm_icu_is_exact_property_value_alias(property_value_name, property, property_value);
++#else
+   const char* short_name =
+       u_getPropertyValueName(property, property_value, U_SHORT_PROPERTY_NAME);
+   if (short_name != nullptr && strcmp(property_value_name, short_name) == 0) {
+@@ -2176,6 +2183,7 @@
+     if (strcmp(property_value_name, long_name) == 0) return true;
+   }
+   return false;
++#endif
+ }
+
+ void ExtractStringsFromUnicodeSet(const icu::UnicodeSet& set,
+@@ -2254,6 +2262,10 @@
+   UErrorCode ec = U_ZERO_ERROR;
+   icu::UnicodeSet set;
+   set.applyIntPropertyValue(property, property_value, ec);
++#ifdef BUNWASM_IRREGEXP_ICU4X
++  if (U_FAILURE(ec)) {
++#else
+   if (U_FAILURE(ec) || set.isEmpty()) {
++#endif
+     return ClassSetResult<mode>::Failure();
+   }
