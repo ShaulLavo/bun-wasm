@@ -25,6 +25,27 @@ declare namespace BunWasm {
     end(): void;
     destroy(): void;
   }
+  type WebSocketTlsMaterial = string | Uint8Array | readonly (string | Uint8Array)[];
+  interface WebSocketTlsOptions {
+    ca?: WebSocketTlsMaterial;
+    cert?: WebSocketTlsMaterial;
+    key?: WebSocketTlsMaterial;
+    rejectUnauthorized?: boolean;
+    servername?: string;
+    ALPNProtocols?: readonly string[];
+  }
+  interface WebSocketSecureConnectionCallbacks {
+    ready(connection: WebSocketConnection, negotiatedProtocol: string | false): void;
+    error(error: Error): void;
+  }
+  interface WebSocketSecureConnectionRequest {
+    host: string;
+    port: number;
+    tls: WebSocketTlsOptions;
+    callbacks: WebSocketSecureConnectionCallbacks;
+  }
+  interface WebSocketSecureConnectionAttempt { cancel(): void }
+  type WebSocketSecureConnectionFactory = (request: WebSocketSecureConnectionRequest) => WebSocketSecureConnectionAttempt;
   interface WebSocketServerConnection extends WebSocketConnection {
     onDrain: (() => void) | null;
     peer(): { address: string };
@@ -73,7 +94,7 @@ declare namespace BunWasm {
     protocols?: string | string[];
     headers?: HeadersInit;
     proxy?: unknown;
-    tls?: unknown;
+    tls?: WebSocketTlsOptions;
   }
   interface Native { hostConnect(host: string, port: number): number }
   interface WebSocketInternal {

@@ -288,7 +288,56 @@
     };
   }
 
-  function clientClass(Connection: new(handle: number) => BunWasm.WebSocketConnection) {
+  function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function isTlsMaterial(value: unknown): value is BunWasm.WebSocketTlsMaterial {
+    if (typeof value === "string" || value instanceof Uint8Array) return true;
+    return Array.isArray(value) && value.every((item) => typeof item === "string" || item instanceof Uint8Array);
+  }
+
+  function isIpLiteral(host: string) {
+    if (host.includes(":")) return true;
+    const octets = host.split(".");
+    if (octets.length !== 4) return false;
+    return octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+  }
+
+  function isDnsName(value: string) {
+    if (value === "") return true;
+    if (value.length > 253 || value.includes("\0")) return false;
+    const labels = (value.endsWith(".") ? value.slice(0, -1) : value).split(".");
+    if (!labels.length || labels.some((label) => !label || label.length > 63 || !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(label))) return false;
+    return true;
+  }
+
+  function normalizeTlsOptions(value: unknown, host: string): BunWasm.WebSocketTlsOptions {
+    const input = value === undefined ? {} : value;
+    if (!isRecord(input)) throw new TypeError("Invalid WebSocket TLS options");
+    const tls: BunWasm.WebSocketTlsOptions = {};
+    const materialKeys: ("ca" | "cert" | "key")[] = ["ca", "cert", "key"];
+    for (const key of materialKeys) {
+      const material = input[key];
+      if (material === undefined) continue;
+      if (!isTlsMaterial(material)) throw new TypeError(`Invalid WebSocket TLS ${key}`);
+      tls[key] = material;
+    }
+    const rejectUnauthorized = input.rejectUnauthorized;
+    if (rejectUnauthorized !== undefined && typeof rejectUnauthorized !== "boolean") throw new TypeError("Invalid WebSocket TLS rejectUnauthorized");
+    tls.rejectUnauthorized = rejectUnauthorized === undefined ? true : rejectUnauthorized;
+    const servername = input.servername;
+    if (servername !== undefined && (typeof servername !== "string" || servername.includes("\0"))) throw new TypeError("Invalid WebSocket TLS servername");
+    const identity = servername === undefined ? host : servername;
+    tls.servername = identity === "" || isIpLiteral(identity) ? "" : identity;
+    if (!isDnsName(tls.servername)) throw new TypeError("Invalid WebSocket TLS servername");
+    const alpn = input.ALPNProtocols;
+    if (alpn !== undefined && (!Array.isArray(alpn) || alpn.some((protocol) => typeof protocol !== "string" || protocol !== "http/1.1"))) throw new Error("WebSocket TLS only supports HTTP/1.1 ALPN");
+    tls.ALPNProtocols = alpn === undefined ? ["http/1.1"] : alpn;
+    return tls;
+  }
+
+  function clientClass(Connection: new(handle: number) => BunWasm.WebSocketConnection, secureFactory?: BunWasm.WebSocketSecureConnectionFactory) {
     function event(target: EventTarget, type: string, props: MessageEventInit | ErrorEventInit | CloseEventInit = {}) {
       const Ctor = type === "message" || type === "ping" || type === "pong" ? MessageEvent : type === "error" ? ErrorEvent : type === "close" ? CloseEvent : Event;
       const ev = new Ctor(type, props);
@@ -310,19 +359,25 @@
       declare _sending: boolean;
       declare _pendingBytes: number;
       declare _conn: BunWasm.WebSocketConnection | undefined;
+      declare _secureAttempt: BunWasm.WebSocketSecureConnectionAttempt | null;
+      declare _secureReady: boolean;
       declare _key: string | undefined;
       declare _head: Uint8Array | null;
       constructor(input: unknown, protocols: string | string[] | BunWasm.WebSocketClientOptions = []) {
         super();
         const url = new URL(String(input));
         if (url.protocol === "http:") url.protocol = "ws:";
-        if (url.protocol !== "ws:" || url.hash || url.username || url.password) throw new SyntaxError("WebSocket requires a ws:// URL without credentials or a fragment");
+        if (url.protocol === "https:") url.protocol = "wss:";
+        const secure = url.protocol === "wss:";
+        if ((!secure && url.protocol !== "ws:") || url.hash || url.username || url.password) throw new SyntaxError("WebSocket requires a ws:// or wss:// URL without credentials or a fragment");
         let options: BunWasm.WebSocketClientOptions = {};
         if (protocols && typeof protocols === "object" && !Array.isArray(protocols)) {
           options = protocols;
           protocols = options.protocols || [];
         }
-        if (options.proxy || options.tls) throw new Error("WebSocket proxy and TLS options are not supported by this networking host");
+        if (options.proxy || (!secure && options.tls)) throw new Error("WebSocket proxy and TLS options are not supported by this networking host");
+        const host = url.hostname.replace(/^\[|\]$/g, "");
+        const tls = secure ? normalizeTlsOptions(options.tls, host) : undefined;
         protocols = typeof protocols === "string" ? [protocols] : Array.from(protocols);
         if (new Set(protocols).size !== protocols.length || protocols.some((p) => typeof p !== "string" || !/^[!#$%&'*+\-.^_`|~\da-zA-Z]+$/.test(p))) throw new SyntaxError("Invalid WebSocket subprotocol");
         this.url = url.href;
@@ -333,33 +388,81 @@
         this._sendQueue = [];
         this._sending = false;
         this._pendingBytes = 0;
+        this._secureAttempt = null;
+        this._secureReady = !secure;
+        const secureFactoryInstance = secureFactory;
+        if (secure && !secureFactoryInstance) {
+          setTimeout(() => this._fail(new Error("WebSocket secure connection support is unavailable")), 0);
+          return;
+        }
         const headers = new Headers(options.headers);
-        const handle = internal.native.hostConnect(url.hostname.replace(/^\[|\]$/g, ""), Number(url.port || 80));
+        const port = Number(url.port || (secure ? 443 : 80));
+        if (secure) {
+          if (!secureFactoryInstance) throw new Error("WebSocket secure connection support is unavailable");
+          this._key = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64");
+          this._head = new Uint8Array(0);
+          const attempt = secureFactoryInstance({
+            host,
+            port,
+            tls: tls || {},
+            callbacks: {
+              ready: (connection, negotiatedProtocol) => this._secureConnectionReady(connection, negotiatedProtocol, headers, url),
+              error: (error) => this._fail(error),
+            },
+          });
+          if (this._state === 0 && !this._secureReady) this._secureAttempt = attempt;
+          return;
+        }
+        const handle = internal.native.hostConnect(host, port);
         if (handle < 0) {
           setTimeout(() => this._fail(new Error("WebSocket connection failed")), 0);
           return;
         }
-        this._conn = new Connection(handle);
         this._key = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64");
         this._head = new Uint8Array(0);
-        this._conn.onData = (bytes) => this._handshake(bytes);
-        this._conn.onEnd = () => present(this._conn).destroy();
-        this._conn.onClose = () => this._fail(new Error("WebSocket handshake failed"));
-        this._conn.onError = (err) => this._fail(err);
+        this._attachConnection(new Connection(handle));
+        this._sendUpgrade(headers, url);
+      }
+      _attachConnection(connection: BunWasm.WebSocketConnection) {
+        this._conn = connection;
+        connection.onData = (bytes) => this._handshake(bytes);
+        connection.onEnd = () => present(this._conn).destroy();
+        connection.onClose = () => this._fail(new Error("WebSocket handshake failed"));
+        connection.onError = (err) => this._fail(err);
+      }
+      _secureConnectionReady(connection: BunWasm.WebSocketConnection, negotiatedProtocol: string | false, headers: Headers, url: URL) {
+        if (this._state !== 0 || this._secureReady) {
+          connection.destroy();
+          return;
+        }
+        if (negotiatedProtocol !== false && negotiatedProtocol !== "http/1.1") {
+          connection.destroy();
+          this._fail(new Error(`WebSocket TLS negotiated unsupported protocol ${negotiatedProtocol}`));
+          return;
+        }
+        this._secureReady = true;
+        this._secureAttempt = null;
+        this._attachConnection(connection);
+        this._sendUpgrade(headers, url);
+      }
+      _sendUpgrade(headers: Headers, url: URL) {
         headers.set("host", url.host);
         headers.set("connection", "Upgrade");
         headers.set("upgrade", "websocket");
-        headers.set("sec-websocket-key", this._key);
+        headers.set("sec-websocket-key", present(this._key));
         headers.set("sec-websocket-version", "13");
         headers.delete("sec-websocket-extensions");
-        if (protocols.length) headers.set("sec-websocket-protocol", protocols.join(", "));
+        if (this._protocols.length) headers.set("sec-websocket-protocol", this._protocols.join(", "));
         const lines = [`GET ${url.pathname || "/"}${url.search} HTTP/1.1`].concat(Array.from(headers, ([name, value]) => `${name}: ${value}`));
-        this._conn.write(encoder.encode(lines.concat(["", ""]).join("\r\n")));
-        this._conn.startReading();
+        present(this._conn).write(encoder.encode(lines.concat(["", ""]).join("\r\n")));
+        present(this._conn).startReading();
       }
       _fail(err: unknown, code = 1006) {
         if (this._state === 3) return;
         this._state = 3;
+        const attempt = this._secureAttempt;
+        this._secureAttempt = null;
+        attempt?.cancel();
         this._conn?.destroy();
         const message = (err as { message?: unknown }).message;
         // Defer coercion until the constructor reads message. String() would accept Symbols.
@@ -439,6 +542,9 @@
       _abort() {
         if (this._state >= 2) return;
         this._state = 2;
+        const attempt = this._secureAttempt;
+        this._secureAttempt = null;
+        attempt?.cancel();
         if (this._peer) { setTimeout(() => present(this._peer).terminate(), 0); return; }
         if (this._conn) { this._conn.onClose = null; this._conn.destroy(); }
         setTimeout(() => this._fail(new Error("WebSocket closed before connecting")), 0);
