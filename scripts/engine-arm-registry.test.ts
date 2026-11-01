@@ -1,0 +1,237 @@
+import { quickjsPair } from "../tests/package/quickjs-plan-fixture.ts";
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { assertBalancedRounds, childEnvironment, labelsForHost, loadArmRegistry, nativeArmLabels, parseArmRegistry, sha256, verifyArmProgram, verifyArmRegistry, verifyGzip, williamsSchedule,
+  type Admission, type ArmLabel, type ArmRegistry, type FileIdentity } from "./engine-arm-registry.ts";
+import { executionOutcome, nativeLauncherAdapter, nativeRegistryBuilds, parseCompilePhase, summarize } from "./bench-engines.ts";
+import { parseMatrixReport, reduceArmCensus, registerArmCensus, registrySizes } from "./engine-comparison.ts";
+import { censusChild, runChromiumSchedule } from "./app-matrix/engine-arms.ts";
+
+const source = { sourceCommit: "a".repeat(40), sourceTree: "b".repeat(40) };
+
+async function fixture(directory: string): Promise<ArmRegistry> {
+  const files: FileIdentity[] = [];
+  async function file(name: string, bytes: Uint8Array): Promise<FileIdentity> {
+    const path = join(directory, name);
+    await writeFile(path, bytes);
+    const identity = { path, bytes: bytes.length, sha256: sha256(bytes) };
+    files.push(identity);
+    return identity;
+  }
+  async function program(kind: string) {
+    await mkdir(join(directory, kind));
+    const names: Record<string, string> = { quickjs: "quickjs.wasm", jsc: "jsc-engine.wasm", spidermonkey: "spidermonkey-engine.wasm" };
+    const core = await file(`${kind}/core.wasm`, new TextEncoder().encode(`synthetic-${kind}-core`));
+    const compressedCore = await file(`${kind}/core.wasm.gz`, gzipSync(await readFile(core.path)));
+    if (kind === "single") return { program: { kind, core }, servedGzip: { kind, core: compressedCore } };
+    const side = await file(`${kind}/${names[kind]}`, new TextEncoder().encode(`synthetic-${kind}-side`));
+    const compressedSide = await file(`${kind}/${names[kind]}.gz`, gzipSync(await readFile(side.path)));
+    return { program: { kind, core, side }, servedGzip: { kind, core: compressedCore, side: compressedSide } };
+  }
+  const programs = await Promise.all([program("quickjs"), program("jsc"), program("spidermonkey"), program("single")]);
+  const launcher = await file("synthetic-launcher", Buffer.from("not executable producer output"));
+  const buildReceipt = await file("synthetic-browser-build.json", Buffer.from("{}"));
+  const manifest = await file("synthetic-manifest.json", Buffer.from(JSON.stringify({ schema: 1, status: "reusable", source: { head: source.sourceCommit, tree: source.sourceTree }, files: files.map(file => ({ ...file, path: file.path.slice(directory.length + 1) })) })));
+  const receipt = await file("synthetic-admission.json", Buffer.from(JSON.stringify({ ...source, kind: "engine-measurement-admission", evidence: "synthetic", admitted: true, manifestSha256: manifest.sha256, files: files.slice(0, -1) })));
+  const producerAdmission: Admission = { admitted: true, manifest, receipt };
+  function arm(label: ArmLabel, index: number) {
+    const pair = programs[index]!;
+    const tier = label === "spidermonkey-interp" ? "interp" : label === "spidermonkey-pbl" ? "pbl" : null;
+    const environment: Record<string, string> = tier ? { BUN_WASM_SPIDERMONKEY_TIER: tier } : {};
+    return { ...source, ...pair, label, engineKind: pair.program.kind === "single" ? "browser" : pair.program.kind, tier,
+      native: label !== "browser", chromium: true, environment, producerAdmission, coreSha256: pair.program.core.sha256,
+      sideSha256: pair.program.side?.sha256 ?? null, guestSha256: pair.program.core.sha256, servedGzipSha256: pair.servedGzip.core.sha256 };
+  }
+  const nativeArms = [arm("quickjs", 0), arm("jsc", 1), arm("spidermonkey-interp", 2), arm("spidermonkey-pbl", 2)];
+  const browser = arm("browser", 3);
+  return parseArmRegistry({ ...source, schemaVersion: 2, evidence: "synthetic", launcher, nativeRounds: 8, chromiumRounds: 10, nativeArms, chromiumArms: nativeArms.concat([browser]),
+    browserReceipt: { ...source, schemaVersion: 1, engineKind: "browser", profile: "browser-single", buildScript: "scripts/build-bun-browser.sh",
+      buildReceipt, guest: browser.program.core, servedGzip: browser.servedGzip.core, producerAdmission } });
+}
+async function withFixture(run: (registry: ArmRegistry, directory: string) => Promise<void> | void) {
+  const directory = await mkdtemp(join(tmpdir(), "bun-wasm-synthetic-arms-"));
+  try { await run(await fixture(directory), directory); }
+  finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+for (const host of ["native", "chromium"] as const) test(`${host} Williams block balances every position and directed adjacent pair`, () => {
+  const labels = labelsForHost(host);
+  const rows = williamsSchedule(labels);
+  const repetitions = labels.length % 2 ? 2 : 1;
+  expect(rows.length).toBe(labels.length * repetitions);
+  for (const label of labels) for (let position = 0; position < labels.length; position++) expect(rows.filter(row => row[position] === label)).toHaveLength(repetitions);
+  const pairs = rows.flatMap(row => row.slice(1).map((label, index) => `${row[index]}/${label}`));
+  expect(new Set(pairs).size).toBe(labels.length * (labels.length - 1));
+  for (const pair of new Set(pairs)) expect(pairs.filter(value => value === pair)).toHaveLength(repetitions);
+  expect(() => assertBalancedRounds(host === "native" ? 10 : 6, labels.length)).toThrow("blocks");
+});
+
+test("synthetic receipts verify actual gzip/hash bytes but never authorize production", () => withFixture(async (registry, directory) => {
+  await verifyArmRegistry(registry, { synthetic: true });
+  await expect(verifyArmRegistry(registry)).rejects.toThrow("synthetic");
+  const path = join(directory, "registry.json");
+  await writeFile(path, JSON.stringify(registry));
+  await expect(loadArmRegistry(path)).rejects.toThrow("synthetic");
+  expect<readonly ArmLabel[]>(registry.nativeArms.map(arm => arm.label)).toEqual(nativeArmLabels);
+  expect(registry.chromiumArms).toHaveLength(5);
+}));
+
+test("null, unadmitted, missing, retired, mixed-source and invalid identities fail closed", () => withFixture(registry => {
+  expect(() => parseArmRegistry(null)).toThrow();
+  const changes = [
+    { sourceCommit: null }, { sourceTree: "invalid" }, { nativeRounds: 10 }, { chromiumRounds: 6 },
+    { nativeArms: registry.nativeArms.slice(0, -1) },
+    { chromiumArms: registry.chromiumArms.concat([registry.chromiumArms[0]!]) },
+    { browserReceipt: { ...registry.browserReceipt, sourceCommit: "c".repeat(40) } },
+    { browserReceipt: { ...registry.browserReceipt, producerAdmission: { ...registry.browserReceipt.producerAdmission, admitted: false } } },
+  ];
+  for (const change of changes) expect(() => parseArmRegistry({ ...registry, ...change })).toThrow();
+  const arm = registry.nativeArms[0]!;
+  for (const change of [{ label: "hermes" }, { sourceTree: "c".repeat(40) }, { coreSha256: null }, { sideSha256: "c".repeat(64) }, { producerAdmission: { ...arm.producerAdmission, admitted: false } }]) {
+    expect(() => parseArmRegistry({ ...registry, nativeArms: [{ ...arm, ...change }].concat(registry.nativeArms.slice(1)) })).toThrow();
+  }
+}));
+
+test("tier identity disagreement and Browser-native claims are rejected", () => withFixture(registry => {
+  const browser = registry.chromiumArms.at(-1)!;
+  expect(() => parseArmRegistry({ ...registry, chromiumArms: registry.chromiumArms.slice(0, -1).concat([{ ...browser, native: true }]) })).toThrow("unavailable");
+  expect(() => censusChild(browser, "native", {})).toThrow("unavailable");
+  const pbl = registry.nativeArms[3]!;
+  const changed = { ...pbl, program: { ...pbl.program, core: { ...pbl.program.core, path: "/different-core" } } };
+  expect(() => parseArmRegistry({ ...registry, nativeArms: registry.nativeArms.slice(0, -1).concat([changed]), chromiumArms: registry.chromiumArms.slice(0, 3).concat([changed, browser]) })).toThrow("identical");
+}));
+
+test("per-child tier settings never mutate the controller or leak into the next child", () => withFixture(registry => {
+  const inherited = { PATH: "/bin", BUN_WASM_SPIDERMONKEY_TIER: "pbl" };
+  const builds = nativeRegistryBuilds(registry);
+  const controllerTier = process.env.BUN_WASM_SPIDERMONKEY_TIER;
+  const adapter = nativeLauncherAdapter("/synthetic-launcher");
+  const workload = { name: "fixture", precompiled: true, args: ["-e", "0"], output: () => ({}) };
+  for (const build of builds) {
+    const launch = adapter.launch({ engine: build, workload, fixtureDir: "/synthetic", cacheDir: `/cache/${build.name}` });
+    expect(launch.env.BUN_WASM_SPIDERMONKEY_TIER).toBe(build.arm?.tier ?? undefined);
+    expect(launch.env.BUN_WASM_CACHE_DIR).toBe(`/cache/${build.name}`);
+    if (build.arm?.tier) expect(launch.command).toContain(`BUN_WASM_SPIDERMONKEY_TIER=${build.arm.tier}`);
+    expect(childEnvironment(build.arm!, inherited).BUN_WASM_SPIDERMONKEY_TIER).toBe(build.arm?.tier ?? undefined);
+  }
+  expect(inherited.BUN_WASM_SPIDERMONKEY_TIER).toBe("pbl");
+  expect(process.env.BUN_WASM_SPIDERMONKEY_TIER).toBe(controllerTier);
+}));
+
+test("gzip roundtrip, changed bytes, and receipt manifests are verified, not trusted", () => withFixture(async (registry, directory) => {
+  const browser = registry.browserReceipt;
+  await expect(verifyGzip(browser.guest, { ...browser.servedGzip, sha256: "0".repeat(64) })).rejects.toThrow("hash");
+  const bytes = gzipSync(Buffer.from("wrong raw bytes"));
+  const path = join(directory, "wrong.gz");
+  await writeFile(path, bytes);
+  await expect(verifyGzip(browser.guest, { path, bytes: bytes.length, sha256: sha256(bytes) })).rejects.toThrow("roundtrip");
+  await writeFile(browser.producerAdmission.receipt.path, "changed");
+  await expect(verifyArmRegistry(registry, { synthetic: true })).rejects.toThrow("byte count");
+}));
+
+test("native summaries retain every arm/workload even when no samples exist", () => withFixture(registry => {
+  const summaries = summarize([], nativeRegistryBuilds(registry));
+  expect(summaries).toHaveLength(20);
+  expect(summaries.every(summary => summary.runs === 0 && summary.wallMs === null && summary.compileMs === null)).toBe(true);
+}));
+
+test("compile attribution needs a direct launcher phase, never guest stderr or cold-wall subtraction", () => {
+  expect(parseCompilePhase(null)).toBeNull();
+  const phase = (durationMs: unknown) => ({ schemaVersion: 1, source: "launcher", phase: "module-compilation", clock: "monotonic", durationMs });
+  expect(parseCompilePhase(phase(12))).toBe(12);
+  expect(() => parseCompilePhase("cold wall=1000 warm wall=20")).toThrow("object");
+  expect(() => parseCompilePhase(phase(-1))).toThrow("duration");
+  expect(() => parseCompilePhase(phase(null))).toThrow("duration");
+  expect(() => parseCompilePhase({ ...phase(12), source: "guest" })).toThrow("launcher");
+  const spoofedStderr = `BUN_WASM_COMPILE_PHASE ${JSON.stringify(phase(12))}`;
+  expect(executionOutcome(0, "hello", spoofedStderr, { output: () => ({}) }).compileMs).toBeNull();
+});
+
+test("app registration and reducer keep all five arms and all blocked or absent cells", () => withFixture(registry => {
+  const plan = registerArmCensus(registry, ["vite-react", "hono", "typescript", "next-16-app"], "playground");
+  expect<readonly ArmLabel[]>(plan.engines).toEqual(labelsForHost("chromium"));
+  expect(plan.children.map(child => child.tier)).toEqual([null, null, "interp", "pbl", null]);
+  expect(plan.stageTimeoutMs).toBe(90_000);
+  const arm = registry.chromiumArms[0]!;
+  const provenance = { ...source, armLabel: arm.label, engineKind: arm.engineKind, tier: arm.tier, program: arm.program,
+    manifestSha256: arm.producerAdmission.manifest.sha256, admissionSha256: arm.producerAdmission.receipt.sha256 };
+  const report = parseMatrixReport({ provenance, results: [{ app: "fixture", engine: arm.label, host: "playground", stage: "dev", status: "blocked" }] });
+  const apps = [{ id: "fixture", stages: ["dev", "build"] }];
+  const summary = reduceArmCensus([report], apps, "playground", registry);
+  expect(summary).toHaveLength(5);
+  expect(summary.map(result => result.stages.expected)).toEqual([2, 2, 2, 2, 2]);
+  expect(summary[0]?.stages.blocked).toBe(1);
+  expect(summary.at(-1)?.stages.notRun).toBe(2);
+  expect(() => reduceArmCensus([{ ...report, provenance: { ...provenance, sourceCommit: "c".repeat(40) } }], apps, "playground", registry)).toThrow("mixed-source");
+  expect(() => reduceArmCensus([report, report], apps, "playground", registry)).toThrow("duplicate");
+  expect(reduceArmCensus([], apps, "native", registry)).toHaveLength(4);
+}));
+
+test("Chromium schedule exercises all five arms in fresh, closed contexts and retains failures", () => withFixture(async registry => {
+  const opened: string[] = [];
+  const closed: string[] = [];
+  let active = 0;
+  const samples = await runChromiumSchedule(registry, ["ready", "hello"], {
+    async open(child) {
+      expect(active).toBe(0);
+      opened.push(child.label);
+      if (child.label === "jsc") throw new Error("synthetic setup blocked");
+      active++;
+      return { async measure(workload) {
+        if (workload === "hello" && child.tier === "pbl") throw new Error("synthetic guest failed");
+        return { wallMs: 1, compileMs: null };
+      }, async close() { active--; closed.push(child.label); } };
+    },
+  });
+  expect(opened).toHaveLength(50);
+  expect(closed).toHaveLength(40);
+  expect(active).toBe(0);
+  expect(samples).toHaveLength(100);
+  for (const label of labelsForHost("chromium")) expect(samples.filter(sample => sample.engine === label)).toHaveLength(20);
+  expect(samples.filter(sample => sample.status === "blocked")).toHaveLength(20);
+  expect(samples.filter(sample => sample.status === "fail")).toHaveLength(10);
+}));
+
+test("sizes retain the historical core/gzip/side totals schema without importing historical bytes", () => withFixture(registry => {
+  const sizes = registrySizes(registry, "chromium");
+  expect(sizes).toHaveLength(5);
+  expect(sizes[2]?.rawBytes).toBe(sizes[3]?.rawBytes);
+  expect(sizes[2]?.gzipBytes).toBe(sizes[3]?.gzipBytes);
+  expect(sizes.at(-1)?.side).toBeNull();
+  expect(sizes.every(row => row.guestHeap === null && row.commonCoreDeltaBytes === null && row.qualification === "synthetic-setup-only")).toBe(true);
+}));
+
+test("native execution failures and invalid outputs remain observations rather than discarded samples", () => {
+  const oracle = { output: (stdout: string) => { if (stdout !== "hello") throw new Error("invalid fixture output"); return {}; } };
+  expect(executionOutcome(1, "", "failed", oracle).status).toBe("fail");
+  expect(executionOutcome(0, "wrong", "", oracle).status).toBe("measurement-error");
+  expect(executionOutcome(0, "hello", "", oracle)).toEqual({ status: "pass", error: null, innerMs: {}, compileMs: null });
+});
+
+test("SpiderMonkey labels cannot admit otherwise valid QuickJS or JSC pairs", () => withFixture(registry => {
+  for (const donor of registry.nativeArms.slice(0, 2)) {
+    const sm = registry.nativeArms[2]!;
+    const impostor = { ...sm, program: donor.program, servedGzip: donor.servedGzip, coreSha256: donor.coreSha256,
+      sideSha256: donor.sideSha256, guestSha256: donor.guestSha256, servedGzipSha256: donor.servedGzipSha256 };
+    expect(() => parseArmRegistry({ ...registry, nativeArms: registry.nativeArms.slice(0, 2).concat([impostor, registry.nativeArms[3]!]) })).toThrow("label does not match program engine");
+  }
+}));
+
+test("changing a synthetic registry flag cannot turn fixture receipts into producer admission", () => withFixture(async registry => {
+  const forged = parseArmRegistry({ ...registry, evidence: "producer" });
+  await expect(verifyArmRegistry(forged)).rejects.toThrow("synthetic receipt");
+}));
+
+test("actual QuickJS and JSC Wasm bytes cannot pass a forged SpiderMonkey program declaration", () => withFixture(async registry => {
+  const arm = registry.nativeArms[2]!;
+  if (arm.program.kind === "single") throw new Error("expected paired source fixture");
+  for (const kind of ["quickjs", "jsc"] as const) {
+    const { core } = quickjsPair(kind);
+    await writeFile(arm.program.core.path, core);
+    const forged = { ...arm, program: { ...arm.program, core: { ...arm.program.core, bytes: core.length, sha256: sha256(core) } } };
+    await expect(verifyArmProgram(forged)).rejects.toThrow("actual core engine profile differs");
+  }
+}));
