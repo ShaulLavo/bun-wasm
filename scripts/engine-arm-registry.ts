@@ -145,6 +145,7 @@ export function parseArmRegistry(value: unknown): ArmRegistry {
   assert.deepEqual(browser.program, { kind: "single", core: browserReceipt.guest }, "Browser guest differs from receipt");
   assert.deepEqual(browser.servedGzip, { kind: "single", core: browserReceipt.servedGzip }, "Browser gzip differs from receipt");
   assert.deepEqual(browser.producerAdmission, browserReceipt.producerAdmission, "Browser admission differs");
+  assert.deepEqual(browserReceipt.producerAdmission, quickjs.producerAdmission, "Browser must share the verified producer closure until its separate authority exists");
   assertBalancedRounds(entry.nativeRounds, nativeArms.length);
   assertBalancedRounds(entry.chromiumRounds, chromiumArms.length);
   return { ...expected, schemaVersion: 2, evidence: entry.evidence, nativeRounds: entry.nativeRounds, chromiumRounds: entry.chromiumRounds,
@@ -179,6 +180,7 @@ export async function verifyGzip(raw: FileIdentity, gzip: FileIdentity): Promise
   assert.deepEqual(gunzipSync(compressed, { maxOutputLength: raw.bytes }), Buffer.from(bytes), `gzip roundtrip differs: ${gzip.path}`);
 }
 async function verifyAdmission(proof: Admission, expected: SourceIdentity, evidence: ArmRegistry["evidence"], files: readonly FileIdentity[]): Promise<void> {
+  assert.equal(proof.manifest.path, resolve(dirname(proof.manifest.path), "manifest.json"), "admission must name the canonical producer manifest");
   const [manifestBytes, receiptBytes] = await Promise.all([verifyFile(proof.manifest), verifyFile(proof.receipt)]);
   const manifest = object(JSON.parse(Buffer.from(manifestBytes).toString()));
   const receipt = object(JSON.parse(Buffer.from(receiptBytes).toString()));
@@ -230,6 +232,7 @@ export async function verifyMeasurementInput(registry: ArmRegistry): Promise<voi
   execFileSync(process.execPath, [resolve(import.meta.dirname, "engine-producer.ts"), "verify", "split"], {
     cwd: resolve(import.meta.dirname, ".."), env: { ...process.env, BUN_WASM_ENGINE_ROOT: dirname(registry.nativeArms[0]!.producerAdmission.manifest.path) }, stdio: "pipe",
   });
+  await verifyFile(registry.nativeArms[0]!.producerAdmission.manifest);
 }
 
 export async function verifyArmProgram(arm: ArmDescriptor): Promise<void> {
