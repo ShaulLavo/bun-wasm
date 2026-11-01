@@ -34,9 +34,10 @@ test("only successful measured times enter distributions, missing stays null", (
   expect(result?.cells[3]?.durationMs).toBeNull();
 });
 
-test("matrix boundary rejects invalid status and timings", () => {
+test("matrix boundary rejects invalid status, timings and launcher hashes", () => {
   expect(() => parseMatrixReport({ provenance: {}, results: [row("install", "pass", { status: "green" })] })).toThrow("status");
   expect(() => parseMatrixReport({ provenance: {}, results: [row("install", "pass", { durationMs: -1 })] })).toThrow("duration");
+  expect(() => parseMatrixReport({ provenance: { launcher_sha256: "not-a-hash" }, results: [row("install", "pass")] })).toThrow("launcher");
 });
 
 test("registration derives probes from existing product checks before execution", () => {

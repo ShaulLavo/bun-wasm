@@ -15,7 +15,7 @@ const hash = (bytes: string) => createHash("sha256").update(bytes).digest("hex")
 type ExpectedApp = { id: string; stages: string[] };
 type Host = "native" | "playground";
 type StageRow = { app: string; engine: string; host: string; stage: string; status: "pass" | "fail" | "blocked"; durationMs: number | null };
-type MatrixReport = { provenance: Record<string, unknown>; rows: StageRow[] };
+type MatrixReport = { provenance: Record<string, unknown>; launcherSha256: string | null; rows: StageRow[] };
 type Outcome = StageRow["status"] | "not-run" | "measurement-error";
 
 export function registerCensus(ids: readonly string[], host: Host, rounds: number) {
@@ -36,13 +36,15 @@ export function registerCensus(ids: readonly string[], host: Host, rounds: numbe
 
 export function parseMatrixReport(value: unknown): MatrixReport {
   assert.ok(record(value) && record(value.provenance) && Array.isArray(value.results), "invalid matrix report");
+  const launcherSha256 = value.provenance.launcher_sha256;
+  assert.ok(launcherSha256 === undefined || launcherSha256 === null || typeof launcherSha256 === "string" && /^[a-f0-9]{64}$/.test(launcherSha256), "invalid launcher hash");
   const rows = value.results.map((row: unknown): StageRow => {
     assert.ok(record(row) && typeof row.app === "string" && typeof row.engine === "string" && typeof row.host === "string" && typeof row.stage === "string", "invalid matrix cell");
     assert.ok(row.status === "pass" || row.status === "fail" || row.status === "blocked", "invalid matrix status");
     assert.ok(row.durationMs === undefined || row.durationMs === null || (typeof row.durationMs === "number" && Number.isFinite(row.durationMs) && row.durationMs >= 0), "invalid stage duration");
     return { app: row.app, engine: row.engine, host: row.host, stage: row.stage, status: row.status, durationMs: typeof row.durationMs === "number" ? row.durationMs : null };
   });
-  return { provenance: value.provenance, rows };
+  return { provenance: value.provenance, launcherSha256: typeof launcherSha256 === "string" ? launcherSha256 : null, rows };
 }
 
 function outcome(rows: readonly StageRow[], app: string, stage: string): { status: Outcome; durationMs: number | null } {
@@ -148,6 +150,7 @@ export function reduceArmCensus(reports: readonly MatrixReport[], apps: readonly
     const arm = arms.find(arm => arm.label === report.provenance.armLabel);
     assert.ok(arm, "report arm is not registered on this host");
     verifyCensusProvenance(report.provenance, registry, arm);
+    assert.equal(report.launcherSha256, registry.launcher.sha256, "census report launcher differs");
     assert.ok(report.rows.every(row => row.engine === arm.label && row.host === host && apps.some(app => app.id === row.app && (app.stages.includes(row.stage) || row.stage === networkGuardStage))), "unexpected census cell");
   }
   return reduceCensus(reports, apps, host, arms.map(arm => arm.label));
