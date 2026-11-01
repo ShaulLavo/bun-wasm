@@ -50,7 +50,7 @@ function checkGeneratedCustody(): Record<string, unknown> {
 export function nativeInputs() {
   const adapter = files(join(recipe, "irregexp-icu")).map((path) => `spidermonkey/irregexp-icu/${path}`);
   const glue = files(join(repo, "crates/bunwasm-spidermonkey/src/glue")).map((path) => `crates/bunwasm-spidermonkey/src/glue/${path}`);
-  const recipes = ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "mozconfig.in", "spidermonkey-wasi.patch", "generate-special-case.ts"];
+  const recipes = ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "check-message-generation.ts", "mozconfig.in", "spidermonkey-wasi.patch", "generate-special-case.ts"];
   return {
     profile: { intlApi: false, irregexpUnicode: "icu4x-subset", specialCase: "selected-data-generated", jit: false, sharedMemory: false, intlProvider: "FormatJS" },
     unicode: { engineTables: "17.0.0", icu4xData: "18.0.0" },

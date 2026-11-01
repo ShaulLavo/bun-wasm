@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { checkMessageGeneration } from "../spidermonkey/check-message-generation.ts";
 import { checkArchive, checkCommands, checkObject, checkRelocations, supportObjectNames } from "../spidermonkey/check-build.ts";
 
 const header = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
@@ -60,4 +64,38 @@ test("SpiderMonkey relocation checks accept relative data and reject absolute co
 test("SpiderMonkey support archive follows the generated source recipes", () => {
   assert.deepEqual(supportObjectNames("UNIFIED_CPPSRCS := Unified_cpp_mfbt0.cpp\nCPPSRCS += $(UNIFIED_CPPSRCS)\nCPPSRCS += $(srcdir)/decimal/Decimal.cpp\n"), ["Unified_cpp_mfbt0.o", "Decimal.o"]);
   assert.throws(() => supportObjectNames("CPPSRCS += $(UNEXPECTED)\n"), /unknown support/);
+});
+
+
+test("recursion policy leaves ErrorNumbers data generator-safe and stays in the guarded C++ table", () => {
+  const patch = readFileSync(new URL("../spidermonkey/spidermonkey-wasi.patch", import.meta.url), "utf8");
+  assert(!patch.includes("+++ w/js/public/friend/ErrorNumbers.msg"), "self-hosted message data must not contain conditional policy");
+  const start = patch.indexOf("+++ w/js/src/vm/ErrorMessages.cpp");
+  assert(start >= 0, "missing guarded error-format policy");
+  const end = patch.indexOf("diff --git", start);
+  const policy = patch.slice(start, end < 0 ? undefined : end);
+  assert(policy.includes("#if defined(__wasi__) && defined(BUNWASM_EMBED)"));
+  assert(policy.includes("name == JSMSG_OVER_RECURSED ? JSEXN_RANGEERR : exception"));
+  assert(policy.includes("#else"));
+  assert(policy.includes("{#name, format, count, exception}"));
+  assert(!patch.includes("JSMSG_BUNWASM_OVER_RECURSED"), "message numbering must stay unchanged");
+});
+
+
+test("message preflight executes the selected upstream function and rejects invalid output", () => {
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-message-preflight-"));
+  try {
+    const parser = join(root, "js/src/builtin/embedjs.py");
+    mkdirSync(join(root, "js/src/builtin"), { recursive: true });
+    mkdirSync(join(root, "js/public/friend"), { recursive: true });
+    writeFileSync(join(root, "js/public/friend/ErrorNumbers.msg"), "fixture input only");
+    writeFileSync(parser, 'def messages(path):\n    return "#define JSMSG_FIRST 0\\n#define JSMSG_SECOND 1"\n');
+    assert.equal(checkMessageGeneration(root).messages, 2);
+    writeFileSync(parser, 'def messages(path):\n    return "#define JSMSG_FIRST 0\\n#define JSMSG_FIRST 1"\n');
+    assert.throws(() => checkMessageGeneration(root), /duplicate/);
+    writeFileSync(parser, 'def messages(path):\n    return "invalid output"\n');
+    assert.throws(() => checkMessageGeneration(root), /invalid generated/);
+    writeFileSync(parser, 'def messages(path):\n    raise AssertionError("generator rejected input")\n');
+    assert.throws(() => checkMessageGeneration(root), /generator rejected input/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

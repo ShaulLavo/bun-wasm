@@ -63,5 +63,6 @@ else
   echo "spidermonkey: no local patch yet"
 fi
 
+node "$SPIDERMONKEY_SRC/check-message-generation.ts" "$SPIDERMONKEY_DIR"
 node "$SPIDERMONKEY_SRC/native-profile.ts" "$SPIDERMONKEY_BUILD_DIR"
 git -C "$SPIDERMONKEY_DIR" rev-parse HEAD

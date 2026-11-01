@@ -1,19 +1,20 @@
-diff --git i/js/public/friend/ErrorNumbers.msg w/js/public/friend/ErrorNumbers.msg
-index aadf9370b..bf4e17206 100644
---- i/js/public/friend/ErrorNumbers.msg
-+++ w/js/public/friend/ErrorNumbers.msg
-@@ -204,7 +204,11 @@ MSG_DEF(JSMSG_BUFFER_TOO_SMALL,        0, JSEXN_INTERNALERR, "buffer too small")
- MSG_DEF(JSMSG_BYTECODE_TOO_BIG,        2, JSEXN_INTERNALERR, "bytecode {0} too large (limit {1})")
- MSG_DEF(JSMSG_NEED_DIET,               1, JSEXN_INTERNALERR, "{0} too large")
- MSG_DEF(JSMSG_OUT_OF_MEMORY,           0, JSEXN_INTERNALERR, "out of memory")
+diff --git i/js/src/vm/ErrorMessages.cpp w/js/src/vm/ErrorMessages.cpp
+--- i/js/src/vm/ErrorMessages.cpp
++++ w/js/src/vm/ErrorMessages.cpp
+@@ -10,8 +10,13 @@
+ #include "vm/ErrorObject.h"  // js_ErrorFormatString
+
+ const JSErrorFormatString js_ErrorFormatString[JSErr_Limit] = {
 +#if defined(__wasi__) && defined(BUNWASM_EMBED)
-+MSG_DEF(JSMSG_OVER_RECURSED,           0, JSEXN_RANGEERR, "too much recursion")
++#define MSG_DEF(name, count, exception, format) \
++  {#name, format, count, (name == JSMSG_OVER_RECURSED ? JSEXN_RANGEERR : exception)},
 +#else
- MSG_DEF(JSMSG_OVER_RECURSED,           0, JSEXN_INTERNALERR, "too much recursion")
+ #define MSG_DEF(name, count, exception, format) \
+   {#name, format, count, exception},
 +#endif
- MSG_DEF(JSMSG_TOO_DEEP,                1, JSEXN_INTERNALERR, "{0} nested too deeply")
- MSG_DEF(JSMSG_UNCAUGHT_EXCEPTION,      1, JSEXN_INTERNALERR, "uncaught exception: {0}")
- MSG_DEF(JSMSG_UNKNOWN_FORMAT,          1, JSEXN_INTERNALERR, "unknown bytecode format {0}")
+ #include "js/friend/ErrorNumbers.msg"
+ #undef MSG_DEF
+ };
 diff --git i/js/src/util/NativeStack.cpp w/js/src/util/NativeStack.cpp
 index ab0f9a1b9..c7501b8c4 100644
 --- i/js/src/util/NativeStack.cpp
