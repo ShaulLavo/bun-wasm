@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { discoverChecks } from "./test-checks.ts";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { assertExternalOutput, verifyRecordedFiles } from "../spidermonkey/check-build.ts";
 import { embedHooks, checkSymbolDelta, checkUnicodeCommands, commands, installOverlay, nativeInputs, overlayFiles, symbolSets, verifyOverlay } from "../spidermonkey/native-profile.ts";
 
 const root = "/work/tmp/bun-wasm-native-profile-fixture";
@@ -171,3 +173,55 @@ test("every out-of-line subset definition is required, regardless of filler symb
     assert.throws(() => checkSymbolDelta(without + "\n" + filler, baselineSymbols), /missing subset definition/);
   }
 });
+
+function withQualificationFixture(run: (root: string) => void): void {
+  const root = mkdtempSync("/work/tmp/bun-wasm-native-qualification-test-");
+  try { run(root); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+test("artifact-only outputs reject protected roots reached through directory aliases", () => withQualificationFixture(root => {
+  const protectedRoot = join(root, "artifact");
+  const outside = join(root, "artifact-extra");
+  mkdirSync(protectedRoot);
+  mkdirSync(outside);
+  symlinkSync(protectedRoot, join(outside, "alias"));
+  assertExternalOutput(join(outside, "new.json"), [protectedRoot]);
+  assert.throws(() => assertExternalOutput(join(outside, "alias/new.json"), [protectedRoot]), /outside protected/);
+  assert.throws(() => assertExternalOutput(protectedRoot, [protectedRoot]), /outside protected/);
+}));
+
+test("artifact-only output protects each selected source and evidence root", () => withQualificationFixture(root => {
+  const roots = ["artifact", "source", "evidence", "baseline", "verifier"].map(name => join(root, name));
+  for (const path of roots) mkdirSync(path);
+  for (const path of roots) assert.throws(() => assertExternalOutput(join(path, "new.json"), roots), /outside protected/);
+  assertExternalOutput(join(root, "new.json"), roots);
+}));
+
+test("retained inputs cannot replace their authentic manifest with a self-consistent new one", () => withQualificationFixture(root => {
+  const input = join(root, "input");
+  const manifest = join(root, "manifest.json");
+  const original = JSON.stringify([{ path: input, bytes: 3, sha256: digest("old") }]);
+  writeFileSync(input, "old");
+  writeFileSync(manifest, original);
+  assert.equal(verifyRecordedFiles(manifest, root, digest(original), 1).count, 1);
+  assert.throws(() => verifyRecordedFiles(manifest, root, digest(original), 2), /manifest count/);
+  writeFileSync(input, "new");
+  writeFileSync(manifest, JSON.stringify([{ path: input, bytes: 3, sha256: digest("new") }]));
+  assert.throws(() => verifyRecordedFiles(manifest, root, digest(original), 1), /manifest identity/);
+}));
+
+test("retained input paths cannot alias bytes outside their declared artifact root", () => withQualificationFixture(root => {
+  const artifact = join(root, "artifact");
+  mkdirSync(artifact);
+  const outside = join(root, "outside");
+  writeFileSync(outside, "old");
+  const alias = join(artifact, "alias");
+  symlinkSync(outside, alias);
+  const contents = JSON.stringify([{ path: alias, bytes: 3, sha256: digest("old") }]);
+  const manifest = join(root, "manifest.json");
+  writeFileSync(manifest, contents);
+  assert.throws(() => verifyRecordedFiles(manifest, artifact, digest(contents), 1), /escapes artifact root/);
+}));

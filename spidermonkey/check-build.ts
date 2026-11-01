@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkIrregexpClosure, type ArchiveMember } from "./native-source-closure.ts";
 import { checkUnicodeCommands, commands, nativeSymbols, record, requireEmbedProfile, verifyOriginalProfile, verifyOverlay, verifyOverlayFiles } from "./native-profile.ts";
@@ -215,19 +215,27 @@ const originalArchiveBytes = 25287880;
 const originalProfileSha256 = "afbc2dfb71e3c0e73f3c96e26b100d96bbdc0e52de7b83dd9148cf7afd916c1e";
 const diagnosticHeadersSha256 = "4230df97600e54d46e76bba402153edc7f6ecf0f9d81d33c148f9ea51a0ed23f";
 const diagnosticHeadersCount = 407;
+const retainedInputsSha256 = "9968da656890ce8521ddc01af16cc7d6b971eb5550df429a8fca608fa0e24305";
+const retainedObjectsSha256 = "6c3fe460d1c87c311b227e68d3f1657bd2009a889eb04189d218a8ddf349f5ec";
 
 function verifyRecordedFile(entry: unknown, root: string): void {
   assert(record(entry) && typeof entry.path === "string" && typeof entry.bytes === "number" && typeof entry.sha256 === "string");
-  assert(entry.path.startsWith(root + "/"), `recorded input escapes artifact root: ${entry.path}`);
-  assert.equal(statSync(entry.path).size, entry.bytes, `recorded input size: ${entry.path}`);
-  assert.equal(fileHash(entry.path), entry.sha256, `recorded input bytes: ${entry.path}`);
+  const path = realpathSync(entry.path);
+  assert(path.startsWith(root + "/"), `recorded input escapes artifact root: ${entry.path}`);
+  assert.equal(statSync(path).size, entry.bytes, `recorded input size: ${entry.path}`);
+  assert.equal(fileHash(path), entry.sha256, `recorded input bytes: ${entry.path}`);
 }
 
-function verifyRecordedFiles(path: string, root: string): { count: number; sha256: string } {
-  const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+export function verifyRecordedFiles(path: string, root: string, expectedSha256: string, expectedCount: number): { count: number; sha256: string } {
+  const bytes = readFileSync(path);
+  const sha256 = hash(bytes);
+  assert.equal(sha256, expectedSha256, `retained manifest identity: ${path}`);
+  const value: unknown = JSON.parse(bytes.toString("utf8"));
   assert(Array.isArray(value) && value.length > 0, `invalid retained input manifest: ${path}`);
-  for (const entry of value) verifyRecordedFile(entry, root);
-  return { count: value.length, sha256: fileHash(path) };
+  assert.equal(value.length, expectedCount, `retained manifest count: ${path}`);
+  const canonicalRoot = realpathSync(root);
+  for (const entry of value) verifyRecordedFile(entry, canonicalRoot);
+  return { count: value.length, sha256 };
 }
 
 function verifyOriginalSource(root: string): { count: number; sha256: string; diffSha256: string } {
@@ -241,28 +249,37 @@ function verifyOriginalSource(root: string): { count: number; sha256: string; di
 
 function verifierProvenance(): Record<string, unknown> {
   const repo = dirname(recipe);
+  assert.equal(output("git", ["-C", repo, "status", "--porcelain"]).trim(), "", "verifier checkout is not clean");
   output("git", ["-C", repo, "merge-base", "--is-ancestor", correctedVerifierHead, "HEAD"]);
   const commit = output("git", ["-C", repo, "rev-parse", "HEAD"]).trim();
   const tree = output("git", ["-C", repo, "rev-parse", "HEAD^{tree}"]).trim();
-  return {
-    correctionBase: { commit: correctedVerifierHead, tree: correctedVerifierTree },
-    commit,
-    tree,
-    files: ["spidermonkey/check-build.ts", "spidermonkey/native-profile.ts", "spidermonkey/native-source-closure.ts"].map((path) => ({ path, sha256: fileHash(join(repo, path)) })),
-  };
+  const files = ["spidermonkey/check-build.ts", "spidermonkey/native-profile.ts", "spidermonkey/native-source-closure.ts"].map(path => {
+    const sha256 = fileHash(join(repo, path));
+    assert.equal(sha256, hash(output("git", ["-C", repo, "show", `${commit}:${path}`])), `verifier bytes differ from commit: ${path}`);
+    return { path, sha256 };
+  });
+  return { correctionBase: { commit: correctedVerifierHead, tree: correctedVerifierTree }, commit, tree, files };
+}
+
+export function assertExternalOutput(outputPath: string, protectedRoots: readonly string[]): void {
+  const canonicalOutput = join(realpathSync(dirname(outputPath)), basename(outputPath));
+  for (const root of protectedRoots) {
+    const canonicalRoot = realpathSync(root);
+    assert(canonicalOutput !== canonicalRoot && !canonicalOutput.startsWith(canonicalRoot + "/"), "artifact-only output must be outside protected roots");
+  }
 }
 
 function artifactOnly(root: string, originalSource: string, evidence: string, outputPath: string): void {
   assert(resolve(root) !== resolve(originalSource), "artifact and original source roots must be distinct");
-  assert(!resolve(outputPath).startsWith(resolve(root) + "/"), "artifact-only output must be outside the retained root");
+  assertExternalOutput(outputPath, [root, originalSource, evidence, dirname(requiredBaseline()), dirname(recipe)]);
   const sdk = process.env.WASI_SDK_PATH;
   const sysroot = process.env.BUN_WASM_SYSROOT;
   assert(sdk && sysroot, "source env.sh before artifact-only qualification");
   const retainedInputs = join(evidence, "retained-input-identities.json");
   const retainedObjects = join(evidence, "retained-archive-objects.json");
   const diagnosticHeaders = join(evidence, "diagnostic-headers.json");
-  const inputManifest = verifyRecordedFiles(retainedInputs, root);
-  const objectManifest = verifyRecordedFiles(retainedObjects, root);
+  const inputManifest = verifyRecordedFiles(retainedInputs, root, retainedInputsSha256, 10);
+  const objectManifest = verifyRecordedFiles(retainedObjects, root, retainedObjectsSha256, 179);
   assert.equal(fileHash(join(root, "libspidermonkey_bunwasm.a")), originalArchiveSha256);
   assert.equal(statSync(join(root, "libspidermonkey_bunwasm.a")).size, originalArchiveBytes);
   assert.equal(fileHash(join(root, "receipt/native-profile.json")), originalProfileSha256);
