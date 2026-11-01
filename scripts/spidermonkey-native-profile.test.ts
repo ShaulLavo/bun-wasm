@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { discoverChecks } from "./test-checks.ts";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { assertExternalOutput, verifyRecordedFiles } from "../spidermonkey/check-build.ts";
+import { assertExternalOutput, checkRecordedObjectClosure, qualifierSource, verifyRecordedFiles } from "../spidermonkey/check-build.ts";
 import { embedHooks, checkSymbolDelta, checkUnicodeCommands, commands, installOverlay, nativeInputs, overlayFiles, symbolSets, verifyOverlay } from "../spidermonkey/native-profile.ts";
 
 const root = "/work/tmp/bun-wasm-native-profile-fixture";
@@ -224,4 +224,71 @@ test("retained input paths cannot alias bytes outside their declared artifact ro
   const manifest = join(root, "manifest.json");
   writeFileSync(manifest, contents);
   assert.throws(() => verifyRecordedFiles(manifest, artifact, digest(contents), 1), /escapes artifact root/);
+}));
+
+function qualificationCli(root: string, commit: string, tree: string) {
+  const artifact = join(root, "artifact");
+  const source = join(root, "source");
+  const evidence = join(root, "evidence");
+  const baseline = join(root, "baseline");
+  for (const path of [artifact, source, evidence, baseline]) mkdirSync(path, { recursive: true });
+  return Bun.spawnSync([process.execPath, join(import.meta.dir, "../spidermonkey/check-build.ts"), "--artifact-only", artifact, source, evidence, join(root, "output.json"), commit, tree], {
+    env: { ...process.env, SPIDERMONKEY_BASELINE_LIB: join(baseline, "baseline.a") }, stdout: "pipe", stderr: "pipe",
+  });
+}
+
+for (const receipt of ["vm-library.json", "headers.json"]) test(`artifact-only CLI rejects existing ${receipt} before opening native inputs`, () => withQualificationFixture(root => {
+  mkdirSync(join(root, "artifact/receipt"), { recursive: true });
+  const path = join(root, "artifact/receipt", receipt);
+  writeFileSync(path, "synthetic success marker");
+  const result = qualificationCli(root, "0".repeat(40), "1".repeat(40));
+  assert.notEqual(result.exitCode, 0);
+  assert.match(result.stderr.toString(), /native success receipt exists/);
+  assert.equal(readFileSync(path, "utf8"), "synthetic success marker");
+  assert(!existsSync(join(root, "output.json")));
+}));
+
+test("artifact-only CLI rejects a different verifier pin before reading retained evidence", () => withQualificationFixture(root => {
+  const result = qualificationCli(root, "0".repeat(40), "1".repeat(40));
+  assert.notEqual(result.exitCode, 0);
+  assert.match(result.stderr.toString(), /unexpected verifier commit/);
+  assert.doesNotMatch(result.stderr.toString(), /ENOENT/);
+}));
+
+function fixtureGit(root: string, args: string[]): string {
+  const result = Bun.spawnSync(["git", "-C", root].concat(args), { stdout: "pipe", stderr: "pipe" });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  return result.stdout.toString().trim();
+}
+
+test("qualifier source binds the requested commit, tree and exact committed files", () => withQualificationFixture(root => {
+  fixtureGit(root, ["init", "-q"]);
+  mkdirSync(join(root, "spidermonkey"));
+  const paths = ["check-build.ts", "native-profile.ts", "native-source-closure.ts"].map(name => join("spidermonkey", name));
+  for (const path of paths) writeFileSync(join(root, path), "synthetic verifier\n");
+  fixtureGit(root, ["add", "."]);
+  fixtureGit(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
+  const commit = fixtureGit(root, ["rev-parse", "HEAD"]);
+  const tree = fixtureGit(root, ["rev-parse", "HEAD^{tree}"]);
+  assert.equal(qualifierSource(root, commit, tree).files.length, 3);
+  assert.throws(() => qualifierSource(root, "0".repeat(40), tree), /unexpected verifier commit/);
+  assert.throws(() => qualifierSource(root, commit, "1".repeat(40)), /unexpected verifier tree/);
+  const path = paths[0]!;
+  writeFileSync(join(root, path), "changed verifier\n");
+  assert.throws(() => qualifierSource(root, commit, tree), /not clean/);
+  fixtureGit(root, ["update-index", "--assume-unchanged", path]);
+  assert.throws(() => qualifierSource(root, commit, tree), /verifier bytes differ/);
+}));
+
+test("every packed member must match the authenticated object manifest and list", () => withQualificationFixture(root => {
+  const objects = [join(root, "one.o"), join(root, "two.o")];
+  const rows = objects.map(path => ({ path, bytes: 3, sha256: digest("obj") }));
+  const manifest = join(root, "manifest.json");
+  writeFileSync(manifest, JSON.stringify(rows));
+  const members = [{ name: "one.o", bytes: Buffer.from("obj") }, { name: "two.o", bytes: Buffer.from("obj") }];
+  checkRecordedObjectClosure(objects, members, manifest);
+  assert.throws(() => checkRecordedObjectClosure(objects.slice(0, 1), members, manifest), /object list differs/);
+  assert.throws(() => checkRecordedObjectClosure(objects.concat(objects[0]!), members, manifest), /duplicate/);
+  assert.throws(() => checkRecordedObjectClosure(objects, members.slice(0, 1), manifest), /archive members differ/);
+  assert.throws(() => checkRecordedObjectClosure(objects, [{ name: "one.o", bytes: Buffer.from("bad") }, members[1]!], manifest), /archive members differ/);
 }));

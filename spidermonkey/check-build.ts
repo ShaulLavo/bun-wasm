@@ -215,6 +215,8 @@ const originalArchiveBytes = 25287880;
 const originalProfileSha256 = "afbc2dfb71e3c0e73f3c96e26b100d96bbdc0e52de7b83dd9148cf7afd916c1e";
 const diagnosticHeadersSha256 = "4230df97600e54d46e76bba402153edc7f6ecf0f9d81d33c148f9ea51a0ed23f";
 const diagnosticHeadersCount = 407;
+const originalFailureReportSha256 = "e017b837198d1a83a7d8ebc45c9cb01957c230df8b0f0ebe225f66685ca57579";
+const originalFailureExitSha256 = "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865";
 const retainedInputsSha256 = "9968da656890ce8521ddc01af16cc7d6b971eb5550df429a8fca608fa0e24305";
 const retainedObjectsSha256 = "6c3fe460d1c87c311b227e68d3f1657bd2009a889eb04189d218a8ddf349f5ec";
 
@@ -247,18 +249,39 @@ function verifyOriginalSource(root: string): { count: number; sha256: string; di
   return { count: paths.length, sha256: hash(bytes), diffSha256: hash(output("git", ["-C", firefox, "diff", "--binary"])) };
 }
 
-function verifierProvenance(): Record<string, unknown> {
-  const repo = dirname(recipe);
-  assert.equal(output("git", ["-C", repo, "status", "--porcelain"]).trim(), "", "verifier checkout is not clean");
-  output("git", ["-C", repo, "merge-base", "--is-ancestor", correctedVerifierHead, "HEAD"]);
+export function qualifierSource(repo: string, expectedCommit: string, expectedTree: string) {
   const commit = output("git", ["-C", repo, "rev-parse", "HEAD"]).trim();
   const tree = output("git", ["-C", repo, "rev-parse", "HEAD^{tree}"]).trim();
+  assert.equal(commit, expectedCommit, "unexpected verifier commit");
+  assert.equal(tree, expectedTree, "unexpected verifier tree");
+  assert.equal(output("git", ["-C", repo, "status", "--porcelain"]).trim(), "", "verifier checkout is not clean");
   const files = ["spidermonkey/check-build.ts", "spidermonkey/native-profile.ts", "spidermonkey/native-source-closure.ts"].map(path => {
     const sha256 = fileHash(join(repo, path));
     assert.equal(sha256, hash(output("git", ["-C", repo, "show", `${commit}:${path}`])), `verifier bytes differ from commit: ${path}`);
     return { path, sha256 };
   });
-  return { correctionBase: { commit: correctedVerifierHead, tree: correctedVerifierTree }, commit, tree, files };
+  return { commit, tree, files };
+}
+
+function verifierProvenance(expectedCommit: string, expectedTree: string): Record<string, unknown> {
+  const repo = dirname(recipe);
+  const source = qualifierSource(repo, expectedCommit, expectedTree);
+  output("git", ["-C", repo, "merge-base", "--is-ancestor", correctedVerifierHead, "HEAD"]);
+  return { correctionBase: { commit: correctedVerifierHead, tree: correctedVerifierTree }, ...source };
+}
+
+export function checkRecordedObjectClosure(objects: readonly string[], members: readonly ArchiveMember[], manifest: string): void {
+  const value: unknown = JSON.parse(readFileSync(manifest, "utf8"));
+  assert(Array.isArray(value), "invalid retained object manifest");
+  const records = value.map((entry: unknown) => {
+    assert(record(entry) && typeof entry.path === "string" && typeof entry.sha256 === "string" && typeof entry.bytes === "number");
+    return { path: entry.path, sha256: entry.sha256, bytes: entry.bytes };
+  });
+  assert.equal(new Set(objects).size, objects.length, "duplicate archive object path");
+  assert.deepEqual(records.map(entry => entry.path).sort(), objects.toSorted(), "archive object list differs from authenticated manifest");
+  const expected = records.map(entry => JSON.stringify([basename(entry.path), entry.bytes, entry.sha256])).sort();
+  const actual = members.map(member => JSON.stringify([member.name, member.bytes.length, hash(member.bytes)])).sort();
+  assert.deepEqual(actual, expected, "archive members differ from authenticated objects");
 }
 
 export function assertExternalOutput(outputPath: string, protectedRoots: readonly string[]): void {
@@ -269,7 +292,11 @@ export function assertExternalOutput(outputPath: string, protectedRoots: readonl
   }
 }
 
-function artifactOnly(root: string, originalSource: string, evidence: string, outputPath: string): void {
+function artifactOnly(root: string, originalSource: string, evidence: string, outputPath: string, expectedCommit: string, expectedTree: string): void {
+  for (const name of ["vm-library.json", "headers.json"]) assert(!existsSync(join(root, "receipt", name)), `native success receipt exists: ${name}`);
+  const verifier = verifierProvenance(expectedCommit, expectedTree);
+  assert.equal(fileHash(join(evidence, "REPORT.md")), originalFailureReportSha256, "original failure report changed");
+  assert.equal(fileHash(join(evidence, "exit-code.txt")), originalFailureExitSha256, "original failure exit changed");
   assert(resolve(root) !== resolve(originalSource), "artifact and original source roots must be distinct");
   assertExternalOutput(outputPath, [root, originalSource, evidence, dirname(requiredBaseline()), dirname(recipe)]);
   const sdk = process.env.WASI_SDK_PATH;
@@ -306,7 +333,9 @@ function artifactOnly(root: string, originalSource: string, evidence: string, ou
   const archiveInfo = checkArchive(archive);
   const objects = readFileSync(join(root, "receipt/archive-objects.txt"), "utf8").trim().split("\n");
   assert.equal(objects.length, 179);
-  const closure = checkIrregexpClosure({ root, sources: irregexpUnits, objects, members: archiveMembers(archive) });
+  const members = archiveMembers(archive);
+  checkRecordedObjectClosure(objects, members, retainedObjects);
+  const closure = checkIrregexpClosure({ root, sources: irregexpUnits, objects, members });
   const relocationCounts = checkRelocations(output("llvm-readobj", ["--relocs", library]));
   const headers = headerManifest(root);
   const expectedHeaders: unknown = JSON.parse(readFileSync(diagnosticHeaders, "utf8"));
@@ -329,6 +358,9 @@ function artifactOnly(root: string, originalSource: string, evidence: string, ou
     originalBuild: {
       sourceHead: originalBuildHead,
       sourceTree: originalBuildTree,
+      provenanceClaim: "retained source/profile/archive custody only; original compiler binary provenance was not captured",
+      toolchain: null,
+      failureEvidence: { status: "FAILED", reportSha256: originalFailureReportSha256, exitSha256: originalFailureExitSha256 },
       profileSha256: originalProfileSha256,
       archive: { path: library, bytes: archive.length, sha256: hash(archive) },
       source,
@@ -336,8 +368,9 @@ function artifactOnly(root: string, originalSource: string, evidence: string, ou
       retainedInputManifest: inputManifest,
       retainedObjectManifest: objectManifest,
     },
-    correctedVerifier: verifierProvenance(),
-    gates: { targetCommands, irregexpUnits: irregexpUnits.length, archive: archiveInfo, closure, relocationCounts, symbols, headers: { scope: "diagnostic header readback; not an admitted native receipt", count: headers.count, sha256: headers.sha256 }, confdefsSha256: fileHash(confdefs), configureStatusSha256: fileHash(join(root, "obj/config.status")), mozconfigSha256: fileHash(join(root, "mozconfig")), toolchain: toolPaths.map((path) => ({ path, sha256: fileHash(path) })), cbindgenSha256: fileHash(cbindgen), compiler: output(join(sdk, "bin/clang++"), ["--version"]).trim(), target },
+    correctedVerifier: verifier,
+    gates: { targetCommands, irregexpUnits: irregexpUnits.length, archive: archiveInfo, closure, relocationCounts, symbols, headers: { scope: "diagnostic header readback; not an admitted native receipt", count: headers.count, sha256: headers.sha256 }, confdefsSha256: fileHash(confdefs), configureStatusSha256: fileHash(join(root, "obj/config.status")), mozconfigSha256: fileHash(join(root, "mozconfig")), target },
+    qualificationTools: { scope: "qualification-time diagnostics only; original build toolchain provenance is not claimed", toolchain: toolPaths.map(path => ({ path, sha256: fileHash(path) })), cbindgenSha256: fileHash(cbindgen), compiler: output(join(sdk, "bin/clang++"), ["--version"]).trim() },
     baseline: { path: requiredBaseline(), sha256: fileHash(requiredBaseline()) },
     verifierRecipeSha256: fileHash(join(repo, "spidermonkey/native-profile.ts")),
   };
@@ -347,9 +380,9 @@ function artifactOnly(root: string, originalSource: string, evidence: string, ou
 
 function main(): void {
   if (process.argv[2] === "--artifact-only") {
-    const [root, originalSource, evidence, outputPath] = process.argv.slice(3);
-    assert(root && originalSource && evidence && outputPath, "usage: node spidermonkey/check-build.ts --artifact-only BUILD_DIR ORIGINAL_SOURCE EVIDENCE_DIR OUTPUT_JSON");
-    artifactOnly(resolve(root), resolve(originalSource), resolve(evidence), resolve(outputPath));
+    const [root, originalSource, evidence, outputPath, expectedCommit, expectedTree] = process.argv.slice(3);
+    assert(root && originalSource && evidence && outputPath && expectedCommit && expectedTree, "usage: node spidermonkey/check-build.ts --artifact-only BUILD_DIR ORIGINAL_SOURCE EVIDENCE_DIR OUTPUT_JSON VERIFIER_COMMIT VERIFIER_TREE");
+    artifactOnly(resolve(root), resolve(originalSource), resolve(evidence), resolve(outputPath), expectedCommit, expectedTree);
     return;
   }
   const root = process.argv[2];
