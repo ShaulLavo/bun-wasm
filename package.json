@@ -2,6 +2,7 @@
   "name": "bun-wasm",
   "version": "0.0.61",
   "private": true,
+  "waffleHostInterface": 1,
   "type": "module",
   "exports": {
     ".": {
@@ -68,6 +69,7 @@
     "web/src/tool-command.ts",
     "web/src/bun-executor.ts",
     "web/src/memory-telemetry.ts",
+    "web/src/jsc-allocation-boundary.ts",
     "web/src/memory-channel.ts"
   ],
   "scripts": {
@@ -82,7 +84,7 @@
     "quality:lint": "oxlint --deny-warnings",
     "quality:types": "tsc -p tsconfig.scripts.json && tsc -p web/tsconfig.quality.json && tsc -p sandbox/tsconfig.quality.json",
     "quality:unused": "knip --no-progress",
-    "quality:duplicates": "jscpd --config .jscpd.json --baseline .jscpd-baseline.json --fail-on-new-clones 0 --fail-on-empty",
+    "quality:duplicates": "bun scripts/quality-duplicates.ts",
     "quality:probes": "bun scripts/test-checks.ts quality",
     "quality:rust": "bun scripts/quality-rust.ts",
     "quality:wasi": "bun scripts/quality-wasi.ts",
@@ -91,15 +93,15 @@
     "bench:engines": "bun scripts/bench-engines.ts"
   },
   "peerDependencies": {
-    "waffle": "https://github.com/ShaulLavo/waffle/releases/download/waffle-v0.0.105/waffle-0.0.105.tgz",
-    "waffle-base": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.13/waffle-base-0.0.13.tgz"
+    "waffle": "*",
+    "waffle-base": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-base-0.0.15.tgz"
   },
   "devDependencies": {
     "@types/bun": "^1.4.3",
     "typescript": "7.0.2",
     "typescript-api": "npm:typescript@6.0.2",
     "vite": "8.3.4",
-    "waffle": "https://github.com/ShaulLavo/waffle/releases/download/waffle-v0.0.105/waffle-0.0.105.tgz",
+    "waffle": "https://github.com/ShaulLavo/waffle/releases/download/waffle-v0.0.107/waffle-0.0.107.tgz",
     "jscpd": "5.4.1",
     "knip": "6.41.0",
     "oxlint": "1.88.0",

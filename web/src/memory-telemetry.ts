@@ -1,5 +1,6 @@
 import { createMemoryChannel, memoryChannelReady, readMemoryChannel, requestMemoryChannel } from "./memory-channel.js";
-export type TelemetryEngine = "quickjs" | "jsc" | "browser" | "hermes";
+import { isPairedEngine, type Engine } from "../../src/engine-kind.js";
+export type TelemetryEngine = Engine;
 export interface FailedAllocation { bytes: number | null; category: string }
 export interface FrozenAllocatorFailure extends FailedAllocation {
   previousUsableBytes: number | null;
@@ -76,25 +77,15 @@ function readFrozenAllocatorFailure(memory: WebAssembly.Memory, exports: WebAsse
 interface EngineReadout { failure: FailedAllocation | null; heap: number | null; buffers: number | null; counters: Record<string, number | null> }
 function engineReadout(engine: TelemetryEngine, memory: WebAssembly.Memory, exports: WebAssembly.Exports): EngineReadout | null {
   if (engine === "quickjs") {
-    const data = read(memory, exports, "quickjs_memory_telemetry", 96);
+    const data = read(memory, exports, "quickjs_memory_telemetry", 128);
     if (!data) return null;
     return {
       failure: failure(data[8], data[9], quickjsCategories),
       heap: count(data[4]), buffers: count(data[5]),
       counters: { refreshSequence: count(data[2]), mallocBytes: count(data[3]), structuralHeapBytes: count(data[4]),
-        arrayBufferBytes: count(data[5]), arrayBufferCount: count(data[6]), countersValid: count(data[11]) },
-    };
-  }
-  if (engine === "hermes") {
-    const data = read(memory, exports, "hermes_memory_telemetry", 64);
-    if (!data) return null;
-    const valid = data[6] === 1n;
-    const heap = valid ? count(data[3]) : null;
-    return {
-      failure: null, heap, buffers: null,
-      counters: { refreshSequence: count(data[2]), heapUsedBytes: heap,
-        heapCapacityBytes: valid ? count(data[4]) : null, externalBytes: valid ? count(data[5]) : null,
-        countersValid: count(data[6]), refreshDisabled: count(data[7]) },
+        arrayBufferBytes: count(data[5]), arrayBufferCount: count(data[6]), countersValid: count(data[11]),
+        automaticGcCount: count(data[12]), mallocBytesAfterAutomaticGc: count(data[13]),
+        mallocGcThreshold: count(data[14]), currentMallocBytes: count(data[15]) },
     };
   }
   if (engine !== "jsc") return null;
@@ -112,8 +103,12 @@ function engineReadout(engine: TelemetryEngine, memory: WebAssembly.Memory, expo
   };
 }
 
+export { read as readTelemetryRecord, count as telemetryCount };
+/** Opt-in cached side diagnostics merged into engine counters; loaded separately from this reader. */
+export type EngineDiagnostics = (memory: WebAssembly.Memory, exports: WebAssembly.Exports) => Record<string, number | null>;
+
 /** `limitBytes` is the core's declared memory maximum (crates/bunwasm-cli/max-memory.txt at link time). */
-export function createMemoryReader(engine: TelemetryEngine, core: WebAssembly.Instance, side: WebAssembly.Instance | undefined, limitBytes: number | null, identity?: MemoryIdentity) {
+export function createMemoryReader(engine: TelemetryEngine, core: WebAssembly.Instance, side: WebAssembly.Instance | undefined, limitBytes: number | null, identity?: MemoryIdentity, diagnostics?: EngineDiagnostics) {
   const id = identity?.id ?? crypto.randomUUID();
   const provenance = identity ? { id, commandId: identity.commandId, commandStartedAt: identity.commandStartedAt, commandSequence: identity.commandSequence }
     : { id, commandId: id, commandStartedAt: Date.now(), commandSequence: 0 };
@@ -145,8 +140,8 @@ export function createMemoryReader(engine: TelemetryEngine, core: WebAssembly.In
         allocatorPeakBytes: allocator ? count(allocator[3]) : null,
         jsHeapBytes: data?.heap ?? null, arrayBufferBytes: data?.buffers ?? null,
         failedAllocation: data?.failure ?? allocatorFailure, allocatorFailure, frozenAllocatorFailure, engineFailure: data?.failure ?? null,
-        engineCounters: data?.counters ?? {},
-        notes: "Allocator counts outstanding libc usable bytes, including padding, from successful outer allocation calls. Realloc internal temporary peaks are not observed. VM counters overlap allocator bytes. JSC heap and ArrayBuffer counters are GC-accounted estimates; exact JSC backing stores and SWC bytes are unknown. Hermes heap includes allocated objects that may be unreachable; external bytes are GC-accounted, not an exact ArrayBuffer census. Cached engine counters reflect the last normal refresh. No forced GC.",
+        engineCounters: diagnostics ? Object.assign({}, data?.counters, diagnostics(memory, side?.exports ?? {})) : data?.counters ?? {},
+        notes: "Allocator counts outstanding libc usable bytes, including padding, from successful outer allocation calls. Realloc internal temporary peaks are not observed. VM counters overlap allocator bytes. JSC heap and ArrayBuffer counters are GC-accounted estimates; exact JSC backing stores and SWC bytes are unknown. Cached engine counters reflect the last normal refresh. No forced GC.",
       };
     },
     finish() { terminal = true; return this.sample(false); },
@@ -225,7 +220,7 @@ function isMemorySnapshot(value: object): value is MemorySnapshot {
   if (!["failedAllocation", "allocatorFailure", "engineFailure"].every(key => isFailure(Reflect.get(value, key)))) return false;
   if (!isFrozenAllocatorFailure(Reflect.get(value, "frozenAllocatorFailure"))) return false;
   const engine: unknown = Reflect.get(value, "engine");
-  if (typeof engine !== "string" || !["quickjs", "jsc", "browser", "hermes"].includes(engine)) return false;
+  if (engine !== "browser" && !isPairedEngine(engine)) return false;
   const time: unknown = Reflect.get(value, "time");
   if (typeof Reflect.get(value, "terminal") !== "boolean" || typeof time !== "number" || !isCounter(time)) return false;
   const counters: unknown = Reflect.get(value, "engineCounters");
