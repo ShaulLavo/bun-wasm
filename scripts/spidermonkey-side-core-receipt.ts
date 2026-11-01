@@ -14,7 +14,8 @@ import { verifyEngineInputs } from "../spidermonkey/prepare-engine-inputs.ts";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const digest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-const requiredSideExports = ["spidermonkey_initialize_memory", "spidermonkey_apply_data_relocs", "spidermonkey_call_ctors", "spidermonkey_register", "spidermonkey_run"] as const;
+const requiredSideExports: readonly string[] = ["spidermonkey_initialize_memory", "spidermonkey_apply_data_relocs", "spidermonkey_call_ctors", "spidermonkey_register", "spidermonkey_run"];
+const positiveInteger = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const linkerProvided = new Set(["__memory_base", "__table_base", "memory", "__indirect_function_table"]);
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -56,7 +57,7 @@ function parseInputs(value: unknown): SideCoreInputs {
   assert(record(value) && value.schema === 1 && value.scope === "spidermonkey-side-core" && value.profile === "split", "Invalid SpiderMonkey side/core inputs");
   assert(record(value.source) && /^[0-9a-f]{40}$/.test(String(value.source.head)) && /^[0-9a-f]{40}$/.test(String(value.source.tree)), "Invalid SpiderMonkey source identity");
   assert(record(value.native) && digest(value.native.receiptSha256) && digest(value.native.archiveSha256) && digest(value.native.profileSha256)
-    && Number.isSafeInteger(value.native.archiveBytes) && value.native.archiveBytes > 0, "Invalid SpiderMonkey native identity");
+    && positiveInteger(value.native.archiveBytes), "Invalid SpiderMonkey native identity");
   return { schema: 1, scope: "spidermonkey-side-core", source: { head: String(value.source.head), tree: String(value.source.tree) },
     native: { receiptSha256: value.native.receiptSha256, archiveSha256: value.native.archiveSha256, archiveBytes: value.native.archiveBytes, profileSha256: value.native.profileSha256 }, profile: "split" };
 }
@@ -66,7 +67,8 @@ export function captureInputs(repository: string, nativeDirectory: string): Side
   const receipt = readFileSync(resolve(nativeDirectory, "native-inputs.json"));
   const native: Record<string, unknown> = JSON.parse(receipt.toString("utf8"));
   assert(record(native.archive) && record(native.profile) && digest(native.archive.sha256) && digest(native.profile.sha256)
-    && Number.isSafeInteger(native.archive.bytes));
+    && positiveInteger(native.archive.bytes));
+  assert.equal(run(["git", "status", "--porcelain", "--untracked-files=normal"], repository), "", "Side/core source must be clean");
   const head = run(["git", "rev-parse", "HEAD"], repository);
   const tree = run(["git", "rev-parse", "HEAD^{tree}"], repository);
   assert(/^[0-9a-f]{40}$/.test(head) && /^[0-9a-f]{40}$/.test(tree), "Invalid source identity");
@@ -158,17 +160,20 @@ export function convertSideInitializers(bytes: Uint8Array): Uint8Array<ArrayBuff
   const original = exportEntries(exportSection.payload);
   assert(original.some(entry => entry.name === "__wasm_apply_data_relocs" && entry.kind === 0));
   assert(original.some(entry => entry.name === "__wasm_call_ctors" && entry.kind === 0));
-  assert(!original.some(entry => requiredSideExports.includes(entry.name as typeof requiredSideExports[number])));
+  assert(!original.some(entry => requiredSideExports.slice(0, 3).includes(entry.name)));
   const memories = WebAssembly.Module.imports(new WebAssembly.Module(input)).filter(entry => entry.kind === "memory");
   assert.deepEqual(memories, [{ module: "env", name: "memory", kind: "memory" }], "SpiderMonkey side must import core memory");
   assert.equal(importedMemory(input)?.shared, false, "SpiderMonkey side is split-only");
-  const stackIndex = WebAssembly.Module.imports(new WebAssembly.Module(input)).findIndex(entry => entry.kind === "global" && entry.module === "env" && entry.name === "__stack_pointer");
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(input));
+  assert.deepEqual(imports.filter(entry => entry.kind === "table"), [{ module: "env", name: "__indirect_function_table", kind: "table" }]);
+  assert(!original.some(entry => entry.kind === 2 || entry.name === "memory" || entry.name === "__stack_pointer"), "Side already exports memory or stack");
+  const stackIndex = imports.filter(entry => entry.kind === "global").findIndex(entry => entry.kind === "global" && entry.module === "env" && entry.name === "__stack_pointer");
   assert(stackIndex >= 0, "SpiderMonkey side must import __stack_pointer");
   const renamed = original.map(entry => entry.name === "__wasm_apply_data_relocs" ? { ...entry, name: "spidermonkey_apply_data_relocs" }
     : entry.name === "__wasm_call_ctors" ? { ...entry, name: "spidermonkey_call_ctors" } : entry).concat([
       { name: "spidermonkey_initialize_memory", kind: 0, index: startIndex }, { name: "__stack_pointer", kind: 3, index: stackIndex }, { name: "memory", kind: 2, index: 0 },
     ]);
-  const payload = Uint8Array.from([renamed.length].concat(...renamed.map(encodeExport)));
+  const payload = Uint8Array.from(u32(renamed.length).concat(...renamed.map(encodeExport)));
   const changed = before.filter(section => section.id !== 8).map(section => section.id === 7 ? makeSection(7, payload) : section.raw);
   const result = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0].concat(...changed.map(section => Array.from(section))));
   assert(WebAssembly.validate(result), "Converted SpiderMonkey side is invalid Wasm");
@@ -177,24 +182,27 @@ export function convertSideInitializers(bytes: Uint8Array): Uint8Array<ArrayBuff
 }
 
 export function verifySide(bytes: Uint8Array, core: Uint8Array, expected: SideCoreInputs): void {
-  const module = new WebAssembly.Module(bytes);
-  const coreModule = new WebAssembly.Module(core);
-  const exports = new Set(WebAssembly.Module.exports(module).map(entry => entry.name));
-  for (const name of requiredSideExports) assert(exports.has(name), `SpiderMonkey side is missing ${name}`);
+  const module = new WebAssembly.Module(Uint8Array.from(bytes));
+  const coreModule = new WebAssembly.Module(Uint8Array.from(core));
+  for (const name of requiredSideExports) assert(WebAssembly.Module.exports(module).some(entry => entry.name === name && entry.kind === "function"), `SpiderMonkey side is missing function ${name}`);
+  assert(!sections(bytes).some(section => section.id === 8), "SpiderMonkey side must not have an implicit start");
+  assert.equal(WebAssembly.Module.customSections(module, "dylink.0").length, 1, "SpiderMonkey side requires dylink.0");
   assert.equal(importedMemory(bytes)?.shared, false, "SpiderMonkey side is not split-only");
   assert.deepEqual(importDelta(module, new Set(WebAssembly.Module.exports(coreModule).map(entry => entry.name))), [], "SpiderMonkey side has unresolved core imports");
   rejectExceptionTags(bytes);
+  assert.deepEqual(WebAssembly.Module.imports(module).filter(entry => entry.kind === "memory"), [{ module: "env", name: "memory", kind: "memory" }]);
+  assert.deepEqual(WebAssembly.Module.imports(module).filter(entry => entry.kind === "table"), [{ module: "env", name: "__indirect_function_table", kind: "table" }]);
   assert.equal(expected.profile, "split");
 }
 
 export function verifyCore(bytes: Uint8Array): void {
-  const module = new WebAssembly.Module(bytes);
+  const module = new WebAssembly.Module(Uint8Array.from(bytes));
   assert.equal(WebAssembly.Module.customSections(module, "bun-wasm-engine").length, 0, "Experimental core must be untagged before pairing");
   assert(WebAssembly.Module.exports(module).some(entry => entry.name === "bun_core_bind_engine" && entry.kind === "function"), "Core lacks engine binding");
 }
 
 function verifyTaggedCore(bytes: Uint8Array): void {
-  const module = new WebAssembly.Module(bytes);
+  const module = new WebAssembly.Module(Uint8Array.from(bytes));
   const sections = WebAssembly.Module.customSections(module, "bun-wasm-engine");
   assert.equal(sections.length, 1, "Experimental pair core must have one engine tag");
   assert.equal(new TextDecoder().decode(sections[0]), "spidermonkey", "Experimental pair core has the wrong engine tag");
@@ -208,10 +216,10 @@ export function tagCore(bytes: Uint8Array, output: string): void {
 
 function parseReceipt(value: unknown): ExperimentalReceipt {
   assert(record(value) && value.schema === 1 && value.experimental === true && value.scope === "spidermonkey-side-core" && value.profile === "split", "Invalid experimental SpiderMonkey receipt");
-  assert(record(value.source) && record(value.native) && record(value.core) && record(value.side), "Incomplete experimental SpiderMonkey receipt");
-  assert(digest(value.native.receiptSha256) && digest(value.native.archiveSha256) && digest(value.native.profileSha256)
-    && digest(value.core.sha256) && digest(value.side.sha256) && Number.isSafeInteger(value.core.bytes) && Number.isSafeInteger(value.side.bytes));
-  return value as unknown as ExperimentalReceipt;
+  const inputs = parseInputs(value);
+  assert(record(value.core) && record(value.side), "Incomplete experimental SpiderMonkey receipt");
+  assert(digest(value.core.sha256) && digest(value.side.sha256) && positiveInteger(value.core.bytes) && positiveInteger(value.side.bytes));
+  return { ...inputs, experimental: true, core: { sha256: value.core.sha256, bytes: value.core.bytes }, side: { sha256: value.side.sha256, bytes: value.side.bytes } };
 }
 
 export function writePairReceipt(corePath: string, sidePath: string, inputs: SideCoreInputs, output = `${corePath}.spidermonkey.json`): ExperimentalReceipt {
@@ -221,7 +229,7 @@ export function writePairReceipt(corePath: string, sidePath: string, inputs: Sid
   verifySide(side, core, inputs);
   const receipt: ExperimentalReceipt = { schema: 1, experimental: true, scope: "spidermonkey-side-core", source: inputs.source, native: inputs.native, profile: "split",
     core: { sha256: hash(core), bytes: core.byteLength }, side: { sha256: hash(side), bytes: side.byteLength } };
-  writeFileSync(output, JSON.stringify(receipt, null, 2) + "\n");
+  writeFileSync(output, JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
   return receipt;
 }
 
