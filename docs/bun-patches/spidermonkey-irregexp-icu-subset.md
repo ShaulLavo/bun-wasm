@@ -50,3 +50,14 @@ inverse groups over all 1,114,112 code points. This is not string-closure proof.
 The six U2 sequence properties and U3 Final_Sigma remain explicit gaps.
 Test262 string/data classification, N1-N5, and native acceptance remain later
 work. The adapter is not wired into the ordinary native fetch by this change.
+
+## Invalid-property boundary control
+
+`UCHAR_INVALID_CODE = -1` is an enum member, matching the pinned ICU header.
+Unknown and null property names therefore return a representable `UProperty`,
+not an out-of-range enum cast. `tests/enum-boundary.cpp` calls the real adapter
+on null, unknown, empty and loose names, then checks a valid property. Its Rust
+query link stubs are not reached by property-name lookup. Run this host control
+with Clang's `-fsanitize=enum -fno-sanitize-recover=enum`; the pre-correction
+header fails on the invalid-name path. The normal C1 adapter control also checks
+null and unknown names. This is host boundary proof, not native VM execution.

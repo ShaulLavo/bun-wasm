@@ -16,6 +16,9 @@ void require(bool value, const char *name) {
   std::abort();
 }
 void invalid_inputs() {
+  require(u_getPropertyEnum(nullptr) == UCHAR_INVALID_CODE &&
+              u_getPropertyEnum("NotAProperty") == UCHAR_INVALID_CODE,
+          "null and unknown property names");
   icu::UnicodeSet set;
   UErrorCode status = U_ZERO_ERROR;
   set.applyIntPropertyValue(static_cast<UProperty>(-1), 1, status);

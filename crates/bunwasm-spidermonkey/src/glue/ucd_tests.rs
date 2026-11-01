@@ -228,9 +228,10 @@ fn add_upstream_closure(
 ) {
     for range in data.iter_ranges() {
         for cp in range {
-            if let Some(ch) = char::from_u32(cp) {
-                CaseMapperBorrowed::new().add_case_closure_to(ch, builder);
-            }
+            let Some(ch) = char::from_u32(cp) else {
+                continue;
+            };
+            CaseMapperBorrowed::new().add_case_closure_to(ch, builder);
         }
     }
 }

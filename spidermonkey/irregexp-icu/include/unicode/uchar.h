@@ -71,6 +71,7 @@ extern "C" {
   X(UCHAR_RGI_EMOJI, 71)
 
 enum UPropertyEnum {
+  UCHAR_INVALID_CODE = -1,
 #define X(name, value) name = value,
   BUNSM_UCHAR_ENUMS
 #undef X
