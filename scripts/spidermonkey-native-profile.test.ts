@@ -13,7 +13,30 @@ const entries = units.map((name) => ({ file: irregexp + name, directory: root, a
 const firstEntry = entries[0];
 assert(firstEntry);
 const rust = ["mozilla_properties_glue_has_property", "mozilla_properties_glue_add_property_ranges", "bunsm_ucd_simple_fold", "bunsm_ucd_is_letter", "bunsm_ucd_close_over_scf", "bunsm_ucd_value_enum", "bunsm_ucd_property_ranges"];
-const definitions = ["u_foldCase", "u_getPropertyEnum", "u_getPropertyValueEnum", "u_isalpha", "bunsm_icu_is_exact_property_alias", "bunsm_icu_is_exact_property_value_alias"].concat(Array.from({ length: 22 }, (_, index) => `_ZN3icu10UnicodeSet${index}`));
+const definitions = [
+  "_ZN3icu10UnicodeSet10complementEv",
+  "_ZN3icu10UnicodeSet21applyIntPropertyValueE13UPropertyEnumiRi",
+  "_ZN3icu10UnicodeSet3addEii",
+  "_ZN3icu10UnicodeSet6addAllERKS0_",
+  "_ZN3icu10UnicodeSet6removeEii",
+  "_ZN3icu10UnicodeSet9addStringERKNS_13UnicodeStringE",
+  "_ZN3icu10UnicodeSet9closeOverEj",
+  "_ZN3icu10UnicodeSet9removeAllERKS0_",
+  "_ZN3icu10UnicodeSet9retainAllERKS0_",
+  "_ZN3icu6detail10deallocateEPv",
+  "_ZN3icu6detail8allocateEm",
+  "_ZNK3icu10UnicodeSet11containsAllERKS0_",
+  "_ZNK3icu10UnicodeSet12containsNoneERKS0_",
+  "_ZNK3icu10UnicodeSet12containsSomeEii",
+  "_ZNK3icu10UnicodeSet4sizeEv",
+  "_ZNK3icu10UnicodeSet8containsEi",
+  "u_foldCase",
+  "u_getPropertyEnum",
+  "u_getPropertyValueEnum",
+  "u_isalpha",
+  "bunsm_icu_is_exact_property_alias",
+  "bunsm_icu_is_exact_property_value_alias"
+];
 const baselineSymbols = ["malloc U"].concat(embedHooks.map(name => `${name} U`)).join("\n");
 const symbols = definitions.map((name) => `${name} T 0 1`).concat(rust.concat(embedHooks).map((name) => `${name} U`), ["malloc U", "u_foldCase U"]).join("\n");
 
@@ -139,4 +162,12 @@ test("normal and unified sources must own actual members of the archive object c
     writeFileSync(objects[0]!, "changed compiled object");
     assert.throws(() => checkIrregexpClosure(proof), /archive bytes differ/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("every out-of-line subset definition is required, regardless of filler symbol count", () => {
+  for (const name of definitions) {
+    const without = symbols.replace(`${name} T 0 1`, "").replace(`${name} U`, "");
+    const filler = Array.from({ length: 25 }, (_, index) => `_ZN3icu10Unrelated${index} T 0 1`).join("\n");
+    assert.throws(() => checkSymbolDelta(without + "\n" + filler, baselineSymbols), /missing subset definition/);
+  }
 });

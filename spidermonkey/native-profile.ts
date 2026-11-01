@@ -153,6 +153,31 @@ export function symbolSets(text: string) {
 }
 export const embedHooks = ["bunsm_stack_base", "bunsm_poll_interrupt", "bunsm_pbl_entry", "bunsm_vm_fatal"];
 const rustRequirements = ["mozilla_properties_glue_has_property", "mozilla_properties_glue_add_property_ranges", "bunsm_ucd_simple_fold", "bunsm_ucd_is_letter", "bunsm_ucd_close_over_scf", "bunsm_ucd_value_enum", "bunsm_ucd_property_ranges"];
+// Out-of-line definitions in icu_subset.cpp and allocator.cpp; inline helpers need not emit symbols.
+const requiredSubsetDefinitions = [
+  "_ZN3icu10UnicodeSet10complementEv",
+  "_ZN3icu10UnicodeSet21applyIntPropertyValueE13UPropertyEnumiRi",
+  "_ZN3icu10UnicodeSet3addEii",
+  "_ZN3icu10UnicodeSet6addAllERKS0_",
+  "_ZN3icu10UnicodeSet6removeEii",
+  "_ZN3icu10UnicodeSet9addStringERKNS_13UnicodeStringE",
+  "_ZN3icu10UnicodeSet9closeOverEj",
+  "_ZN3icu10UnicodeSet9removeAllERKS0_",
+  "_ZN3icu10UnicodeSet9retainAllERKS0_",
+  "_ZN3icu6detail10deallocateEPv",
+  "_ZN3icu6detail8allocateEm",
+  "_ZNK3icu10UnicodeSet11containsAllERKS0_",
+  "_ZNK3icu10UnicodeSet12containsNoneERKS0_",
+  "_ZNK3icu10UnicodeSet12containsSomeEii",
+  "_ZNK3icu10UnicodeSet4sizeEv",
+  "_ZNK3icu10UnicodeSet8containsEi",
+  "u_foldCase",
+  "u_getPropertyEnum",
+  "u_getPropertyValueEnum",
+  "u_isalpha",
+  "bunsm_icu_is_exact_property_alias",
+  "bunsm_icu_is_exact_property_value_alias"
+];
 export function checkSymbolDelta(currentText: string, baselineText: string) {
   const current = symbolSets(currentText);
   const baseline = symbolSets(baselineText);
@@ -165,8 +190,7 @@ export function checkSymbolDelta(currentText: string, baselineText: string) {
   for (const name of rustRequirements) assert(unresolved.includes(name), `missing Rust requirement: ${name}`);
   for (const name of embedHooks) assert(unresolved.includes(name), `missing embed hook requirement: ${name}`);
   const subsetDefinitions = Array.from(current.defined).filter((name) => /^u_/.test(name) || /^_ZNK?3icu/.test(name)).sort();
-  assert(subsetDefinitions.length > 20, "missing subset C++ definitions");
-  for (const name of ["u_foldCase", "u_getPropertyEnum", "u_getPropertyValueEnum", "u_isalpha", "bunsm_icu_is_exact_property_alias", "bunsm_icu_is_exact_property_value_alias"]) assert(current.defined.has(name), `missing subset definition: ${name}`);
+  for (const name of requiredSubsetDefinitions) assert(current.defined.has(name), `missing subset definition: ${name}`);
   return { unresolved, added, subsetDefinitions };
 }
 export function nativeSymbols(library: string, baseline: string, sdk: string) {
