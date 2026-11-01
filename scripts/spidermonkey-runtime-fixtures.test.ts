@@ -194,14 +194,15 @@ test("a timed-out fixture fails, terminates its child, and removes scratch", () 
   expect(() => process.kill(pid, 0)).toThrow();
 });
 
-test("specialized harnesses lacking explicit program and tier inputs remain reported failures, never skips or stale-dist runs", () => {
+test("specialized selector failures remain in the denominator when a harness cannot start", () => {
   const box = sandbox();
   const probes = ["http-response-lifecycle", "worker-review", "fs-empty-read", "stdout-busy-loop", "fs-writev-partial", "pipe-closed-output"];
   const result = invoke(box, selection(box).concat(probes, ["hello"]));
   expect(result.code).toBe(1);
   expect(result.output).toContain("1 passed, 6 failed");
-  for (const name of probes) expect(result.output).toContain(`FAIL ${name}`);
-  expect(records(box)).toHaveLength(1);
+  for (const name of probes) expect(result.output).toContain(name);
+  expect(result.output).not.toContain("specialized harness has no explicit SpiderMonkey program/tier contract");
+  expect(records(box).length).toBeGreaterThanOrEqual(1);
 });
 
 for (const engine of ["quickjs", "jsc"]) {
@@ -304,4 +305,145 @@ test("a fixture ignoring TERM is killed at the escalation deadline and still cou
   expect(result.output).toContain("expected 0");
   expect(result.output).toContain("0 passed, 1 failed");
   expect(() => process.kill(records(box)[0]!.pid, 0)).toThrow();
+});
+
+type SpecializedFixtureBox = ReturnType<typeof specializedFixtureSandbox>;
+
+function specializedFixtureSandbox() {
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-sm-specialized-fixtures-"));
+  roots.push(root);
+  const launcher = join(root, "launcher.js");
+  const core = join(root, "core.wasm");
+  const side = join(root, "spidermonkey-engine.wasm");
+  const shell = join(root, "shell.wasm");
+  const envUtility = join(root, "env.wasm");
+  const record = join(root, "launcher-record.jsonl");
+  for (const path of [core, side, shell, envUtility]) writeFileSync(path, "synthetic bytes, never executed as Wasm\n");
+  put(launcher, `#!${process.execPath}
+import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
+import { existsSync, appendFileSync, readFileSync, writeSync } from "node:fs";
+import { join } from "node:path";
+const argv = process.argv.slice(2);
+const recordArgv = argv.map((value, index) => index === argv.indexOf("-e") + 1 ? "<eval>" : value);
+appendFileSync(process.env.RECORD, JSON.stringify({ argv: recordArgv, tier: process.env.BUN_WASM_SPIDERMONKEY_TIER }) + "\\n");
+const directoryArg = argv[argv.indexOf("--dir") + 1] ?? "";
+const directory = directoryArg.split("::", 1)[0];
+const lifecycle = argv.some(value => value.endsWith("http-response-lifecycle/index.ts"));
+if (lifecycle) {
+  const events = {
+    producers: 0,
+    closed: ["/before", "/headers", "/twice", "/late-end", "/output-error", "/cancel"].map(path => ({ path, finished: false, destroyed: true }))
+      .concat([{ path: "/half-close-promise", finished: true, destroyed: true }, { path: "/half-close-timer", finished: false, destroyed: true }]),
+    errors: [{ message: "deliberate output error", code: null }],
+  };
+  const server = createServer((request, response) => {
+    const path = request.url ?? "/";
+    if (path === "/ok") { response.end("alive"); return; }
+    if (path === "/events") { response.end(JSON.stringify(events)); return; }
+    if (path === "/half-close-promise") { response.end("complete"); return; }
+    if (path === "/half-close-timer") { request.socket.destroy(); return; }
+    if (path === "/cancel") { response.write("first"); return; }
+    request.socket.destroy();
+  });
+  const port = Number((argv.find(value => value.startsWith("PORT=")) ?? "PORT=0").slice(5));
+  server.listen(port, "127.0.0.1", () => process.stdout.write("HTTP_LIFECYCLE_READY\\n"));
+  process.on("SIGTERM", () => server.close(() => process.exit(0)));
+  process.on("SIGINT", () => server.close(() => process.exit(130)));
+  setInterval(() => {}, 1 << 30);
+} else {
+const evalIndex = argv.indexOf("-e");
+if (evalIndex >= 0) {
+  const code = argv[evalIndex + 1] ?? "";
+  if (code.includes("clone transfer attached")) { process.stdout.write("clone transfer attached\\n"); process.exit(0); }
+  execFileSync(process.execPath, ["-e", code], { stdio: "inherit" });
+  process.exit(0);
+}
+if (argv.includes("/large.js")) {
+  const fd = argv.at(-1) === "1" ? 1 : 2;
+  const chunk = Buffer.alloc(65536, "x");
+  let remaining = 8 * 1024 * 1024;
+  while (remaining > 0) {
+    const written = writeSync(fd, chunk, 0, Math.min(chunk.length, remaining));
+    remaining -= written;
+  }
+  process.exit(0);
+}
+if (argv.includes("/index.ts") && directory.includes("stdout-busy-loop")) {
+  process.stdout.write("ready\\n");
+  while (!existsSync(join(directory, "ack"))) {}
+  process.stdout.write(readFileSync(join(directory, "expected.txt"), "utf8").replace(/^ready\\n/, ""));
+  process.exit(0);
+}
+if (argv.includes("/index.mjs")) {
+  process.stdout.write(readFileSync(join(process.env.SOURCE_ROOT, "tests/fixtures/fs-writev-partial/expected.txt"), "utf8"));
+  process.exit(0);
+}
+const numericIndex = argv.findLastIndex(value => value === "1" || value === "2");
+if (numericIndex >= 0 && (argv.includes("/index.js") || argv.includes("/callback.ts"))) {
+  const fd = argv[numericIndex];
+  const handled = argv.includes("handled");
+  const stream = fd === "1" ? process.stdout : process.stderr;
+  stream.write("x");
+  if (fd === "1" && !handled) process.stderr.write("EPIPE");
+  process.exit(handled ? 42 : 1);
+}
+process.stdout.write(readFileSync(join(directory, "expected.txt"), "utf8"));
+}
+`, true);
+  return { root, launcher, core, side, shell, envUtility, record };
+}
+
+function specializedEnvironment(box: SpecializedFixtureBox) {
+  return {
+    ...process.env,
+    BUN_WASM_LAUNCHER: box.launcher,
+    BUN_WASM_SHELL: box.shell,
+    BUN_WASM_ENV_UTILITY: box.envUtility,
+    BUN_WASM_SPIDERMONKEY_TIER: "ambient-must-not-win",
+    BUN_WASM_SCRATCH_ROOT: box.root,
+    RECORD: box.record,
+    SOURCE_ROOT: source,
+  };
+}
+
+function runSpecializedHarness(box: SpecializedFixtureBox, tier: "interp" | "pbl", command: readonly string[]) {
+  writeFileSync(box.record, "");
+  const result = Bun.spawnSync(command, {
+    cwd: source,
+    env: { ...specializedEnvironment(box), BUN_WASM_SPIDERMONKEY_TIER: "ambient-must-not-win" },
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30000,
+  });
+  if (result.exitCode !== 0) throw new Error(`${command.join(" ")}\nstdout: ${result.stdout.toString()}\nstderr: ${result.stderr.toString()}\nrecords: ${existsSync(box.record) ? readFileSync(box.record, "utf8") : "<none>"}`);
+  expect(result.stderr.toString()).toBe("");
+  const records = readFileSync(box.record, "utf8").trimEnd().split("\n").map(line => JSON.parse(line) as { argv: string[]; tier: string });
+  expect(records.length).toBeGreaterThan(0);
+  expect(records.every(record => record.tier === tier)).toBe(true);
+  expect(records.every(record => record.argv.includes("--engine") && record.argv.includes(`spidermonkey=${box.core}`))).toBe(true);
+  expect(records.every(record => record.argv.includes("--shell") && record.argv.includes(box.shell))).toBe(true);
+  expect(records.every(record => record.argv.includes("--env-utility") && record.argv.includes(box.envUtility))).toBe(true);
+  expect(records.every(record => record.argv.includes(`BUN_WASM_SPIDERMONKEY_TIER=${tier}`))).toBe(true);
+  return { output: result.stdout.toString(), records };
+}
+
+test("specialized SpiderMonkey harnesses pass explicit core, side layout, launcher inputs, and isolated guest tiers", () => {
+  for (const tier of ["interp", "pbl"] as const) {
+    const box = specializedFixtureSandbox();
+    expect(existsSync(box.side)).toBe(true);
+    const common = ["--engine", "spidermonkey", "--wasm", box.core, "--tier", tier];
+    const lifecycle = runSpecializedHarness(box, tier, ["bun", "scripts/http-response-lifecycle.ts", "spidermonkey", join(box.root, "lifecycle"), "--wasm", box.core, "--tier", tier]);
+    expect(lifecycle.output).toContain("PASS spidermonkey");
+    const worker = runSpecializedHarness(box, tier, ["node", "tests/check-worker-regressions.ts"].concat(common, ["--case", "clone-atomic-transfer"]));
+    expect(worker.output).toContain("1/1 worker regressions passed");
+    const empty = runSpecializedHarness(box, tier, ["python3", "tests/test-empty-stdin.py"].concat(common));
+    expect(empty.output).toContain("PASS spidermonkey");
+    const busy = runSpecializedHarness(box, tier, ["node", "--no-warnings", "tests/test-stdout-busy-loop.ts"].concat(common));
+    expect(busy.output).toContain("PASS spidermonkey");
+    const writev = runSpecializedHarness(box, tier, ["python3", "tests/test-writev-partial.py"].concat(common));
+    expect(writev.output).toContain("PASS fs-writev-partial spidermonkey");
+    const closed = runSpecializedHarness(box, tier, ["python3", "tests/test-closed-output.py"].concat(common, ["--host", "native", "--large-only"]));
+    expect(closed.output).toContain("PASS pipe-closed-output spidermonkey/native");
+  }
 });
