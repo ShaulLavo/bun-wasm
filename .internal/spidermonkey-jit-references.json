@@ -176,6 +176,35 @@
       "sha256": "6c397cd746909e5b8805c86d1894f0c2270b10011166e4504b496a26ffac7fbb",
       "bytes": 1146,
       "lines": 41
+    },
+    {
+      "id": "current-fork-front-end",
+      "repository": "HeyPuter/firefox",
+      "commit": "f08e4aa189eb02015568aea1085dab77a187c330",
+      "path": "js/src/wasm/WasmJitWarp.cpp",
+      "url": "https://raw.githubusercontent.com/HeyPuter/firefox/f08e4aa189eb02015568aea1085dab77a187c330/js/src/wasm/WasmJitWarp.cpp",
+      "sha256": "e9028d3dc113d429d480555056915a84db14f74596d4dc152aa1863247476a3b",
+      "bytes": 26054,
+      "lines": 547,
+      "observed_functions": [
+        "WJWarpCompile",
+        "AssembleAndInstall"
+      ]
+    },
+    {
+      "id": "fork-backend-header",
+      "repository": "HeyPuter/firefox",
+      "commit": "2e1e835a5da5907e5ceef19aade58a7493f1e34d",
+      "path": "js/src/wasm/WasmJitBackend.h",
+      "url": "https://raw.githubusercontent.com/HeyPuter/firefox/2e1e835a5da5907e5ceef19aade58a7493f1e34d/js/src/wasm/WasmJitBackend.h",
+      "sha256": "2f270992d4aeb63ae2120ac10d4a51987e9635bc84b1a0aa0b5659f8c16b277c",
+      "bytes": 39265,
+      "lines": 477,
+      "observed_constants": [
+        "kWJMaxArgs",
+        "kWJEHABI",
+        "kWJCallRootsSize"
+      ]
     }
   ],
   "local_experimental_profile": [
@@ -189,5 +218,73 @@
       "path": "spidermonkey/native-profile.ts",
       "sha256": "c98c7043975fb40f780d516afd1cf623f9623ede00b8ca908c411c62a9f89fe3"
     }
-  ]
+  ],
+  "followup_evidence": {
+    "source_revision_checked": "f08e4aa189eb02015568aea1085dab77a187c330",
+    "primary_source_map": [
+      {
+        "path": "js/src/wasm/WasmJitWarp.cpp",
+        "revision": "f08e4aa189eb02015568aea1085dab77a187c330",
+        "functions": [
+          "WJWarpCompile",
+          "AssembleAndInstall"
+        ],
+        "lines": "98-301",
+        "fact": "Warp snapshot/build/OptimizeMIR, MIR-to-Wasm emission, host compile/instantiate, and shared-table install form one concrete call path; failures return -1."
+      },
+      {
+        "path": "gecko.js/lib/wasm-host-bridge.js",
+        "revision": "bc69aaa5e2c5388bcf93a43b975b490bb940f4c0",
+        "functions": [
+          "wasmhost_instantiate",
+          "wasmhost_table_call",
+          "wasmhost_call",
+          "wasmhost_guest_mem_objid",
+          "wasmhost_jit_table_set"
+        ],
+        "lines": "92-180,239-318,390-450",
+        "fact": "Host WebAssembly objects are registry-backed; call marshalling converts through Number and no release operation appears in the bridge."
+      },
+      {
+        "path": "js/src/wasm/WasmJitRuntime.cpp",
+        "revision": "f08e4aa189eb02015568aea1085dab77a187c330",
+        "functions": [
+          "WasmJitInvalidateAll",
+          "WasmJitPreCall",
+          "WasmJitObserveCall",
+          "WasmJitDrainDeferred",
+          "WJTraceRoots"
+        ],
+        "lines": "648-749,1015-1052,5232-5314",
+        "fact": "Warmup, deferred compilation, invalidation, root tracing, and deopt state are explicit runtime contracts; invalidation leaves in-flight frames and has no host module/table release."
+      },
+      {
+        "path": "js/src/wasm/WasmJitBackend.cpp",
+        "revision": "f08e4aa189eb02015568aea1085dab77a187c330",
+        "functions": [
+          "EmitEffect"
+        ],
+        "lines": "10822-10825",
+        "fact": "InterruptCheck and CheckOverRecursed are skipped; throw/bail nodes use deopt paths."
+      },
+      {
+        "path": "js/src/wasm/WasmJitBackend.h",
+        "revision": "2e1e835a5da5907e5ceef19aade58a7493f1e34d",
+        "functions": [
+          "WJEmitBody"
+        ],
+        "lines": "28-35,429-455",
+        "fact": "Emitter returns false for unsupported MIR; the register ABI caps actual arguments at eight and kWJEHABI remains false."
+      }
+    ],
+    "proof_gates": [
+      "Bridge-only f64 module proves host compile/instantiate, guest-memory identity, shared-table call, and no signature trap.",
+      "Exact-pinned real Warp numeric leaf proves installed module and PBL-equivalent repeated calls.",
+      "One type guard proves one side-effect-preserving WasmJitResumeViaPBL fallback.",
+      "Moving-GC/deopt stress proves traced and relocated roots remain correct.",
+      "Interrupt loop must terminate under an injected interrupt; the current skip is a known stop condition.",
+      "Lifecycle check must bound module handles and table slots across invalidation and teardown."
+    ],
+    "status": "Source evidence strengthens the original substantial-backend-port verdict. No implementation, execution, performance, or acceptance claim."
+  }
 }
