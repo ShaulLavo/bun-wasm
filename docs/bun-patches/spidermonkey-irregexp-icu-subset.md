@@ -1,8 +1,9 @@
 # SpiderMonkey irregexp Unicode controls
 
 These sources implement the ICU-shaped subset used by the pinned irregexp.
-They do not enable native `Intl`. C0-C2 are controls only. No new Mozilla
-library generation, native hello, or complete ES RegExp support is established.
+They do not enable native `Intl`. C0-C2 are controls only. N1 separately builds
+a fresh native library. Neither gate establishes native hello or complete ES
+RegExp support.
 
 ## Classification
 
@@ -48,8 +49,9 @@ ignores full-fold string callbacks, and C1 checks simple-fold closure against
 inverse groups over all 1,114,112 code points. This is not string-closure proof.
 
 The six U2 sequence properties and U3 Final_Sigma remain explicit gaps.
-Test262 string/data classification, N1-N5, and native acceptance remain later
-work. The adapter is not wired into the ordinary native fetch by this change.
+Test262 string/data classification, N2-N5, and native execution remain later
+work. N1 wires the exact overlay bytes into the ordinary native fetch and checks
+the resulting library. It does not admit a producer artifact.
 
 ## Invalid-property boundary control
 

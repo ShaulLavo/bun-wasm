@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkUnicodeCommands, commands, nativeSymbols, record, verifyOverlay } from "./native-profile.ts";
 
 const pin = "a5df22d986d4b626f771b4f8885241941601c35c";
 const recipe = dirname(fileURLToPath(import.meta.url));
@@ -183,8 +184,8 @@ function main(): void {
   assert(root && sdk && sysroot, "usage: source env.sh; node spidermonkey/check-build.ts BUILD_DIR");
   const obj = join(root, "obj");
   const compileCommands = join(obj, "clangd/compile_commands.json");
-  const commands: unknown = JSON.parse(readFileSync(compileCommands, "utf8"));
-  const targetCommands = checkCommands(commands, sdk, sysroot);
+  const rawCommands: unknown = JSON.parse(readFileSync(compileCommands, "utf8"));
+  const targetCommands = checkCommands(rawCommands, sdk, sysroot);
   const revision = output("git", ["-C", join(root, "firefox"), "rev-parse", "HEAD"]).trim();
   assert.equal(revision, pin);
   const target = output(join(sdk, "bin/clang"), ["-print-target-triple"]).trim();
@@ -195,20 +196,25 @@ function main(): void {
     assert(new RegExp(`^#define ${name} 1$`, "m").test(header), `missing ${name}`);
   }
   assert(!/^#define ENABLE_PORTABLE_BASELINE_INTERP_FORCE /m.test(header), "PBL must remain selectable");
-  const packed = pack(root, sdk);
+  assert(!/^#define (?:JS_HAS_INTL_API|JS_HAS_SHARED_MEMORY|JS_JIT) /m.test(header), "forbidden native profile");
+  const profile = verifyOverlay(root);
+  const irregexpUnits = checkUnicodeCommands(commands(commandsRaw(root)), root);
+  const packed = process.argv.includes("--verify") ? retainedPack(root) : pack(root, sdk);
   const archive = readFileSync(packed.library);
   const objects = checkArchive(archive);
   const relocations = output("llvm-readobj", ["--relocs", packed.library]);
   const relocationCounts = checkRelocations(relocations);
   const receipt = {
-    gate: "G1", scope: "library build only, not runtime correctness", revision,
+    gate: "N1", scope: "fresh native library only; not N2, VM execution, G3 or complete ES RegExp", revision,
+    source: sourceIdentity(root), ...profile, irregexpUnits,
+    symbols: nativeSymbols(packed.library, requiredBaseline(), sdk),
     target, compiler: output(join(sdk, "bin/clang++"), ["--version"]).trim(),
     cbindgen: output(join(process.env.CARGO_HOME ?? "", "bin/cbindgen"), ["--version"]).trim(),
     cbindgenSha256: fileHash(join(process.env.CARGO_HOME ?? "", "bin/cbindgen")),
     library: packed.library, bytes: archive.length, sha256: hash(archive), ...objects,
     compileCommandsSha256: fileHash(compileCommands), targetCommandsWithPic: targetCommands,
     headers: headerIdentity(root), confdefsSha256: fileHash(confdefs), configureStatusSha256: fileHash(join(obj, "config.status")),
-    recipeInputs: ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "mozconfig.in"].map((path) => ({ path, sha256: fileHash(join(recipe, path)) })),
+    recipeInputs: ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "mozconfig.in"].map((path) => ({ path, sha256: fileHash(join(recipe, path)) })),
     patchSha256: fileHash(join(recipe, "spidermonkey-wasi.patch")), mozconfigSha256: fileHash(join(root, "mozconfig")),
     cargoManifestSha256: fileHash(join(root, "firefox/Cargo.toml")),
     objectLists: packed.inputs.map((path) => ({ path, sha256: fileHash(path) })),
@@ -216,8 +222,47 @@ function main(): void {
     exceptionTagSections: 0, exceptionTagImports: 0, nonPicCodeRelocations: 0, absoluteLibcStateRelocations: 0,
     rustStaticlibIncluded: false,
   };
-  writeFileSync(join(root, "receipt/vm-library.json"), JSON.stringify(receipt, null, 2) + "\n");
-  process.stdout.write(JSON.stringify(receipt, null, 2) + "\n");
+  const receiptPath = join(root, "receipt/vm-library.json");
+  if (process.argv.includes("--verify")) assert.deepEqual(JSON.parse(readFileSync(receiptPath, "utf8")), receipt, "native receipt changed");
+  else writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
+  process.stdout.write(JSON.stringify({ gate: receipt.gate, sha256: receipt.sha256, bytes: receipt.bytes, headers: receipt.headers, irregexpUnits: irregexpUnits.length, addedRequirements: receipt.symbols.added, replay: process.argv.includes("--verify") }) + "\n");
+}
+
+function commandsRaw(root: string): unknown {
+  return JSON.parse(readFileSync(join(root, "obj/clangd/compile_commands.json"), "utf8"));
+}
+function requiredBaseline(): string {
+  const path = process.env.SPIDERMONKEY_BASELINE_LIB;
+  assert(path, "set SPIDERMONKEY_BASELINE_LIB to the immutable G2 native archive");
+  return path;
+}
+function retainedPack(root: string) {
+  const saved: unknown = JSON.parse(readFileSync(join(root, "receipt/vm-library.json"), "utf8"));
+  assert(record(saved) && Array.isArray(saved.objectLists));
+  const inputs = saved.objectLists.map((entry: unknown) => {
+    assert(record(entry) && typeof entry.path === "string");
+    assert.equal(fileHash(entry.path), entry.sha256);
+    return entry.path;
+  });
+  return { library: join(root, "libspidermonkey_bunwasm.a"), inputs, objects: readFileSync(join(root, "receipt/archive-objects.txt"), "utf8").trim().split("\n") };
+}
+function sourceIdentity(root: string) {
+  const firefox = join(root, "firefox");
+  const paths = output("git", ["-C", firefox, "ls-files", "-z"]).split("\0").filter((path) => path && existsSync(join(firefox, path)));
+  const manifest = paths.map((path) => ({ path, sha256: fileHash(join(firefox, path)) }));
+  const sourceManifest = JSON.stringify(manifest, null, 2) + "\n";
+  const sourcePath = join(root, "receipt/mozilla-source.json");
+  if (process.argv.includes("--verify")) assert.equal(readFileSync(sourcePath, "utf8"), sourceManifest);
+  else writeFileSync(sourcePath, sourceManifest);
+  const repo = dirname(recipe);
+  return {
+    commit: output("git", ["-C", repo, "rev-parse", "HEAD"]).trim(),
+    tree: output("git", ["-C", repo, "rev-parse", "HEAD^{tree}"]).trim(),
+    diffSha256: hash(output("git", ["-C", repo, "diff", "HEAD", "--binary"])),
+    mozillaSourceManifest: { path: sourcePath, count: paths.length, sha256: hash(sourceManifest) },
+    mozillaDiffSha256: hash(output("git", ["-C", firefox, "diff", "--binary"])),
+    mozillaLockSha256: fileHash(join(firefox, "Cargo.lock")),
+  };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
