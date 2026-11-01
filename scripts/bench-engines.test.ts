@@ -109,7 +109,7 @@ test.skipIf(process.env.BUN_WASM_MEASUREMENT_BROWSER_FIXTURE !== "1")("real Chro
   const { chromium } = await import("playwright");
   const { ready, run, writeFile: writeGuestFile } = await import("../web/tests/playground.mjs");
   const { closeOwnedBrowser } = await import("./app-matrix/cleanup.ts");
-  const { playgroundChromiumDriver } = await import("./engine-playground-driver.ts");
+  const { playgroundChromiumDriver, playgroundCompileObserver } = await import("./engine-playground-driver.ts");
   const { sha256 } = await import("./engine-arm-registry.ts");
   const { gzipSync } = await import("node:zlib");
   const core = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
@@ -146,7 +146,7 @@ test.skipIf(process.env.BUN_WASM_MEASUREMENT_BROWSER_FIXTURE !== "1")("real Chro
   try {
     server = await chromium.launchServer({ headless: true, timeout: 5_000 });
     const browser = await chromium.connect(server.wsEndpoint());
-    const driver = playgroundChromiumDriver({ browser, url: fixture.url.href, controls: { ready, run, writeFile: writeGuestFile }, timeoutMs: 5_000, cleanupTimeoutMs: 1_000,
+    const driver = playgroundChromiumDriver({ browser, url: fixture.url.href, controls: { ready, run, writeFile: writeGuestFile }, timeoutMs: 5_000, cleanupTimeoutMs: 1_000, compileObserver: playgroundCompileObserver,
       workloads: [{ name: "hello", files: { "/home/user/hello.ts": "synthetic fixture" }, command: "bun hello.ts", check(stdout) { expect(stdout).toBe("hello"); } },
         { name: "failure", files: {}, command: "bun fail", check() { throw new Error("must not reach oracle"); } }] });
     const context = await driver.open(child);

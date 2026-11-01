@@ -5,6 +5,7 @@ import { createRuntime, type Runtime } from "waffle";
 import { ENGINE_BIN } from "../../../src/executable-paths";
 import { BrowserPrograms } from "../browser-programs";
 import { ENGINES, type Engine, WasmMissing, isEngine, loadWasm, mb, registerModuleScope } from "../engine-loader";
+import { installCompileObserver } from "../compile-observer";
 import { HOME, examples } from "../examples";
 import { normalize } from "../fs";
 import { HostedPreviews } from "../hosted-previews";
@@ -136,6 +137,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   }
 
   private async boot(): Promise<void> {
+    installCompileObserver();
     const mode = getVfsDescriptor(this.params.get("mode") ?? "fast").mode;
     const runtime = createRuntime({ filesystem: { mode, name: "bun-wasm-workspace" } });
     const browserPrograms = new BrowserPrograms(runtime, {
