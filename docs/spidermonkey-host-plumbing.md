@@ -1,48 +1,72 @@
 # SpiderMonkey host integration
 
-SpiderMonkey host integration is source-only work. Native hello has not passed,
-and these fixtures do not establish G3 or G4 runtime acceptance. The host selection
-changes are held for integration after the normal publication contract is reviewed.
+SpiderMonkey host loading is experimental and explicit. Tiny fixtures prove this
+plumbing, not Mozilla execution or G3 and G4 runtime acceptance. The normal producer,
+publication packet, default engine, and engine menu still contain only Browser,
+QuickJS, and JSC.
 
 ## Selection contract
 
-SpiderMonkey uses one paired engine kind, `spidermonkey`. Its core is
-`bun-spidermonkey.wasm`, and its companion is `spidermonkey-engine.wasm` in the same
-directory. A mismatched tag, wrong companion initializer profile, or missing
-companion is an error. Neither host substitutes QuickJS or the Browser engine.
+The authoritative `src/engine-kind.ts` exports `Engine = PairedEngine | "browser"`.
+`pairedEngineKinds` and `isPairedEngine` admit `quickjs`, `jsc`, and `spidermonkey`
+for explicit host loading. `pairedEngines`, `SupportedPairedEngine`, and
+`isSupportedPairedEngine` retain the ready QuickJS and JSC publication boundary.
+`ProgramFiles<T>` and `parseProgramFiles` require a core and side for paired kinds.
+Tiers are not engine kinds.
 
-The pending host changes add the executable directory
-`/opt/bun/spidermonkey/bin`, browser selection through `?engine=spidermonkey`,
-the optional web build input `SPIDERMONKEY_WASM`, and the Node fixture-host option
-`--engine spidermonkey=PATH`. They do not change the default engine or engine menu.
+SpiderMonkey uses `bun-spidermonkey.wasm` with a sibling
+`spidermonkey-engine.wasm`. The core must declare `spidermonkey`, and the side must
+export the matching initializer and run profile. Missing sides, mismatched cores,
+and QuickJS or JSC companion profiles fail rather than selecting another engine.
+
+The package installer accepts `engine: "spidermonkey"` only with an explicit
+prepared module or asset descriptor. It provisions `bun`, `node`, and `nodejs` in
+`/opt/bun/spidermonkey/bin`. Default installations do not register its adapter.
+Asset descriptors verify the byte count and SHA-256 of both files before linking.
+
+The Node fixture host accepts `--engine spidermonkey=PATH`, loads that core and its
+sibling side, and registers only configured engine-qualified executables. An
+unconfigured path never falls back to the base module.
+
+The browser accepts `?engine=spidermonkey` without adding a menu option. Named
+standard URLs use the fingerprinted pair loader. Custom SpiderMonkey core URLs
+also require both standard manifest fingerprints. The runner reuses the selected
+prepared module for engine-qualified child commands.
+
+Web staging includes SpiderMonkey only when `SPIDERMONKEY_WASM` names an explicit
+core. Its sibling side is required. Both files receive gzip payloads and SHA-256
+manifest entries. No SpiderMonkey guest-build recipe or qualified guest ships with
+this host change. The [library build](spidermonkey-build.md) alone does not produce
+a paired Bun guest.
 
 ## Child environments
 
-`interp` and `pbl` are interpreter tiers, not engine kinds. Each launch supplies
-`BUN_WASM_SPIDERMONKEY_TIER=interp` or `BUN_WASM_SPIDERMONKEY_TIER=pbl` in that child's
-environment. Concurrent children may select different tiers while sharing the
-same compiled core and companion. No host-wide environment mutation selects a tier.
-The native engine owns tier validation and context initialization.
+Each launch supplies `BUN_WASM_SPIDERMONKEY_TIER=interp` or
+`BUN_WASM_SPIDERMONKEY_TIER=pbl` in that child's environment. Concurrent children
+can carry different tiers while sharing one compiled pair. PATH prefixing preserves
+the tier and does not mutate the caller's environment. The native engine owns tier
+validation and execution.
 
 ## Telemetry contract
 
-The host identifies SpiderMonkey snapshots with `engine: "spidermonkey"`.
-Unavailable heap, buffer, and engine counters stay unknown, not zero. Core capacity
-and existing allocator counters keep their existing meaning. This work adds no
-telemetry ABI, memory cap, GC policy, or observer wrapper.
+Snapshots use `engine: "spidermonkey"`. Unknown heap and buffer values remain
+`null`; unavailable engine counters remain absent. Existing core capacity and
+allocator counters keep their meaning. The host does not call an invented
+SpiderMonkey refresh export or add an ABI, GC policy, or memory cap.
 
 ## Source-only checks
 
-The feature-owned quality manifest discovers
-`scripts/spidermonkey-host-plumbing.test.ts`. Its tiny executable pair uses the real
-package preparation, Node linker, browser loader, and engine-qualified child
-registry. The companion initialization writes `42` into core memory. The tests
-read that value before and after initialization, rather than treating a successful
-compile as execution evidence. A concurrent worker probe observes separate
-`interp` and `pbl` environment values on the same paired module. This proves
-host environment isolation, not selection of a real Mozilla interpreter tier.
+`checks/quality-spidermonkey-host-plumbing.json` owns the focused host checks.
+They initialize real tagged tiny pairs, exercise Node CLI selection, run concurrent
+workers under Bun and Node, reject changed browser payloads, and execute the actual
+optional gzip and fingerprint staging code. Package payload checks reuse the
+existing packed-package fixture and initialize the pair through Node and Bun
+package exports. Browser runner checks verify selected-module reuse and executable
+markers without claiming a live browser runtime campaign.
 
-These tests do not contain Mozilla code or execute SpiderMonkey. Full native
-hello, module, CommonJS, serve, spawn, both-tier semantics, and browser runtime
-fixtures remain separate gates. They require a corrected G3 runtime and freshly
-verified matching artifacts.
+The tiny companion writes `42` into core memory during initialization. These tests
+prove host plumbing and environment transport, not Mozilla interpreter selection.
+Native hello, module, CommonJS, serve, spawn, both-tier semantics, full browser
+runtime checks, and packet admission require corrected runtime code and freshly
+verified matching artifacts. The admitted public107 packet remains unchanged and
+excludes SpiderMonkey.
