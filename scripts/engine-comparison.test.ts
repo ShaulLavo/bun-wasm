@@ -10,7 +10,7 @@ test("fixed census denominator preserves blocked, missing and entirely absent ar
   expect(quickjs?.stages).toEqual({ expected: 4, pass: 1, fail: 1, blocked: 1, notRun: 1, measurementError: 0, passRate: 0.25, executedPassRate: 0.5 });
   expect(quickjs?.apps.fail).toBe(1);
   expect(jsc?.stages.notRun).toBe(4);
-  expect(reduceCensus([input], apps, "playground")).toHaveLength(2);
+  expect(reduceCensus([input], apps, "playground")).toHaveLength(5);
   expect(jsc?.stages.executedPassRate).toBeNull();
 });
 
@@ -40,11 +40,11 @@ test("matrix boundary rejects invalid status and timings", () => {
 });
 
 test("registration derives probes from existing product checks before execution", () => {
-  const plan = registerCensus(["vite-react", "hono"], "playground", 6);
+  const plan = registerCensus(["vite-react", "hono"], "playground", 10);
   expect(plan.apps.find(app => app.id === "vite-react")?.stages).toContain("dev:hmr");
   expect(plan.apps.find(app => app.id === "hono")?.stages).toContain("start:params-query");
-  expect(plan.order).toHaveLength(6);
-  expect(new Set(plan.order.map(order => order.join(","))).size).toBe(2);
+  expect(plan.order).toHaveLength(10);
+  expect(new Set(plan.order.map(order => order.join(","))).size).toBe(10);
   expect(() => registerCensus(["typo"], "native", 1)).toThrow("unknown");
-  expect(() => registerCensus(["hono"], "native", 2)).toThrow("six");
+  expect(() => registerCensus(["hono"], "native", 3)).toThrow("blocks");
 });
