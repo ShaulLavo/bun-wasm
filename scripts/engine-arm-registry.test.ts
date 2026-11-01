@@ -180,7 +180,7 @@ test("app registration and reducer keep all five arms and all blocked or absent 
   expect(plan.stageTimeoutMs).toBe(90_000);
   const arm = registry.chromiumArms[0]!;
   const provenance = censusProvenance({ registry, arm });
-  const report = parseMatrixReport({ provenance, results: [{ app: "fixture", engine: arm.label, host: "playground", stage: "dev", status: "blocked" }] });
+  const report = parseMatrixReport({ provenance: { ...provenance, launcher_sha256: registry.launcher.sha256 }, results: [{ app: "fixture", engine: arm.label, host: "playground", stage: "dev", status: "blocked" }] });
   const apps = [{ id: "fixture", stages: ["dev", "build"] }];
   const summary = reduceArmCensus([report], apps, "playground", registry);
   expect(summary).toHaveLength(5);
@@ -188,6 +188,8 @@ test("app registration and reducer keep all five arms and all blocked or absent 
   expect(summary[0]?.stages.blocked).toBe(1);
   expect(summary.at(-1)?.stages.notRun).toBe(2);
   expect(() => reduceArmCensus([{ ...report, provenance: { ...provenance, sourceCommit: "c".repeat(40) } }], apps, "playground", registry)).toThrow("mixed-source");
+  expect(() => reduceArmCensus([{ ...report, launcherSha256: "0".repeat(64) }], apps, "playground", registry)).toThrow("launcher");
+  expect(() => reduceArmCensus([{ ...report, launcherSha256: null }], apps, "playground", registry)).toThrow("launcher");
   expect(() => reduceArmCensus([report, report], apps, "playground", registry)).toThrow("duplicate");
   expect(reduceArmCensus([], apps, "native", registry)).toHaveLength(4);
 }));
@@ -200,6 +202,7 @@ test("typed census selectors preserve labels while keeping engine kinds authorit
   expect(censusProvenance(selection).armLabel).toBe("spidermonkey-pbl");
   expect(censusProvenance(selection).servedGzip).toEqual(selection.arm.servedGzip);
   expect(censusProvenance(selection).producerAdmission).toEqual(selection.arm.producerAdmission);
+  expect(censusProvenance(selection).launcher_sha256).toBe(selection.registry.launcher.sha256);
   verifyCensusCatalog(selection, plan.sourceCatalog);
   expect(() => verifyCensusCatalog(selection, [])).toThrow("catalog differs");
   expect(() => selectCensusArm({ ...plan, children: plan.children.concat([plan.children[0]!]) }, "spidermonkey-pbl")).toThrow("exactly once");

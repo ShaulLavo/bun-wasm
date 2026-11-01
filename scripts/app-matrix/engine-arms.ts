@@ -23,6 +23,7 @@ export function verifyCensusProvenance(provenance: Record<string, unknown>, regi
   assert.deepEqual(provenance.producerAdmission, arm.producerAdmission, "census admission identities differ");
   assert.equal(provenance.manifestSha256, arm.producerAdmission.manifest.sha256, "census generation differs");
   assert.equal(provenance.admissionSha256, arm.producerAdmission.receipt.sha256, "census admission differs");
+  assert.equal(provenance.launcher_sha256, registry.launcher.sha256, "census launcher differs");
 }
 
 export interface ChromiumMeasurement {

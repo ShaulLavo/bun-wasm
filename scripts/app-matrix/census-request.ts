@@ -89,7 +89,8 @@ export function censusProvenance(selection: Pick<CensusSelection, "registry" | "
   return { sourceCommit: selection.registry.sourceCommit, sourceTree: selection.registry.sourceTree, armLabel: selection.arm.label,
     engineKind: selection.arm.engineKind, tier: selection.arm.tier, program: selection.arm.program,
     servedGzip: selection.arm.servedGzip, producerAdmission: selection.arm.producerAdmission,
-    manifestSha256: selection.arm.producerAdmission.manifest.sha256, admissionSha256: selection.arm.producerAdmission.receipt.sha256 };
+    manifestSha256: selection.arm.producerAdmission.manifest.sha256, admissionSha256: selection.arm.producerAdmission.receipt.sha256,
+    launcher_sha256: selection.registry.launcher.sha256 };
 }
 
 export async function loadCensusSelection(path: string, label: string): Promise<CensusSelection> {
