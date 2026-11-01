@@ -218,7 +218,10 @@ fn set(object: &SmVal, key: &str, value: SmVal) -> Result<(), SmVal> {
         )
     };
     drop(value);
-    if ok { Ok(()) } else { Err(SmVal(out)) }
+    if ok {
+        return Ok(());
+    }
+    checked(ok, out).map(drop)
 }
 
 fn memory_counter(value: f64) -> Val {
@@ -398,23 +401,22 @@ pub unsafe extern "C" fn bunsm_host_fatal(message: *const c_char, length: usize)
 }
 
 fn terminate() -> ! {
-    with_host(|host| {
-        assert!(
-            host.interrupt(),
-            "engine failed without a pending exception"
-        )
-    });
+    if !unsafe { sys::bsm_terminated() } {
+        let message = b"engine failed without a pending exception";
+        unsafe { bunsm_host_fatal(message.as_ptr().cast(), message.len()) }
+    }
     unsafe { crate::transport::bun_core_exit(137) }
 }
 
 fn drop_dead_natives() {
     let dead = DEAD.with(|dead| dead.borrow_mut().drain(..).collect::<Vec<_>>());
-    NATIVES.with(|natives| {
+    let removed = NATIVES.with(|natives| {
         let mut natives = natives.borrow_mut();
-        for id in dead {
-            natives.remove(&id);
-        }
+        dead.into_iter()
+            .filter_map(|id| natives.remove(&id))
+            .collect::<Vec<_>>()
     });
+    drop(removed);
 }
 
 impl Engine for SpiderMonkey {
@@ -484,9 +486,12 @@ impl Engine for SpiderMonkey {
         if let Some(name) = &error.name {
             let value = string(name);
             let mut out = 0;
-            unsafe {
+            let ok = unsafe {
                 sys::bsm_define_hidden(object.raw(), c"name".as_ptr(), 4, value.raw(), &mut out)
             };
+            if !ok {
+                drop(checked(ok, out));
+            }
         }
         object
     }
@@ -629,7 +634,8 @@ impl Engine for SpiderMonkey {
         unsafe { sys::bsm_set_async_context(value.raw()) }
     }
     fn gc(&self) {
-        unsafe { sys::bsm_gc() }
+        unsafe { sys::bsm_gc() };
+        drop_dead_natives();
     }
     fn memory_usage(&self) -> Val {
         let mut used = 0.;

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include "js/Context.h"
 #include "js/Conversions.h"
 #include "js/Equality.h"
+#include "js/EnvironmentChain.h"
 #include "js/Exception.h"
 #include "js/GCAPI.h"
 #include "js/GlobalObject.h"
@@ -29,6 +31,7 @@
 #include "js/SourceText.h"
 #include "js/Stack.h"
 #include "js/String.h"
+#include "js/WeakMap.h"
 #include "js/experimental/TypedData.h"
 #include "js/friend/MicroTask.h"
 
@@ -43,10 +46,11 @@ JSContext* context = nullptr;
 JS::PersistentRootedObject* global = nullptr;
 JS::PersistentRootedValue* asyncContext = nullptr;
 JS::PersistentRootedValue* objectKeys = nullptr;
+JS::PersistentRootedValue* errorConstructors[4] = {};
 std::vector<Slot*> slots;
 std::vector<uint32_t> freeSlots;
 std::unordered_map<std::string, JS::PersistentRootedObject*> modules;
-std::vector<JS::PersistentRootedObject*> externalBuffers;
+JS::PersistentRootedObject* externalBuffers = nullptr;
 uintptr_t stackBase = 0;
 bool interruptible = false;
 bool terminating = false;
@@ -141,9 +145,9 @@ const JSClassOps nativeOps = {
   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, finish_native,
   nullptr, nullptr, nullptr
 };
-const JSClass nativeClass = {"BunNative", JSCLASS_HAS_RESERVED_SLOTS(1) | JSCLASS_FOREGROUND_FINALIZE, &nativeOps};
-const JSClass frameClass = {"BunAsyncFrame", JSCLASS_HAS_RESERVED_SLOTS(1), nullptr};
-const JSClass globalClass = {"Bun", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
+const JSClass nativeClass = {"BunNative", JSCLASS_HAS_RESERVED_SLOTS(1) | JSCLASS_FOREGROUND_FINALIZE, &nativeOps, nullptr, nullptr, nullptr};
+const JSClass frameClass = {"BunAsyncFrame", JSCLASS_HAS_RESERVED_SLOTS(1), nullptr, nullptr, nullptr, nullptr};
+const JSClass globalClass = {"Bun", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps, nullptr, nullptr, nullptr};
 
 bool native_dispatch(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
@@ -218,6 +222,7 @@ bool run_task(JS::Handle<mozilla::Maybe<JS::MicroTask>> task) {
 
 void Queue::runJobs(JSContext* cx) {
   for (;;) {
+    if (isDrainingStopped()) return;
     JS::Rooted<mozilla::Maybe<JS::MicroTask>> task(cx, JS::DequeueNextRegularMicroTask(cx));
     if (task.isNothing()) return;
     if (!run_task(task)) return;
@@ -238,6 +243,8 @@ bool resolve(const char* specifier, size_t length, const std::string& referrer,
 }
 
 JSObject* compile_module(const std::string& name, const char* source, size_t length) {
+  auto found = modules.find(name);
+  if (found != modules.end()) return found->second->get();
   JS::SourceText<mozilla::Utf8Unit> text;
   if (!text.init(context, source, length, JS::SourceOwnership::Borrowed)) return nullptr;
   JS::CompileOptions options(context);
@@ -294,14 +301,19 @@ bool metadata(JSContext*, JS::HandleObject module, JS::HandleObject meta) {
   return ok || restore_exception(exception);
 }
 
-bool module_loaded(JSContext* cx, JS::HandleValue moduleValue) {
-  JS::RootedObject module(cx, &moduleValue.toObject());
-  return JS::ModuleLink(cx, module);
+bool module_evaluate_handler(JSContext* cx, unsigned argc, JS::Value* vp) {
+  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+  JS::RootedObject module(cx, &js::GetFunctionNativeReserved(&args.callee(), 0).toObject());
+  if (!JS::ModuleLink(cx, module)) return false;
+  return JS::ModuleEvaluate(cx, module, args.rval());
 }
 
-bool module_rejected(JSContext* cx, JS::HandleValue, JS::HandleValue error) {
-  JS_SetPendingException(cx, error);
-  return false;
+JSObject* module_handler(JS::HandleObject module, JSNative callback, const char* name) {
+  JS::RootedFunction function(context, js::NewFunctionWithReserved(context, callback, 1, 0, name));
+  if (!function) return nullptr;
+  JS::RootedObject handler(context, JS_GetFunctionObject(function));
+  js::SetFunctionNativeReserved(handler, 0, JS::ObjectValue(*module));
+  return handler;
 }
 
 bool namespace_handler(JSContext* cx, unsigned argc, JS::Value* vp) {
@@ -315,18 +327,26 @@ bool namespace_handler(JSContext* cx, unsigned argc, JS::Value* vp) {
 
 bool evaluate_module(JS::HandleObject module, bsm_handle* out) {
   JS::RootedValue hostDefined(context, JS::ObjectValue(*module));
-  if (!JS::LoadRequestedModules(context, module, hostDefined, module_loaded, module_rejected)) return failure(out);
-  if (JS_IsExceptionPending(context)) return failure(out);
-  JS::RootedValue evaluation(context);
-  if (!JS::ModuleEvaluate(context, module, &evaluation)) return failure(out);
-  JS::RootedObject promise(context, &evaluation.toObject());
-  JS::RootedFunction function(context, js::NewFunctionWithReserved(context, namespace_handler, 1, 0, "moduleNamespace"));
-  if (!function) return failure(out);
-  JS::RootedObject handler(context, JS_GetFunctionObject(function));
-  js::SetFunctionNativeReserved(handler, 0, JS::ObjectValue(*module));
-  JS::RootedObject nsPromise(context, JS::CallOriginalPromiseThen(context, promise, handler, nullptr));
-  if (!nsPromise) return failure(out);
-  *out = hold_object(nsPromise);
+  JS::RootedObject loading(context);
+  if (!JS::LoadRequestedModules(context, module, hostDefined, &loading)) return failure(out);
+  JS::RootedObject handler(context, module_handler(module, module_evaluate_handler, "moduleEvaluate"));
+  if (!handler) return failure(out);
+  JS::RootedObject evaluation(context, JS::CallOriginalPromiseThen(context, loading, handler, nullptr));
+  if (!evaluation) return failure(out);
+  *out = hold_object(evaluation);
+  return true;
+}
+
+bool namespace_promise(JS::HandleObject module, bsm_handle* out) {
+  bsm_handle evaluation = 0;
+  if (!evaluate_module(module, &evaluation)) { *out = evaluation; return false; }
+  JS::RootedObject promise(context, object(evaluation));
+  bsm_release(evaluation);
+  JS::RootedObject handler(context, module_handler(module, namespace_handler, "moduleNamespace"));
+  if (!handler) return failure(out);
+  JS::RootedObject result(context, JS::CallOriginalPromiseThen(context, promise, handler, nullptr));
+  if (!result) return failure(out);
+  *out = hold_object(result);
   return true;
 }
 
@@ -341,19 +361,61 @@ void rejection(JSContext*, bool, JS::HandleObject promise,
   bsm_release(reason);
 }
 
-size_t external_index(JSObject* object) {
-  for (size_t i = 0; i < externalBuffers.size(); ++i) {
-    if (externalBuffers[i]->get() == object) return i;
-  }
-  return externalBuffers.size();
+bool commonjs_body(const char* source, size_t length, int32_t line, std::string_view* body) {
+  constexpr const char prefix[] = "(function __bunwasm_cjs__(exports, require, module, __filename, __dirname) {\n\n";
+  constexpr const char suffix[] = "\n})";
+  constexpr size_t header = sizeof(prefix) - 1;
+  constexpr size_t footer = sizeof(suffix) - 1;
+  if (line != -1 || length < header + footer || memcmp(source, prefix, header) ||
+      memcmp(source + length - footer, suffix, footer)) return false;
+  *body = std::string_view(source + header, length - header - footer);
+  return true;
 }
+
+bool compile_commonjs(const char* source, size_t length, const char* filename, int32_t line, bsm_handle* out) {
+  std::string_view body;
+  if (!commonjs_body(source, length, line, &body)) {
+    constexpr const char message[] = "negative script lines require the CommonJS wrapper";
+    *out = bsm_error(2, message, sizeof(message) - 1);
+    return false;
+  }
+  const char* parameters[] = {"exports", "require", "module", "__filename", "__dirname"};
+  JS::CompileOptions options(context);
+  // CompileFunction inserts one header newline. Its body therefore starts at line 1.
+  options.setFileAndLine(filename, 0);
+  JS::EnvironmentChain scope(context, JS::SupportUnscopables::No);
+  // CompileFunction has no named-expression binding. Keep the wrapper's private self name.
+  JS::RootedObject nameScope(context, JS_NewObjectWithGivenProto(context, nullptr, nullptr));
+  if (!nameScope || !scope.append(nameScope)) return failure(out);
+  JS::RootedFunction function(context, JS::CompileFunctionUtf8(context, scope, options,
+      "__bunwasm_cjs__", 5, parameters, body.data(), body.size()));
+  if (!function) return failure(out);
+  JS::RootedObject compiled(context, JS_GetFunctionObject(function));
+  JS::RootedValue self(context, JS::ObjectValue(*compiled));
+  if (!JS_DefineProperty(context, nameScope, "__bunwasm_cjs__", self, JSPROP_READONLY | JSPROP_PERMANENT)) return failure(out);
+  JS::RootedString name(context, utf8(filename, strlen(filename)));
+  if (!name) return failure(out);
+  JS::RootedScript script(context, JS_GetFunctionScript(context, function));
+  if (!script) return failure(out);
+  JS::SetScriptPrivate(script, JS::StringValue(name));
+  *out = hold_object(compiled);
+  return true;
+}
+
+bool is_external_buffer(JS::HandleObject obj) {
+  JS::RootedValue key(context, JS::ObjectValue(*obj));
+  JS::RootedValue marker(context);
+  require(JS::GetWeakMapEntry(context, *externalBuffers, key, &marker), "external buffer identity inspection failed");
+  return marker.isTrue();
+}
+
 }  // namespace
 
 extern "C" void bunsm_vm_fatal(const char* text) { fatal(text); }
 extern "C" void* bunsm_stack_base() { return reinterpret_cast<void*>(stackBase); }
 extern "C" void bunsm_pbl_entry() {}
 extern "C" void bunsm_poll_interrupt(JSContext* cx, uint8_t) {
-  if (!interruptible || ++checks % 10000 != 0 || !bunsm_host_interrupt()) return;
+  if (terminating || !interruptible || ++checks % 10000 != 0 || !bunsm_host_interrupt()) return;
   terminating = true;
   JS_RequestInterruptCallback(cx);
 }
@@ -376,7 +438,17 @@ extern "C" void bsm_init(const bsm_config* config) {
   global = new JS::PersistentRootedObject(context, object);
   JSAutoRealm realm(context, object);
   require(JS::InitRealmStandardClasses(context), "standard classes failed");
+  js::SetStackFormat(context, js::StackFormat::V8);
   asyncContext = new JS::PersistentRootedValue(context, JS::UndefinedValue());
+  JS::RootedObject buffers(context, JS::NewWeakMapObject(context));
+  require(buffers != nullptr, "external buffer identity map allocation failed");
+  externalBuffers = new JS::PersistentRootedObject(context, buffers);
+  const char* errorNames[] = {"Error", "TypeError", "RangeError", "SyntaxError"};
+  for (size_t i = 0; i < 4; ++i) {
+    JS::RootedValue constructor(context);
+    require(JS_GetProperty(context, object, errorNames[i], &constructor), "error constructor missing");
+    errorConstructors[i] = new JS::PersistentRootedValue(context, constructor);
+  }
   queue = new Queue();
   JS::SetJobQueue(context, queue);
   JS::SetModuleLoadHook(JS_GetRuntime(context), module_load);
@@ -394,8 +466,8 @@ extern "C" void bsm_init(const bsm_config* config) {
 extern "C" void bsm_shutdown(void) {
   for (auto& entry : modules) delete entry.second;
   modules.clear();
-  for (auto* root : externalBuffers) delete root;
-  externalBuffers.clear();
+  delete externalBuffers;
+  for (auto* root : errorConstructors) delete root;
   for (auto* slot : slots) delete slot;
   slots.clear();
   freeSlots.clear();
@@ -571,9 +643,8 @@ extern "C" bool bsm_call(bsm_handle function, bsm_handle self, const bsm_handle*
 }
 extern "C" bsm_handle bsm_error(uint32_t kind, const char* message, size_t length) {
   JSAutoRealm realm(context, global->get());
-  const char* names[] = {"Error", "TypeError", "RangeError", "SyntaxError"};
-  JS::RootedValue constructor(context);
-  require(kind < 4 && JS_GetProperty(context, *global, names[kind], &constructor), "error constructor missing");
+  require(kind < 4, "invalid error kind");
+  JS::RootedValue constructor(context, errorConstructors[kind]->get());
   JS::RootedString text(context, utf8(message, length));
   require(text != nullptr, "error message allocation failed");
   JS::RootedValue argument(context, JS::StringValue(text));
@@ -595,7 +666,8 @@ extern "C" bool bsm_eval_script(const char* source, size_t length, const char* f
   JS::SourceText<mozilla::Utf8Unit> text;
   if (!text.init(context, source, length, JS::SourceOwnership::Borrowed)) return failure(out);
   JS::CompileOptions options(context);
-  options.setFileAndLine(filename, line > 0 ? line : 1);
+  if (line < 0) return compile_commonjs(source, length, filename, line, out);
+  options.setFileAndLine(filename, static_cast<uint32_t>(line));
   JS::RootedScript script(context, JS::Compile(context, options, text));
   if (!script) return failure(out);
   JS::RootedString name(context, utf8(filename, strlen(filename)));
@@ -615,12 +687,13 @@ extern "C" bool bsm_import(const char* specifier, size_t length, bsm_handle* out
   std::string name;
   if (!resolve(specifier, length, "", &name)) return failure(out);
   JS::RootedObject module(context, load_module(name));
-  return module ? evaluate_module(module, out) : failure(out);
+  return module ? namespace_promise(module, out) : failure(out);
 }
 extern "C" bool bsm_drain_jobs(bsm_handle* out) {
   JSAutoRealm realm(context, global->get());
   bool ran = JS::HasRegularMicroTasks(context);
   queue->runJobs(context);
+  JS::ClearKeptObjects(context);
   *out = 0;
   if (JS_IsExceptionPending(context) || terminating) { failure(out); return ran; }
   return ran;
@@ -642,6 +715,11 @@ extern "C" bsm_handle bsm_promise_result(bsm_handle handle) {
 extern "C" bool bsm_promise_then(bsm_handle promise, bsm_handle fulfilled, bsm_handle rejected, bsm_handle* out) {
   JSAutoRealm realm(context, global->get());
   JS::RootedObject p(context, object(promise));
+  if (!p) {
+    constexpr const char message[] = "promise reaction requires a Promise";
+    *out = bsm_error(1, message, sizeof(message) - 1);
+    return false;
+  }
   JS::RootedObject ok(context, object(fulfilled));
   JS::RootedObject err(context, object(rejected));
   if (ok && !JS::IsCallable(ok)) ok.set(nullptr);
@@ -663,24 +741,29 @@ extern "C" bsm_handle bsm_external_buffer(uint8_t* data, size_t length) {
   JSAutoRealm realm(context, global->get());
   JS::RootedObject obj(context, JS::NewArrayBufferWithUserOwnedContents(context, length, data));
   require(obj != nullptr, "external buffer allocation failed");
-  externalBuffers.push_back(new JS::PersistentRootedObject(context, obj));
+  require(JS::PinArrayBufferOrViewLength(obj, true), "external buffer pin failed");
+  JS::RootedValue key(context, JS::ObjectValue(*obj));
+  require(JS::SetWeakMapEntry(context, *externalBuffers, key, JS::TrueHandleValue), "external buffer identity allocation failed");
   return hold_object(obj);
 }
 extern "C" bool bsm_detach_external(bsm_handle handle) {
   JSAutoRealm realm(context, global->get());
   JS::RootedObject obj(context, object(handle));
   if (!obj) return false;
-  size_t index = external_index(obj);
-  if (index == externalBuffers.size()) return JS::IsArrayBufferObject(obj) && JS::IsDetachedArrayBufferObject(obj);
+  if (!is_external_buffer(obj)) return false;
+  if (JS::IsDetachedArrayBufferObject(obj)) return true;
+  require(JS::PinArrayBufferOrViewLength(obj, false), "external buffer unpin failed");
   require(JS::DetachArrayBuffer(context, obj), "external buffer detach failed");
-  delete externalBuffers[index];
-  externalBuffers.erase(externalBuffers.begin() + index);
   return true;
 }
 extern "C" bool bsm_is_detachable_buffer(bsm_handle handle) {
   JSAutoRealm realm(context, global->get());
   JS::RootedObject obj(context, object(handle));
-  return obj && JS::IsArrayBufferObject(obj) && external_index(obj) == externalBuffers.size();
+  if (!obj || !JS::IsArrayBufferObject(obj) || JS::IsDetachedArrayBufferObject(obj)) return false;
+  if (is_external_buffer(obj)) return false;
+  bool keyed = false;
+  require(JS::HasDefinedArrayBufferDetachKey(context, obj, &keyed), "buffer detach key inspection failed");
+  return !keyed;
 }
 extern "C" void bsm_detach_buffer(bsm_handle handle) {
   JSAutoRealm realm(context, global->get());
