@@ -10,15 +10,23 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { importedMemory, tagProgramCore } from "../src/engine-kind.ts";
-import { importDelta } from "./side-import-delta.ts";
 import { verifyEngineInputs } from "../spidermonkey/prepare-engine-inputs.ts";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const digest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-const requiredSideExports = ["spidermonkey_initialize_memory", "spidermonkey_apply_data_relocs", "spidermonkey_call_ctors", "spidermonkey_register", "spidermonkey_run", "__stack_pointer", "memory"] as const;
+const requiredSideExports = ["spidermonkey_initialize_memory", "spidermonkey_apply_data_relocs", "spidermonkey_call_ctors", "spidermonkey_register", "spidermonkey_run"] as const;
+const linkerProvided = new Set(["__memory_base", "__table_base", "memory", "__indirect_function_table"]);
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function importDelta(side: WebAssembly.Module, coreExports: ReadonlySet<string>): string[] {
+  const sideExports = new Set(WebAssembly.Module.exports(side).map(entry => entry.name));
+  return WebAssembly.Module.imports(side).filter(entry => entry.module === "env" || entry.module === "GOT.mem" || entry.module === "GOT.func")
+    .filter(entry => !(entry.module === "env" && linkerProvided.has(entry.name)))
+    .filter(entry => !coreExports.has(entry.name) && (entry.module === "GOT.mem" || !sideExports.has(entry.name)))
+    .map(entry => `${entry.module}.${entry.name}`).sort();
 }
 
 function run(command: readonly string[], cwd: string): string {
@@ -185,6 +193,14 @@ export function verifyCore(bytes: Uint8Array): void {
   assert(WebAssembly.Module.exports(module).some(entry => entry.name === "bun_core_bind_engine" && entry.kind === "function"), "Core lacks engine binding");
 }
 
+function verifyTaggedCore(bytes: Uint8Array): void {
+  const module = new WebAssembly.Module(bytes);
+  const sections = WebAssembly.Module.customSections(module, "bun-wasm-engine");
+  assert.equal(sections.length, 1, "Experimental pair core must have one engine tag");
+  assert.equal(new TextDecoder().decode(sections[0]), "spidermonkey", "Experimental pair core has the wrong engine tag");
+  assert(WebAssembly.Module.exports(module).some(entry => entry.name === "bun_core_bind_engine" && entry.kind === "function"), "Core lacks engine binding");
+}
+
 export function tagCore(bytes: Uint8Array, output: string): void {
   verifyCore(bytes);
   writeFileSync(output, tagProgramCore(bytes, "spidermonkey"));
@@ -201,7 +217,7 @@ function parseReceipt(value: unknown): ExperimentalReceipt {
 export function writePairReceipt(corePath: string, sidePath: string, inputs: SideCoreInputs, output = `${corePath}.spidermonkey.json`): ExperimentalReceipt {
   const core = readFileSync(corePath);
   const side = readFileSync(sidePath);
-  verifyCore(core);
+  verifyTaggedCore(core);
   verifySide(side, core, inputs);
   const receipt: ExperimentalReceipt = { schema: 1, experimental: true, scope: "spidermonkey-side-core", source: inputs.source, native: inputs.native, profile: "split",
     core: { sha256: hash(core), bytes: core.byteLength }, side: { sha256: hash(side), bytes: side.byteLength } };
@@ -219,28 +235,30 @@ export function verifyPairReceipt(corePath: string, sidePath: string, receiptPat
   assert.equal(core.byteLength, receipt.core.bytes);
   assert.equal(hash(side), receipt.side.sha256);
   assert.equal(side.byteLength, receipt.side.bytes);
-  verifyCore(core);
+  verifyTaggedCore(core);
   verifySide(side, core, inputs);
   return receipt;
 }
 
 if (import.meta.main) {
-  const [command, first, second, third] = process.argv.slice(2);
+  const [command, first, second, third, fourth] = process.argv.slice(2);
   if (command === "inputs" && first && second) {
     console.log(JSON.stringify(captureInputs(resolve(first), resolve(second))));
   } else if (command === "verify-native" && first) {
     verifyEngineInputs(resolve(first));
   } else if (command === "tag-core" && first && second) {
     tagCore(readFileSync(first), second);
-  } else if (command === "finalize-side" && first && second && third) {
+  } else if (command === "convert-side" && first && second) {
+    writeFileSync(second, convertSideInitializers(readFileSync(first)));
+  } else if (command === "finalize-side" && first && second && third && fourth) {
     const side = convertSideInitializers(readFileSync(first));
     writeFileSync(third, side);
-    verifySide(side, readFileSync(second), parseInputs(JSON.parse(process.env.BUN_WASM_SPIDERMONKEY_INPUTS ?? "null")));
+    verifySide(side, readFileSync(second), parseInputs(JSON.parse(readFileSync(fourth, "utf8"))));
   } else if (command === "write-pair" && first && second && third) {
     writePairReceipt(first, second, parseInputs(JSON.parse(readFileSync(third, "utf8"))));
-  } else if (command === "verify-pair" && first && second && third) {
-    verifyPairReceipt(first, second, third, parseInputs(JSON.parse(process.env.BUN_WASM_SPIDERMONKEY_INPUTS ?? "null")));
+  } else if (command === "verify-pair" && first && second && third && fourth) {
+    verifyPairReceipt(first, second, third, parseInputs(JSON.parse(readFileSync(fourth, "utf8"))));
   } else {
-    throw new Error("Usage: inputs REPOSITORY NATIVE_DIR | verify-native NATIVE_DIR | tag-core INPUT OUTPUT | finalize-side INPUT CORE OUTPUT | write-pair CORE SIDE INPUTS | verify-pair CORE SIDE RECEIPT");
+    throw new Error("Usage: inputs REPOSITORY NATIVE_DIR | verify-native NATIVE_DIR | tag-core INPUT OUTPUT | convert-side INPUT OUTPUT | finalize-side INPUT CORE OUTPUT INPUTS | write-pair CORE SIDE INPUTS | verify-pair CORE SIDE RECEIPT INPUTS");
   }
 }
