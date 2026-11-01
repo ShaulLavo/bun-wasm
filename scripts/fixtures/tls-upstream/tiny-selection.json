@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "upstream": {
+    "repository": "oven-sh/bun",
+    "commit": "9510e74152073d850a18758ca41114d8f214ffa6",
+    "version": "1.4.4",
+    "sourceRoot": "test"
+  },
+  "source": {
+    "mode": "git-show",
+    "reference": "9510e74152073d850a18758ca41114d8f214ffa6"
+  },
+  "files": [],
+  "executionEvidence": []
+}
