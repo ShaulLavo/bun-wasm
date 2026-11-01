@@ -36,7 +36,7 @@ Runs bun.wasm (from --wasm, $BUN_WASM, or the build tree's dist/bun.wasm)
 with networking. Launcher options must come before the bun arguments:
 
   --wasm PATH         bun.wasm to run
-  --engine NAME=PATH  register quickjs or jsc at /opt/bun/NAME/bin (repeatable)
+  --engine NAME=PATH  register quickjs, jsc or spidermonkey at /opt/bun/NAME/bin (repeatable)
   --shell PATH        register bash-web's shell guest at /bin/sh and /bin/bash
   --env-utility PATH  register bash-web's env utility at /bin/env and /usr/bin/env
   --dir HOST[::GUEST] preopen a directory (repeatable); without any --dir
@@ -100,10 +100,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options> {
             "--engine" => {
                 let spec = value("--engine")?;
                 let Some((name, path)) = spec.split_once('=') else {
-                    bail!("--engine expects quickjs=PATH or jsc=PATH")
+                    bail!("--engine expects quickjs=PATH, jsc=PATH or spidermonkey=PATH")
                 };
-                if !matches!(name, "quickjs" | "jsc") || path.is_empty() {
-                    bail!("--engine expects quickjs=PATH or jsc=PATH")
+                if !matches!(name, "quickjs" | "jsc" | "spidermonkey") || path.is_empty() {
+                    bail!("--engine expects quickjs=PATH, jsc=PATH or spidermonkey=PATH")
                 }
                 if options.engines.iter().any(|(engine, _)| engine == name) {
                     bail!("--engine {name} was already supplied")
@@ -750,6 +750,7 @@ mod tests {
                 "--engine",
                 "quickjs=qjs.wasm",
                 "--engine=jsc=jsc.wasm",
+                "--engine=spidermonkey=sm.wasm",
                 "--",
                 "run",
                 "app.ts",
@@ -763,7 +764,8 @@ mod tests {
             options.engines,
             vec![
                 ("quickjs".into(), "qjs.wasm".into()),
-                ("jsc".into(), "jsc.wasm".into())
+                ("jsc".into(), "jsc.wasm".into()),
+                ("spidermonkey".into(), "sm.wasm".into())
             ]
         );
         assert_eq!(options.args, ["run", "app.ts"]);
@@ -773,7 +775,6 @@ mod tests {
             vec!["--engine", "jsc="],
             vec!["--engine", "browser=b.wasm"],
             vec!["--engine", "hermes=h.wasm"],
-            vec!["--engine", "spidermonkey=sm.wasm"],
             vec!["--engine=jsc=a", "--engine=jsc=b"],
         ] {
             assert!(parse_args(args.into_iter().map(str::to_string)).is_err());
@@ -918,30 +919,5 @@ mod tests {
             cancel.select(FinalOutcome::Signal(9)),
             FinalOutcome::Exit(0)
         );
-    }
-}
-
-#[cfg(test)]
-mod spidermonkey_g2 {
-    fn probe(core: &std::ffi::OsStr, tier: &str, oom: bool) {
-        let mut args = vec![tier.into()];
-        if oom {
-            args.push("--oom".into());
-        }
-        let options = super::Options {
-            wasm: Some(core.into()),
-            args,
-            ..Default::default()
-        };
-        assert_eq!(super::run(options).unwrap(), if oom { 134 } else { 0 });
-    }
-    #[test]
-    #[ignore = "requires the separately built G2 VM probe, not a production engine"]
-    fn real_side_loading() {
-        let core = std::env::var_os("SPIDERMONKEY_G2_CORE").expect("SPIDERMONKEY_G2_CORE");
-        for tier in ["interp", "pbl"] {
-            probe(&core, tier, false);
-            probe(&core, tier, true);
-        }
     }
 }

@@ -765,11 +765,18 @@ mod tests {
     fn profiles_have_fixed_companion_and_entry_names() {
         assert_eq!(ProgramKind::QuickJs.companion(), "quickjs.wasm");
         assert_eq!(ProgramKind::Jsc.companion(), "jsc-engine.wasm");
-        assert_eq!(ProgramKind::SpiderMonkey.companion(), "spidermonkey-engine.wasm");
+        assert_eq!(
+            ProgramKind::SpiderMonkey.companion(),
+            "spidermonkey-engine.wasm"
+        );
         assert_eq!(ProgramKind::Jsc.run(), "jsc_run");
         assert!(ProgramKind::Jsc.initializers().contains(&"jsc_register"));
         assert_eq!(ProgramKind::SpiderMonkey.run(), "spidermonkey_run");
-        assert!(ProgramKind::SpiderMonkey.initializers().contains(&"spidermonkey_register"));
+        assert!(
+            ProgramKind::SpiderMonkey
+                .initializers()
+                .contains(&"spidermonkey_register")
+        );
         let others: Vec<_> = ProgramKind::QuickJs.other_profiles().collect();
         assert_eq!(others, [ProgramKind::Jsc, ProgramKind::SpiderMonkey]);
     }
