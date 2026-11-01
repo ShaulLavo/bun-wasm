@@ -1,4 +1,5 @@
 export const pairedEngines = ["quickjs", "jsc"] as const;
+export type SupportedPairedEngine = typeof pairedEngines[number];
 /** Explicit host loading includes experiments, independently of publication defaults. */
 export const pairedEngineKinds = ["quickjs", "jsc", "spidermonkey"] as const;
 export type PairedEngine = typeof pairedEngineKinds[number];
@@ -15,6 +16,10 @@ const profiles = {
   spidermonkey: { core: "bun-spidermonkey.wasm", side: "spidermonkey-engine.wasm", initializeMemory: ["spidermonkey_initialize_memory", "spidermonkey_apply_data_relocs"], initialize: ["spidermonkey_call_ctors", "spidermonkey_register"], run: "spidermonkey_run" },
   jsc: { core: "bun-jsc.wasm", side: "jsc-engine.wasm", initializeMemory: ["jsc_initialize_memory", "jsc_apply_data_relocs"], initialize: ["jsc_call_ctors", "jsc_register"], run: "jsc_run" },
 } as const;
+
+export function isSupportedPairedEngine(value: unknown): value is SupportedPairedEngine {
+  return pairedEngines.some(engine => engine === value);
+}
 
 export function isPairedEngine(value: unknown): value is PairedEngine {
   return pairedEngineKinds.some(engine => engine === value);
