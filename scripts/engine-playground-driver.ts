@@ -8,6 +8,8 @@ import type { ChromiumContext, ChromiumDriver, censusChild } from "./app-matrix/
 import { sha256 } from "./engine-arm-registry.ts";
 import { compileDuration, compileRequest, type CompileRequest } from "./engine-compile-observation.ts";
 
+import type {} from "../web/src/compile-observer.ts";
+
 type Child = ReturnType<typeof censusChild>;
 export interface PlaygroundWorkload {
   readonly name: string;
@@ -24,6 +26,18 @@ export interface HostCompileObserver {
   begin(page: Page, request: CompileRequest): Promise<void>;
   end(page: Page, request: CompileRequest): Promise<unknown>;
 }
+
+/** Page bridge for the optional direct WebAssembly compiler-span emitter. */
+export const playgroundCompileObserver: HostCompileObserver = {
+  async begin(page, request) {
+    if (page.url() === "about:blank") {
+      await page.addInitScript(value => { globalThis.__bunwasmCompileRequest = value; }, request);
+      return;
+    }
+    await page.evaluate(value => { globalThis.__bunwasmCompileObserver?.begin(value); }, request);
+  },
+  end: (page, request) => page.evaluate(value => globalThis.__bunwasmCompileObserver?.end(value) ?? null, request),
+};
 interface DriverOptions {
   readonly browser: Pick<Browser, "newContext">;
   readonly url: string;
@@ -65,6 +79,8 @@ export function playgroundURL(base: string, child: Child): string {
   url.searchParams.set("prompt", "off");
   url.searchParams.set("measurement-arm", child.cacheIdentity);
   url.searchParams.delete("wasm");
+  url.searchParams.delete("measurement-tier");
+  if (child.tier) url.searchParams.set("measurement-tier", child.tier);
   return url.href;
 }
 
@@ -82,7 +98,7 @@ export function playgroundChromiumDriver(options: DriverOptions): ChromiumDriver
   } };
 }
 
-function servedProgram(context: BrowserContext, child: Child, base: string) {
+export function servedProgram(context: BrowserContext, child: Child, base: string) {
   const names = assetNames(child);
   const files = [{ name: names.core, raw: child.program.core, gzip: child.servedGzip.core }];
   if (child.program.kind !== "single" && child.servedGzip.kind !== "single" && names.side) files.push({ name: names.side, raw: child.program.side, gzip: child.servedGzip.side });
@@ -136,11 +152,12 @@ async function openPlaygroundContext(context: BrowserContext, child: Child, opti
       assert.ok(workload, `unknown playground workload ${name}`);
       const request = compileRequest(child, "chromium", `${identity}/${++sequence}/${name}`);
       await options.compileObserver?.begin(page, request);
-      const result = await options.controls.run(page, playgroundCommand(child, workload.command), options.timeoutMs);
+      let observation: unknown = null;
+      const result = await options.controls.run(page, playgroundCommand(child, workload.command), options.timeoutMs)
+        .finally(async () => { observation = await options.compileObserver?.end(page, request) ?? null; });
       assert.equal(result.code, 0, `guest exit ${result.code}: ${result.output}`);
       assert.ok(Number.isFinite(result.ms) && result.ms >= 0, "invalid command duration");
       workload.check(result.output);
-      const observation = await options.compileObserver?.end(page, request) ?? null;
       return { wallMs: result.ms, compileMs: compileDuration(observation, request) };
     },
     close: () => context.close(),

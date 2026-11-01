@@ -4,6 +4,7 @@ import { prepareProgram } from "../../src/assets.ts";
 import { activated } from "./preview";
 import { assetBuild, cachedEngine, cacheEngine, evictEngine } from "./startup-cache";
 import { measureStartup } from "./startup";
+import { observeCompile, withoutCompileSpans } from "./compile-observer";
 
 export type { Engine } from "../../src/engine-kind.ts";
 
@@ -102,6 +103,7 @@ export async function loadWasm(url: string, progress: (text: string) => void): P
   // Compilation consumes the decompressed stream while the remaining bytes are still arriving.
   const compiling = performance.now();
   const response = new Response(body, { headers: { "content-type": "application/wasm" } });
+  // Streaming completion includes download and decompression waits. No direct compile span is available.
   const module = await WebAssembly.compileStreaming(response);
   measureStartup("compile", compiling, { streaming: true });
   const kind = programKind(module);
@@ -117,7 +119,7 @@ export async function loadWasm(url: string, progress: (text: string) => void): P
 async function compileCached(response: Response, key: string) {
   try {
     const bytes = new Uint8Array(await response.arrayBuffer());
-    return { bytes, module: await WebAssembly.compile(bytes) };
+    return { bytes, module: await observeCompile("core", () => WebAssembly.compile(bytes)) };
   } catch {
     await evictEngine(key);
     return null;
@@ -141,7 +143,7 @@ async function loadProgramSide(url: string, kind: PairedEngine, core: { bytes: U
   }
   const sideUrl = new URL(profile.side, new URL(url, location.href));
   const side = await loadVerifiedFile(sideUrl.href, profile.side, progress, verifyBuild);
-  const module = await prepareProgram({ kind, core: core.bytes, side: side.bytes });
+  const module = await withoutCompileSpans(() => prepareProgram({ kind, core: core.bytes, side: side.bytes }));
   return { module, size: core.bytes.length + side.bytes.length, build: core.build };
 }
 
