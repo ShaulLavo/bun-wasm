@@ -37,36 +37,86 @@ export interface ChromiumDriver {
   open(child: ReturnType<typeof censusChild>): Promise<ChromiumContext>;
 }
 
-// Context creation owns the arm's environment before its first worker starts.
-// Consumers provide the browser UI driver; the schedule never aliases PBL to a
-// distinct production engine and always closes a context before the next arm.
-export async function runChromiumSchedule(registry: ArmRegistry, workloads: readonly string[], driver: ChromiumDriver) {
-  assert.ok(workloads.length && new Set(workloads).size === workloads.length, "choose distinct workloads");
+export interface ChromiumSample {
+  readonly engine: ArmDescriptor["label"];
+  readonly round: number;
+  readonly workload: string;
+  readonly status: "pass" | "fail" | "blocked";
+  readonly wallMs: number | null;
+  readonly compileMs: number | null;
+  readonly error: string | null;
+}
+export class ChromiumScheduleError extends Error {
+  readonly samples: readonly ChromiumSample[];
+  readonly cleanupError: string;
+  constructor(samples: readonly ChromiumSample[], cleanupError: string) {
+    super(`Chromium context cleanup unconfirmed: ${cleanupError}`);
+    this.name = "ChromiumScheduleError";
+    this.samples = samples;
+    this.cleanupError = cleanupError;
+  }
+}
+function* chromiumSchedule(registry: ArmRegistry) {
   const block = williamsSchedule(registry.chromiumArms);
-  const samples: Awaited<ReturnType<typeof measureChromiumArm>> = [];
   for (let round = 0; round < registry.chromiumRounds; round++) {
-    for (const arm of block[round % block.length]!) samples.push(...await measureChromiumArm(arm, round, workloads, driver));
+    for (const arm of block[round % block.length]!) yield { arm, round };
+  }
+}
+function blockedCell(arm: ArmDescriptor, round: number, workload: string, error: string): ChromiumSample {
+  return { engine: arm.label, round, workload, status: "blocked", wallMs: null, compileMs: null, error };
+}
+
+function blockedWorkloads(arm: ArmDescriptor, round: number, workloads: readonly string[], error: string): ChromiumSample[] {
+  return workloads.map(workload => blockedCell(arm, round, workload, error));
+}
+
+// Context creation owns the arm's environment before its first worker starts.
+// Unconfirmed cleanup stops the schedule and carries every registered cell.
+export async function runChromiumSchedule(registry: ArmRegistry, workloads: readonly string[], driver: ChromiumDriver,
+  options: { readonly cleanupTimeoutMs: number } = { cleanupTimeoutMs: 5_000 }): Promise<ChromiumSample[]> {
+  assert.ok(workloads.length && new Set(workloads).size === workloads.length, "choose distinct workloads");
+  assert.ok(Number.isSafeInteger(options.cleanupTimeoutMs) && options.cleanupTimeoutMs > 0, "cleanup deadline must be positive");
+  const schedule = Array.from(chromiumSchedule(registry));
+  const samples: ChromiumSample[] = [];
+  for (const [index, { arm, round }] of schedule.entries()) {
+    const attempt = await measureChromiumArm(arm, round, workloads, driver, options.cleanupTimeoutMs);
+    for (const row of attempt.rows) samples.push(row);
+    if (attempt.cleanupError === null) continue;
+    const error = `Unattempted after unconfirmed cleanup: ${attempt.cleanupError}`;
+    const remaining = schedule.slice(index + 1).flatMap(cell => blockedWorkloads(cell.arm, cell.round, workloads, error));
+    throw new ChromiumScheduleError(samples.concat(remaining), attempt.cleanupError);
   }
   return samples;
 }
-async function measureChromiumArm(arm: ArmDescriptor, round: number, workloads: readonly string[], driver: ChromiumDriver) {
-  const rows: { engine: string; round: number; workload: string; status: "pass" | "fail" | "blocked"; wallMs: number | null; compileMs: number | null; error: string | null }[] = [];
+async function closeChromiumContext(context: ChromiumContext, timeoutMs: number): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([context.close(), new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(reject, timeoutMs, new Error("Chromium context cleanup timed out"));
+    })]);
+    return null;
+  } catch (error) {
+    return String(error);
+  } finally { clearTimeout(timer); }
+}
+async function measureChromiumArm(arm: ArmDescriptor, round: number, workloads: readonly string[], driver: ChromiumDriver, timeoutMs: number) {
+  const rows: ChromiumSample[] = [];
   let context: ChromiumContext | undefined;
   try {
     context = await driver.open(censusChild(arm, "chromium", {}));
     for (const workload of workloads) rows.push(await chromiumCell(context, arm.label, round, workload));
   } catch (error) {
-    for (const workload of workloads) rows.push({ engine: arm.label, round, workload, status: "blocked", wallMs: null, compileMs: null, error: String(error) });
-  } finally { await context?.close(); }
-  return rows;
+    for (const workload of workloads) rows.push(blockedCell(arm, round, workload, String(error)));
+  }
+  return { rows, cleanupError: context ? await closeChromiumContext(context, timeoutMs) : null };
 }
-async function chromiumCell(context: ChromiumContext, engine: string, round: number, workload: string) {
+async function chromiumCell(context: ChromiumContext, engine: ArmDescriptor["label"], round: number, workload: string): Promise<ChromiumSample> {
   try {
     const timing = await context.measure(workload);
     assert.ok(Number.isFinite(timing.wallMs) && timing.wallMs >= 0, "invalid wall duration");
     assert.ok(timing.compileMs === null || Number.isFinite(timing.compileMs) && timing.compileMs >= 0, "invalid compile duration");
-    return { engine, round, workload, status: "pass" as const, ...timing, error: null };
+    return { engine, round, workload, status: "pass", ...timing, error: null };
   } catch (error) {
-    return { engine, round, workload, status: "fail" as const, wallMs: null, compileMs: null, error: String(error) };
+    return { engine, round, workload, status: "fail", wallMs: null, compileMs: null, error: String(error) };
   }
 }

@@ -34,7 +34,7 @@ async function fixture(directory: string): Promise<ArmRegistry> {
   const programs = await Promise.all([program("quickjs"), program("jsc"), program("spidermonkey"), program("single")]);
   const launcher = await file("synthetic-launcher", Buffer.from("not executable producer output"));
   const buildReceipt = await file("synthetic-browser-build.json", Buffer.from("{}"));
-  const manifest = await file("synthetic-manifest.json", Buffer.from(JSON.stringify({ schema: 1, status: "reusable", source: { head: source.sourceCommit, tree: source.sourceTree }, files: files.map(file => ({ ...file, path: file.path.slice(directory.length + 1) })) })));
+  const manifest = await file("manifest.json", Buffer.from(JSON.stringify({ schema: 1, status: "reusable", source: { head: source.sourceCommit, tree: source.sourceTree }, files: files.map(file => ({ ...file, path: file.path.slice(directory.length + 1) })) })));
   const receipt = await file("synthetic-admission.json", Buffer.from(JSON.stringify({ ...source, kind: "engine-measurement-admission", evidence: "synthetic", admitted: true, manifestSha256: manifest.sha256, files: files.slice(0, -1) })));
   const producerAdmission: Admission = { admitted: true, manifest, receipt };
   function arm(label: ArmLabel, index: number) {
@@ -93,6 +93,28 @@ test("null, unadmitted, missing, retired, mixed-source and invalid identities fa
   for (const change of [{ label: "hermes" }, { sourceTree: "c".repeat(40) }, { coreSha256: null }, { sideSha256: "c".repeat(64) }, { producerAdmission: { ...arm.producerAdmission, admitted: false } }]) {
     expect(() => parseArmRegistry({ ...registry, nativeArms: [{ ...arm, ...change }].concat(registry.nativeArms.slice(1)) })).toThrow();
   }
+}));
+
+test("admission cannot select a sibling manifest the owning producer verifier does not read", () => withFixture(async (registry, directory) => {
+  const original = registry.browserReceipt.producerAdmission;
+  const path = join(directory, "alternate.json");
+  await writeFile(path, await readFile(original.manifest.path));
+  const proof = { ...original, manifest: { ...original.manifest, path } };
+  const changed = parseArmRegistry({ ...registry,
+    nativeArms: registry.nativeArms.map(arm => ({ ...arm, producerAdmission: proof })),
+    chromiumArms: registry.chromiumArms.map(arm => ({ ...arm, producerAdmission: proof })),
+    browserReceipt: { ...registry.browserReceipt, producerAdmission: proof },
+  });
+  await expect(verifyArmRegistry(changed, { synthetic: true })).rejects.toThrow("canonical producer manifest");
+}));
+
+test("a separate Browser generation stays blocked without its owning verification contract", () => withFixture((registry, directory) => {
+  const original = registry.browserReceipt.producerAdmission;
+  const proof = { ...original, manifest: { ...original.manifest, path: join(directory, "separate-browser/manifest.json") } };
+  expect(() => parseArmRegistry({ ...registry,
+    chromiumArms: registry.chromiumArms.map(arm => arm.label === "browser" ? { ...arm, producerAdmission: proof } : arm),
+    browserReceipt: { ...registry.browserReceipt, producerAdmission: proof },
+  })).toThrow("Browser must share the verified producer closure");
 }));
 
 test("tier identity disagreement and Browser-native claims are rejected", () => withFixture(registry => {
@@ -193,6 +215,31 @@ test("Chromium schedule exercises all five arms in fresh, closed contexts and re
   for (const label of labelsForHost("chromium")) expect(samples.filter(sample => sample.engine === label)).toHaveLength(20);
   expect(samples.filter(sample => sample.status === "blocked")).toHaveLength(20);
   expect(samples.filter(sample => sample.status === "fail")).toHaveLength(10);
+}));
+
+async function cleanupWorkload(workload: string) {
+  if (workload === "bad") throw new Error("synthetic workload failed");
+  return { wallMs: 2, compileMs: null };
+}
+async function rejectingClose(): Promise<void> { throw new Error("synthetic cleanup failed"); }
+function stalledClose(): Promise<void> { return new Promise(() => undefined); }
+
+for (const kind of ["reject", "stall"] as const) test(`Chromium ${kind} cleanup retains outcomes and blocks every unattempted cell`, () => withFixture(async registry => {
+  let opens = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pending = runChromiumSchedule(registry, ["good", "bad"], {
+    async open() { opens++; return { measure: cleanupWorkload, close: kind === "reject" ? rejectingClose : stalledClose }; },
+  }, { cleanupTimeoutMs: 5 }).catch((error: unknown) => error);
+  try {
+    const error = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, 250, "cleanup was unbounded"); })]);
+    expect(error).toMatchObject({ name: "ChromiumScheduleError", cleanupError: expect.stringContaining(kind === "reject" ? "synthetic cleanup failed" : "timed out") });
+    if (error === null || typeof error !== "object" || !("samples" in error) || !Array.isArray(error.samples)) throw new Error("cleanup discarded observations");
+    expect(error.samples).toHaveLength(100);
+    expect(error.samples[0]).toMatchObject({ workload: "good", status: "pass", wallMs: 2, compileMs: null });
+    expect(error.samples[1]).toMatchObject({ workload: "bad", status: "fail", error: "Error: synthetic workload failed" });
+    expect(error.samples.slice(2)).toEqual(Array(98).fill(expect.objectContaining({ status: "blocked", wallMs: null, compileMs: null })));
+    expect(opens).toBe(1);
+  } finally { clearTimeout(timer); }
 }));
 
 test("sizes retain the historical core/gzip/side totals schema without importing historical bytes", () => withFixture(registry => {
