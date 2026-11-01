@@ -71,6 +71,62 @@ export function verifyOverlay(root: string): ReturnType<typeof nativeInputs> {
   assert.deepEqual(json(join(root, "receipt/native-profile.json")), inputs, "native inputs changed; create a new generation");
   return inputs;
 }
+export function verifyOverlayFiles(root: string): void {
+  const overlay = join(root, "firefox/js/src/irregexp/bunwasm-icu");
+  assert.deepEqual(files(overlay), overlayFiles(), "unexpected overlay files");
+  for (const path of overlayFiles()) assert.equal(fileHash(join(overlay, path)), fileHash(join(recipe, "irregexp-icu", path)), `overlay bytes: ${path}`);
+}
+
+const verifierRecipePaths = new Set(["spidermonkey/check-build.ts", "spidermonkey/native-profile.ts"]);
+function withoutVerifierRecipes(value: unknown): unknown[] {
+  assert(Array.isArray(value), "native profile recipes must be an array");
+  return value.filter((entry: unknown) => !(record(entry) && typeof entry.path === "string" && verifierRecipePaths.has(entry.path)));
+}
+
+function verifyProfileSources(profile: Record<string, unknown>, sourceRoot: string): void {
+  for (const group of ["recipes", "adapter", "rust"]) {
+    const entries = profile[group];
+    assert(Array.isArray(entries), `native profile ${group} must be an array`);
+    for (const entry of entries) {
+      assert(record(entry) && typeof entry.path === "string" && typeof entry.sha256 === "string");
+      assert.equal(fileHash(join(sourceRoot, entry.path)), entry.sha256, `original source bytes: ${entry.path}`);
+    }
+  }
+  const custody = profile.generatedCustody;
+  assert(record(custody));
+  for (const group of ["generator", "upstream"]) {
+    const entries: unknown = custody[group];
+    assert(Array.isArray(entries), `generated custody ${group} must be an array`);
+    for (const entry of entries) {
+      assert(record(entry) && typeof entry.path === "string" && typeof entry.sha256 === "string");
+      assert.equal(fileHash(join(sourceRoot, entry.path)), entry.sha256, `original generated custody: ${entry.path}`);
+    }
+  }
+  for (const key of ["output", "lock"]) {
+    const entry: unknown = custody[key];
+    assert(record(entry) && typeof entry.path === "string" && typeof entry.sha256 === "string");
+    assert.equal(fileHash(join(sourceRoot, entry.path)), entry.sha256, `original generated custody: ${entry.path}`);
+  }
+}
+
+export function verifyOriginalProfile(root: string, sourceRoot: string): Record<string, unknown> {
+  const actual = json(join(root, "receipt/native-profile.json"));
+  assert.equal(fileHash(join(root, "receipt/native-profile.json")), "afbc2dfb71e3c0e73f3c96e26b100d96bbdc0e52de7b83dd9148cf7afd916c1e", "unexpected original native profile");
+  const expected = nativeInputs();
+  const expectedRecord: Record<string, unknown> = expected;
+  for (const key of ["profile", "unicode", "unsupported", "u2Generation", "adapter", "rust", "generatedCustody"]) {
+    assert.deepEqual(actual[key], expectedRecord[key], `native profile ${key}`);
+  }
+  assert.deepEqual(withoutVerifierRecipes(actual.recipes), withoutVerifierRecipes(expected.recipes), "original recipe inputs");
+  const verifierRecipes = Array.isArray(actual.recipes) ? actual.recipes.filter((entry: unknown) => record(entry) && typeof entry.path === "string" && verifierRecipePaths.has(entry.path)) : [];
+  assert.equal(verifierRecipes.length, verifierRecipePaths.size, "original verifier recipe identities");
+  for (const entry of verifierRecipes) {
+    assert(record(entry) && typeof entry.path === "string" && typeof entry.sha256 === "string");
+    assert.equal(fileHash(join(sourceRoot, entry.path)), entry.sha256, `original verifier recipe identity: ${entry.path}`);
+  }
+  verifyProfileSources(actual, sourceRoot);
+  return actual;
+}
 export function installOverlay(root: string): void {
   const inputs = nativeInputs();
   const stamp = join(root, "receipt/native-profile.json");
