@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { runInNewContext } from "node:vm";
 import { assertPreviewPageOrigin, verifyReplayAdmission } from "./next-acceptance-admission";
-import { verifyTaggedPhaseCoverage, verifyPhaseObservationControls, phaseControlRequests, phaseSenderControl, type CoveredRoute } from "./next-acceptance-phase-coverage";
+import { observerHooks, requireServingObserver } from "./next-acceptance-observer";
+import { routeCoverage, verifyTaggedPhaseCoverage, verifyPhaseObservationControls, phaseControlRequests, phaseSenderControl, type CoveredRoute } from "./next-acceptance-phase-coverage";
 import { verifyRegistryInventory, type RegistryEntry } from "../../web/tests/next-framework-registry";
 
 const previewOrigin = "https://source-only-preview.invalid/";
@@ -207,5 +208,157 @@ test("driver source gates replay before session creation without widening engine
   expect(text.indexOf("verifyReplayAdmission(registryPaths")).toBeLessThan(text.indexOf('session("bun-wasm-next01-"'));
   expect(text).toContain('values.engine !== "quickjs" && values.engine !== "jsc" && values.engine !== "browser"');
   expect(text).not.toContain('engine !== "hermes"');
-  expect(text).not.toContain('applyBrowserErrorPhaseObserver');
+  expect(text).toContain('const observerSources = phaseObservation ? applyBrowserErrorPhaseObserver(staged.files) : null;');
+});
+
+function servingAcknowledgement() {
+  return { pid: 42, observer: { servingContext: true, registered: true, dropped: 0, registration: {
+    nextWorker: true, runtime: "nodejs", pid: 42, moduleCacheAccess: true, provider: "module.createRequire",
+    modules: [
+      { label: "base-server", path: "/fixture/node_modules/next/dist/server/base-server.js", defaultConstructor: "BaseServer" },
+      { label: "next-server", path: "/fixture/node_modules/next/dist/server/next-server.js", defaultConstructor: "NextNodeServer" },
+      { label: "next-dev-server", path: "/fixture/node_modules/next/dist/server/dev/next-dev-server.js", defaultConstructor: "DevServer" },
+    ], hooks: observerHooks.map(target => ({ target, installed: [target] })),
+  } } };
+}
+
+function allControlsTerminal() {
+  return lines(phaseControlRequests.flatMap((control, index) => records(control.route).map(row => ({ ...row, probe: control.probe, requestId: index + 1 }))));
+}
+
+function responseFixture(control: typeof phaseControlRequests[number]) {
+  const context = { header: control.probe, cookie: control.probe, after: control.probe, cookieAfter: control.probe };
+  const body = control.route === "api/context" ? JSON.stringify({ ...servingAcknowledgement(), ...context })
+    : control.route === "dynamic" ? `server-original ${JSON.stringify(context).replaceAll('"', "&quot;")}`
+    : control.route === "missing-acceptance" ? "NEXT-01 missing" : "NEXT phase class sender";
+  return { kind: "complete", status: control.route === "missing-acceptance" ? 404 : 200, body, bytesRead: Buffer.byteLength(body), chunks: [] };
+}
+
+function controlFixture(terminal = allControlsTerminal(), mutate = (response: ReturnType<typeof responseFixture>, _control: typeof phaseControlRequests[number]) => response) {
+  const text = readFileSync(join(import.meta.dir, "next-acceptance-observer-control.ts"), "utf8").replace(/^import .*\n/gm, "");
+  const source = new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(text).replace(/^export /gm, "");
+  const requests: { page: unknown; url: string; deadline: number; headers: Record<string, string>; expectedStatus: number }[] = [];
+  const writes = new Map<string, string>();
+  const cookies: boolean[] = [];
+  const page = { url: () => previewOrigin, evaluate: async (_fn: unknown, input: { clear: boolean }) => { cookies.push(input.clear); } };
+  const run = runInNewContext(source + "\n({ runPhaseObservationControl, runObservedRecovery })", {
+    assert, Date, URL, phaseControlRequests, routeCoverage, requireServingObserver, assertPreviewPageOrigin, verifyPhaseObservationControls,
+    join, writeFileSync: (path: string, value: string) => { writes.set(path, value); }, terminalText: async () => terminal,
+    requestProbe: async (candidate: unknown, request: typeof requests[number]) => {
+      const control = phaseControlRequests.find(control => control.probe === request.headers["x-bun-writer-probe"]);
+      assert.ok(control);
+      requests.push({ ...request, page: candidate });
+      return mutate(responseFixture(control), control);
+    },
+  });
+  return { run: () => run.runPhaseObservationControl(page, previewOrigin, 180000, {}, "/source-fixture"), recovery: run.runObservedRecovery, requests, writes, page, cookies };
+}
+
+test("integrated diagnostic controls fetch all six tags on the admitted page, validate responses and then verify terminal coverage", async () => {
+  const fixture = controlFixture();
+  await fixture.run();
+  expect(fixture.requests.map(request => request.headers["x-bun-writer-probe"])).toEqual(phaseControlRequests.map(control => control.probe));
+  expect(new Set(fixture.requests.map(request => request.deadline)).size).toBe(1);
+  expect(fixture.requests.every(request => request.page === fixture.page)).toBe(true);
+  expect(fixture.requests.map(request => new URL(request.url).pathname)).toEqual(phaseControlRequests.map(control => `/${control.route}`));
+  expect(fixture.requests.map(request => request.expectedStatus)).toEqual([200, 200, 404, 200, 200, 200]);
+  expect(fixture.cookies).toEqual([false, true]);
+  const result = JSON.parse(fixture.writes.get("/source-fixture/phase-coverage-qualified.json") ?? "null");
+  expect(result.controls).toHaveLength(6);
+  expect(result.invalidEditAllowed).toBe(true);
+});
+
+test("synthetic terminal coverage alone cannot satisfy the integrated gate without successful real-response checks", async () => {
+  for (const mutate of [
+    (response: ReturnType<typeof responseFixture>) => ({ ...response, status: 503 }),
+    (response: ReturnType<typeof responseFixture>) => ({ ...response, kind: "cancelled" }),
+    (response: ReturnType<typeof responseFixture>) => ({ ...response, bytesRead: 0 }),
+    (response: ReturnType<typeof responseFixture>) => ({ ...response, body: "wrong body" }),
+  ]) {
+    const fixture = controlFixture(allControlsTerminal(), mutate);
+    await expect(fixture.run()).rejects.toThrow();
+    expect(fixture.writes.has("/source-fixture/phase-coverage-qualified.json")).toBe(false);
+    expect(fixture.cookies).toEqual([false, true]);
+  }
+  const missingTerminal = controlFixture("");
+  await expect(missingTerminal.run()).rejects.toThrow("Missing tagged records");
+  expect(missingTerminal.requests).toHaveLength(6);
+  expect(missingTerminal.writes.has("/source-fixture/phase-coverage-qualified.json")).toBe(false);
+});
+
+test("serving-worker acknowledgement refuses absent hooks, wrong public provider and a different process", () => {
+  expect(() => requireServingObserver(JSON.stringify(servingAcknowledgement()))).not.toThrow();
+  const missingHook = servingAcknowledgement();
+  missingHook.observer.registration.hooks.pop();
+  const wrongProvider = servingAcknowledgement();
+  wrongProvider.observer.registration.provider = "private-require-cache";
+  const wrongProcess = servingAcknowledgement();
+  wrongProcess.observer.registration.pid++;
+  const wrongWorker = servingAcknowledgement();
+  wrongWorker.observer.servingContext = false;
+  const dropped = servingAcknowledgement();
+  dropped.observer.dropped++;
+  for (const body of [missingHook, wrongProvider, wrongProcess, wrongWorker, dropped]) expect(() => requireServingObserver(JSON.stringify(body))).toThrow();
+});
+
+async function diagnosticBranch(failedPhase = "") {
+  const text = readFileSync(join(import.meta.dir, "next-acceptance.ts"), "utf8");
+  const source = new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(text.slice(text.indexOf("async function serverCases("), text.indexOf("\nasync function serverPid(")));
+  const events: string[] = [];
+  const passedPhases = new Set<string>(["dev"]);
+  const page = sourcePage();
+  const run = runInNewContext(source + "\nserverCases", {
+    assert, Date, output: "/source-fixture", timeout: 180000, phaseObservation: true, assertPreviewPageOrigin,
+    waitForPreviewReady: async (candidate: ReturnType<typeof sourcePage>, base: string) => { await candidate.goto(base); },
+    phase: async (name: string, operation: () => Promise<void>, prerequisite?: string) => {
+      events.push(name);
+      if (name === failedPhase || prerequisite && !passedPhases.has(prerequisite)) return false;
+      await operation();
+      passedPhases.add(name);
+      return true;
+    },
+    serverPid: async (candidate: ReturnType<typeof sourcePage>) => { assertPreviewPageOrigin(candidate.url(), previewOrigin); return 42; },
+    runPhaseObservationControl: async (candidate: ReturnType<typeof sourcePage>) => { assertPreviewPageOrigin(candidate.url(), previewOrigin); events.push("verified-real-controls"); },
+    runObservedRecovery: async (_page: unknown, tag: string, operation: () => Promise<void>) => { events.push(tag); await operation(); },
+    compileErrorRecovery: async () => { events.push("invalid-edit"); }, runRouteCase: async () => { events.push("application-error-route"); },
+  });
+  await run({}, page, previewOrigin, "dev", {}, {});
+  return events;
+}
+
+test("the actual driver requires process and all controls before any invalid edit, without broad warmup or fallback", async () => {
+  const passed = await diagnosticBranch();
+  expect(passed.indexOf("verified-real-controls")).toBeLessThan(passed.indexOf("invalid-edit"));
+  for (const phase of ["dev:http-ready", "dev:process", "dev:phase-observer-control"]) expect(await diagnosticBranch(phase)).not.toContain("invalid-edit");
+  expect(await diagnosticBranch("dev:compile-recovery")).not.toContain("application-error-route");
+  expect(passed).not.toContain("dev:warm");
+});
+
+
+test("every control response needs its own expected body and status before qualification", async () => {
+  for (const selected of phaseControlRequests) {
+    const wrongBody = controlFixture(allControlsTerminal(), (response, control) => control.probe === selected.probe ? { ...response, body: "wrong body" } : response);
+    await expect(wrongBody.run()).rejects.toThrow();
+    expect(wrongBody.writes.has("/source-fixture/phase-coverage-qualified.json")).toBe(false);
+    const wrongStatus = controlFixture(allControlsTerminal(), (response, control) => control.probe === selected.probe ? { ...response, status: 503 } : response);
+    await expect(wrongStatus.run()).rejects.toThrow();
+    expect(wrongStatus.writes.has("/source-fixture/phase-coverage-qualified.json")).toBe(false);
+  }
+  const blank = controlFixture();
+  blank.page.url = () => "about:blank";
+  await expect(blank.run()).rejects.toThrow();
+  expect(blank.requests).toHaveLength(0);
+  expect(blank.cookies).toEqual([]);
+});
+
+
+test("recovery header tags are removed after success and failure without changing the existing operation", async () => {
+  const fixture = controlFixture();
+  const headers: Record<string, string>[] = [];
+  const page = { setExtraHTTPHeaders: async (value: Record<string, string>) => { headers.push(value); } };
+  let called = 0;
+  await fixture.recovery(page, "compile-error", async () => { called++; });
+  await expect(fixture.recovery(page, "application-error", async () => { throw new Error("recovery failed"); })).rejects.toThrow("recovery failed");
+  expect(called).toBe(1);
+  expect(headers).toEqual([{ "x-bun-error-phase-probe": "compile-error" }, {}, { "x-bun-error-phase-probe": "application-error" }, {}]);
 });
