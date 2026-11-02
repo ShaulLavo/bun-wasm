@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { c1InputPaths, c1Ports, C1Cleanup, c1SetupReady, verifyOwnerPreview1 } from "./c1-relay-inputs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { c1InputPaths, c1Ports, C1Cleanup, c1SetupReady, readOwnerPreview1Receipt, verifyOwnerPreview1 } from "./c1-relay-inputs";
 import { assertC1Result, safeC1Result } from "./c1-relay-localhost";
 import { assertCarrier, databaseEnvironment, localhostOrigin, publicTopology, requireLocalTopology } from "./fixtures/c1-relay/protocol";
 import { pgQuery, noRelay } from "./fixtures/c1-relay/guests";
 
 const inputs = { C1_GUEST_DIRECTORY: "/missing/admitted-matrix", C1_GUEST_DESCRIPTOR: "/missing/descriptor.json",
   C1_PUBLICATION_REPORT: "/missing/publication.json", C1_PG_NODE_MODULES: "/missing/pg/node_modules",
-  C1_PREVIEW1_FIXTURE: "/missing/owner-line.wasm", C1_PREVIEW1_SHA256: "1".repeat(64), C1_PREVIEW1_BYTES: "128",
+  C1_PREVIEW1_FIXTURE: "/missing/owner-line.wasm", C1_PREVIEW1_RECEIPT: "/missing/owner-line.RECEIPT.json",
   C1_PREVIEW1_HOST: "line.waffle.internal", C1_PREVIEW1_PORT: "4321", C1_PREVIEW1_STDOUT: "owner-qualified-line\n" };
 for (const key of Object.keys(inputs)) test(`C1 rejects missing ${key} before setup`, () => {
   const env: Record<string, string> = { ...inputs };
@@ -105,10 +108,42 @@ test("C1 consumes the owner-qualified fixture through the Bun manual launcher, w
   expect(page).toContain('output === selected.preview1.expectedStdout');
 });
 
-test("C1 rejects mismatched owner fixture length or digest without compiling a guest", () => {
-  const bytes = new Uint8Array(8);
-  expect(() => verifyOwnerPreview1(bytes, { bytes: 9, sha256: "1".repeat(64) })).toThrow("differ from the qualified identity");
-  expect(() => verifyOwnerPreview1(bytes, { bytes: 8, sha256: "1".repeat(64) })).toThrow("differ from the qualified identity");
+test("C1 derives receipt identity from the authorized receipt bytes and hash", () => {
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-receipt-"));
+  try {
+    const artifactPath = join(root, "owner-line.wasm");
+    const receiptPath = join(root, "owner-line.RECEIPT.json");
+    const artifact = Buffer.from("fixture wasm bytes");
+    const artifactSha256 = new Bun.CryptoHasher("sha256").update(artifact).digest("hex");
+    writeFileSync(artifactPath, artifact);
+    writeFileSync(receiptPath, JSON.stringify({ kind: "new-compiled-fd3-fixture-artifact", owner: "Waffle network coordinator", fd3Contract: { fd: 3 }, artifact: { path: artifactPath, bytes: artifact.byteLength, sha256: artifactSha256 } }));
+    const parsed = c1InputPaths({ ...inputs, C1_PREVIEW1_FIXTURE: artifactPath, C1_PREVIEW1_RECEIPT: receiptPath });
+    const receiptBytes = readFileSync(receiptPath);
+    const receipt = readOwnerPreview1Receipt(receiptPath);
+    const receiptSha256 = new Bun.CryptoHasher("sha256").update(receiptBytes).digest("hex");
+    expect(receipt.bytes).toBe(receiptBytes.byteLength);
+    expect(receipt.bytes).toBeGreaterThan(0);
+    expect(receipt.sha256).toBe(receiptSha256);
+    expect(parsed.preview1.receiptBytes).toBe(receiptBytes.byteLength);
+    expect(parsed.preview1.receiptSha256).toBe(receiptSha256);
+    expect(parsed.preview1.bytes).toBe(artifact.byteLength);
+    expect(parsed.preview1.sha256).toBe(artifactSha256);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C1 rejects malformed or mismatched owner receipt metadata before setup", () => {
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-receipt-"));
+  try {
+    const artifactPath = join(root, "owner-line.wasm");
+    const receiptPath = join(root, "owner-line.RECEIPT.json");
+    writeFileSync(artifactPath, "fixture wasm bytes");
+    writeFileSync(receiptPath, "not json");
+    expect(() => c1InputPaths({ ...inputs, C1_PREVIEW1_FIXTURE: artifactPath, C1_PREVIEW1_RECEIPT: receiptPath })).toThrow("malformed");
+    const receipt = { kind: "new-compiled-fd3-fixture-artifact", owner: "Waffle network coordinator", fd3Contract: { fd: 3 }, artifact: { path: artifactPath, bytes: 128, sha256: "1".repeat(64) } };
+    writeFileSync(receiptPath, JSON.stringify(receipt));
+    expect(() => c1InputPaths({ ...inputs, C1_PREVIEW1_FIXTURE: artifactPath, C1_PREVIEW1_RECEIPT: receiptPath })).not.toThrow();
+    expect(() => verifyOwnerPreview1(new Uint8Array(8), receipt.artifact)).toThrow("differ from the qualified identity");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("C1 emitted results discard unknown configuration fields and reject missing carrier proofs", () => {

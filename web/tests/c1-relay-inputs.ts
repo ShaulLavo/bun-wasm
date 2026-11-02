@@ -1,4 +1,5 @@
 import { isAbsolute, join } from "node:path";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { acceptedPublicationArtifact, snapshotPublicationInputs } from "../../scripts/guest-acceptance";
@@ -10,12 +11,16 @@ export function c1InputPaths(env: NodeJS.ProcessEnv) {
   const descriptor = requiredPath(env, "C1_GUEST_DESCRIPTOR");
   const report = requiredPath(env, "C1_PUBLICATION_REPORT");
   const pgModules = requiredPath(env, "C1_PG_NODE_MODULES");
+  const preview1Path = requiredPath(env, "C1_PREVIEW1_FIXTURE");
+  const preview1ReceiptPath = requiredPath(env, "C1_PREVIEW1_RECEIPT");
+  const preview1Receipt = readOwnerPreview1Receipt(preview1ReceiptPath);
+  if (preview1Receipt.artifact.path !== preview1Path) throw new Error("C1 owner Preview 1 receipt does not identify the supplied fixture");
   const preview1 = {
-    path: requiredPath(env, "C1_PREVIEW1_FIXTURE"), sha256: env.C1_PREVIEW1_SHA256,
-    bytes: Number(env.C1_PREVIEW1_BYTES), expectedStdout: env.C1_PREVIEW1_STDOUT,
+    path: preview1Path, receipt: preview1ReceiptPath, receiptBytes: preview1Receipt.bytes, receiptSha256: preview1Receipt.sha256,
+    sha256: preview1Receipt.artifact.sha256, bytes: preview1Receipt.artifact.bytes, expectedStdout: env.C1_PREVIEW1_STDOUT,
     host: env.C1_PREVIEW1_HOST, port: Number(env.C1_PREVIEW1_PORT),
   };
-  if (!preview1.sha256 || !/^[a-f0-9]{64}$/.test(preview1.sha256) || !Number.isSafeInteger(preview1.bytes) || preview1.bytes < 8
+  if (!Number.isSafeInteger(preview1.bytes) || preview1.bytes < 8
     || !preview1.expectedStdout || !preview1.host || !Number.isInteger(preview1.port) || preview1.port < 1 || preview1.port > 65535) {
     throw new Error("C1 requires the owner's qualified plain Preview 1 fixture identity, fd 3 outside-echo destination and expected stdout");
   }
@@ -76,6 +81,31 @@ export class C1Cleanup {
 
 export function verifyOwnerPreview1(bytes: Uint8Array, expected: { readonly sha256: string; readonly bytes: number }): void {
   if (bytes.byteLength !== expected.bytes || createHash("sha256").update(bytes).digest("hex") !== expected.sha256) throw new Error("C1 owner Preview 1 fixture bytes differ from the qualified identity");
+}
+
+export function readOwnerPreview1Receipt(path: string): {
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly artifact: { readonly path: string; readonly bytes: number; readonly sha256: string };
+} {
+  const bytes = readFileSync(path);
+  let value: unknown;
+  try { value = JSON.parse(bytes.toString("utf8")); }
+  catch (error) { throw new Error("C1 owner Preview 1 receipt is malformed", { cause: error }); }
+  if (!value || typeof value !== "object" || !("kind" in value) || value.kind !== "new-compiled-fd3-fixture-artifact"
+    || !("owner" in value) || value.owner !== "Waffle network coordinator"
+    || !("fd3Contract" in value) || !value.fd3Contract || typeof value.fd3Contract !== "object"
+    || !("fd" in value.fd3Contract) || value.fd3Contract.fd !== 3
+    || !("artifact" in value) || !value.artifact || typeof value.artifact !== "object") throw new Error("C1 owner Preview 1 receipt is malformed");
+  const artifact = value.artifact;
+  if (!("path" in artifact) || typeof artifact.path !== "string" || !isAbsolute(artifact.path)
+    || !("bytes" in artifact) || typeof artifact.bytes !== "number" || !Number.isSafeInteger(artifact.bytes) || artifact.bytes < 8
+    || !("sha256" in artifact) || typeof artifact.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new Error("C1 owner Preview 1 receipt is malformed");
+  return {
+    bytes: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    artifact: { path: artifact.path, bytes: artifact.bytes, sha256: artifact.sha256 },
+  };
 }
 
 export async function c1SetupReady(ready: Promise<unknown>, signal: AbortSignal): Promise<void> {
