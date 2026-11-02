@@ -20,8 +20,10 @@ The adapter targets `mozilla-firefox/firefox` revision
 
 - Module evaluation waits on `LoadRequestedModules` before linking and evaluating.
   Internal reactions forward evaluation settlement without adopting its promise
-  through public `then`. Top-level import adds the namespace reaction afterward. Dynamic imports keep
-  the existing native load hook and opaque payload. Cached module names retain
+  through public `then`. Top-level import adds the namespace reaction afterward.
+  Synchronous host loads use SpiderMonkey's direct dynamic-import link/evaluate
+  path instead of deferring through a promise. Dynamic imports keep the existing
+  native load hook and opaque payload. Cached module names retain
   one module identity instead of allocating an unused persistent root.
 - Job callbacks retain their existing captured async frame. Draining stops on an
   exception or interruption, and checkpoint completion clears kept weak objects.
