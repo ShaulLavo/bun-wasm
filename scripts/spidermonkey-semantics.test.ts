@@ -20,6 +20,11 @@ function definition(source: string, signature: string): string {
   return source.slice(start, end + 1);
 }
 
+test("synchronous module loads use direct dynamic-import linking", () => {
+  const load = definition(shim, "bool module_load(");
+  expect(load).toContain("JS::FinishLoadingImportedModule(cx, referrer, request, payload, module, false)");
+});
+
 test("module evaluation waits for graph loading and keeps the namespace reaction separate", () => {
   const evaluate = definition(shim, "bool evaluate_module(");
   expect(evaluate).toContain("JS::LoadRequestedModules(context, module, hostDefined, &loading)");

@@ -286,7 +286,8 @@ bool module_load(JSContext* cx, JS::HandleValue referrer, JS::HandleObject reque
   if (!resolve(spec.data(), spec.size(), ref, &name)) return false;
   JS::RootedObject module(cx, load_module(name));
   if (!module) return false;
-  return JS::FinishLoadingImportedModule(cx, referrer, request, payload, module, true);
+  // Host loads complete synchronously, so link and evaluate without a deferred promise job.
+  return JS::FinishLoadingImportedModule(cx, referrer, request, payload, module, false);
 }
 
 bool metadata(JSContext*, JS::HandleObject module, JS::HandleObject meta) {
