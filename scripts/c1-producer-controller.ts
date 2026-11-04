@@ -46,6 +46,10 @@ export function preparedController(original: string): string {
   const from = source.indexOf(oldFd3); const to = source.indexOf("\n", from);
   if (from < 0 || to < 0) fail("unit3 fd3 environment expression changed");
   source = source.slice(0, from) + `    fd3 = {'artifactPath':network['artifact']['path'],'artifactBytes':network['artifact']['bytes'],'artifactSha256':network['artifact']['sha256'],'receiptPath':network['receipt']['path'],'receiptBytes':network['receipt']['bytes'],'receiptSha256':network['receipt']['sha256'],'owner':'Waffle network coordinator','kind':'new-compiled-fd3-fixture-artifact','fd':3}` + source.slice(to);
+  source = literal(source, `    # Recompute inventory after DELIVERY exists, then rewrite manifest with its full file list.
+    manifest['files'] = inventory(delivery)
+    dump(delivery / 'DELIVERY.json', manifest)
+`, "");
   source = literal(source, "code=1\ntry:", `def interrupted(signum, frame):
     raise KeyboardInterrupt('controller interrupted')
 signal.signal(signal.SIGTERM, interrupted)

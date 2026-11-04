@@ -65,9 +65,9 @@ absolute cache aliases are rebased to private relative links; external aliases
 are rejected. Tool copying uses an explicit selection, not arbitrary old caches.
 No hard links are used.
 
-The historical unit3 delivery logic is not an admission gate. In particular,
-its `DELIVERY.json` inventory rewrites a self-reference. Independent parent byte
-intake must resolve that existing delivery-format problem before accepting any
-future output. No earlier delivery may be resealed to address it. Evidence is
-in the preserved controller's `stage_delivery`, immediately after the first
-`dump(delivery / 'DELIVERY.json', manifest)` call.
+The prospective controller writes `DELIVERY.json` once. Its inventory covers
+all delivery payload files but excludes the manifest itself. The outer
+`RESULT.json` records the final manifest hash. The executable sealing regression
+checks both identities against the actual synthetic files. The original unit3
+controller fixture and historical evidence remain unchanged. No earlier delivery
+may be resealed. Producer completion still requires independent parent byte intake.

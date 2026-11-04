@@ -224,3 +224,44 @@ test("changed copied bytes are rejected before the consumer and removed", () => 
   await expect(prepareC1PrivateRoot(value.config, "dry-run", () => { consumer = true; })).rejects.toThrow("staged copy differs");
   expect(consumer).toBe(false); expect(existsSync(value.config.privateRoot)).toBe(false);
 }));
+
+
+test("delivery sealing inventories payload once and authenticates the manifest externally", async () => {
+  const { preparedController } = await import("./c1-producer-controller.ts");
+  const controller = preparedController(readFileSync(join(import.meta.dir, "fixtures/c1-unit3-controller.txt"), "utf8"));
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-delivery-"));
+  try {
+    execFileSync("/usr/bin/python3", ["-c", `
+import ast, hashlib, json, os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+delivery = root / 'delivery'; delivery.mkdir()
+(delivery / 'payload.wasm').write_bytes(b'synthetic payload, never executed')
+(delivery / 'inputs').mkdir()
+(delivery / 'inputs/ADMISSION.json').write_text('{}')
+report = root / 'report'; report.mkdir()
+module = ast.parse(sys.stdin.read())
+names = ['dump', 'digest', 'inventory']
+helpers = [node for node in module.body if isinstance(node, ast.FunctionDef) and node.name in names]
+stage = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == 'stage_delivery')
+start = next(i for i, node in enumerate(stage.body) if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'files' for target in node.targets))
+scope = dict(Path=Path, hashlib=hashlib, json=json, delivery=delivery, ARTIFACT=root, REPORT=report, EXPECTED_HEAD='synthetic', EXPECTED_TREE='synthetic')
+try:
+    exec(compile(ast.Module(body=helpers, type_ignores=[]), '<controller-helpers>', 'exec'), scope)
+    exec(compile(ast.Module(body=stage.body[start:], type_ignores=[]), '<controller-seal>', 'exec'), scope)
+    manifest = json.loads((delivery / 'DELIVERY.json').read_text())
+    assert all(row['path'] != 'DELIVERY.json' for row in manifest['files']), 'DELIVERY.json must not inventory its own bytes'
+    payload = [row for row in scope['inventory'](delivery) if row['path'] != 'DELIVERY.json']
+    assert manifest['files'] == payload, 'every payload entry must match final bytes exactly'
+    result = json.loads((root / 'RESULT.json').read_text())
+    assert result['deliverySha256'] == scope['digest'](delivery / 'DELIVERY.json')['sha256'], 'outer result must bind final manifest'
+    assert result['parentByteIntake'] is None and result['c1HostQualification'] is None
+finally:
+    for path in root.rglob('*'):
+        path.chmod(0o700 if path.is_dir() else 0o600)
+`, root], { input: controller });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    expect(existsSync(root)).toBe(false);
+  }
+});
