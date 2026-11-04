@@ -31,20 +31,68 @@ bun /pinned/control/scripts/c1-producer-launch.ts /private/config.json check
 bun /pinned/control/scripts/c1-producer-launch.ts /private/config.json dry-run
 ```
 
-`check` performs read-only input validation, apart from disposable private Git
-indexes. `dry-run` additionally exports the exact tracked product source as an
-input snapshot, copies the validated dependency inventory, rechecks staged
-identities, and removes its private copies. This snapshot is not a Git checkout.
-Neither mode invokes the guard, controller, build recipes, or guests.
+`check` validates every input read-only, apart from disposable private Git
+indexes. Every mode then runs the sourced recipe entry proof described below,
+at the configured private root, and removes that root again. `dry-run` also
+exports the exact tracked product source as an input snapshot and stages the
+product copies there. This snapshot is not a Git checkout. Neither mode invokes
+the guard, controller, guest builds or native builds.
 An absent input or changed identity is a blocker, not an admitted product result.
 
-After independent review, the parent supplies the fresh unit4 authority record
+After independent review, the parent supplies the fresh unit 5 authority record
 and uses the normal runner for the same entry point with `launch`:
 
 ```sh
-C1_AUTHORITY_PATH=/parent/issued/unit4.json \
+C1_AUTHORITY_PATH=/parent/issued/unit5.json \
   bun /pinned/control/scripts/c1-producer-launch.ts /private/config.json launch
 ```
+
+The record must have `unit: "5"`, `producerAuthorized: true` and
+`authorizedUnits: 1`. Its `source.runnerFixCommit` and `source.runnerFixTree`
+name the product, `freshRoots` names the configuration's report, artifact and
+private roots, `control.head` and `control.tree` name this control checkout,
+and `candidateConfig.sha256` is the SHA-256 of the configuration file's bytes.
+The exhausted unit 4 record is refused by name. Authority is checked after
+input validation and before the sourced entry proof.
+
+## Sourced recipe environment
+
+The controller's first recipe is
+`source jsc/common.sh; check_jsc_inputs_stamp; $BUN scripts/build-wasi-sysroot.ts`.
+`jsc/common.sh` sources the product `env.sh`, which prepends
+`$WASM_TOOLS/cmake/bin`, `$WASM_TOOLS/ninja`, `$CARGO_HOME/bin`, the private
+Wasmtime, Binaryen and wasm-tools directories, and `$WASI_SDK_PATH/bin` on
+every sourcing. Unit 4 staged CMake and Ninja into the private `WASM_TOOLS`, so
+those copies shadowed the canonical tools that the original sysroot receipt
+pins, and the builder correctly refused the receipt.
+
+The donor identity still covers the full tool selection, but
+`receiptCanonicalTools` (CMake and Ninja) are not staged. The sourced PATH then
+reaches the receipt's canonical tools, which the prepared environment places
+next. No receipt, validator or native input changes.
+
+Before any claim, `scripts/c1-producer-entry.ts` stages the private copies at
+the configured private root and runs under `bwrap` with the whole filesystem
+read-only and no network. Only the private root is writable. The JSC root and
+WebKit object store get discarded overlays, so the recipe's temporary index
+and Git objects never reach the native backing. The product root gets a
+discarded overlay, with the staged product copies mounted where the claimed
+producer puts them. In that view it:
+
+1. sources `env.sh` once as the Browser and tools recipes do, then
+   `jsc/common.sh`, then `env.sh` twice more, and requires every round to
+   resolve the same tools and values;
+2. compares the product's `wasiSysrootInputs` result, with the Waffle
+   directory its builder resolves, against the original sysroot receipt,
+   field by field;
+3. compares `jsc_inputs_hash` against the original JSC input stamp;
+4. requires every pinned tool on the sourced PATH to have its configured
+   bytes, CMake and Ninja at the receipt paths, SDK tools from the native SDK,
+   and Wasmtime, Binaryen, wasm-tools and Rust from the private copies;
+5. runs the controller's exact native recipe string, which must take the
+   original receipt's verification branch.
+
+Product and native stat and Git status are compared before and after.
 
 The launcher validates all inputs before calling the exact PR458 guard. The
 absolute guarded command is Bun running this control checkout's `after-claim`

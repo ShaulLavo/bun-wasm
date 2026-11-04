@@ -1,14 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { C1_COPIES, C1_POLICY, assertIdentity, fail, git, inside, parseC1PreflightConfig, record, sourceIdentity, copyTreeIdentity, validateBunPatchSeries, validateC1Preflight,
-  type C1Policy, type C1PreflightConfig, type C1PreflightResult } from "./c1-producer-preflight.ts";
+import { C1_COPIES, C1_POLICY, assertIdentity, fail, git, inside, parseC1PreflightConfig, record, sha256, sourceIdentity, stagedSelection, stagedTreeIdentity, validateBunPatchSeries, validateC1Preflight,
+  type C1Policy, type C1PreflightConfig, type C1PreflightResult, type SourceIdentity } from "./c1-producer-preflight.ts";
 import inventory from "./c1-producer-inputs.json";
 import { inputCommand } from "./c1-producer-process.ts";
 import { preparedController } from "./c1-producer-controller.ts";
 import { preparedEnvironment } from "./c1-producer-environment.ts";
+import { proveSourcedEntry, type SourcedEntryProof } from "./c1-producer-entry.ts";
 
 export type PreclaimMode = "check" | "dry-run" | "launch";
+/** The one producer unit the launcher may start. Unit 4 is exhausted. */
+export const C1_UNIT = "5";
 const controlRoot = resolve(import.meta.dir, "..");
 const entry = join(import.meta.dir, "c1-producer-launch.ts");
 
@@ -21,7 +24,8 @@ async function copyInput(name: string, source: string, target: string, created: 
   mkdirSync(target);
   created.push(target);
   // Reflinks are private inodes. Never hard-link a writable cache to its seed.
-  const args = name === "tools" ? ["-a", "--parents", "--reflink=auto", "--"].concat(inventory.copySelections.tools, [target])
+  const selection = stagedSelection(name);
+  const args = selection ? ["-a", "--parents", "--reflink=auto", "--"].concat(selection, [target])
     : ["-a", "--reflink=auto", "--", `${source}/.`, `${target}/`];
   await inputCommand("/usr/bin/cp", args, { cwd: source, signal });
   rebaseInternalLinks(source, target, target);
@@ -43,12 +47,13 @@ function rebaseLink(source: string, target: string, path: string): void {
 
 function checkStaged(config: C1PreflightConfig, productRoot: string): void {
   for (const [name, path] of Object.entries(C1_COPIES)) {
-    const expected = config.copies[name];
-    if (!expected) fail(`missing staged inventory ${name}`);
-    const actual = copyTreeIdentity(name, destination(config, name, path, productRoot));
+    const input = config.copies[name];
+    if (!input) fail(`missing staged inventory ${name}`);
+    // The donor itself was authenticated against the full copy identity.
+    const expected = stagedSelection(name) ? stagedTreeIdentity(name, input.path) : input;
+    const actual = stagedTreeIdentity(name, destination(config, name, path, productRoot));
     if (actual.sha256 !== expected.sha256 || actual.bytes !== expected.bytes || actual.files !== expected.files) fail(`staged copy differs: ${name}`);
   }
-  validateBunPatchSeries(productRoot, join(productRoot, C1_COPIES.bun));
 }
 function exportProduct(config: C1PreflightConfig, target: string): void {
   mkdirSync(target);
@@ -67,14 +72,19 @@ function removePreparedPaths(created: string[]): void {
 function assertRemoved(path: string): void {
   if (existsSync(path)) fail(`cleanup failed: ${path}`);
 }
-export async function prepareC1PrivateRoot(config: C1PreflightConfig, mode: "dry-run" | "claimed", onReady: (productRoot: string) => void | Promise<void>, signal = new AbortController().signal): Promise<void> {
+/**
+ * `proof` stages every copy at its producer location without touching the
+ * product: product copies go under the private root for read-only mounting.
+ * `dry-run` also exports the tracked product as an input snapshot.
+ */
+export async function prepareC1PrivateRoot<T>(config: C1PreflightConfig, mode: "proof" | "dry-run" | "claimed", onReady: (productRoot: string) => T | Promise<T>, signal = new AbortController().signal): Promise<T> {
   const created: string[] = [];
   // Teardown is installed before the first private write. A claimed report and
   // any producer artifact remain evidence on every outcome.
   try {
     signal.throwIfAborted();
     mkdirSync(config.privateRoot, { mode: 0o700 }); created.push(config.privateRoot);
-    const productRoot = mode === "dry-run" ? join(config.privateRoot, "source-snapshot") : config.sourceRoot;
+    const productRoot = mode === "claimed" ? config.sourceRoot : join(config.privateRoot, mode === "dry-run" ? "source-snapshot" : "product-inputs");
     if (mode === "dry-run") exportProduct(config, productRoot);
     for (const [name, path] of Object.entries(C1_COPIES)) {
       const value = config.copies[name];
@@ -83,13 +93,14 @@ export async function prepareC1PrivateRoot(config: C1PreflightConfig, mode: "dry
       await copyInput(name, value.path, target, created, signal);
     }
     checkStaged(config, productRoot);
+    validateBunPatchSeries(mode === "proof" ? config.sourceRoot : productRoot, join(productRoot, C1_COPIES.bun));
     signal.throwIfAborted();
     for (const path of ["dist", "web/dist"]) {
       const output = join(productRoot, path);
       if (lstatSync(output, { throwIfNoEntry: false })) fail(`product output already exists: ${path}`);
       created.push(output);
     }
-    await onReady(productRoot);
+    return await onReady(productRoot);
   } finally {
     removePreparedPaths(created);
     if (mode === "claimed") writeCleanupReceipt(config, created);
@@ -128,12 +139,28 @@ async function runController(config: C1PreflightConfig, result: C1PreflightResul
   await inputCommand(config.command.executable.path, [controller], { cwd: config.sourceRoot, env, signal });
 }
 
+/**
+ * The parent-issued record must authorize exactly one unit 5 for this product,
+ * these configuration bytes, their fresh roots and this control checkout.
+ */
+export function validateUnitAuthority(authority: unknown, config: C1PreflightConfig, configSha256: string, control: SourceIdentity): void {
+  if (!record(authority)) fail("unit authority is not a JSON object");
+  if (String(authority.unit) === "4") fail("unit 4 authority is exhausted; launch requires the fresh unit 5 record");
+  if (String(authority.unit) !== C1_UNIT || authority.producerAuthorized !== true || authority.authorizedUnits !== 1) fail("launch requires exactly one authorized unit 5 producer");
+  const { source, freshRoots, control: pinned, candidateConfig } = authority;
+  if (!record(source) || source.runnerFixCommit !== config.source.head || source.runnerFixTree !== config.source.tree) fail("unit 5 authority does not name the exact product source");
+  if (!record(freshRoots) || freshRoots.reportRoot !== config.reportRoot || freshRoots.artifactRoot !== config.artifactRoot || freshRoots.privateRoot !== config.privateRoot) fail("unit 5 authority does not bind this configuration's fresh roots");
+  if (!record(pinned) || pinned.head !== control.head || pinned.tree !== control.tree) fail("unit 5 authority does not pin this control checkout");
+  if (!record(candidateConfig) || candidateConfig.sha256 !== configSha256) fail("unit 5 authority does not bind these configuration bytes");
+}
+function authorizeFromEnvironment(configBytes: Uint8Array): (config: C1PreflightConfig) => void {
+  return config => {
+    const path = process.env.C1_AUTHORITY_PATH;
+    if (!path || !isAbsolute(path)) fail("launch requires the parent-issued unit 5 authority path in C1_AUTHORITY_PATH");
+    validateUnitAuthority(JSON.parse(readFileSync(path, "utf8")), config, sha256(configBytes), sourceIdentity(controlRoot));
+  };
+}
 async function launchGuard(config: C1PreflightConfig, receipt: Uint8Array, signal: AbortSignal): Promise<void> {
-  const authorityPath = process.env.C1_AUTHORITY_PATH;
-  if (!authorityPath || !isAbsolute(authorityPath)) fail("launch requires the parent-provided fresh unit4 authority path");
-  const authority: unknown = JSON.parse(readFileSync(authorityPath, "utf8"));
-  if (!record(authority) || authority.producerAuthorized !== true || authority.authorizedUnits !== 1 || String(authority.unit) !== "4" || !record(authority.source)
-    || authority.source.runnerFixCommit !== config.source.head || authority.source.runnerFixTree !== config.source.tree) fail("launch requires fresh unit4 authority for the exact product source");
   const control = sourceIdentity(controlRoot);
   if (inside(config.sourceRoot, controlRoot) || inside(controlRoot, config.sourceRoot)) fail("control tooling must be separate from the product checkout");
   const payload = Buffer.from(JSON.stringify({ config, control, receipt: Buffer.from(receipt).toString("base64") })).toString("base64");
@@ -143,20 +170,28 @@ async function launchGuard(config: C1PreflightConfig, receipt: Uint8Array, signa
   // Keep its parent alive until that cleanup has finished.
   await inputCommand(config.guard.node.path, [config.guard.script.path, "--report-root", config.reportRoot, "--", process.execPath, entry, "after-claim", payload], { cwd: controlRoot, signal, terminationGraceMs: 65000 });
 }
-export async function runC1Preclaim(config: C1PreflightConfig, mode: PreclaimMode, options: {
+export type SourcedEntry<T = SourcedEntryProof> = (config: C1PreflightConfig, productInputs: string, signal: AbortSignal) => T | Promise<T>;
+export async function runC1Preclaim<T = SourcedEntryProof>(config: C1PreflightConfig, mode: PreclaimMode, options: {
   readonly policy?: C1Policy;
   readonly receipt?: Uint8Array;
+  readonly authorize?: (config: C1PreflightConfig) => void;
+  readonly entry?: SourcedEntry<T>;
   readonly guard?: (config: C1PreflightConfig, receipt: Uint8Array, signal: AbortSignal) => void | Promise<void>;
   readonly signal?: AbortSignal;
-} = {}): Promise<C1PreflightResult> {
+} = {}): Promise<C1PreflightResult & { readonly sourcedEntry: T }> {
   const policy = options.policy ?? C1_POLICY;
   // No preparer imports, writes, report mkdir, guard or build before validation.
   const bytes = options.receipt ?? readFileSync(policy.network.receiptPath);
   const result = validateC1Preflight(config, bytes, policy);
+  if (mode === "launch" && !options.authorize) fail("launch requires the parent-issued unit 5 authority");
+  if (mode === "launch") options.authorize?.(config);
   const signal = options.signal ?? new AbortController().signal;
-  if (mode === "dry-run") await prepareC1PrivateRoot(config, "dry-run", () => {}, signal);
+  // Every mode runs the exact recipe entry read-only, in the environment staged
+  // copies produce, before any claim. The private root is removed again first.
+  const entry = options.entry ?? (proveSourcedEntry as SourcedEntry<T>);
+  const sourcedEntry = await prepareC1PrivateRoot(config, mode === "dry-run" ? "dry-run" : "proof", productInputs => entry(config, productInputs, signal), signal);
   if (mode === "launch") await (options.guard ?? launchGuard)(config, bytes, signal);
-  return result;
+  return { ...result, sourcedEntry };
 }
 async function afterClaim(payload: string, signal: AbortSignal): Promise<void> {
   const value: unknown = JSON.parse(Buffer.from(payload, "base64").toString("utf8"));
@@ -174,8 +209,9 @@ async function main(signal: AbortSignal): Promise<void> {
   if (extra.length || !arg) fail("Usage: bun /pinned/control/scripts/c1-producer-launch.ts CONFIG.json [check|dry-run|launch]");
   if (arg === "after-claim") { await afterClaim(mode, signal); return; }
   if (mode !== "check" && mode !== "dry-run" && mode !== "launch") fail("invalid mode");
-  const config = parseC1PreflightConfig(JSON.parse(readFileSync(arg, "utf8")));
-  const result = await runC1Preclaim(config, mode, { signal });
+  const bytes = readFileSync(arg);
+  const config = parseC1PreflightConfig(JSON.parse(bytes.toString("utf8")));
+  const result = await runC1Preclaim(config, mode, { signal, authorize: authorizeFromEnvironment(bytes) });
   process.stdout.write(JSON.stringify({ status: "preflight-passed", mode, control: sourceIdentity(controlRoot), ...result, reportRootCreated: existsSync(config.reportRoot), guardInvoked: mode === "launch", producerStarted: mode === "launch" ? null : false }, null, 2) + "\n");
 }
 if (import.meta.main) {

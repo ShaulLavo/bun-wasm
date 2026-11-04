@@ -197,5 +197,9 @@
       "waffle-native/5f3d329f35be618e5b4d822c0ee933bbfd9a10f5"
     ]
   },
+  "receiptCanonicalTools": [
+    "cmake",
+    "ninja"
+  ],
   "controllerTemplateSha256": "f22817c55641c22a6d5bc6ad938c249318ca612d6b01b9b203b56ed9f95d0383"
 }

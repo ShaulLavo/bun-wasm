@@ -6,8 +6,8 @@ import { execFileSync } from "node:child_process";
 import inventory from "./c1-producer-inputs.json";
 import { publicationEvidencePaths } from "./c1-controller-publication.ts";
 import { C1_FD3, C1_SOURCE, fileIdentity, parseC1PreflightConfig, sha256, sourceIdentity, treeIdentity, copyTreeIdentity, validateReceipt, validateSourceIdentity, validateTools,
-  validateSysrootReuse, type C1Policy, type C1PreflightConfig } from "./c1-producer-preflight.ts";
-import { prepareC1PrivateRoot, runC1Preclaim } from "./c1-producer-launch.ts";
+  type C1Policy, type C1PreflightConfig } from "./c1-producer-preflight.ts";
+import { C1_UNIT, prepareC1PrivateRoot, runC1Preclaim, validateUnitAuthority } from "./c1-producer-launch.ts";
 
 const sysrootBuilderSource = execFileSync("git", ["show", `${C1_SOURCE.head}:scripts/build-wasi-sysroot.ts`], { encoding: "utf8" });
 const waffleInputsSource = execFileSync("git", ["show", `${C1_SOURCE.head}:scripts/waffle-release-inputs.ts`], { encoding: "utf8" });
@@ -121,9 +121,15 @@ async function withFixture(run: (value: ReturnType<typeof fixture>) => void | Pr
   try { await run(fixture(root)); }
   finally { rmSync(root, { recursive: true, force: true }); expect(existsSync(root)).toBe(false); }
 }
+// The sourced recipe entry has its own executable tests in c1-producer-entry.test.ts.
+// Here it is a recorder that sees the staged private root.
+function recorded(calls: string[]) {
+  return { authorize: () => { calls.push("authorize"); }, entry: (config: C1PreflightConfig) => { calls.push("entry"); expect(existsSync(config.privateRoot)).toBe(true); },
+    guard: () => { calls.push("guard"); } };
+}
 async function refused(value: ReturnType<typeof fixture>): Promise<void> {
   const calls: string[] = [];
-  await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, guard: () => { calls.push("guard"); } })).rejects.toThrow();
+  await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, ...recorded(calls) })).rejects.toThrow();
   expect(calls).toEqual([]);
   for (const path of [value.config.reportRoot, value.config.artifactRoot, value.config.privateRoot]) expect(existsSync(path)).toBe(false);
 }
@@ -148,15 +154,22 @@ test("correct nonzero Network receipt derives size and hash together", () => wit
 }));
 test("valid synthetic inputs reach the outer guard before private preparation", () => withFixture(async value => {
   const events: string[] = [];
-  await runC1Preclaim(value.config, "launch", { policy: value.policy, guard: async config => {
+  await runC1Preclaim(value.config, "launch", { policy: value.policy, authorize: () => {}, entry: (config, inputs) => {
+    events.push("entry"); expect(existsSync(join(inputs, "vendor/boringssl/include/openssl/evp.h"))).toBe(true);
+    expect(existsSync(join(config.privateRoot, inventory.copies.tools, "wasmtime/fixture"))).toBe(true);
+    for (const path of inventory.receiptCanonicalTools) expect(existsSync(join(config.privateRoot, inventory.copies.tools, path))).toBe(false);
+    expect(existsSync(join(config.sourceRoot, "vendor/boringssl"))).toBe(false);
+  }, guard: async config => {
     expect(existsSync(config.privateRoot)).toBe(false); expect(existsSync(config.reportRoot)).toBe(false);
     events.push("guard"); mkdirSync(config.reportRoot);
     await prepareC1PrivateRoot(config, "claimed", product => { events.push("prepared"); expect(existsSync(join(product, "vendor/boringssl/include/openssl/evp.h"))).toBe(true); events.push("controller"); });
   } });
-  expect(events).toEqual(["guard", "prepared", "controller"]); expect(existsSync(value.config.privateRoot)).toBe(false);
+  expect(events).toEqual(["entry", "guard", "prepared", "controller"]); expect(existsSync(value.config.privateRoot)).toBe(false);
 }));
 test("dry-run prepares exact input snapshot, preserves tracked nested fixtures, then removes its private copies", () => withFixture(async value => {
-  const result = await runC1Preclaim(value.config, "dry-run", { policy: value.policy });
+  const calls: string[] = [];
+  const result = await runC1Preclaim(value.config, "dry-run", { policy: value.policy, ...recorded(calls) });
+  expect(calls).toEqual(["entry"]);
   expect(result.receipt.bytes).toBeGreaterThan(0); expect(existsSync(value.config.reportRoot)).toBe(false);
   await prepareC1PrivateRoot(value.config, "dry-run", product => {
     expect(readFileSync(join(product, "tests/fixture/node_modules/pkg/index.js"), "utf8")).toBe("tracked nested fixture\n");
@@ -306,11 +319,11 @@ test("sparse WebKit preflight accepts omitted files but rejects changed required
   expect(existsSync(join(webkit, "Source/WebCore/omitted.txt"))).toBe(false);
   const index = fileIdentity(join(webkit, ".git/index"));
   const head = execFileSync("git", ["-C", webkit, "rev-parse", "HEAD"], { encoding: "utf8" });
-  await runC1Preclaim(value.config, "check", { policy: value.policy });
+  await runC1Preclaim(value.config, "check", { policy: value.policy, entry: () => {} });
   expect(fileIdentity(index.path)).toEqual(index);
   put(join(webkit, "Source/JavaScriptCore/runtime/OptionsList.h"), "changed required source\n");
   const config = { ...value.config, native: { ...value.config.native, files: value.config.native.files.map(file => fileIdentity(file.path)) } };
-  await expect(runC1Preclaim(config, "check", { policy: value.policy })).rejects.toThrow("diff --quiet");
+  await expect(runC1Preclaim(config, "check", { policy: value.policy, entry: () => {} })).rejects.toThrow("diff --quiet");
   expect(fileIdentity(index.path)).toEqual(index);
   expect(execFileSync("git", ["-C", webkit, "rev-parse", "HEAD"], { encoding: "utf8" })).toBe(head);
   for (const path of [config.reportRoot, config.artifactRoot, config.privateRoot]) expect(existsSync(path)).toBe(false);
@@ -361,33 +374,37 @@ while True: time.sleep(1)
 }));
 
 
-test("the maintained sysroot comparison rejects relocated tools with identical bytes before claim", () => withFixture(async value => {
-  const { preparedEnvironment } = await import("./c1-producer-environment.ts");
-  const tool = value.config.tools.find(entry => entry.name === "cmake");
-  if (!tool) throw Error("fixture CMake missing");
-  const relocated = join(dirname(value.config.privateRoot), "relocated-tools");
-  for (const name of ["cmake", "ninja"]) {
-    const path = join(relocated, name); put(path, readFileSync(tool.path, "utf8")); chmodSync(path, 0o700);
-    expect(fileIdentity(path).sha256).toBe(tool.sha256);
-  }
-  const env = preparedEnvironment(value.config);
-  expect(() => validateSysrootReuse(value.config, { ...env, PATH: `${relocated}:${env.PATH ?? ""}` })).toThrow("maintained sysroot reuse receipt differs");
-  expect(() => validateSysrootReuse(value.config, env)).not.toThrow();
-  const relocatedConfig = { ...value.config, tools: value.config.tools.map(entry => entry.name === "cmake" ? { ...fileIdentity(join(relocated, "cmake")), name: entry.name } : entry) };
-  await refused({ ...value, config: relocatedConfig });
-  const events: string[] = [];
-  await runC1Preclaim(value.config, "launch", { policy: value.policy, guard: () => { events.push("guard"); } });
-  expect(events).toEqual(["guard"]);
-  expect(existsSync(value.config.reportRoot)).toBe(false);
+test("a launch reaches the read-only sourced entry only after unit authority", () => withFixture(async value => {
+  const calls: string[] = [];
+  await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, entry: () => { calls.push("entry"); }, guard: () => { calls.push("guard"); } })).rejects.toThrow("unit 5 authority");
+  await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, ...recorded(calls), authorize: () => { calls.push("authorize"); throw Error("refused authority"); } })).rejects.toThrow("refused authority");
+  expect(calls).toEqual(["authorize"]);
+  await runC1Preclaim(value.config, "check", { policy: value.policy, ...recorded(calls) });
+  expect(calls).toEqual(["authorize", "entry"]);
+  for (const path of [value.config.reportRoot, value.config.artifactRoot, value.config.privateRoot]) expect(existsSync(path)).toBe(false);
 }));
 
-test("changed native sysroot environment is rejected even after refreshing its file inventory", () => withFixture(async value => {
-  const path = join(value.config.native.sysroot, "bun-wasm-sysroot.json");
-  const receipt = JSON.parse(readFileSync(path, "utf8")); receipt.environment.CFLAGS = "different input"; put(path, JSON.stringify(receipt));
-  const config = { ...value.config, native: { ...value.config.native, files: value.config.native.files.map(file => file.path === path ? fileIdentity(path) : file) } };
-  await refused({ ...value, config });
+test("a failed sourced entry leaves every root unclaimed and never reaches the guard", () => withFixture(async value => {
+  const calls: string[] = [];
+  await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, ...recorded(calls), entry: () => { calls.push("entry"); throw Error("Sysroot inputs changed"); } })).rejects.toThrow("Sysroot inputs changed");
+  expect(calls).toEqual(["authorize", "entry"]);
+  for (const path of [value.config.reportRoot, value.config.artifactRoot, value.config.privateRoot]) expect(existsSync(path)).toBe(false);
 }));
 
+function unitAuthority(config: C1PreflightConfig, control: { head: string; tree: string }, configSha256: string, unit: string = C1_UNIT) {
+  return { unit, producerAuthorized: true, authorizedUnits: 1, source: { runnerFixCommit: config.source.head, runnerFixTree: config.source.tree },
+    freshRoots: { reportRoot: config.reportRoot, artifactRoot: config.artifactRoot, privateRoot: config.privateRoot }, control, candidateConfig: { sha256: configSha256 } };
+}
+test("launch accepts only the fresh unit 5 record bound to this config, its roots and this control", () => withFixture(value => {
+  const control = { head: "c".repeat(40), tree: "d".repeat(40) }; const digest = "e".repeat(64);
+  const authority = unitAuthority(value.config, control, digest);
+  expect(() => validateUnitAuthority(authority, value.config, digest, control)).not.toThrow();
+  expect(() => validateUnitAuthority(unitAuthority(value.config, control, digest, "4"), value.config, digest, control)).toThrow("unit 4 authority is exhausted");
+  const changed: unknown[] = [{ ...authority, authorizedUnits: 2 }, { ...authority, producerAuthorized: "yes" }, { ...authority, unit: "6" },
+    { ...authority, source: { ...authority.source, runnerFixTree: "0".repeat(40) } }, { ...authority, freshRoots: { ...authority.freshRoots, privateRoot: "/work/tmp/bun-wasm-c1-u4-1104-01" } },
+    { ...authority, control: { ...control, head: "f".repeat(40) } }, { ...authority, candidateConfig: { sha256: "0".repeat(64) } }, { ...authority, candidateConfig: undefined }];
+  for (const record of changed) expect(() => validateUnitAuthority(record, value.config, digest, control)).toThrow("unit 5");
+}));
 
 test("original publication evidence cannot be omitted from native identities before claim", () => withFixture(async value => {
   const evidence = new Set(publicationEvidencePaths(value.config.native));

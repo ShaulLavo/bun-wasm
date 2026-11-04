@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type StdioOptions } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -30,9 +30,12 @@ export async function inputCommand(command: string, args: readonly string[], opt
   readonly env?: NodeJS.ProcessEnv;
   readonly signal: AbortSignal;
   readonly terminationGraceMs?: number;
+  /** Open file descriptor for combined stdout and stderr, like a controller recipe log. */
+  readonly output?: number;
 }): Promise<void> {
   options.signal.throwIfAborted();
-  const child = spawn(command, args.slice(), { cwd: options.cwd, env: options.env, stdio: "inherit", detached: true });
+  const stdio: StdioOptions = options.output === undefined ? "inherit" : ["ignore", options.output, options.output];
+  const child = spawn(command, args.slice(), { cwd: options.cwd, env: options.env, stdio, detached: true });
   let escalation: ReturnType<typeof setTimeout> | undefined;
   let stopping = false;
   const stop = () => {

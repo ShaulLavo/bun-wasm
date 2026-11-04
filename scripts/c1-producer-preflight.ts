@@ -4,7 +4,7 @@ import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkd
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import inventory from "./c1-producer-inputs.json";
-import { preparedEnvironment, sysrootBuildTools } from "./c1-producer-environment.ts";
+import { sysrootBuildTools } from "./c1-producer-environment.ts";
 import { publicationEvidencePaths, validatePublicationEvidence } from "./c1-controller-publication.ts";
 
 export const C1_SOURCE = inventory.source;
@@ -124,6 +124,15 @@ export function treeIdentity(path: string, selection?: readonly string[]): TreeI
 }
 export function copyTreeIdentity(name: string, path: string): TreeIdentity {
   return treeIdentity(path, name === "tools" ? inventory.copySelections.tools : undefined);
+}
+// The donor identity still covers CMake and Ninja, but they are not staged. The
+// original sysroot receipt pins their canonical installs, and the product env.sh
+// prepends $WASM_TOOLS/cmake/bin and $WASM_TOOLS/ninja on every sourcing.
+export function stagedSelection(name: string): readonly string[] | undefined {
+  return name === "tools" ? inventory.copySelections.tools.filter(path => !inventory.receiptCanonicalTools.includes(path)) : undefined;
+}
+export function stagedTreeIdentity(name: string, path: string): TreeIdentity {
+  return treeIdentity(path, stagedSelection(name));
 }
 function validateTree(value: TreeIdentity, label: string): TreeIdentity {
   const actual = copyTreeIdentity(label, value.path);
@@ -359,32 +368,11 @@ function validateSysroot(config: C1PreflightConfig): void {
   if (receipt.builderSha256 !== runtimeFiles["scripts/build-wasi-libc.sh"] || receipt.patchSha256 !== runtimeFiles["patches/wasi-libc/preopen-scan.patch"]
     || receipt.libcSha256 !== fileIdentity(join(config.native.sysroot, "lib/wasm32-wasip1/libc.a")).sha256
     || receipt.sdkVersion !== readFileSync(join(config.native.sdk, "VERSION"), "utf8")) fail("sysroot receipt differs from builder, patch, libc or SDK");
-  validateSysrootReuse(config);
-}
-export function validateSysrootReuse(config: C1PreflightConfig, environment = preparedEnvironment(config)): void {
-  const tools = config.copies.tools;
-  const bun = config.tools.find(tool => tool.name === "bun");
-  if (!tools || !bun) fail("sysroot reuse tools missing");
-  const source = `
-import { readFile, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-const { wasiSysrootInputs } = await import(pathToFileURL(${JSON.stringify(join(config.sourceRoot, "scripts/build-wasi-sysroot.ts"))}).href);
-const sdk = ${JSON.stringify(config.native.sdk)};
-const output = ${JSON.stringify(config.native.sysroot)};
-const release = JSON.parse(await readFile(${JSON.stringify(join(config.sourceRoot, "scripts/waffle-release-inputs.json"))}, 'utf8'));
-const waffle = join(${JSON.stringify(tools.path)}, 'waffle-native', release.sourceCommit, release.packagePath);
-const inputs = await wasiSysrootInputs({waffle, sdk});
-const libcSha256 = new Bun.CryptoHasher('sha256').update(await Bun.file(join(output, 'lib/wasm32-wasip1/libc.a')).arrayBuffer()).digest('hex');
-const receipt = JSON.parse(await readFile(join(output, 'bun-wasm-sysroot.json'), 'utf8'));
-if (JSON.stringify(receipt) !== JSON.stringify({...inputs, libcSha256})) throw new Error('maintained sysroot reuse receipt differs under prepared environment');
-for (const entry of inputs.sdkOverlays) {
-  if (await realpath(join(output, entry.path)) !== entry.target) throw new Error('maintained sysroot overlay differs: ' + entry.path);
-}
-process.stdout.write('maintained-sysroot-reuse-verified');
-`;
-  const verified = execFileSync(bun.path, ["--eval", source], { cwd: config.sourceRoot, env: environment, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  if (verified !== "maintained-sysroot-reuse-verified") fail("maintained sysroot reuse check did not complete");
+  // The full receipt comparison runs in the sourced recipe environment before the
+  // claim (c1-producer-entry.ts). Here, only reject receipt tools that a private
+  // copy could replace.
+  const staged = [config.privateRoot].concat(Object.values(config.copies).map(copy => copy.path));
+  for (const path of Object.values(sysrootBuildTools(config))) if (staged.some(root => inside(root, path))) fail(`sysroot receipt tool is inside a private copy: ${path}`);
 }
 function validateShell(root: string, product: string): void {
   const pkg: unknown = JSON.parse(readFileSync(join(product, "web/package.json"), "utf8"));
@@ -448,12 +436,7 @@ function validateNativeContract(config: C1PreflightConfig): void {
   const root = execFileSync(rustTool.path, ["--print", "sysroot"], { encoding: "utf8" }).trim();
   required(root, ["lib/rustlib/src/rust/library/Cargo.toml", "lib/rustlib/wasm32-wasip1/lib"]);
   if (!inside(rust.path, root)) fail("active Rust toolchain is outside the explicit private copy source");
-  // Only read-only identity helpers, never the producer, compiler, preparer or
-  // guest. jsc_inputs_hash itself has no setup/repair step.
-  const current = execFileSync("/usr/bin/bash", ["-euo", "pipefail", "-c", 'source "$1/jsc/common.sh"; jsc_inputs_hash', "c1-jsc-input-check", config.sourceRoot], {
-    encoding: "utf8", env: { ...process.env, JSC_BUILD_DIR: config.native.jsc, WASI_SDK_PATH: config.native.sdk, BUN_WASM_SYSROOT: config.native.sysroot },
-  }).trim();
-  if (current !== readFileSync(join(config.native.jsc, "build/jsc/.bunwasm-inputs"), "utf8").trim()) fail("JSC original input stamp differs from product source/environment; no native rebuild is authorized by preflight");
+  // The JSC input stamp is compared in the sourced recipe environment before the claim.
   validateWebkit(config);
 }
 function validateWebkit(config: C1PreflightConfig): void {

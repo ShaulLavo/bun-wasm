@@ -1,4 +1,5 @@
 import { sha256, fail } from "./c1-producer-preflight.ts";
+import { NATIVE_ENTRY_PREFIX, NATIVE_ENTRY_SUFFIX } from "./c1-producer-entry.ts";
 import inventory from "./c1-producer-inputs.json";
 import { resolve } from "node:path";
 
@@ -41,7 +42,7 @@ export function preparedController(original: string): string {
     return shlex.join(args)
 
 def native_check():
-    return 'source jsc/common.sh; check_jsc_inputs_stamp; ' + shlex.quote(BUN) + ' scripts/build-wasi-sysroot.ts'
+    return ${JSON.stringify(NATIVE_ENTRY_PREFIX)} + shlex.quote(BUN) + ${JSON.stringify(NATIVE_ENTRY_SUFFIX)}
 
 def produce():
     run('native-before.log', native_check())
