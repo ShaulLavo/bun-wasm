@@ -1,23 +1,46 @@
 import { spawn } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 
-/** Own the subprocess group until it has stopped, including cancellation. */
+function absentProcess(error: unknown): boolean {
+  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ESRCH");
+}
+function runningGroupMember(pid: string, group: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return Number(fields[2]) === group && fields[0] !== "Z" && fields[0] !== "X";
+  } catch (error) {
+    if (!absentProcess(error)) throw error;
+    return false;
+  }
+}
+function groupRunning(group: number): boolean {
+  return readdirSync("/proc").some(pid => /^\d+$/.test(pid) && runningGroupMember(pid, group));
+}
+function signalGroup(group: number | undefined, signal: NodeJS.Signals): void {
+  if (group === undefined) return;
+  try { process.kill(-group, signal); }
+  catch (error) { if (!absentProcess(error)) throw error; }
+}
+
+/** Own the entire Linux process group until no recipe can use its inputs. */
 export async function inputCommand(command: string, args: readonly string[], options: {
   readonly cwd: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly signal: AbortSignal;
+  readonly terminationGraceMs?: number;
 }): Promise<void> {
   options.signal.throwIfAborted();
   const child = spawn(command, args.slice(), { cwd: options.cwd, env: options.env, stdio: "inherit", detached: true });
   let escalation: ReturnType<typeof setTimeout> | undefined;
+  let stopping = false;
   const stop = () => {
-    send("SIGTERM");
-    escalation ??= setTimeout(() => send("SIGKILL"), 5000);
+    if (stopping) return;
+    stopping = true;
+    signalGroup(child.pid, "SIGTERM");
+    escalation = setTimeout(() => signalGroup(child.pid, "SIGKILL"), options.terminationGraceMs ?? 30000);
   };
-  function send(signal: NodeJS.Signals): void {
-    if (!child.pid) return;
-    try { process.kill(-child.pid, signal); }
-    catch (error) { if (!(error instanceof Error) || !("code" in error) || error.code !== "ESRCH") throw error; }
-  }
   options.signal.addEventListener("abort", stop, { once: true });
   if (options.signal.aborted) stop();
   try {
@@ -28,6 +51,8 @@ export async function inputCommand(command: string, args: readonly string[], opt
     options.signal.throwIfAborted();
   } finally {
     options.signal.removeEventListener("abort", stop);
+    if (child.pid !== undefined && groupRunning(child.pid)) stop();
+    while (child.pid !== undefined && groupRunning(child.pid)) await delay(20);
     if (escalation) clearTimeout(escalation);
   }
 }

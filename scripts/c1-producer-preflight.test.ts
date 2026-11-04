@@ -5,10 +5,36 @@ import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import inventory from "./c1-producer-inputs.json";
 import { C1_FD3, C1_SOURCE, fileIdentity, parseC1PreflightConfig, sha256, sourceIdentity, treeIdentity, copyTreeIdentity, validateReceipt, validateSourceIdentity, validateTools,
-  type C1Policy, type C1PreflightConfig } from "./c1-producer-preflight.ts";
+  validateSysrootReuse, type C1Policy, type C1PreflightConfig } from "./c1-producer-preflight.ts";
 import { prepareC1PrivateRoot, runC1Preclaim } from "./c1-producer-launch.ts";
 
-function put(path: string, text = "fixture\n"): void { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); }
+const sysrootBuilderSource = execFileSync("git", ["show", `${C1_SOURCE.head}:scripts/build-wasi-sysroot.ts`], { encoding: "utf8" });
+const waffleInputsSource = execFileSync("git", ["show", `${C1_SOURCE.head}:scripts/waffle-release-inputs.ts`], { encoding: "utf8" });
+function prepareSyntheticSysroot(source: string, sdk: string, sysroot: string, tools: string, tool: string): void {
+  put(join(source, "scripts/build-wasi-sysroot.ts"), sysrootBuilderSource);
+  put(join(source, "scripts/waffle-release-inputs.ts"), waffleInputsSource);
+  for (const name of ["clang", "llvm-ar", "llvm-nm", "llvm-ranlib"]) {
+    const command = join(sdk, "bin", name);
+    put(command, "#!/bin/sh\nprintf 'synthetic SDK tool\\n'\n"); chmodSync(command, 0o700);
+  }
+  for (const name of ["cmake", "ninja"]) symlinkSync(tool, join(dirname(tool), name));
+  for (const path of ["include/c++", "include/wasm32-wasip1/noeh", "lib/wasm32-wasip1/noeh"]) {
+    const target = join(sdk, "share/wasi-sysroot", path); mkdirSync(target, { recursive: true });
+    for (const archive of ["libc++.a", "libc++abi.a"]) put(join(target, archive));
+    rmSync(join(sysroot, path), { recursive: true, force: true });
+    mkdirSync(dirname(join(sysroot, path)), { recursive: true }); symlinkSync(target, join(sysroot, path));
+  }
+  const body = `
+import {wasiSysrootInputs} from ${JSON.stringify(join(source, "scripts/build-wasi-sysroot.ts"))};
+const inputs = await wasiSysrootInputs({waffle:${JSON.stringify(join(tools, "waffle-native/5f3d329f35be618e5b4d822c0ee933bbfd9a10f5/packages/waffle"))},sdk:${JSON.stringify(sdk)}});
+const libcSha256 = new Bun.CryptoHasher('sha256').update(await Bun.file(${JSON.stringify(join(sysroot, "lib/wasm32-wasip1/libc.a"))}).arrayBuffer()).digest('hex');
+process.stdout.write(JSON.stringify({...inputs,libcSha256}));`;
+  put(join(sysroot, "bun-wasm-sysroot.json"), execFileSync(process.execPath, ["--eval", body], { encoding: "utf8", env: { ...process.env, PATH: `${dirname(tool)}:${process.env.PATH ?? ""}` } }));
+}
+function put(path: string, text = "fixture\n"): void {
+  if (!path.startsWith(`${tmpdir()}/bun-wasm-c1-`)) throw Error(`test write outside owned fixture: ${path}`);
+  mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text);
+}
 function commit(root: string): ReturnType<typeof sourceIdentity> {
   execFileSync("git", ["init", "-q", root]);
   execFileSync("git", ["-C", root, "add", "-f", "."]);
@@ -60,6 +86,7 @@ function fixture(root: string): { config: C1PreflightConfig; policy: C1Policy } 
   const tool = join(root, "tool"); put(tool, `#!/bin/sh\nprintf '%s\\n' '${rust}'\n`); chmodSync(tool, 0o700);
   const guard = join(root, "guard.ts"); put(guard, "synthetic guard is injected only by this test\n");
   const controller = join(root, "controller.py"); put(controller, "never executed\n");
+  prepareSyntheticSysroot(sourceRoot, sdk, sysroot, join(donors, "tools"), tool);
   const runtime = join(root, "runtime.tgz"); const relay = join(root, "relay.tgz"); const programs = join(root, "programs.json"); const program = join(root, "program.tgz");
   put(runtime); put(relay); put(program);
   put(programs, JSON.stringify({ schema: inventory.tuple.programManifestSchema, tag: inventory.tuple.programs, runtime: { waffleHostInterface: 1 }, packages: [{ filename: "program.tgz", ...fileIdentity(program) }] }));
@@ -77,7 +104,7 @@ function fixture(root: string): { config: C1PreflightConfig; policy: C1Policy } 
   const source = commit(sourceRoot);
   const config: C1PreflightConfig = { sourceRoot, source, copies, privateRoot: join(root, "private"), reportRoot: join(root, "report"), artifactRoot: join(root, "artifact"),
     runtime: fileIdentity(runtime), relay: fileIdentity(relay), programs: fileIdentity(programs), programChecksums: fileIdentity(checksums), programArchives: [fileIdentity(program)],
-    tools: inventory.requiredToolchain.map(name => ({ ...fileIdentity(tool), name })), helpers: inventory.requiredHelpers.map(path => fileIdentity(join(sourceRoot, path))),
+    tools: inventory.requiredToolchain.map(name => ({ ...fileIdentity(name === "bun" ? process.execPath : tool), name })), helpers: inventory.requiredHelpers.map(path => fileIdentity(join(sourceRoot, path))),
     native: { jsc, sdk, sysroot, shell, files: inventory.jscPaths.filter(path => path !== "webkit/.git").map(path => fileIdentity(join(jsc, path))).concat([fileIdentity(join(sdk, "VERSION")), fileIdentity(join(sysroot, "bun-wasm-sysroot.json")), fileIdentity(join(sysroot, "lib/wasm32-wasip1/libc.a")), fileIdentity(join(shell, "bash-web-guests.json"))]) },
     guard: { node: fileIdentity(Bun.which("node") ?? "/missing-node"), script: fileIdentity(guard) }, command: { executable: fileIdentity(tool), args: [controller], files: [fileIdentity(controller)] } };
   const receipt = fileIdentity(networkReceipt); const artifact = fileIdentity(networkArtifact);
@@ -141,7 +168,7 @@ test.each(inventory.bunPaths)("missing Bun generated/path input %s fails before 
 test.each(["runtime", "relay", "programs", "programChecksums"] as const)("missing %s archive fails before guard", key => withFixture(value => { rmSync(value.config[key].path); return refused(value); }));
 test.each(["tool", "helper", "controller", "native receipt", "program archive", "copy digest", "guard identity", "guard command"])("mismatched %s fails before guard", kind => withFixture(value => {
   const c = value.config;
-  const paths: Record<string, string | undefined> = { tool: c.tools[0]?.path, helper: c.helpers[0]?.path, controller: c.command.files[0]?.path,
+  const paths: Record<string, string | undefined> = { tool: c.tools.find(entry => entry.name === "cargo")?.path, helper: c.helpers[0]?.path, controller: c.command.files[0]?.path,
     "native receipt": join(c.native.jsc, ".bunwasm-artifacts"), "program archive": c.programArchives[0]?.path, "copy digest": c.copies.cargo?.path, "guard identity": c.guard.script.path, "guard command": c.command.executable.path };
   const path = paths[kind]; if (!path) throw Error("fixture");
   if (kind === "copy digest") put(join(path, "extra"));
@@ -283,4 +310,76 @@ test("sparse WebKit preflight accepts omitted files but rejects changed required
   expect(fileIdentity(index.path)).toEqual(index);
   expect(execFileSync("git", ["-C", webkit, "rev-parse", "HEAD"], { encoding: "utf8" })).toBe(head);
   for (const path of [config.reportRoot, config.artifactRoot, config.privateRoot]) expect(existsSync(path)).toBe(false);
+}));
+
+test("cancellation drains TERM-ignoring recipes before removing private inputs and product outputs", () => withFixture(async value => {
+  const { inputCommand } = await import("./c1-producer-process.ts");
+  const { readFile } = await import("node:fs/promises");
+  const marker = join(dirname(value.config.privateRoot), "recipe.json");
+  const abort = new AbortController();
+  let recipe = 0;
+  mkdirSync(value.config.reportRoot);
+  const running = prepareC1PrivateRoot(value.config, "claimed", async product => {
+    const command = inputCommand("/usr/bin/python3", ["-c", `
+import json, os, signal, sys, time
+from pathlib import Path
+root = Path(sys.argv[1]); marker = Path(sys.argv[2])
+(root / 'dist').mkdir(); (root / 'web/dist').mkdir(parents=True)
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    marker.write_text(json.dumps({'pid':os.getpid()}))
+    while True: time.sleep(1)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+while True: time.sleep(1)
+`, product, marker], { cwd: product, signal: abort.signal, terminationGraceMs: 50 });
+    try {
+      const deadline = Date.now() + 3000;
+      while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(10);
+      const record = JSON.parse(await readFile(marker, "utf8"));
+      recipe = record.pid;
+      expect(recipe).toBeGreaterThan(0);
+      abort.abort(new Error("synthetic recipe cancellation"));
+      await command;
+    } finally {
+      abort.abort();
+      await command.catch(() => {});
+    }
+  }, abort.signal);
+  try {
+    await expect(running).rejects.toThrow();
+    const stat = existsSync(`/proc/${recipe}/stat`) ? readFileSync(`/proc/${recipe}/stat`, "utf8") : "";
+    expect(stat && stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] !== "Z").toBeFalsy();
+    for (const path of [value.config.privateRoot, join(value.config.sourceRoot, "dist"), join(value.config.sourceRoot, "web/dist")]) expect(existsSync(path)).toBe(false);
+    expect(JSON.parse(readFileSync(join(value.config.reportRoot, "cleanup.json"), "utf8"))).toMatchObject({ sourceClean: true, scratchAbsent: true, reportRetained: true });
+  } finally {
+    if (recipe) { try { process.kill(recipe, "SIGKILL"); } catch {} }
+  }
+}));
+
+
+test("the maintained sysroot comparison rejects relocated tools with identical bytes before claim", () => withFixture(async value => {
+  const { preparedEnvironment } = await import("./c1-producer-environment.ts");
+  const tool = value.config.tools.find(entry => entry.name === "cmake");
+  if (!tool) throw Error("fixture CMake missing");
+  const relocated = join(dirname(value.config.privateRoot), "relocated-tools");
+  for (const name of ["cmake", "ninja"]) {
+    const path = join(relocated, name); put(path, readFileSync(tool.path, "utf8")); chmodSync(path, 0o700);
+    expect(fileIdentity(path).sha256).toBe(tool.sha256);
+  }
+  const env = preparedEnvironment(value.config);
+  expect(() => validateSysrootReuse(value.config, { ...env, PATH: `${relocated}:${env.PATH ?? ""}` })).toThrow("maintained sysroot reuse receipt differs");
+  expect(() => validateSysrootReuse(value.config, env)).not.toThrow();
+  const relocatedConfig = { ...value.config, tools: value.config.tools.map(entry => entry.name === "cmake" ? { ...fileIdentity(join(relocated, "cmake")), name: entry.name } : entry) };
+  await refused({ ...value, config: relocatedConfig });
+  const events: string[] = [];
+  await runC1Preclaim(value.config, "launch", { policy: value.policy, guard: () => { events.push("guard"); } });
+  expect(events).toEqual(["guard"]);
+  expect(existsSync(value.config.reportRoot)).toBe(false);
+}));
+
+test("changed native sysroot environment is rejected even after refreshing its file inventory", () => withFixture(async value => {
+  const path = join(value.config.native.sysroot, "bun-wasm-sysroot.json");
+  const receipt = JSON.parse(readFileSync(path, "utf8")); receipt.environment.CFLAGS = "different input"; put(path, JSON.stringify(receipt));
+  const config = { ...value.config, native: { ...value.config.native, files: value.config.native.files.map(file => file.path === path ? fileIdentity(path) : file) } };
+  await refused({ ...value, config });
 }));

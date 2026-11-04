@@ -4,6 +4,7 @@ import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkd
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import inventory from "./c1-producer-inputs.json";
+import { preparedEnvironment, sysrootBuildTools } from "./c1-producer-environment.ts";
 
 export const C1_SOURCE = inventory.source;
 export const C1_FD3 = inventory.networkReceipt;
@@ -193,12 +194,13 @@ function validateDependencies(config: C1PreflightConfig): void {
   cargoPathDependencies(join(config.sourceRoot, "Cargo.toml"), new Set(), map);
   for (const [name, value] of Object.entries(config.copies)) validateTree(value, name);
   const dependencies: readonly (readonly [string, string])[] = [["rootDependencies", ""], ["webDependencies", "web"], ["sandboxDependencies", "sandbox"]];
-  for (const [name, directory] of dependencies) {
-    const copy = config.copies[name];
-    if (!copy) fail(`missing ${name}`);
-    for (const file of ["package.json", "bun.lock"]) {
-      if (fileIdentity(join(dirname(copy.path), file)).sha256 !== fileIdentity(join(config.sourceRoot, directory, file)).sha256) fail(`${name} frozen dependency source differs from product ${file}`);
-    }
+  for (const [name, directory] of dependencies) validateDependencyManifest(config, name, directory);
+}
+function validateDependencyManifest(config: C1PreflightConfig, name: string, directory: string): void {
+  const copy = config.copies[name];
+  if (!copy) fail(`missing ${name}`);
+  for (const file of ["package.json", "bun.lock"]) {
+    if (fileIdentity(join(dirname(copy.path), file)).sha256 !== fileIdentity(join(config.sourceRoot, directory, file)).sha256) fail(`${name} frozen dependency source differs from product ${file}`);
   }
 }
 function validateArchives(config: C1PreflightConfig, policy: C1Policy): void {
@@ -354,6 +356,32 @@ function validateSysroot(config: C1PreflightConfig): void {
   if (receipt.builderSha256 !== runtimeFiles["scripts/build-wasi-libc.sh"] || receipt.patchSha256 !== runtimeFiles["patches/wasi-libc/preopen-scan.patch"]
     || receipt.libcSha256 !== fileIdentity(join(config.native.sysroot, "lib/wasm32-wasip1/libc.a")).sha256
     || receipt.sdkVersion !== readFileSync(join(config.native.sdk, "VERSION"), "utf8")) fail("sysroot receipt differs from builder, patch, libc or SDK");
+  validateSysrootReuse(config);
+}
+export function validateSysrootReuse(config: C1PreflightConfig, environment = preparedEnvironment(config)): void {
+  const tools = config.copies.tools;
+  const bun = config.tools.find(tool => tool.name === "bun");
+  if (!tools || !bun) fail("sysroot reuse tools missing");
+  const source = `
+import { readFile, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const { wasiSysrootInputs } = await import(pathToFileURL(${JSON.stringify(join(config.sourceRoot, "scripts/build-wasi-sysroot.ts"))}).href);
+const sdk = ${JSON.stringify(config.native.sdk)};
+const output = ${JSON.stringify(config.native.sysroot)};
+const release = JSON.parse(await readFile(${JSON.stringify(join(config.sourceRoot, "scripts/waffle-release-inputs.json"))}, 'utf8'));
+const waffle = join(${JSON.stringify(tools.path)}, 'waffle-native', release.sourceCommit, release.packagePath);
+const inputs = await wasiSysrootInputs({waffle, sdk});
+const libcSha256 = new Bun.CryptoHasher('sha256').update(await Bun.file(join(output, 'lib/wasm32-wasip1/libc.a')).arrayBuffer()).digest('hex');
+const receipt = JSON.parse(await readFile(join(output, 'bun-wasm-sysroot.json'), 'utf8'));
+if (JSON.stringify(receipt) !== JSON.stringify({...inputs, libcSha256})) throw new Error('maintained sysroot reuse receipt differs under prepared environment');
+for (const entry of inputs.sdkOverlays) {
+  if (await realpath(join(output, entry.path)) !== entry.target) throw new Error('maintained sysroot overlay differs: ' + entry.path);
+}
+process.stdout.write('maintained-sysroot-reuse-verified');
+`;
+  const verified = execFileSync(bun.path, ["--eval", source], { cwd: config.sourceRoot, env: environment, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (verified !== "maintained-sysroot-reuse-verified") fail("maintained sysroot reuse check did not complete");
 }
 function validateShell(root: string, product: string): void {
   const pkg: unknown = JSON.parse(readFileSync(join(product, "web/package.json"), "utf8"));
@@ -393,11 +421,15 @@ function cargoMember(member: unknown, root: string, visited: Set<string>, map: (
   if (typeof member !== "string") fail("invalid Cargo workspace member");
   if (member.endsWith("/*")) {
     const parent = join(root, member.slice(0, -2));
-    for (const child of readdirSync(parent)) if (existsSync(join(parent, child, "Cargo.toml"))) cargoPathDependencies(join(parent, child, "Cargo.toml"), visited, map);
+    for (const child of readdirSync(parent)) visitCargoMember(join(parent, child, "Cargo.toml"), visited, map);
     return;
   }
   if (member.includes("*")) fail(`unsupported Cargo member glob ${member}`);
   cargoPathDependencies(join(root, member, "Cargo.toml"), visited, map);
+}
+
+function visitCargoMember(manifest: string, visited: Set<string>, map: (path: string) => string): void {
+  if (existsSync(manifest)) cargoPathDependencies(manifest, visited, map);
 }
 
 function validateNativeContract(config: C1PreflightConfig): void {
@@ -483,7 +515,7 @@ function effectiveToolPaths(config: C1PreflightConfig): Readonly<Record<string, 
   const root = execFileSync(rustc, ["--print", "sysroot"], { encoding: "utf8" }).trim();
   const host = /^host: (.+)$/m.exec(execFileSync(rustc, ["-vV"], { encoding: "utf8" }))?.[1];
   if (!host) fail("missing active Rust host identity");
-  const paths: Record<string, string> = { rustc, cargo: selected("cargo"), "rust-lld": join(root, "lib/rustlib", host, "bin/rust-lld"), bun: process.execPath };
+  const paths: Record<string, string> = { rustc, cargo: selected("cargo"), "rust-lld": join(root, "lib/rustlib", host, "bin/rust-lld"), bun: process.execPath, ...sysrootBuildTools(config) };
   for (const name of inventory.requiredToolchain) {
     if (paths[name]) continue;
     paths[name] = ["clang", "clang++", "llvm-ar", "wasm-ld"].includes(name) ? join(config.native.sdk, "bin", name) : which(name);

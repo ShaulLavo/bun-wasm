@@ -6,6 +6,7 @@ import { C1_COPIES, C1_POLICY, assertIdentity, fail, git, inside, parseC1Preflig
 import inventory from "./c1-producer-inputs.json";
 import { inputCommand } from "./c1-producer-process.ts";
 import { preparedController } from "./c1-producer-controller.ts";
+import { preparedEnvironment } from "./c1-producer-environment.ts";
 
 export type PreclaimMode = "check" | "dry-run" | "launch";
 const controlRoot = resolve(import.meta.dir, "..");
@@ -59,6 +60,13 @@ function exportProduct(config: C1PreflightConfig, target: string): void {
     if (!lstatSync(join(target, path), { throwIfNoEntry: false })) fail(`product snapshot omitted ${path}`);
   }
 }
+function removePreparedPaths(created: string[]): void {
+  for (const path of created.reverse()) rmSync(path, { recursive: true, force: true });
+  for (const path of created) assertRemoved(path);
+}
+function assertRemoved(path: string): void {
+  if (existsSync(path)) fail(`cleanup failed: ${path}`);
+}
 export async function prepareC1PrivateRoot(config: C1PreflightConfig, mode: "dry-run" | "claimed", onReady: (productRoot: string) => void | Promise<void>, signal = new AbortController().signal): Promise<void> {
   const created: string[] = [];
   // Teardown is installed before the first private write. A claimed report and
@@ -76,28 +84,25 @@ export async function prepareC1PrivateRoot(config: C1PreflightConfig, mode: "dry
     }
     checkStaged(config, productRoot);
     signal.throwIfAborted();
+    for (const path of ["dist", "web/dist"]) {
+      const output = join(productRoot, path);
+      if (lstatSync(output, { throwIfNoEntry: false })) fail(`product output already exists: ${path}`);
+      created.push(output);
+    }
     await onReady(productRoot);
   } finally {
-    for (const path of created.reverse()) rmSync(path, { recursive: true, force: true });
-    for (const path of created) if (existsSync(path)) fail(`cleanup failed: ${path}`);
+    removePreparedPaths(created);
+    if (mode === "claimed") writeCleanupReceipt(config, created);
   }
 }
-function preparedEnvironment(config: C1PreflightConfig): NodeJS.ProcessEnv {
-  const root = config.privateRoot;
-  const tools = join(root, C1_COPIES.tools);
-  const env: NodeJS.ProcessEnv = { ...process.env, C1_PREPARED_INPUTS: "1", C1_SOURCE_ROOT: config.sourceRoot, C1_WORK_ROOT: root, C1_ARTIFACT_ROOT: config.artifactRoot,
-    BUN_EXE: config.tools.find(tool => tool.name === "bun")?.path, NODE_EXE: config.tools.find(tool => tool.name === "node")?.path,
-    BUN_WASM_PRODUCER_REPORT_ROOT: config.reportRoot, RUSTUP_HOME: join(root, C1_COPIES.rustup), CARGO_HOME: join(root, C1_COPIES.cargo), WASM_TOOLS: tools,
-    WASI_SDK_PATH: config.native.sdk, BUN_WASM_SYSROOT: config.native.sysroot, JSC_BUILD_DIR: config.native.jsc, BASH_WEB_GUESTS_DIR: config.native.shell,
-    BUN_INSTALL_CACHE_DIR: join(root, C1_COPIES.bunCache), BUN_WASM_CACHE_DIR: join(root, "wasmtime-cache"), CARGO_TARGET_DIR: join(root, "targets"),
-    BUN_WASM_ENGINE_ROOT: join(config.artifactRoot, "split"), TMPDIR: join(root, "t"), TMP: join(root, "t"), TEMP: join(root, "t"),
-    CC_wasm32_wasip1: join(config.native.sdk, "bin/clang"), CXX_wasm32_wasip1: join(config.native.sdk, "bin/clang++"), AR_wasm32_wasip1: join(config.native.sdk, "bin/llvm-ar"),
-    CFLAGS_wasm32_wasip1: `--sysroot=${config.native.sysroot}`, CXXFLAGS_wasm32_wasip1: `--sysroot=${config.native.sysroot}`,
-    CARGO_NET_OFFLINE: "true", WAFFLE_NETWORK_PREBUILT: "1", BASH_WEB_GUESTS: "required", CARGO_BUILD_JOBS: "2", JOBS: "2", CAGE: "" };
-  for (const key of ["BUN_WASM_SHARED_SYSROOT", "BUN_WASM_PROGRAM_PROFILE", "QUICKJS_PROFILE", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS", "RUSTC", "GUEST_CARGO", "CARGO_TARGET_WASM32_WASIP1_LINKER"]) delete env[key];
-  env.PATH = [join(tools, "cmake/bin"), join(tools, "ninja"), join(root, C1_COPIES.cargo, "bin"), join(tools, "wasmtime"), join(tools, "binaryen/bin"), join(tools, "wasm-tools-bin"), join(config.native.sdk, "bin"), process.env.PATH ?? ""].join(":");
-  return env;
+function writeCleanupReceipt(config: C1PreflightConfig, removed: readonly string[]): void {
+  writeFileSync(join(config.reportRoot, "cleanup.json"), JSON.stringify({
+    sourceClean: git(config.sourceRoot, "status", "--porcelain", "--untracked-files=normal") === "", removed,
+    artifactRetained: existsSync(config.artifactRoot), deliveryRetained: existsSync(join(config.artifactRoot, "delivery")),
+    scratchAbsent: !existsSync(config.privateRoot), reportRetained: existsSync(config.reportRoot),
+  }, null, 2) + "\n");
 }
+
 function stageAdmittedArchives(config: C1PreflightConfig) {
   const root = join(config.privateRoot, "admitted-inputs"); mkdirSync(root);
   const copy = (name: string, value: Parameters<typeof assertIdentity>[0]) => {
@@ -134,7 +139,9 @@ async function launchGuard(config: C1PreflightConfig, receipt: Uint8Array, signa
   const payload = Buffer.from(JSON.stringify({ config, control, receipt: Buffer.from(receipt).toString("base64") })).toString("base64");
   // This is the actual outer PR458 entry. Its command is an absolute executable,
   // not a PATH-resolved name. Only it may create the report claim.
-  await inputCommand(config.guard.node.path, [config.guard.script.path, "--report-root", config.reportRoot, "--", process.execPath, entry, "after-claim", payload], { cwd: controlRoot, signal });
+  // The guarded child owns a controller with its own 30-second group drain.
+  // Keep its parent alive until that cleanup has finished.
+  await inputCommand(config.guard.node.path, [config.guard.script.path, "--report-root", config.reportRoot, "--", process.execPath, entry, "after-claim", payload], { cwd: controlRoot, signal, terminationGraceMs: 65000 });
 }
 export async function runC1Preclaim(config: C1PreflightConfig, mode: PreclaimMode, options: {
   readonly policy?: C1Policy;
