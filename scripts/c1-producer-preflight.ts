@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import inventory from "./c1-producer-inputs.json";
 import { preparedEnvironment, sysrootBuildTools } from "./c1-producer-environment.ts";
+import { publicationEvidencePaths, validatePublicationEvidence } from "./c1-controller-publication.ts";
 
 export const C1_SOURCE = inventory.source;
 export const C1_FD3 = inventory.networkReceipt;
@@ -41,11 +42,12 @@ export interface C1Policy {
   readonly guardSha256: string;
   readonly controllerTemplateSha256: string;
   readonly toolPaths: (config: C1PreflightConfig) => Readonly<Record<string, string>>;
+  readonly publicationEvidence: (native: C1PreflightConfig["native"]) => void;
 }
 // Tests inject synthetic identities through the typed API. The CLI never reads
 // a policy from JSON or environment.
 export const C1_POLICY: C1Policy = { source: C1_SOURCE, network: C1_FD3, archives: inventory.archives,
-  manifest: { bytes: C1_TUPLE.programManifestBytes, sha256: C1_TUPLE.programManifestSha256 }, guardSha256: inventory.guardSha256, toolPaths: effectiveToolPaths, controllerTemplateSha256: inventory.controllerTemplateSha256 };
+  manifest: { bytes: C1_TUPLE.programManifestBytes, sha256: C1_TUPLE.programManifestSha256 }, guardSha256: inventory.guardSha256, toolPaths: effectiveToolPaths, controllerTemplateSha256: inventory.controllerTemplateSha256, publicationEvidence: validatePublicationEvidence };
 
 export interface C1PreflightResult {
   readonly source: SourceIdentity;
@@ -274,7 +276,7 @@ export function validateC1Preflight(config: C1PreflightConfig, bytes: Uint8Array
   const network = validateReceipt(bytes, policy);
   validateArchives(config, policy);
   validateDependencies(config);
-  validateNative(config);
+  validateNative(config, policy);
   validateNativeContract(config);
   return { source: config.source, ...network, copies: config.copies, tools: config.tools };
 }
@@ -316,19 +318,20 @@ export function parseC1PreflightConfig(value: unknown): C1PreflightConfig {
 
 // Native validation uses the same required paths and original receipts as the
 // maintained producer. It does not regenerate, repair or relabel any receipt.
-function validateNative(config: C1PreflightConfig): void {
+function validateNative(config: C1PreflightConfig, policy: C1Policy): void {
   const n = config.native;
   required(n.jsc, inventory.jscPaths); required(n.sdk, inventory.sdkPaths); required(n.sysroot, inventory.sysrootPaths);
   required(n.shell, ["bash-web-guests.json", "bash-web-shell.wasm", "bash-web-env.wasm"]);
   for (const value of n.files) assertIdentity(value, "native backing");
   const covered = new Set(n.files.map(value => value.path));
   const requiredFiles = inventory.jscPaths.filter(path => path !== "webkit/.git").map(path => join(n.jsc, path))
-    .concat([join(n.sdk, "VERSION"), join(n.sysroot, "bun-wasm-sysroot.json"), join(n.sysroot, "lib/wasm32-wasip1/libc.a"), join(n.shell, "bash-web-guests.json")]);
+    .concat([join(n.sdk, "VERSION"), join(n.sysroot, "bun-wasm-sysroot.json"), join(n.sysroot, "lib/wasm32-wasip1/libc.a"), join(n.shell, "bash-web-guests.json")], publicationEvidencePaths(n));
   for (const path of requiredFiles) if (!covered.has(path)) fail(`native backing identity omitted: ${path}`);
   validateJscArtifacts(n.jsc);
   validateJscCompilerPaths(config);
   validateSysroot(config);
   validateShell(n.shell, config.sourceRoot);
+  policy.publicationEvidence(n);
 }
 function validateJscArtifacts(root: string): void {
   const rows = readFileSync(join(root, ".bunwasm-artifacts"), "utf8").trim().split("\n");

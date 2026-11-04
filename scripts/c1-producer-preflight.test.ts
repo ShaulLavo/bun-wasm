@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import inventory from "./c1-producer-inputs.json";
+import { publicationEvidencePaths } from "./c1-controller-publication.ts";
 import { C1_FD3, C1_SOURCE, fileIdentity, parseC1PreflightConfig, sha256, sourceIdentity, treeIdentity, copyTreeIdentity, validateReceipt, validateSourceIdentity, validateTools,
   validateSysrootReuse, type C1Policy, type C1PreflightConfig } from "./c1-producer-preflight.ts";
 import { prepareC1PrivateRoot, runC1Preclaim } from "./c1-producer-launch.ts";
@@ -87,6 +88,8 @@ function fixture(root: string): { config: C1PreflightConfig; policy: C1Policy } 
   const guard = join(root, "guard.ts"); put(guard, "synthetic guard is injected only by this test\n");
   const controller = join(root, "controller.py"); put(controller, "never executed\n");
   prepareSyntheticSysroot(sourceRoot, sdk, sysroot, join(donors, "tools"), tool);
+  const publicationEvidence = publicationEvidencePaths({ jsc, shell });
+  for (const path of publicationEvidence) put(path, "synthetic original evidence; no archive or guest execution\n");
   const runtime = join(root, "runtime.tgz"); const relay = join(root, "relay.tgz"); const programs = join(root, "programs.json"); const program = join(root, "program.tgz");
   put(runtime); put(relay); put(program);
   put(programs, JSON.stringify({ schema: inventory.tuple.programManifestSchema, tag: inventory.tuple.programs, runtime: { waffleHostInterface: 1 }, packages: [{ filename: "program.tgz", ...fileIdentity(program) }] }));
@@ -105,11 +108,12 @@ function fixture(root: string): { config: C1PreflightConfig; policy: C1Policy } 
   const config: C1PreflightConfig = { sourceRoot, source, copies, privateRoot: join(root, "private"), reportRoot: join(root, "report"), artifactRoot: join(root, "artifact"),
     runtime: fileIdentity(runtime), relay: fileIdentity(relay), programs: fileIdentity(programs), programChecksums: fileIdentity(checksums), programArchives: [fileIdentity(program)],
     tools: inventory.requiredToolchain.map(name => ({ ...fileIdentity(name === "bun" ? process.execPath : tool), name })), helpers: inventory.requiredHelpers.map(path => fileIdentity(join(sourceRoot, path))),
-    native: { jsc, sdk, sysroot, shell, files: inventory.jscPaths.filter(path => path !== "webkit/.git").map(path => fileIdentity(join(jsc, path))).concat([fileIdentity(join(sdk, "VERSION")), fileIdentity(join(sysroot, "bun-wasm-sysroot.json")), fileIdentity(join(sysroot, "lib/wasm32-wasip1/libc.a")), fileIdentity(join(shell, "bash-web-guests.json"))]) },
+    native: { jsc, sdk, sysroot, shell, files: inventory.jscPaths.filter(path => path !== "webkit/.git").map(path => fileIdentity(join(jsc, path))).concat([fileIdentity(join(sdk, "VERSION")), fileIdentity(join(sysroot, "bun-wasm-sysroot.json")), fileIdentity(join(sysroot, "lib/wasm32-wasip1/libc.a")), fileIdentity(join(shell, "bash-web-guests.json"))], publicationEvidence.map(fileIdentity)) },
     guard: { node: fileIdentity(Bun.which("node") ?? "/missing-node"), script: fileIdentity(guard) }, command: { executable: fileIdentity(tool), args: [controller], files: [fileIdentity(controller)] } };
   const receipt = fileIdentity(networkReceipt); const artifact = fileIdentity(networkArtifact);
   const policy: C1Policy = { source, network: { ...C1_FD3, receiptPath: receipt.path, receiptBytes: receipt.bytes, receiptSha256: receipt.sha256, artifactPath: artifact.path, artifactBytes: artifact.bytes, artifactSha256: artifact.sha256 },
-    archives: { runtimeBytes: config.runtime.bytes, runtimeSha256: config.runtime.sha256, relayBytes: config.relay.bytes, relaySha256: config.relay.sha256 }, manifest: config.programs, guardSha256: config.guard.script.sha256, controllerTemplateSha256: fileIdentity(controller).sha256, toolPaths: () => Object.fromEntries(config.tools.map(value => [value.name, value.path])) };
+    archives: { runtimeBytes: config.runtime.bytes, runtimeSha256: config.runtime.sha256, relayBytes: config.relay.bytes, relaySha256: config.relay.sha256 }, manifest: config.programs, guardSha256: config.guard.script.sha256, controllerTemplateSha256: fileIdentity(controller).sha256, toolPaths: () => Object.fromEntries(config.tools.map(value => [value.name, value.path])),
+    publicationEvidence: native => { for (const path of publicationEvidencePaths(native)) fileIdentity(path); } };
   return { config, policy };
 }
 async function withFixture(run: (value: ReturnType<typeof fixture>) => void | Promise<void>): Promise<void> {
@@ -382,4 +386,18 @@ test("changed native sysroot environment is rejected even after refreshing its f
   const receipt = JSON.parse(readFileSync(path, "utf8")); receipt.environment.CFLAGS = "different input"; put(path, JSON.stringify(receipt));
   const config = { ...value.config, native: { ...value.config.native, files: value.config.native.files.map(file => file.path === path ? fileIdentity(path) : file) } };
   await refused({ ...value, config });
+}));
+
+
+test("original publication evidence cannot be omitted from native identities before claim", () => withFixture(async value => {
+  const evidence = new Set(publicationEvidencePaths(value.config.native));
+  const config = { ...value.config, native: { ...value.config.native, files: value.config.native.files.filter(file => !evidence.has(file.path)) } };
+  await refused({ ...value, config });
+}));
+
+test("a missing original shell ZIP leaves the report unclaimed", () => withFixture(async value => {
+  const zip = publicationEvidencePaths(value.config.native).find(path => path.endsWith("/original-native.zip"));
+  if (!zip) throw Error("fixture ZIP missing");
+  rmSync(zip);
+  await refused(value);
 }));
