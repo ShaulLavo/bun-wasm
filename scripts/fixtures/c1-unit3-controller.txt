@@ -1,0 +1,176 @@
+import hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
+from pathlib import Path
+
+REPORT = Path(os.environ['BUN_WASM_PRODUCER_REPORT_ROOT'])
+ARTIFACT = Path(os.environ['C1_ARTIFACT_ROOT'])
+WORK = Path(os.environ['C1_WORK_ROOT'])
+SOURCE = Path(os.environ['C1_SOURCE_ROOT'])
+BUN = os.environ.get('BUN_EXE', '/home/shaul/.local/share/mise/installs/bun/1.4.4/bin/bun')
+NODE = os.environ.get('NODE_EXE', '/home/shaul/.local/share/mise/installs/node/26.12.1/bin/node')
+EXPECTED_HEAD = 'ffbccf9a4bdf9628a75d751b0160ce79ba842ce0'
+EXPECTED_TREE = '27e95136c2e3ee91897c206b96184c2cef5fa55b'
+REPORT.mkdir(exist_ok=True)
+
+def dump(path, value):
+    Path(path).write_text(json.dumps(value, indent=2) + '\n')
+
+def digest(path):
+    h = hashlib.sha256(); size = 0
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            size += len(chunk); h.update(chunk)
+    return {'bytes': size, 'sha256': h.hexdigest()}
+
+def inventory(root):
+    out = []
+    if not root.exists(): return out
+    for path in sorted(p for p in root.rglob('*') if p.is_file()):
+        ident = digest(path)
+        out.append({'path': str(path.relative_to(root)), **ident})
+    return out
+
+def git(*args):
+    return subprocess.check_output(['git', *args], cwd=SOURCE, text=True).strip()
+
+def env_for_run():
+    env = dict(os.environ)
+    env.update({
+        'PATH': '/work/cache/wasm-tools/cmake/bin:/work/cache/wasm-tools/ninja:/work/cache/cargo/bin:/work/cache/wasm-tools/wasmtime:/work/cache/wasm-tools/binaryen/bin:/work/cache/wasm-tools/wasm-tools-bin:/work/cache/wasm-tools/wasi-sdk/bin:' + env.get('PATH',''),
+        'RUSTUP_HOME': str(WORK / 'setup/rustup'),
+        'CARGO_HOME': str(WORK / 'setup/cargo-home'),
+        'WASM_TOOLS': str(WORK / 'setup/wasm-tools'),
+        'WASI_SDK_PATH': '/data/home/shaul/bun-wasm-current103-d505fb24ed73/setup/wasm-tools/wasi-sdk',
+        'BUN_WASM_SYSROOT': '/data/home/shaul/bun-wasm-current103-d505fb24ed73/sysroot',
+        'CARGO_TARGET_DIR': str(WORK / 'targets'),
+        'TMPDIR': str(WORK / 't'), 'TMP': str(WORK / 't'), 'TEMP': str(WORK / 't'),
+        'BUN_INSTALL_CACHE_DIR': str(WORK / 'setup/bun-cache'),
+        'BUN_WASM_CACHE_DIR': str(WORK / 'setup/wasmtime-cache'),
+        'BUN_WASM_ENGINE_ROOT': str(ARTIFACT / 'split'),
+        'JSC_BUILD_DIR': '/work/artifacts/bun-wasm-jsc-boundary-native-5adef864-1031/native-jsc',
+        'BASH_WEB_GUESTS_DIR': '/work/artifacts/bun-wasm-public107-ca60ba2f-1101/bash/native-consumer/dist',
+        'BASH_WEB_GUESTS': 'required', 'JOBS': '2', 'CARGO_BUILD_JOBS': '2',
+        'CARGO_NET_OFFLINE': 'true', 'WAFFLE_NETWORK_PREBUILT': '1', 'CAGE': '',
+    })
+    for key in ['BUN_WASM_SHARED_SYSROOT','BUN_WASM_PROGRAM_PROFILE','QUICKJS_PROFILE','RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS']:
+        env.pop(key, None)
+    return env
+
+ENV = env_for_run()
+child = None
+phase = 'preflight'
+stages = {}
+
+def run(name, command, cwd=SOURCE, check=True):
+    global child, phase
+    phase = name
+    log = REPORT / name
+    if log.exists(): raise RuntimeError(f'evidence already exists: {log}')
+    with log.open('w') as out:
+        child = subprocess.Popen(['bash','-euo','pipefail','-c',command], cwd=cwd, env=ENV, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        code = child.wait(); child = None
+    stages[name] = {'exit': code, 'command': command}
+    dump(REPORT / 'stages.json', stages)
+    if check and code != 0: raise RuntimeError(f'{name} failed with exit {code}')
+    return code
+
+def copy_tree(src, dst):
+    shutil.copytree(src, dst, copy_function=shutil.copyfile, symlinks=False)
+
+def source_custody():
+    paths = [SOURCE / 'Cargo.toml', SOURCE / 'Cargo.lock', SOURCE / 'package.json', SOURCE / 'bun.lock', SOURCE / 'web/package.json', SOURCE / 'web/bun.lock', SOURCE / 'scripts/waffle-release-inputs.json']
+    return [{'path': str(p.relative_to(SOURCE)), **digest(p)} for p in paths if p.is_file()]
+
+def native_identity():
+    jsc = Path(ENV['JSC_BUILD_DIR'])
+    paths = [jsc / 'build/jsc/.bunwasm-inputs', jsc / '.bunwasm-artifacts', jsc / 'jsc.wasm', Path(ENV['BUN_WASM_SYSROOT']) / 'bun-wasm-sysroot.json']
+    return {'jscRoot': str(jsc), 'sysroot': ENV['BUN_WASM_SYSROOT'], 'files': [{'path': str(p), **digest(p)} for p in paths if p.is_file()]}
+
+def setup():
+    if git('rev-parse','HEAD') != EXPECTED_HEAD or git('rev-parse','HEAD^{tree}') != EXPECTED_TREE: raise RuntimeError('source identity mismatch')
+    if git('status','--porcelain','--untracked-files=normal'): raise RuntimeError('source checkout is not clean before setup')
+    if ARTIFACT.exists() or WORK.exists(): raise RuntimeError('fresh artifact or work root already exists')
+    if any((SOURCE / p).exists() or (SOURCE / p).is_symlink() for p in ['dist','node_modules','web/node_modules','sandbox/node_modules','vendor/bun','web/dist']): raise RuntimeError('source private root already exists')
+    if shutil.disk_usage('/work').free < 100 * 1024**3: raise RuntimeError('insufficient /work free space')
+    ARTIFACT.mkdir(mode=0o700); WORK.mkdir(mode=0o700)
+    for p in ['setup/rustup','setup/cargo-home','setup/wasm-tools','setup/bun-cache','setup/wasmtime-cache','t','targets']:
+        (WORK / p).mkdir(parents=True, exist_ok=True)
+    for p in ['split','split/core','split/quickjs','split/jsc']:
+        (ARTIFACT / p).mkdir(parents=True, exist_ok=True)
+    dump(REPORT / 'resources-before.json', {'report': str(REPORT), 'artifact': str(ARTIFACT), 'work': str(WORK), 'source': {'head': EXPECTED_HEAD, 'tree': EXPECTED_TREE}, 'native': native_identity(), 'process': os.getpid()})
+    run('private-cache-setup.log', f'cp -a --reflink=auto /work/cache/cargo/. "{WORK}/setup/cargo-home/"')
+    run('private-wasm-tools-setup.log', f'cp -a --reflink=auto /work/cache/wasm-tools/. "{WORK}/setup/wasm-tools/"')
+    run('sync-bun.log', 'bash scripts/sync-bun.sh')
+    run('sync-bun-check.log', 'bash scripts/sync-bun.sh --check')
+    run('install-root.log', f'{BUN} install --frozen-lockfile --ignore-scripts --backend=copyfile')
+    run('install-web.log', f'{BUN} install --cwd web --frozen-lockfile --ignore-scripts --backend=copyfile')
+    run('install-sandbox.log', f'{BUN} install --cwd sandbox --frozen-lockfile --ignore-scripts --backend=copyfile')
+    run('waffle-native-restore.log', f'''{BUN} -e 'import {{prepareWaffleNativeInputs,waffleNativeDirectory}} from "./scripts/waffle-release-inputs.ts"; await prepareWaffleNativeInputs(process.cwd(),waffleNativeDirectory()); console.log(waffleNativeDirectory());' ''')
+    dump(REPORT / 'custody-before.json', {'source': source_custody(), 'native': native_identity(), 'artifact': inventory(ARTIFACT), 'work': inventory(WORK)})
+
+def produce():
+    run('split-producer.log', f'{BUN} scripts/engine-producer.ts build split')
+    run('split-verify.log', f'{BUN} scripts/engine-producer.ts verify split')
+
+def stage_delivery():
+    delivery = ARTIFACT / 'delivery'; inputs = delivery / 'inputs'; native = delivery / 'native'; runtime = delivery / 'runtime'; relay = delivery / 'relay'
+    for p in [inputs,native,runtime,relay]: p.mkdir(parents=True, exist_ok=True)
+    copy_tree(ARTIFACT / 'split', delivery / 'split')
+    # Keep the exact source as a reproducible, immutable archive.
+    run('source-archive.log', f'git archive HEAD | gzip -n > "{delivery}/source.tar.gz"')
+    native_file = native / 'IDENTITY.json'; dump(native_file, native_identity())
+    runtime_dir = Path(ENV['WASM_TOOLS']) / 'waffle-native/5f3d329f35be618e5b4d822c0ee933bbfd9a10f5/packages/waffle'
+    runtime_archive = runtime_dir.parent / 'runtime.tgz'
+    if not runtime_archive.is_file(): raise RuntimeError('runtime release archive missing')
+    shutil.copyfile(runtime_archive, runtime / 'waffle-0.0.109.tgz')
+    if digest(runtime / 'waffle-0.0.109.tgz')['sha256'] != '874314dbfb2263b5fa5ffc1d04a668440fe0fb2999d50567deee3c46cebb9302': raise RuntimeError('runtime archive identity mismatch')
+    relay_url = 'https://github.com/ShaulLavo/waffle/releases/download/waffle-v0.0.109/waffle-relay-0.0.109.tgz'
+    run('relay-archive.log', f'curl --fail --location --silent --show-error "{relay_url}" -o "{relay}/waffle-relay-0.0.109.tgz"', check=True)
+    if digest(relay / 'waffle-relay-0.0.109.tgz')['sha256'] != '83e429364a8115f445e3ef8c13d601920f45e007f9b83e054c5e34a07c483538': raise RuntimeError('relay archive identity mismatch')
+    programs = inputs / 'programs-release'; programs.mkdir()
+    run('programs-release.log', f'gh release download programs-v0.0.15 --repo ShaulLavo/waffle --pattern program-release.json --pattern SHA256SUMS --dir "{programs}"')
+    if digest(programs / 'program-release.json')['sha256'] != 'ce29ce655d6de6658d859d3d3fcfcf0d3bc383a2824c462ad0daddec8707a270': raise RuntimeError('program manifest identity mismatch')
+    fd3 = {'artifactPath': os.environ['C1_FD3_PATH'], 'artifactBytes': int(os.environ['C1_FD3_ARTIFACT_BYTES']), 'artifactSha256': os.environ['C1_FD3_ARTIFACT_SHA256'], 'receiptPath': os.environ['C1_FD3_RECEIPT_PATH'], 'receiptBytes': int(os.environ['C1_FD3_RECEIPT_BYTES']), 'receiptSha256': os.environ['C1_FD3_RECEIPT_SHA256'], 'owner': 'Waffle network coordinator', 'kind': 'new-compiled-fd3-fixture-artifact', 'fd': 3}
+    dump(inputs / 'ADMISSION.json', {'status':'qualified-for-independent-parent-intake','source':{'head':EXPECTED_HEAD,'tree':EXPECTED_TREE},'tuple':{'runtime':'0.0.109','relay':'0.0.109','programs':'programs-v0.0.15','programManifestSchema':'waffle-program-release/2','hostInterface':1},'fd3':fd3,'native':native_identity(),'launcherReceipt':'split/launcher/bun-wasm.launcher.json','parentByteIntake':None,'applicationAcceptance':None,'deployment':None})
+    dump(inputs / 'CUSTODY.json', {'before': json.loads((REPORT/'custody-before.json').read_text()), 'after': {'source': source_custody(), 'native': native_identity(), 'artifact': inventory(ARTIFACT), 'work': inventory(WORK)}, 'preseal': {'source': source_custody(), 'native': native_identity(), 'artifact': inventory(ARTIFACT), 'work': inventory(WORK)}})
+    dump(REPORT / 'custody-after.json', json.loads((inputs/'CUSTODY.json').read_text())['after'])
+    dump(REPORT / 'custody-preseal.json', json.loads((inputs/'CUSTODY.json').read_text())['preseal'])
+    files = inventory(delivery)
+    manifest = {'schema':'bun-wasm.c1-producer-delivery.v1','status':'qualified-for-independent-parent-intake','source':{'head':EXPECTED_HEAD,'tree':EXPECTED_TREE},'tuple':{'runtime':'0.0.109','relay':'0.0.109','programs':'programs-v0.0.15','programManifestSchema':'waffle-program-release/2','hostInterface':1},'files':files,'runtime':'runtime/waffle-0.0.109.tgz','relay':'relay/waffle-relay-0.0.109.tgz','native':'native/IDENTITY.json','admission':'inputs/ADMISSION.json','custody':'inputs/CUSTODY.json','parentByteIntake':None,'applicationAcceptance':None,'deployment':None}
+    dump(delivery / 'DELIVERY.json', manifest)
+    # Recompute inventory after DELIVERY exists, then rewrite manifest with its full file list.
+    manifest['files'] = inventory(delivery)
+    dump(delivery / 'DELIVERY.json', manifest)
+    dump(ARTIFACT / 'RESULT.json', {'status':'producer-complete; awaiting-independent-parent-byte-intake','source':{'head':EXPECTED_HEAD,'tree':EXPECTED_TREE},'tuple':manifest['tuple'],'delivery':str(delivery),'deliverySha256':digest(delivery/'DELIVERY.json')['sha256'],'parentByteIntake':None,'c1HostQualification':None,'cleanup':str(REPORT/'cleanup.json')})
+    for p in sorted(delivery.rglob('*'), key=lambda x: len(x.parts), reverse=True):
+        if p.is_file(): p.chmod(0o444)
+        elif p.is_dir(): p.chmod(0o555)
+    delivery.chmod(0o555)
+
+def cleanup():
+    global child
+    if child is not None:
+        try: os.killpg(child.pid, signal.SIGTERM); child.wait(timeout=20)
+        except Exception:
+            try: os.killpg(child.pid, signal.SIGKILL); child.wait()
+            except Exception: pass
+        child = None
+    # Remove only task-created source private paths and scratch; preserve report and delivery.
+    removed=[]
+    for rel in ['dist','node_modules','web/node_modules','sandbox/node_modules','vendor/bun','web/dist']:
+        p=SOURCE/rel
+        if p.exists() or p.is_symlink(): shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink(); removed.append(str(p))
+    if WORK.exists(): shutil.rmtree(WORK); removed.append(str(WORK))
+    dump(REPORT/'cleanup.json', {'sourceClean': not bool(git('status','--porcelain','--untracked-files=normal')), 'removed': removed, 'artifactRetained': ARTIFACT.exists(), 'deliveryRetained': (ARTIFACT/'delivery').exists(), 'scratchAbsent': not WORK.exists(), 'reportRetained': REPORT.exists()})
+
+code=1
+try:
+    dump(REPORT/'controller-start.json', {'pid':os.getpid(),'source':{'head':EXPECTED_HEAD,'tree':EXPECTED_TREE},'authority':os.environ['C1_AUTHORITY_PATH'],'time':time.time()})
+    setup(); produce(); stage_delivery(); code=0
+except BaseException as error:
+    dump(REPORT/'FAILURE.json', {'phase':phase,'error':repr(error),'time':time.time(),'source':{'head':EXPECTED_HEAD,'tree':EXPECTED_TREE}})
+    print(repr(error), file=sys.stderr)
+finally:
+    dump(REPORT/'producer-exit.json', {'phase':phase,'exit':code,'time':time.time()})
+    try: cleanup()
+    except BaseException as error: dump(REPORT/'CLEANUP-ERROR.json', {'error':repr(error)}); code=1
+sys.exit(code)

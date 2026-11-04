@@ -1,116 +1,226 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import {
-  assertRequiredPath,
-  C1_FD3,
-  C1_REQUIRED_SOURCE_PATHS,
-  C1_SOURCE,
-  C1_TUPLE,
-  type C1PreflightConfig,
-  type FileIdentity,
-  validateReceipt,
-  validateSourceIdentity,
-  validateTools,
-} from "./c1-producer-preflight.ts";
+import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import inventory from "./c1-producer-inputs.json";
+import { C1_FD3, C1_SOURCE, fileIdentity, parseC1PreflightConfig, sha256, sourceIdentity, treeIdentity, copyTreeIdentity, validateReceipt, validateSourceIdentity, validateTools,
+  type C1Policy, type C1PreflightConfig } from "./c1-producer-preflight.ts";
+import { prepareC1PrivateRoot, runC1Preclaim } from "./c1-producer-launch.ts";
 
-function digest(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
+function put(path: string, text = "fixture\n"): void { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); }
+function commit(root: string): ReturnType<typeof sourceIdentity> {
+  execFileSync("git", ["init", "-q", root]);
+  execFileSync("git", ["-C", root, "add", "-f", "."]);
+  execFileSync("git", ["-C", root, "-c", "user.name=C1 fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "synthetic input"]);
+  return sourceIdentity(root);
 }
-
-function fixtureReceipt(root: string): C1PreflightConfig {
-  const artifactPath = join(root, "preview1-relay.fd3.wasm");
-  const receiptPath = join(root, "RECEIPT.json");
-  const artifactBytes = Buffer.from("fd3 fixture\n");
-  writeFileSync(artifactPath, artifactBytes);
-  const receiptValue = {
-    owner: C1_FD3.owner,
-    kind: C1_FD3.kind,
-    artifact: { path: artifactPath, bytes: artifactBytes.byteLength, sha256: digest(artifactBytes) },
-    fd3Contract: { fd: C1_FD3.fd },
-  };
-  const receiptBytes = Buffer.from(JSON.stringify(receiptValue));
-  writeFileSync(receiptPath, receiptBytes);
-  const identity = (path: string, bytes: Uint8Array): FileIdentity => ({ path, bytes: bytes.byteLength, sha256: digest(bytes) });
-  return {
-    sourceRoot: root,
-    source: C1_SOURCE,
-    receipt: { ...identity(receiptPath, receiptBytes), owner: C1_FD3.owner, kind: C1_FD3.kind, fd: C1_FD3.fd,
-      artifactPath, artifactBytes: artifactBytes.byteLength, artifactSha256: digest(artifactBytes) },
-    runtime: identity(join(root, "runtime.tgz"), Buffer.from("runtime")),
-    relay: identity(join(root, "relay.tgz"), Buffer.from("relay")),
-    programs: { ...identity(join(root, "programs.json"), Buffer.from("programs")), manifestSchema: C1_TUPLE.programManifestSchema, version: C1_TUPLE.programs },
-    interfaceVersion: C1_TUPLE.hostInterface,
-    tools: [],
-    helpers: [],
-  };
-}
-
-test("the maintained inventory rejects a fresh root missing vendor/boringssl before preparation", () => {
-  const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-preflight-missing-vendor-"));
-  try {
-    expect(() => assertRequiredPath(root, { path: "vendor/boringssl/CMakeLists.txt", kind: "file" })).toThrow("missing required file vendor/boringssl/CMakeLists.txt");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("the exact C1 source union and reviewed fix identity are fixed inputs", () => {
-  expect(validateSourceIdentity(C1_SOURCE)).toEqual(C1_SOURCE);
-  expect(() => validateSourceIdentity({ head: C1_SOURCE.baseHead, tree: C1_SOURCE.baseTree })).toThrow("source is");
-});
-
-test("receipt bytes are nonzero and the hash is derived from those exact bytes", () => {
-  const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-preflight-receipt-"));
-  try {
-    const config = fixtureReceipt(root);
-    const result = validateReceipt(config);
-    expect(result.receipt.bytes).toBeGreaterThan(0);
-    expect(result.receipt.sha256).toBe(digest(requireBytes(result.receipt.path)));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("receipt hash mismatches fail closed", () => {
-  const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-preflight-receipt-hash-"));
-  try {
-    const config = fixtureReceipt(root);
-    const receipt = config.receipt;
-    if (!receipt) throw new Error("fixture receipt missing");
-    expect(() => validateReceipt({ ...config, receipt: { ...receipt, sha256: "0".repeat(64) } })).toThrow("Network receipt identity mismatch");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a missing required helper fails closed before a producer can start", () => {
-  expect(() => validateTools("helper", [])).toThrow("helper inventory is missing");
-});
-
-test("the engine producer invokes C1 preflight before it can create the producer lock", () => {
-  const source = readFileSync(new URL("./engine-producer.ts", import.meta.url), "utf8");
-  expect(source.indexOf("validateC1Preflight(parseC1PreflightConfig")).toBeGreaterThanOrEqual(0);
-  expect(source.indexOf("validateC1Preflight(parseC1PreflightConfig")).toBeLessThan(source.indexOf("const lock = join(output, \".producer-lock\")"));
-});
-
-test("the complete required vendor inventory has explicit entries", () => {
-  const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-preflight-complete-"));
-  try {
-    for (const entry of C1_REQUIRED_SOURCE_PATHS) {
-      const path = join(root, entry.path);
-      if (entry.kind === "directory" || entry.kind === "git") mkdirSync(path, { recursive: true });
-      if (entry.kind === "file") { mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, "fixture"); }
+function fixture(root: string): { config: C1PreflightConfig; policy: C1Policy } {
+  const sourceRoot = join(root, "product"); mkdirSync(sourceRoot);
+  const donors = join(root, "donors"); mkdirSync(donors);
+  const copies: Record<string, ReturnType<typeof treeIdentity>> = {};
+  for (const name of Object.keys(inventory.copies)) { mkdirSync(join(donors, name)); put(join(donors, name, "fixture")); }
+  const bun = join(donors, "bun");
+  for (const path of inventory.bunPaths) put(join(bun, path, path === "src" ? "lib.rs" : ""));
+  for (const path of ["Cargo.toml", "vendor/lolhtml/Cargo.toml", "vendor/rust-argon2/Cargo.toml"]) put(join(bun, path), '[package]\nname="fixture"\nversion="0.0.0"\n');
+  put(join(bun, "test/node_modules/fixture")); symlinkSync("../missing", join(bun, "test/node_modules/dangling"));
+  const bunSource = commit(bun);
+  const boring = join(donors, "boringssl"); for (const path of inventory.boringsslPaths) put(join(boring, path));
+  for (const path of inventory.requiredSourcePaths.concat(inventory.requiredHelpers)) put(join(sourceRoot, path));
+  put(join(sourceRoot, "scripts/sync-bun.sh"), `BUN_COMMIT=${bunSource.head}\n`);
+  mkdirSync(join(sourceRoot, "patches/bun"), { recursive: true }); put(join(sourceRoot, "patches/bun/.keep"));
+  put(join(sourceRoot, "tests/fixture/node_modules/pkg/index.js"), "tracked nested fixture\n");
+  for (const [name, directory] of [["rootDependencies", ""], ["webDependencies", "web"], ["sandboxDependencies", "sandbox"]]) {
+    for (const file of ["package.json", "bun.lock"]) {
+      const content = file === "package.json" ? JSON.stringify({ dependencies: { "bash-web": `git+https://example.invalid/bash-web.git#${"a".repeat(40)}` } }) : "frozen\n";
+      put(join(sourceRoot, directory!, file), content); put(join(donors, name!, "..", file), content);
     }
-    chmodSync(join(root, "vendor/bun/.git"), 0o600);
-    expect(() => C1_REQUIRED_SOURCE_PATHS.forEach(entry => assertRequiredPath(root, entry))).not.toThrow();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
   }
+  const jsc = join(root, "native/jsc"); const sdk = join(root, "native/sdk"); const sysroot = join(root, "native/sysroot"); const shell = join(root, "native/shell");
+  for (const path of inventory.jscPaths.filter(path => path !== "webkit/.git")) put(join(jsc, path), path.endsWith("libWTF.a") ? "BUN_WASM_STACK_KIB" : "fixture\n");
+  const webkit = join(jsc, "webkit"); put(join(webkit, "input"), "upstream\n"); const webkitSource = commit(webkit);
+  put(join(webkit, "input"), "patched\n");
+  put(join(sourceRoot, "jsc/webkit-wasi.patch"), execFileSync("git", ["-C", webkit, "diff"], { encoding: "utf8" }));
+  put(join(sourceRoot, "jsc/common.sh"), `WEBKIT_COMMIT=${webkitSource.head}\njsc_inputs_hash() { printf '%s\\n' fixture; }\n`);
+  put(join(jsc, "build/jsc/.bunwasm-inputs"), "fixture\n");
+  const artifactPaths = inventory.jscPaths.filter(path => path.endsWith(".a") || ["jsc.wasm", "build/jsc/CMakeCache.txt", "build/jsc/compile_commands.json", "build/jsc/cmakeconfig.h"].includes(path));
+  put(join(jsc, ".bunwasm-artifacts"), artifactPaths.map(path => `${fileIdentity(join(jsc, path)).sha256}  ${join(jsc, path)}\n`).join(""));
+  for (const path of inventory.sdkPaths) put(join(sdk, path, ["lib/clang", "share/wasi-sysroot"].includes(path) ? "fixture" : ""));
+  for (const path of inventory.sysrootPaths) put(join(sysroot, path, path === "include" ? "fixture.h" : ""));
+  const nativeFiles = { "package.json": sha256("runtime-package"), "scripts/build-wasi-libc.sh": sha256("builder"), "patches/wasi-libc/preopen-scan.patch": sha256("patch") };
+  for (const [path, text] of [["package.json", "runtime-package"], ["scripts/build-wasi-libc.sh", "builder"], ["patches/wasi-libc/preopen-scan.patch", "patch"]]) put(join(donors, "tools/waffle-native/5f3d329f35be618e5b4d822c0ee933bbfd9a10f5/packages/waffle", path!), text);
+  put(join(sourceRoot, "scripts/waffle-release-inputs.json"), JSON.stringify({ sourceCommit: "5f3d329f35be618e5b4d822c0ee933bbfd9a10f5", packagePath: "packages/waffle", files: nativeFiles }));
+  put(join(sysroot, "bun-wasm-sysroot.json"), JSON.stringify({ builderSha256: nativeFiles["scripts/build-wasi-libc.sh"], patchSha256: nativeFiles["patches/wasi-libc/preopen-scan.patch"], libcSha256: fileIdentity(join(sysroot, "lib/wasm32-wasip1/libc.a")).sha256, sdkVersion: readFileSync(join(sdk, "VERSION"), "utf8"), tools: [] }));
+  put(join(shell, "bash-web-shell.wasm")); put(join(shell, "bash-web-env.wasm"));
+  const shellFile = (file: string) => ({ ...fileIdentity(join(shell, file)), file });
+  put(join(shell, "bash-web-guests.json"), JSON.stringify({ bashWeb: "a".repeat(40), guests: { "shell-engine.wasm": shellFile("bash-web-shell.wasm"), "env.wasm": shellFile("bash-web-env.wasm") } }));
+  const rust = join(donors, "rustup/toolchain"); put(join(rust, "lib/rustlib/src/rust/library/Cargo.toml")); put(join(rust, "lib/rustlib/wasm32-wasip1/lib/libstd.rlib"));
+  const tool = join(root, "tool"); put(tool, `#!/bin/sh\nprintf '%s\\n' '${rust}'\n`); chmodSync(tool, 0o700);
+  const guard = join(root, "guard.ts"); put(guard, "synthetic guard is injected only by this test\n");
+  const controller = join(root, "controller.py"); put(controller, "never executed\n");
+  const runtime = join(root, "runtime.tgz"); const relay = join(root, "relay.tgz"); const programs = join(root, "programs.json"); const program = join(root, "program.tgz");
+  put(runtime); put(relay); put(program);
+  put(programs, JSON.stringify({ schema: inventory.tuple.programManifestSchema, tag: inventory.tuple.programs, runtime: { waffleHostInterface: 1 }, packages: [{ filename: "program.tgz", ...fileIdentity(program) }] }));
+  const networkArtifact = join(root, "fd3.wasm"); put(networkArtifact, "synthetic fd3 input, never executed\n");
+  const networkReceipt = join(root, "RECEIPT.json");
+  put(networkReceipt, JSON.stringify({ owner: C1_FD3.owner, kind: C1_FD3.kind,
+    artifact: { ...fileIdentity(networkArtifact), validWebAssembly: true, embeddedContractBytes: 12, embeddedContractUtf8: "waffle echo\\n" },
+    fd3Contract: { fd: 3, launcher: "page-owned launcher already connects fd 3", stdin: "unused", argv: [], env: {}, guestSendsAndExpects: "waffle echo\\n", stdoutBytes: 12, observesEof: true, exitCode: 0, guestDialHost: null, guestDialPort: null } }));
+  for (const path of inventory.copySelections.tools.filter(path => !path.startsWith("waffle-native"))) put(join(donors, "tools", path, path.endsWith("VERSION") ? "" : "fixture"));
+  for (const name of Object.keys(inventory.copies)) copies[name] = copyTreeIdentity(name, join(donors, name));
+  put(join(sourceRoot, "Cargo.toml"), "[workspace]\nmembers=[]\n");
+  put(join(jsc, "build/jsc/compile_commands.json"), JSON.stringify([{ file: "/fixture/jsc.cpp", directory: jsc, command: "clang++ -c /fixture/jsc.cpp" }]));
+  put(join(jsc, ".bunwasm-artifacts"), artifactPaths.map(path => `${fileIdentity(join(jsc, path)).sha256}  ${join(jsc, path)}\n`).join(""));
+  const checksums = join(root, "SHA256SUMS"); put(checksums, `${fileIdentity(program).sha256}  program.tgz\n`);
+  const source = commit(sourceRoot);
+  const config: C1PreflightConfig = { sourceRoot, source, copies, privateRoot: join(root, "private"), reportRoot: join(root, "report"), artifactRoot: join(root, "artifact"),
+    runtime: fileIdentity(runtime), relay: fileIdentity(relay), programs: fileIdentity(programs), programChecksums: fileIdentity(checksums), programArchives: [fileIdentity(program)],
+    tools: inventory.requiredToolchain.map(name => ({ ...fileIdentity(tool), name })), helpers: inventory.requiredHelpers.map(path => fileIdentity(join(sourceRoot, path))),
+    native: { jsc, sdk, sysroot, shell, files: inventory.jscPaths.filter(path => path !== "webkit/.git").map(path => fileIdentity(join(jsc, path))).concat([fileIdentity(join(sdk, "VERSION")), fileIdentity(join(sysroot, "bun-wasm-sysroot.json")), fileIdentity(join(sysroot, "lib/wasm32-wasip1/libc.a")), fileIdentity(join(shell, "bash-web-guests.json"))]) },
+    guard: { node: fileIdentity(Bun.which("node") ?? "/missing-node"), script: fileIdentity(guard) }, command: { executable: fileIdentity(tool), args: [controller], files: [fileIdentity(controller)] } };
+  const receipt = fileIdentity(networkReceipt); const artifact = fileIdentity(networkArtifact);
+  const policy: C1Policy = { source, network: { ...C1_FD3, receiptPath: receipt.path, receiptBytes: receipt.bytes, receiptSha256: receipt.sha256, artifactPath: artifact.path, artifactBytes: artifact.bytes, artifactSha256: artifact.sha256 },
+    archives: { runtimeBytes: config.runtime.bytes, runtimeSha256: config.runtime.sha256, relayBytes: config.relay.bytes, relaySha256: config.relay.sha256 }, manifest: config.programs, guardSha256: config.guard.script.sha256, controllerTemplateSha256: fileIdentity(controller).sha256, toolPaths: () => Object.fromEntries(config.tools.map(value => [value.name, value.path])) };
+  return { config, policy };
+}
+async function withFixture(run: (value: ReturnType<typeof fixture>) => void | Promise<void>): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-preclaim-"));
+  try { await run(fixture(root)); }
+  finally { rmSync(root, { recursive: true, force: true }); expect(existsSync(root)).toBe(false); }
+}
+async function refused(value: ReturnType<typeof fixture>): Promise<void> {
+  const calls: string[] = [];
+  await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, guard: () => { calls.push("guard"); } })).rejects.toThrow();
+  expect(calls).toEqual([]);
+  for (const path of [value.config.reportRoot, value.config.artifactRoot, value.config.privateRoot]) expect(existsSync(path)).toBe(false);
+}
+
+test("pre-claim inventory rejects incomplete config rather than trusting a source-only shape", () => {
+  expect(() => parseC1PreflightConfig({ sourceRoot: "/fixture", source: C1_SOURCE })).toThrow();
+});
+test("tool identities require an executable absolute command, not just matching bytes", () => {
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-executable-"));
+  try { const path = join(root, "tool"); put(path); chmodSync(path, 0o600); expect(() => validateTools("toolchain", [{ ...fileIdentity(path), name: "node" }])).toThrow(); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+});
+test("production source identities cannot select the older control cohort", () => {
+  expect(validateSourceIdentity(C1_SOURCE)).toEqual(C1_SOURCE);
+  expect(() => validateSourceIdentity({ head: C1_SOURCE.baseHead, tree: C1_SOURCE.baseTree })).toThrow();
+});
+test("correct nonzero Network receipt derives size and hash together", () => withFixture(({ policy }) => {
+  const bytes = readFileSync(policy.network.receiptPath);
+  const value = validateReceipt(bytes, policy);
+  expect(value.receipt.bytes).toBe(bytes.byteLength);
+  expect(value.receipt.sha256).toBe(sha256(bytes)); expect(value.receipt.bytes).toBeGreaterThan(0);
+}));
+test("valid synthetic inputs reach the outer guard before private preparation", () => withFixture(async value => {
+  const events: string[] = [];
+  await runC1Preclaim(value.config, "launch", { policy: value.policy, guard: async config => {
+    expect(existsSync(config.privateRoot)).toBe(false); expect(existsSync(config.reportRoot)).toBe(false);
+    events.push("guard"); mkdirSync(config.reportRoot);
+    await prepareC1PrivateRoot(config, "claimed", product => { events.push("prepared"); expect(existsSync(join(product, "vendor/boringssl/include/openssl/evp.h"))).toBe(true); events.push("controller"); });
+  } });
+  expect(events).toEqual(["guard", "prepared", "controller"]); expect(existsSync(value.config.privateRoot)).toBe(false);
+}));
+test("dry-run prepares exact input snapshot, preserves tracked nested fixtures, then removes its private copies", () => withFixture(async value => {
+  const result = await runC1Preclaim(value.config, "dry-run", { policy: value.policy });
+  expect(result.receipt.bytes).toBeGreaterThan(0); expect(existsSync(value.config.reportRoot)).toBe(false);
+  await prepareC1PrivateRoot(value.config, "dry-run", product => {
+    expect(readFileSync(join(product, "tests/fixture/node_modules/pkg/index.js"), "utf8")).toBe("tracked nested fixture\n");
+    expect(existsSync(join(product, ".git"))).toBe(false);
+  });
+}));
+test.each(inventory.boringsslPaths)("missing BoringSSL %s leaves outer report unclaimed", path => withFixture(value => {
+  const copy = value.config.copies.boringssl; if (!copy) throw Error("fixture"); rmSync(join(copy.path, path), { recursive: true }); return refused(value);
+}));
+test.each(inventory.bunPaths)("missing Bun generated/path input %s fails before guard", path => withFixture(value => {
+  const copy = value.config.copies.bun; if (!copy) throw Error("fixture"); rmSync(join(copy.path, path), { recursive: true }); return refused(value);
+}));
+test.each(["runtime", "relay", "programs", "programChecksums"] as const)("missing %s archive fails before guard", key => withFixture(value => { rmSync(value.config[key].path); return refused(value); }));
+test.each(["tool", "helper", "controller", "native receipt", "program archive", "copy digest", "guard identity", "guard command"])("mismatched %s fails before guard", kind => withFixture(value => {
+  const c = value.config;
+  const paths: Record<string, string | undefined> = { tool: c.tools[0]?.path, helper: c.helpers[0]?.path, controller: c.command.files[0]?.path,
+    "native receipt": join(c.native.jsc, ".bunwasm-artifacts"), "program archive": c.programArchives[0]?.path, "copy digest": c.copies.cargo?.path, "guard identity": c.guard.script.path, "guard command": c.command.executable.path };
+  const path = paths[kind]; if (!path) throw Error("fixture");
+  if (kind === "copy digest") put(join(path, "extra"));
+  else put(path, "changed\n");
+  return refused(value);
+}));
+test.each(["corrupt", "malformed", "owner", "kind", "fd", "contract", "artifact path", "artifact bytes"])("Network %s fails before guard", kind => withFixture(value => {
+  const path = value.policy.network.receiptPath;
+  const parsed = JSON.parse(readFileSync(path, "utf8"));
+  if (kind === "owner" || kind === "kind") parsed[kind] = "wrong";
+  if (kind === "fd") parsed.fd3Contract.fd = 0;
+  if (kind === "contract") parsed.fd3Contract.observesEof = false;
+  if (kind === "artifact path") parsed.artifact.path = "/wrong";
+  if (kind === "artifact bytes") parsed.artifact.bytes = 0;
+  put(path, kind === "malformed" ? "not JSON" : JSON.stringify(parsed) + (kind === "corrupt" ? "corrupt" : ""));
+  if (kind !== "corrupt") value.policy = { ...value.policy, network: { ...value.policy.network, receiptBytes: fileIdentity(path).bytes, receiptSha256: fileIdentity(path).sha256 } };
+  return refused(value);
+}));
+test("Network artifact corruption is checked against the authenticated receipt", () => withFixture(value => { put(value.policy.network.artifactPath, "changed"); return refused(value); }));
+test("the real entry calls the outer PR458 guard, not the older product producer", () => {
+  const source = readFileSync(new URL("./c1-producer-launch.ts", import.meta.url), "utf8");
+  expect(source).toContain('config.guard.script.path, "--report-root", config.reportRoot, "--", process.execPath');
+  expect(source).not.toContain('"engine-producer.ts"');
 });
 
-function requireBytes(path: string): Uint8Array {
-  return readFileSync(path);
-}
+test("the exact preserved PR458 entry claims only a synthetic report before invoking its preparer", () => withFixture(value => {
+  const root = dirname(value.config.reportRoot);
+  const marker = join(root, "order.json");
+  const guard = join(import.meta.dir, "producer-start.ts");
+  expect(fileIdentity(guard).sha256).toBe(inventory.guardSha256);
+  const node = Bun.which("node"); if (!node) throw Error("Node required");
+  execFileSync(node, [guard, "--report-root", value.config.reportRoot, "--", node, "-e", 'require("fs").writeFileSync(process.argv[1],JSON.stringify({claimed:require("fs").existsSync(process.env.BUN_WASM_PRODUCER_REPORT_ROOT)}))', marker]);
+  expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual({ claimed: true });
+}));
+
+test("failure after staging removes only owned copies and keeps the original input trees", () => withFixture(async value => {
+  const before = copyTreeIdentity("bun", value.config.copies.bun!.path);
+  await expect(prepareC1PrivateRoot(value.config, "dry-run", () => { throw Error("consumer failed"); })).rejects.toThrow("consumer failed");
+  expect(existsSync(value.config.privateRoot)).toBe(false);
+  expect(copyTreeIdentity("bun", value.config.copies.bun!.path)).toEqual(before);
+}));
+test("cancellation stops private preparation and cannot invoke its consumer", () => withFixture(async value => {
+  const abort = new AbortController(); let invoked = false;
+  const timer = setTimeout(() => abort.abort(new Error("test cancellation")), 10);
+  try { await expect(prepareC1PrivateRoot(value.config, "dry-run", () => { invoked = true; }, abort.signal)).rejects.toThrow(); }
+  finally { clearTimeout(timer); }
+  expect(invoked).toBe(false); expect(existsSync(value.config.privateRoot)).toBe(false);
+}));
+
+test("tracked relative dangling fixtures survive preparation and internal cache aliases become private", () => withFixture(async value => {
+  const { symlinkSync, readlinkSync } = await import("node:fs");
+  const bun = value.config.copies.bun; const cache = value.config.copies.bunCache;
+  if (!bun || !cache) throw Error("fixture input");
+  const alias = join(cache.path, "absolute-internal"); symlinkSync(join(cache.path, "fixture"), alias);
+  const config = { ...value.config, copies: { ...value.config.copies, bun: copyTreeIdentity("bun", bun.path), bunCache: copyTreeIdentity("bunCache", cache.path) } };
+  await prepareC1PrivateRoot(config, "dry-run", product => {
+    expect(readlinkSync(join(product, "vendor/bun/test/node_modules/dangling"))).toBe("../missing");
+    expect(readlinkSync(join(config.privateRoot, "setup/bun-cache/absolute-internal"))).toBe("fixture");
+  });
+}));
+
+test("the real controller template is adapted after claim without repeating private setup or independent Network measurements", async () => {
+  const { preparedController } = await import("./c1-producer-controller.ts");
+  const original = readFileSync(join(import.meta.dir, "fixtures/c1-unit3-controller.txt"), "utf8");
+  const controller = preparedController(original);
+  expect(controller).not.toContain("C1_FD3_RECEIPT_BYTES"); expect(controller).not.toContain("C1_FD3_ARTIFACT_SHA256");
+  expect(controller).not.toContain("bun install --"); expect(controller).not.toContain("cp -a --reflink=auto /work/cache");
+  expect(controller).toContain("scripts/build-bun-browser.sh"); expect(controller).toContain("scripts/build-bun-tools.sh");
+  expect(controller.indexOf("browser-producer.log")).toBeLessThan(controller.indexOf("split-producer.log"));
+  expect(controller.indexOf("signal.signal(signal.SIGTERM")).toBeLessThan(controller.indexOf("setup(); produce()"));
+  expect(() => preparedController(original + "changed")).toThrow("template identity mismatch");
+  execFileSync("/usr/bin/python3", ["-c", "import ast,sys;ast.parse(sys.stdin.read())"], { input: controller });
+});
+
+test("an omitted tool or helper cannot reach the guard", () => withFixture(async value => {
+  await refused({ ...value, config: { ...value.config, tools: value.config.tools.slice(1) } });
+  await refused({ ...value, config: { ...value.config, helpers: value.config.helpers.slice(1) } });
+}));
+test("changed copied bytes are rejected before the consumer and removed", () => withFixture(async value => {
+  const copy = value.config.copies.cargo; if (!copy) throw Error("fixture");
+  put(join(copy.path, "changed-after-validation")); let consumer = false;
+  await expect(prepareC1PrivateRoot(value.config, "dry-run", () => { consumer = true; })).rejects.toThrow("staged copy differs");
+  expect(consumer).toBe(false); expect(existsSync(value.config.privateRoot)).toBe(false);
+}));
