@@ -436,7 +436,11 @@ function checkWebkitPatch(config: C1PreflightConfig, root: string, pin: string, 
     GIT_ALTERNATE_OBJECT_DIRECTORIES: resolve(root, git(root, "rev-parse", "--git-path", "objects")) };
   const command = (args: string[]) => execFileSync("git", ["-C", root].concat(args), { env, encoding: "utf8" }).trim();
   command(["read-tree", pin]); command(["apply", "--cached", join(config.sourceRoot, "jsc/webkit-wasi.patch")]);
-  command(["diff", "--quiet", command(["write-tree"]), "--"]);
+  const expected = command(["write-tree"]);
+  const originalIndex = resolve(root, git(root, "rev-parse", "--git-path", "index"));
+  execFileSync("git", ["-C", root, "diff", "--quiet", expected, "--"], {
+    env: { ...env, GIT_INDEX_FILE: originalIndex }, encoding: "utf8",
+  });
 }
 
 function validateJscCompilerPaths(config: C1PreflightConfig): void {

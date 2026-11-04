@@ -38,7 +38,9 @@ function fixture(root: string): { config: C1PreflightConfig; policy: C1Policy } 
   }
   const jsc = join(root, "native/jsc"); const sdk = join(root, "native/sdk"); const sysroot = join(root, "native/sysroot"); const shell = join(root, "native/shell");
   for (const path of inventory.jscPaths.filter(path => path !== "webkit/.git")) put(join(jsc, path), path.endsWith("libWTF.a") ? "BUN_WASM_STACK_KIB" : "fixture\n");
-  const webkit = join(jsc, "webkit"); put(join(webkit, "input"), "upstream\n"); const webkitSource = commit(webkit);
+  const webkit = join(jsc, "webkit"); put(join(webkit, "input"), "upstream\n");
+  put(join(webkit, "Source/WebCore/omitted.txt"), "outside the required sparse source\n");
+  const webkitSource = commit(webkit);
   put(join(webkit, "input"), "patched\n");
   put(join(sourceRoot, "jsc/webkit-wasi.patch"), execFileSync("git", ["-C", webkit, "diff"], { encoding: "utf8" }));
   put(join(sourceRoot, "jsc/common.sh"), `WEBKIT_COMMIT=${webkitSource.head}\njsc_inputs_hash() { printf '%s\\n' fixture; }\n`);
@@ -265,3 +267,20 @@ finally:
     expect(existsSync(root)).toBe(false);
   }
 });
+
+test("sparse WebKit preflight accepts omitted files but rejects changed required source without touching its index", () => withFixture(async value => {
+  const webkit = join(value.config.native.jsc, "webkit");
+  execFileSync("git", ["-C", webkit, "sparse-checkout", "init", "--cone"]);
+  execFileSync("git", ["-C", webkit, "sparse-checkout", "set", "Source/JavaScriptCore"]);
+  expect(existsSync(join(webkit, "Source/WebCore/omitted.txt"))).toBe(false);
+  const index = fileIdentity(join(webkit, ".git/index"));
+  const head = execFileSync("git", ["-C", webkit, "rev-parse", "HEAD"], { encoding: "utf8" });
+  await runC1Preclaim(value.config, "check", { policy: value.policy });
+  expect(fileIdentity(index.path)).toEqual(index);
+  put(join(webkit, "Source/JavaScriptCore/runtime/OptionsList.h"), "changed required source\n");
+  const config = { ...value.config, native: { ...value.config.native, files: value.config.native.files.map(file => fileIdentity(file.path)) } };
+  await expect(runC1Preclaim(config, "check", { policy: value.policy })).rejects.toThrow("diff --quiet");
+  expect(fileIdentity(index.path)).toEqual(index);
+  expect(execFileSync("git", ["-C", webkit, "rev-parse", "HEAD"], { encoding: "utf8" })).toBe(head);
+  for (const path of [config.reportRoot, config.artifactRoot, config.privateRoot]) expect(existsSync(path)).toBe(false);
+}));
