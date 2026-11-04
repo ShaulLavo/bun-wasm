@@ -52,13 +52,18 @@ entry. Only after the claim does it prepare private dependencies in the product
 checkout, private cache copies, and pinned release archives. It renders the
 preserved controller with private setup removed, inherited prepared environment,
 and Network metadata from the single authenticated receipt read. It adds the
-Browser and tools recipes required by the product's publication registry before
-the split producer. The original controller, reports, authority records,
+default Browser, separate source-cache Browser, and tools recipes before the
+split producer. The source-cache profile uses `engine-host,bun-build`, without
+`bun-transpiler`, and keeps its artifact and receipt separate from the default
+Browser. The original controller, reports, authority records,
 Network handoff, native backing, and earlier product deliveries are not edited.
 
 The guard claim is retained on every outcome. The controller retains reports
-and artifact outputs. Preparation owns only its new dependency destinations
-and private root, and removes them after consumers stop, including cancellation.
+and artifact outputs. The outer launcher owns its new dependency destinations, source outputs, and
+private root. It removes them only after the controller process group drains,
+including cancellation. The adapted Python cleanup stops its direct child and
+writes `controller-cleanup.json`; the outer launcher writes the authoritative
+`cleanup.json` after filesystem teardown.
 It never removes tracked nested `node_modules` fixtures. Relative fixture
 symlinks are preserved, including dangling ones inside the copied tree. Internal
 absolute cache aliases are rebased to private relative links; external aliases
@@ -71,3 +76,43 @@ all delivery payload files but excludes the manifest itself. The outer
 checks both identities against the actual synthetic files. The original unit3
 controller fixture and historical evidence remain unchanged. No earlier delivery
 may be resealed. Producer completion still requires independent parent byte intake.
+
+
+## Complete outer publication
+
+`scripts/c1-controller-publication.ts` loads validators from the exact approved
+product checkout, not from this older control tree. It captures source, vendor,
+and native inputs before the build, after validation, and immediately before
+staging. Each later capture must equal its original capture. It records a fresh
+vendor patch bundle and generated code, retains the original native backing
+receipts and headers, and copies the original shell ZIP and sidecars unchanged.
+No old guest or component candidate is selected.
+
+The controller runs the maintained guest smokes for the default and source-cache
+Browser profiles, the JSC embedding check, split verification, and the normal
+Chromium, Firefox, and WebKit publication matrix. Completion requires their
+actual successful exits and retained evidence, matching original build receipts,
+served gzip bytes, and complete phase custody.
+
+The module exports two read-only pre-claim helpers:
+
+- `publicationEvidencePaths(native)` returns eight absolute original evidence
+  paths for `{ jsc: string, shell: string }`. The parent authenticates every path
+  in `native.files` before the guard.
+- `validatePublicationEvidence(native)` checks the original JSC header identity
+  and shell origin, ZIP, and sidecars without writing any files.
+
+The shell root is the grandparent of `native.shell`. Select an original root
+that actually retains its ZIP; do not fill a historical incomplete root with new
+files. The JSC header manifest remains at the original native delivery path.
+
+The delivery retains `inputs/runtime107-release.tgz` because the exact product
+registry requires that legacy filename. Its bytes remain the admitted runtime
+109 archive. Both the fd3 artifact and its original Network receipt are copied
+under `inputs/network/` and reauthenticated before completion. Neither is rebuilt.
+
+Before either completion status is written, the exact product's
+`requireCompletePublicationFiles` validates the actual staged files. The
+single-write `DELIVERY.json` still excludes itself from its inventory, and the
+outer `RESULT.json` binds its final hash. These statuses do not grant parent byte
+admission, C1 host qualification, application acceptance, or deployment.
