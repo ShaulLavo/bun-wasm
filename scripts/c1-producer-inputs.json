@@ -178,8 +178,10 @@
     "bun-wasm-sysroot.json",
     "include",
     "lib/wasm32-wasip1/libc.a",
-    "lib/wasm32-wasip1/libc++.a",
-    "lib/wasm32-wasip1/libc++abi.a"
+    "include/c++",
+    "include/wasm32-wasip1/noeh",
+    "lib/wasm32-wasip1/noeh/libc++.a",
+    "lib/wasm32-wasip1/noeh/libc++abi.a"
   ],
   "copySelections": {
     "tools": [
