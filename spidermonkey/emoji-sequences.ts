@@ -26,8 +26,8 @@ export type EmojiData = {
 };
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
-const identity = (path: string) => {
-  const bytes = readFileSync(path);
+const identity = (path: string, root = ".") => {
+  const bytes = readFileSync(join(root, path));
   return { path, sha256: hash(bytes), bytes: bytes.length };
 };
 const hex = (cp: number) => cp.toString(16);
@@ -202,33 +202,48 @@ export function readInputs(directory: string): [string, string] {
   });
   return [texts[0] ?? "", texts[1] ?? ""];
 }
-export function emojiCustody(data: EmojiData, output: string) {
+type PropertyMetadata = { count: number; checksum: string };
+type EmojiMetadata = { properties: Record<string, PropertyMetadata>; ranges: number; strings: number };
+function custodyRecord(output: Uint8Array | string, metadata: EmojiMetadata, root = ".") {
   return {
     profile: { intlApi: false, irregexpUnicode: "icu4x-subset", stringProperties: "generated-unicode-emoji" },
     unicodeVersion: "18.0.0", emojiVersion,
     inputs: emojiInputs,
-    generator: emojiGenerator.map(identity),
-    output: { path: emojiOutput, sha256: hash(output), bytes: Buffer.byteLength(output) },
-    properties: Object.fromEntries(sequenceProperties.map((name) => [name, { count: data.sequences[name].length, checksum: checksum(data.sequences[name]) }])),
-    basicEmoji: { source: "ICU4X 2.4.0 compiled data", inputRanges: data.basicRanges.length, inputStrings: data.basicStrings.length },
+    generator: emojiGenerator.map(path => identity(path, root)),
+    output: { path: emojiOutput, sha256: hash(output), bytes: typeof output === "string" ? Buffer.byteLength(output) : output.byteLength },
+    properties: metadata.properties,
+    basicEmoji: { source: "ICU4X 2.4.0 compiled data", inputRanges: metadata.ranges, inputStrings: metadata.strings },
     unsupported: unicodeGaps,
   };
 }
-type Identity = { path: string; sha256: string };
-type Custody = { inputs: unknown; generator: Identity[]; output: Identity; unsupported: unknown };
-function isCustody(value: unknown): value is Custody {
-  if (!value || typeof value !== "object" || !("inputs" in value) || !("generator" in value) || !("output" in value) || !("unsupported" in value)) return false;
-  return Array.isArray(value.generator) && !!value.output && typeof value.output === "object";
+export function emojiCustody(data: EmojiData, output: string) {
+  const properties = Object.fromEntries(sequenceProperties.map((name): [string, PropertyMetadata] => [name, { count: data.sequences[name].length, checksum: checksum(data.sequences[name]) }]));
+  return custodyRecord(output, { properties, ranges: data.basicRanges.length, strings: data.basicStrings.length });
 }
-// Checks recorded bytes without the Unicode inputs. Regeneration replays them.
+function generatedBlock(output: string, name: string): string {
+  const block = new RegExp(`const ${name}:[^=]+ = &?\\[([\\s\\S]*?)\\n\\];`).exec(output)?.[1];
+  assert(block, `stale emoji custody: missing generated ${name}`);
+  return block;
+}
+function generatedMetadata(output: string): EmojiMetadata {
+  const rows = Array.from(generatedBlock(output, "EXPECTED").matchAll(/\((\d+), 0x([0-9a-f]{16})\),/g));
+  assert.equal(rows.length, sequenceProperties.length, "stale emoji custody: generated property metadata");
+  const properties = Object.fromEntries(sequenceProperties.map((name, index): [string, PropertyMetadata] => {
+    const count = rows[index]?.[1]; const value = rows[index]?.[2];
+    assert(count && value, "stale emoji custody: generated property row");
+    return [name, { count: Number(count), checksum: value }];
+  }));
+  const ranges = Array.from(generatedBlock(output, "BASIC_EMOJI_RANGES").matchAll(/\(0x[0-9a-f]+, 0x[0-9a-f]+\),/g)).length;
+  const strings = Array.from(generatedBlock(output, "BASIC_EMOJI_STRINGS").matchAll(/&\[[^\]]+\],/g)).length;
+  assert(ranges > 0 && strings > 0, "stale emoji custody: generated Basic_Emoji metadata");
+  return { properties, ranges, strings };
+}
+// Construct the complete expected record from current bytes and generated metadata.
+// Regeneration separately replays the pinned Unicode inputs.
 export function checkEmojiCustody(root = ".") {
   const raw: unknown = JSON.parse(readFileSync(join(root, emojiReceipt), "utf8"));
-  assert(isCustody(raw), "emoji custody shape");
-  const entries = raw.generator.concat([raw.output]);
-  assert.deepEqual(raw.generator.map((entry) => entry.path), emojiGenerator, "emoji generator inputs");
-  assert.deepEqual(raw.inputs, emojiInputs, "pinned Unicode emoji inputs");
-  assert.deepEqual(raw.unsupported, unicodeGaps, "recorded Unicode gaps");
-  for (const entry of entries) assert.equal(hash(readFileSync(join(root, entry.path))), entry.sha256, `stale emoji custody: ${entry.path}`);
-  assert.equal(raw.output.path, emojiOutput);
-  return raw;
+  const output = readFileSync(join(root, emojiOutput));
+  const expected = custodyRecord(output, generatedMetadata(output.toString("utf8")), root);
+  assert.deepEqual(raw, expected, "stale emoji custody: schema, metadata or byte identity");
+  return expected;
 }

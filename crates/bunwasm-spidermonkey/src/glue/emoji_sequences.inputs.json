@@ -21,8 +21,8 @@
   "generator": [
     {
       "path": "spidermonkey/emoji-sequences.ts",
-      "sha256": "31002d0e86efc63d5f5beeab1976be356c2d6b245336d29606948583ef44000c",
-      "bytes": 12063
+      "sha256": "97cf7a134509a34dceae37aa29107a7cea9e4a383b3413774790c8bee296faf7",
+      "bytes": 13101
     },
     {
       "path": "spidermonkey/generate-emoji-sequences.ts",

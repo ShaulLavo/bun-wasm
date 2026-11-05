@@ -99,6 +99,15 @@ control pins this choice.
 
 ## U2 properties of strings
 
+The custody checker constructs the full expected record from the current
+generator and output bytes. It compares the fixed profile, Unicode and emoji
+versions, pinned inputs, actual byte counts, property counts and checksums,
+Basic_Emoji table counts, and gap list. Unknown keys are rejected, so receipt
+fields cannot override the native profile's generated discriminator. Counts and
+checksums are read from the generated control tables; generator replay separately
+checks them against the pinned Unicode data. Updating this source receipt changes
+the next native input tuple, not any retained native artifact's provenance.
+
 ICU4X 2.4.0 provides `Basic_Emoji` only. `Emoji_Keycap_Sequence`,
 `RGI_Emoji_Modifier_Sequence`, `RGI_Emoji_Flag_Sequence`,
 `RGI_Emoji_Tag_Sequence`, `RGI_Emoji_ZWJ_Sequence` and `RGI_Emoji` come from
