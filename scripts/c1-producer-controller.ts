@@ -1,5 +1,5 @@
 import { sha256, fail } from "./c1-producer-preflight.ts";
-import { NATIVE_ENTRY_PREFIX, NATIVE_ENTRY_SUFFIX } from "./c1-producer-entry.ts";
+import { NATIVE_ENTRY_PREFIX, NATIVE_ENTRY_SUFFIX, RECIPE_PRELUDE } from "./c1-producer-entry.ts";
 import inventory from "./c1-producer-inputs.json";
 import { resolve } from "node:path";
 
@@ -18,7 +18,11 @@ export function preparedController(original: string): string {
   if (sha256(original) !== inventory.controllerTemplateSha256) fail("unit3 controller template identity mismatch");
   let source = section(original, "def env_for_run():", "ENV = env_for_run()", `def env_for_run():
     if os.environ.get('C1_PREPARED_INPUTS') != '1': raise RuntimeError('maintained pre-claim preparation is required')
-    return dict(os.environ)`);
+    return dict(os.environ)
+
+RECIPE_PRELUDE = ${JSON.stringify(RECIPE_PRELUDE)}`);
+  // Every recipe and capture starts from the product's sourced environment.
+  source = literal(source, "    phase = name\n", "    phase = name\n    command = RECIPE_PRELUDE + command\n");
   source = section(source, "def setup():", "def produce():", `def setup():
     if git('rev-parse','HEAD') != EXPECTED_HEAD or git('rev-parse','HEAD^{tree}') != EXPECTED_TREE: raise RuntimeError('source identity mismatch')
     if git('status','--porcelain','--untracked-files=normal'): raise RuntimeError('source checkout is dirty')
@@ -59,7 +63,9 @@ def produce():
     run('tools-producer.log', 'bash scripts/build-bun-tools.sh')
     run('tools-stage.log', publication('stage-guest', 'tools'))
     run('split-producer.log', shlex.join([BUN, 'scripts/engine-producer.ts', 'build', 'split']))
-    run('jsc-embedding.log', shlex.join([BUN, 'scripts/jsc-embedding.ts', 'test', str(ARTIFACT / 'split/dist/bun-jsc.wasm')]))
+    # Stage-local: the producer's own launcher, built and receipted by the split
+    # stage. A global binding would make that stage try to admit a supplied one.
+    run('jsc-embedding.log', 'BUN_WASM_LAUNCHER="$BUN_WASM_ENGINE_ROOT/launcher/bun-wasm" ' + shlex.join([BUN, 'scripts/jsc-embedding.ts', 'test', str(ARTIFACT / 'split/dist/bun-jsc.wasm')]))
     run('web-guest-inputs.log', publication('smoke-inputs', 'default'))
     run('web-guests.log', shlex.join([BUN, 'scripts/test-web-guests.ts', 'quickjs', 'browser', 'jsc']))
     run('source-cache-web-inputs.log', publication('smoke-inputs', 'source-cache'))

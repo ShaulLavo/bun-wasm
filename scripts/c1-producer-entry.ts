@@ -5,6 +5,17 @@ import { preparedEnvironment, sysrootBuildTools } from "./c1-producer-environmen
 import { C1_COPIES, executable, fail, fileIdentity, git, inside, type C1PreflightConfig } from "./c1-producer-preflight.ts";
 import { inputCommand } from "./c1-producer-process.ts";
 
+/**
+ * Every controller recipe runs after the product's own env.sh, as CI and the
+ * product build scripts do. Producer and publication captures then record the
+ * same environment as the recipes that build the guests: env.sh restores the
+ * target Rust flags the prepared environment scrubs. Repeated sourcing is
+ * idempotent; the pre-claim probe proves that on the staged inputs.
+ */
+export const RECIPE_PRELUDE = "source ./env.sh\n";
+export function sourcedRecipe(command: string): string {
+  return RECIPE_PRELUDE + command;
+}
 // The controller's first mandatory recipe. The prepared controller and the
 // pre-claim proof both build it from these strings, so they cannot drift.
 export const NATIVE_ENTRY_PREFIX = "source jsc/common.sh; check_jsc_inputs_stamp; ";
@@ -53,9 +64,9 @@ process.stdout.write(JSON.stringify({ ...inputs, libcSha256 }));
 const PATH_TOOLS = ["bun", "node", "git", "bash", "cmake", "ninja", "wasm-opt", "wasm-tools", "wasmtime", "clang", "clang++", "llvm-ar", "wasm-ld", "cc", "c++"];
 const SOURCED_VALUES = ["RUSTUP_HOME", "CARGO_HOME", "WASM_TOOLS", "WASI_SDK_PATH", "BUN_WASM_SYSROOT", "CARGO_TARGET_DIR", "TMPDIR", "CC_wasm32_wasip1", "CXX_wasm32_wasip1",
   "AR_wasm32_wasip1", "CFLAGS_wasm32_wasip1", "CXXFLAGS_wasm32_wasip1", "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS", "PLAYWRIGHT_BROWSERS_PATH", "CAGE", "JOBS"];
-// Browser and tools recipes source env.sh once from the prepared environment;
-// the native recipe sources jsc/common.sh, and its CMake cache check sources
-// env.sh again. Every round must resolve the same tools and values.
+// Every recipe starts with RECIPE_PRELUDE; Browser and tools recipes source
+// env.sh again, the native recipe sources jsc/common.sh, and its CMake cache
+// check sources env.sh again. Every round must resolve the same tools and values.
 const PROBE = `
 bun=$1 sysroot_inputs=$2
 probe() {
@@ -77,7 +88,7 @@ probe() {
   value=$("$bun" --eval "$sysroot_inputs")
   printf '%s\\tsysroot-inputs\\t%s\\n' "$round" "$value"
 }
-( source ./env.sh; probe recipe )
+${RECIPE_PRELUDE}probe recipe
 source jsc/common.sh
 probe common
 source ./env.sh
@@ -222,7 +233,7 @@ export async function proveSourcedEnvironment(config: C1PreflightConfig, product
 export async function proveSourcedEntry(config: C1PreflightConfig, productInputs: string, signal: AbortSignal, environment = preparedEnvironment(config)): Promise<SourcedEntryProof> {
   const before = protectedState(config);
   const sourced = await proveSourcedEnvironment(config, productInputs, signal, environment);
-  const command = nativeEntryCommand(pinnedBun(config));
+  const command = sourcedRecipe(nativeEntryCommand(pinnedBun(config)));
   const log = await sandboxed(config, productInputs, ["/usr/bin/bash", "-euo", "pipefail", "-c", command], join(proofLogs(config), "native-entry.log"), environment, signal);
   if (!log.includes(`Patched Bun sysroot verified: ${config.native.sysroot}`)) fail("native entry did not take the original sysroot verification branch");
   if (protectedState(config) !== before) fail("sourced entry proof changed protected product or native state");

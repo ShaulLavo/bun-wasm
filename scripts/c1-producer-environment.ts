@@ -28,7 +28,10 @@ export function preparedEnvironment(config: C1PreflightConfig): NodeJS.ProcessEn
     CC_wasm32_wasip1: join(config.native.sdk, "bin/clang"), CXX_wasm32_wasip1: join(config.native.sdk, "bin/clang++"), AR_wasm32_wasip1: join(config.native.sdk, "bin/llvm-ar"),
     CFLAGS_wasm32_wasip1: `--sysroot=${config.native.sysroot}`, CXXFLAGS_wasm32_wasip1: `--sysroot=${config.native.sysroot}`,
     CARGO_NET_OFFLINE: "true", WAFFLE_NETWORK_PREBUILT: "1", BASH_WEB_GUESTS: "required", CARGO_BUILD_JOBS: "2", JOBS: "2", CAGE: "" };
-  for (const key of ["BUN_WASM_SHARED_SYSROOT", "BUN_WASM_PROGRAM_PROFILE", "QUICKJS_PROFILE", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS", "RUSTC", "GUEST_CARGO", "CARGO_TARGET_WASM32_WASIP1_LINKER"]) delete env[key];
+  // Scrub ambient values that the product's env.sh owns. Every controller recipe
+  // sources env.sh first (RECIPE_PRELUDE), which restores the target Rust flags
+  // against the native sysroot and selects this host's Playwright cache.
+  for (const key of ["BUN_WASM_SHARED_SYSROOT", "BUN_WASM_PROGRAM_PROFILE", "QUICKJS_PROFILE", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS", "RUSTC", "GUEST_CARGO", "CARGO_TARGET_WASM32_WASIP1_LINKER", "PLAYWRIGHT_BROWSERS_PATH"]) delete env[key];
   const nativeTools = sysrootBuildTools(config);
   env.PATH = [dirname(nativeTools.cmake), dirname(nativeTools.ninja), join(root, C1_COPIES.cargo, "bin"), join(tools, "wasmtime"), join(tools, "binaryen/bin"), join(tools, "wasm-tools-bin"), join(config.native.sdk, "bin"), process.env.PATH ?? ""].join(":");
   return env;

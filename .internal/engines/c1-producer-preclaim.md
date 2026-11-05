@@ -126,6 +126,38 @@ controller fixture and historical evidence remain unchanged. No earlier delivery
 may be resealed. Producer completion still requires independent parent byte intake.
 
 
+## Every recipe runs in the sourced product environment
+
+The prepared environment scrubs ambient Rust flags, launcher overrides and the
+Playwright cache path. The adapted controller's `run()` then prefixes every
+recipe with `RECIPE_PRELUDE` (`source ./env.sh`), exported by
+`scripts/c1-producer-entry.ts`, exactly as CI and the product build scripts
+start. env.sh restores `CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS` against the
+native sysroot and selects this host's Playwright cache. `stages.json` records
+the executed command, prelude included.
+
+Without it, three later stages break or diverge:
+
+- The split producer captures core inputs unsourced, while
+  `build-bun-core.sh` sources env.sh before its own capture. The core receipt
+  then records the target flags and the producer rejects it after the build
+  (`Program input compatibility mismatch`). `engine-producer.ts verify` and the
+  outer publication captures have the same gap.
+- The source-cache Browser recipe evaluated only the guest tool helper, so it
+  lost the patched-sysroot link flags that CI gets from `source env.sh`.
+- Browser stages picked whatever Playwright cache the caller had.
+
+The pre-claim proof runs the native recipe through the same prelude, and its
+first probe round is the prelude alone. Repeated sourcing must stay identical.
+
+The JSC embedding stage alone binds
+`BUN_WASM_LAUNCHER="$BUN_WASM_ENGINE_ROOT/launcher/bun-wasm"`, the launcher the
+split producer builds and receipts. Its handshake would otherwise fall back to
+`$CARGO_TARGET_DIR/release/bun-wasm`, which this pipeline never builds. The
+binding is stage-local: a global value would make the producer's launcher step
+try to admit a supplied launcher, and preflight refuses ambient
+`BUN_WASM_LAUNCHER` and `BUN_WASM_LAUNCHER_RECEIPT`.
+
 ## Complete outer publication
 
 `scripts/c1-controller-publication.ts` loads validators from the exact approved

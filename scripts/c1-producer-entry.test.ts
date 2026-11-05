@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import inventory from "./c1-producer-inputs.json";
 import { preparedEnvironment } from "./c1-producer-environment.ts";
-import { NATIVE_ENTRY_PREFIX, NATIVE_ENTRY_SUFFIX, SYSROOT_INPUTS, nativeEntryCommand, proveSourcedEnvironment, sandboxArguments } from "./c1-producer-entry.ts";
+import { NATIVE_ENTRY_PREFIX, NATIVE_ENTRY_SUFFIX, SYSROOT_INPUTS, nativeEntryCommand, proveSourcedEnvironment, sandboxArguments, sourcedRecipe } from "./c1-producer-entry.ts";
 import { prepareC1PrivateRoot } from "./c1-producer-launch.ts";
 import { C1_SOURCE, copyTreeIdentity, fileIdentity, type C1PreflightConfig, type ToolIdentity } from "./c1-producer-preflight.ts";
 
@@ -205,4 +205,61 @@ test("the controller's native recipe and the pre-claim proof run the same comman
     const python = `import shlex\nBUN = ${JSON.stringify(bun)}\n${definition}\nprint(native_check(), end="")`;
     expect(execFileSync("/usr/bin/python3", ["-c", python], { encoding: "utf8" })).toBe(nativeEntryCommand(bun));
   }
+});
+
+// Runs only the named top-level functions of a controller in Python, with the
+// given globals, and prints the JSON of one expression. Setup and builds never run.
+function controllerCall(controller: string, functions: readonly string[], globals: string, expression: string, env?: NodeJS.ProcessEnv): string {
+  const python = `import json, os, shlex, subprocess, sys, ast
+from pathlib import Path
+module = ast.parse(sys.stdin.read())
+def kept(node):
+    if isinstance(node, ast.FunctionDef): return node.name in ${JSON.stringify(functions)}
+    return isinstance(node, ast.Assign) and [getattr(target, 'id', '') for target in node.targets] == ['RECIPE_PRELUDE']
+scope = dict(json=json, os=os, shlex=shlex, subprocess=subprocess, Path=Path, child=None, phase='', stages={})
+exec(${JSON.stringify(globals)}, scope)
+exec(compile(ast.Module(body=[node for node in module.body if kept(node)], type_ignores=[]), '<controller>', 'exec'), scope)
+print(json.dumps(eval(${JSON.stringify(expression)}, scope)), end='')`;
+  return execFileSync("/usr/bin/python3", ["-c", python], { input: controller, encoding: "utf8", env });
+}
+async function controllers(): Promise<{ original: string; prepared: string }> {
+  const { preparedController } = await import("./c1-producer-controller.ts");
+  const original = readFileSync(join(import.meta.dir, "fixtures/c1-unit3-controller.txt"), "utf8");
+  return { original, prepared: preparedController(original) };
+}
+const FLAGS_PROBE = `printf '%s' "\${CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS-<unset>}"`;
+
+test("every controller recipe runs after the actual product env.sh, which restores the scrubbed target Rust flags", () => withFixture(async value => {
+  const { original, prepared } = await controllers();
+  const report = join(value.config.privateRoot, "report"); mkdirSync(report, { recursive: true });
+  // The prepared environment scrubs ambient flags; only env.sh may supply them.
+  expect(value.env.CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS).toBeUndefined();
+  const env = { ...value.env, C1_PROBE_REPORT: report, C1_PROBE_SOURCE: value.config.sourceRoot };
+  const globals = "REPORT = Path(os.environ['C1_PROBE_REPORT']); SOURCE = Path(os.environ['C1_PROBE_SOURCE']); ENV = dict(os.environ)\ndef dump(path, value): Path(path).write_text(json.dumps(value))";
+  const probe = (controller: string, log: string) => {
+    expect(controllerCall(controller, ["run"], globals, `run(${JSON.stringify(log)}, ${JSON.stringify(FLAGS_PROBE)})`, env)).toBe("0");
+    return readFileSync(join(report, log), "utf8");
+  };
+  // Unit 3's run() used the prepared environment as is, so the source-cache
+  // build and every producer capture had no target flags, unlike the core recipe.
+  expect(probe(original, "unsourced.log")).toBe("<unset>");
+  expect(probe(prepared, "sourced.log")).toBe(`--cap-lints=warn -C link-self-contained=no -L native=${value.config.native.sysroot}/lib/wasm32-wasip1`);
+  const stages = JSON.parse(readFileSync(join(report, "stages.json"), "utf8"));
+  expect(stages["sourced.log"]).toEqual({ exit: 0, command: sourcedRecipe(FLAGS_PROBE) });
+  expect(value.env.BUN_WASM_ENGINE_ROOT).toBe(join(value.config.artifactRoot, "split"));
+}));
+
+test("only the JSC embedding stage binds a launcher: the one the split producer builds and receipts", async () => {
+  const { prepared } = await controllers();
+  const calls: [string, string][] = JSON.parse(controllerCall(prepared, ["produce", "publication", "native_check"],
+    "BUN = '/pinned/bun'; WORK = Path('/private'); ARTIFACT = Path('/artifact'); calls = []\ndef run(name, command): calls.append([name, command])",
+    "(produce(), calls)[1]"));
+  const names = calls.map(([name]) => name);
+  const bound = calls.filter(([, command]) => command.includes("BUN_WASM_LAUNCHER"));
+  expect(bound.map(([name]) => name)).toEqual(["jsc-embedding.log"]);
+  expect(names.indexOf("split-producer.log")).toBeLessThan(names.indexOf("jsc-embedding.log"));
+  // Product engine-producer.ts writes $BUN_WASM_ENGINE_ROOT/launcher/bun-wasm and its receipt.
+  const binding = bound[0]![1].replace(/ \/pinned\/bun .*$/, " /usr/bin/printenv BUN_WASM_LAUNCHER");
+  const resolved = execFileSync("/usr/bin/bash", ["-euo", "pipefail", "-c", binding], { env: { BUN_WASM_ENGINE_ROOT: "/artifact/split" }, encoding: "utf8" });
+  expect(resolved).toBe("/artifact/split/launcher/bun-wasm\n");
 });
