@@ -4,11 +4,28 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, symlink, writeFile, rm } from "node:fs/promises";
 import { parseTlsArguments } from "./tls-qualification.ts";
-import { preflightTls, parseParentIntake, deliveryPath, fileIdentity, preflightReferences, verifyDependencyTree, readVerifiedFile, verifyReviewedHostSource, type TlsEvidence } from "./tls-qualification-inputs.ts";
+import { preflightTls, parseParentIntake, deliveryPath, fileIdentity, preflightReferences, verifyDependencyTree, readVerifiedFile, verifyReviewedHostSource, parentOwner, requireInstalledRuntimePackage, tlsReleaseTuple, type TlsEvidence } from "./tls-qualification-inputs.ts";
 import { qualifiedRun, TlsCleanup, acquireOwned, closeObservedCase } from "./tls-qualification-lifecycle.ts";
 import { qualificationCases, assertCaseContext, assertPgResult } from "./tls-qualification-context.ts";
-import { qualificationFixture } from "./tls-qualification-fixture.ts";
+import { qualificationFixture as sharedParserFixture } from "./tls-qualification-fixture.ts";
 import { PgWireAudit } from "../web/tests/tls-relay-services.ts";
+
+const engines = ["quickjs", "jsc", "browser"];
+const tlsTuple = { ...tlsReleaseTuple, engines };
+const oldTuple = { runtime: "0.0.109", relay: "0.0.109", hostInterface: 1, engines };
+type Fixture = Awaited<ReturnType<typeof sharedParserFixture>>;
+async function writeSourceRelease(fixture: Fixture, tuple: object): Promise<void> {
+  await fixture.put(join(fixture.root, "source-release.json"), { kind: "tested-producer-source-release", source: fixture.parent.source, tuple });
+}
+/** The shared parser fixture still writes the old runtime109 tuple; select the accepted tuple before any seal. */
+async function qualificationFixture(): Promise<Fixture> {
+  const fixture = await sharedParserFixture();
+  try {
+    fixture.parent.tuple = tlsTuple;
+    await writeSourceRelease(fixture, tlsTuple);
+    return fixture;
+  } catch (error) { await fixture.close(); throw error; }
+}
 
 async function invalidFixture(change: (fixture: Awaited<ReturnType<typeof qualificationFixture>>) => Promise<void>, expected: RegExp, reseal = true) {
   const fixture = await qualificationFixture();
@@ -27,7 +44,32 @@ describe("TLS evidence is a gate before setup", () => {
   });
   test("rejects parent source head mismatch", () => invalidFixture(async fixture => { fixture.parent.source = { head: "c".repeat(40), tree: "b".repeat(40) }; }, /source head\/tree/));
   test("rejects parent source tree mismatch", () => invalidFixture(async fixture => { fixture.parent.source = { head: "a".repeat(40), tree: "c".repeat(40) }; }, /source head\/tree/));
-  test("rejects a runtime107 or missing relay tuple", () => invalidFixture(async fixture => { fixture.parent.tuple = { runtime: "0.0.107", hostInterface: 1, engines: ["quickjs", "jsc", "browser"] }; }, /runtime\/relay109/));
+  test("rejects a runtime107 or missing relay tuple", () => invalidFixture(async fixture => { fixture.parent.tuple = { runtime: "0.0.107", hostInterface: 1, engines }; }, /runtime110\/relay109/));
+  test("rejects the old runtime109/relay109 intake tuple", () => invalidFixture(async fixture => { fixture.parent.tuple = oldTuple; }, /runtime110\/relay109/));
+  test("rejects runtime110 with any relay or interface other than relay109 interface1", async () => {
+    for (const tuple of [{ ...tlsTuple, relay: "0.0.110" }, { ...tlsTuple, hostInterface: 2 }, { ...tlsTuple, engines: ["quickjs", "browser"] }]) {
+      await invalidFixture(async fixture => { fixture.parent.tuple = tuple; }, /runtime110\/relay109/);
+    }
+  });
+  test("rejects an old runtime109 source release under a runtime110 intake", () => invalidFixture(fixture => writeSourceRelease(fixture, oldTuple), /source release does not select runtime110\/relay109/));
+  test("accepts the exact runtime110/relay109 interface1 tuple and stops at missing authenticated inputs", async () => {
+    const custody = { bytes: 1, sha256: "d".repeat(64) };
+    const intake = {
+      kind: "independent-parent-byte-admission", owner: parentOwner, parentByteIntakePassed: true, packetBytesAdmitted: true,
+      source: { head: "a".repeat(40), tree: "b".repeat(40) }, deliveryRoot: "/fixture", tuple: tlsTuple,
+      byteIntake: { missingExtraSymlinkOrBadHashes: 0, sourceArchiveMatchesExactGitArchive: true, normalBuildProgramCompanionLauncherAndClosureHelpersPassed: true },
+      gates: { beforeAfterPresealCustody: { "source-inputs": custody, "native-custody-": custody, "vendor-custody-": custody } },
+    };
+    expect(parseParentIntake(intake, intake.source, "/fixture").tuple).toEqual(tlsTuple);
+    await invalidFixture(async () => {}, /Missing authenticated pg dependency tree/);
+  });
+  test("installed host packages must be exactly runtime110 and relay109", () => {
+    requireInstalledRuntimePackage("waffle", { version: tlsReleaseTuple.runtime });
+    requireInstalledRuntimePackage("waffle-relay", { version: tlsReleaseTuple.relay });
+    for (const [name, version] of [["waffle", "0.0.109"], ["waffle-relay", "0.0.110"], ["waffle-programs", "0.0.110"]]) {
+      expect(() => requireInstalledRuntimePackage(name, { version })).toThrow("runtime110/relay109");
+    }
+  });
   test("rejects changed parent bytes before reading payloads", () => invalidFixture(async fixture => { await fixture.put(join(fixture.root, "parent.json"), { kind: "changed" }); }, /pinned evidence hash/, false));
   test("rejects changed artifact bytes before setup", () => invalidFixture(async fixture => { await fixture.put(join(fixture.delivery, "source.tar.gz"), "tampered"); }, /byte\/custody mismatch/, false));
   test("rejects missing parent custody", () => invalidFixture(async fixture => { fixture.parent.gates = {}; }, /parent custody/));
@@ -173,7 +215,7 @@ describe("review corrections", () => {
   }, /missing authenticated.*pg.*dependency/i));
   test("finding 3 rejects ignored host dependencies without authenticated bytes", () => reviewGate(async (fixture, inputs) => {
     const host = join(fixture.root, "host");
-    await fixture.put(join(host, "web/node_modules/waffle/package.json"), { version: "0.0.109" });
+    await fixture.put(join(host, "web/node_modules/waffle/package.json"), { version: tlsReleaseTuple.runtime });
     await fixture.put(join(host, "web/node_modules/waffle/index.ts"), "modified ignored code");
     return { ...inputs, hostSource: host };
   }, /missing authenticated.*host.*dependency/i));
@@ -241,7 +283,7 @@ describe("review byte and observation controls", () => {
   test("finding 3 unchanged version cannot authenticate changed ignored host code", () => reviewGate(async (fixture, inputs) => {
     await fixture.put(join(inputs.hostSource, "web/node_modules/waffle-relay/index.ts"), "changed ignored host code");
     const metadata = JSON.parse(await readFile(join(inputs.hostSource, "web/node_modules/waffle-relay/package.json"), "utf8"));
-    expect(metadata.version).toBe("0.0.109");
+    expect(metadata.version).toBe(tlsReleaseTuple.relay);
     return inputs;
   }, /byte\/custody mismatch/));
   test("findings 2 and 3 only complete authenticated tree bytes can be used", async () => {

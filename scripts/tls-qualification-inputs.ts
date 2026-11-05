@@ -8,6 +8,17 @@ import { requireCompletePublicationFiles, verifyPublicationBuilds, verifyPublica
 export class MissingTlsInput extends Error { readonly code = "TLS_EXISTING_INPUT_CONTRACT_MISSING"; }
 const deliveryContract = "bun-wasm.complete-producer-delivery.v2";
 export const parentOwner = "mcp:e5ea79c9-80ba-4f6e-b71a-4886c114af80";
+/** The single source-aligned runtime/relay/interface tuple TLS accepts. Older tuples are rejected. */
+export const tlsReleaseTuple = { runtime: "0.0.110", relay: "0.0.109", hostInterface: 1 } as const;
+const tlsEngines = ["quickjs", "jsc", "browser"];
+const installedRuntimePackages = new Map<string, string>([["waffle", tlsReleaseTuple.runtime], ["waffle-relay", tlsReleaseTuple.relay]]);
+function selectsTlsTuple(tuple: Record<string, unknown>): boolean {
+  return tuple.runtime === tlsReleaseTuple.runtime && tuple.relay === tlsReleaseTuple.relay && tuple.hostInterface === tlsReleaseTuple.hostInterface;
+}
+export function requireInstalledRuntimePackage(name: string, metadata: Record<string, unknown>): void {
+  const expected = installedRuntimePackages.get(name);
+  if (!expected || metadata.version !== expected) throw new Error("Reviewed host requires exact installed runtime110/relay109");
+}
 export interface FileIdentity { readonly bytes: number; readonly sha256: string }
 export interface NamedIdentity extends FileIdentity { readonly path: string }
 export interface TlsEvidence {
@@ -106,8 +117,7 @@ export function parseParentIntake(value: unknown, expected: ProducerSource, root
   sameSource(row.source, expected);
   if (row.deliveryRoot !== root) throw new Error("Parent intake delivery root mismatch");
   const tuple = object(row.tuple, "parent tuple");
-  if (tuple.runtime !== "0.0.109" || tuple.relay !== "0.0.109" || tuple.hostInterface !== 1
-    || JSON.stringify(tuple.engines) !== JSON.stringify(["quickjs", "jsc", "browser"])) throw new Error("TLS requires an explicit matching runtime/relay109 three-engine intake");
+  if (!selectsTlsTuple(tuple) || JSON.stringify(tuple.engines) !== JSON.stringify(tlsEngines)) throw new Error("TLS requires an explicit matching runtime110/relay109 interface1 three-engine intake");
   const intake = object(row.byteIntake, "byte intake");
   if (intake.missingExtraSymlinkOrBadHashes !== 0 || intake.sourceArchiveMatchesExactGitArchive !== true
     || intake.normalBuildProgramCompanionLauncherAndClosureHelpersPassed !== true) throw new Error("Incomplete parent byte/custody checks");
@@ -139,7 +149,7 @@ export async function preflightTls(inputs: TlsEvidence) {
   sameSource(release.source, inputs.reviewedSource);
   if (release.kind !== "tested-producer-source-release") throw new Error("Tested source release required");
   const releasedTuple = object(release.tuple, "source release tuple");
-  if (releasedTuple.runtime !== "0.0.109" || releasedTuple.relay !== "0.0.109" || releasedTuple.hostInterface !== 1) throw new Error("Reviewed TLS source release does not select runtime/relay109");
+  if (!selectsTlsTuple(releasedTuple)) throw new Error("Reviewed TLS source release does not select runtime110/relay109 interface1");
   const reuseRef = namedIdentity(parent.canonicalReuse, "canonical reuse");
   if (reuseRef.path !== join(root, "inputs/CANONICAL-REUSE.json")) throw new Error("Canonical reuse path mismatch");
   const reuse = await reference(reuseRef);
@@ -150,9 +160,8 @@ export async function preflightTls(inputs: TlsEvidence) {
   await verifyCustody(root, files, object(object(parent.gates, "gates").beforeAfterPresealCustody, "custody"));
   const dependencies = await preflightDependencies(inputs, files, originals);
   verifyHostSource(inputs.hostSource, inputs.reviewedSource);
-  for (const name of ["waffle", "waffle-relay"]) {
-    const metadata = object(JSON.parse(await readFile(join(inputs.hostSource, "web/node_modules", name, "package.json"), "utf8")), "installed runtime package");
-    if (metadata.version !== "0.0.109") throw new Error("Reviewed host requires exact installed runtime/relay109");
+  for (const name of installedRuntimePackages.keys()) {
+    requireInstalledRuntimePackage(name, object(JSON.parse(await readFile(join(inputs.hostSource, "web/node_modules", name, "package.json"), "utf8")), "installed runtime package"));
   }
   const pg = object(JSON.parse(await readFile(join(inputs.pgModules, "pg/package.json"), "utf8")), "pg package");
   if (pg.version !== "8.16.3") throw new Error("Unmodified pg 8.16.3 must be staged separately");
