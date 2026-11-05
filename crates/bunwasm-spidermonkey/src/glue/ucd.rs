@@ -1,5 +1,5 @@
 //! ICU4X data queries for the irregexp-only ICU-shaped adapter, not native Intl.
-use core::ffi::{c_char, c_void, CStr};
+use core::ffi::{CStr, c_char, c_void};
 use core::ops::RangeInclusive;
 use icu_casemap::{CaseMapperBorrowed, ClosureSink};
 use icu_collections::codepointtrie::TrieValue;
@@ -34,17 +34,13 @@ impl Sink {
             unsafe { (self.range)(self.context, *range.start(), *range.end()) };
         }
     }
-    fn string(self, string: &str) {
-        // Basic_Emoji has at most two code points. C1 checks every sequence.
-        let mut buffer = [0u16; 4];
-        let mut length = 0;
-        for unit in string.encode_utf16() {
-            buffer[length] = unit;
-            length += 1;
-        }
-        unsafe { (self.string)(self.context, buffer.as_ptr(), length) };
+    fn utf16(self, units: &[u16]) {
+        unsafe { (self.string)(self.context, units.as_ptr(), units.len()) };
     }
 }
+
+#[path = "emoji.rs"]
+mod emoji;
 
 fn simple_fold(cp: u32) -> u32 {
     char::from_u32(cp).map_or(cp, |ch| CaseMapperBorrowed::new().simple_fold(ch) as u32)
@@ -173,7 +169,17 @@ fn basic_emoji(value: i32, sink: Sink) -> bool {
     let data = set.to_code_point_inversion_list_string_list();
     sink.ranges(data.code_points().iter_ranges());
     for string in data.strings().iter() {
-        sink.string(string);
+        emoji::string(sink, string);
+    }
+    true
+}
+
+fn rgi_emoji(value: i32, sink: Sink) -> bool {
+    if !basic_emoji(value, sink) {
+        return false;
+    }
+    for property in emoji::SEQUENCES {
+        emoji::sequences(property, sink);
     }
     true
 }
@@ -226,6 +232,9 @@ fn property_ranges(property: u32, name: &[u8], value: i32, sink: Sink) -> bool {
         GENERAL_CATEGORY_MASK => category_mask(value, sink),
         SCRIPT | SCRIPT_EXTENSIONS => script_ranges(property, value, sink),
         65 => basic_emoji(value, sink),
+        // Properties of strings have no "N" value; negation is an early error.
+        66..=70 => value == 1 && emoji::sequences(property, sink),
+        71 => rgi_emoji(value, sink),
         0..=64 => binary_ranges(name, value, sink),
         _ => false,
     }

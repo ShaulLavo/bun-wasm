@@ -12,8 +12,9 @@ void range_sink(void *context, uint32_t first, uint32_t last) {
   static_cast<icu::UnicodeSet *>(context)->add(first, last);
 }
 void string_sink(void *context, const uint16_t *units, size_t length) {
-  static_cast<icu::UnicodeSet *>(context)->addString(icu::UnicodeString(
-      reinterpret_cast<const char16_t *>(units), static_cast<int32_t>(length)));
+  static_cast<icu::UnicodeSet *>(context)->appendDistinctString(
+      icu::UnicodeString(reinterpret_cast<const char16_t *>(units),
+                         static_cast<int32_t>(length)));
 }
 } // namespace
 

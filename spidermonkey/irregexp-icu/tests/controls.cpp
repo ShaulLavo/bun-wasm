@@ -3,9 +3,11 @@
 #include "unicode/uniset.h"
 #include "unicode/usetiter.h"
 #include "unicode/utf16.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 extern "C" void bunsm_icu_fail_after(int32_t);
 namespace {
@@ -29,10 +31,11 @@ void invalid_inputs() {
   status = U_ZERO_ERROR;
   set.applyIntPropertyValue(UCHAR_SCRIPT, 0xffff, status);
   require(status == U_ILLEGAL_ARGUMENT_ERROR, "unknown script value");
-  for (int32_t property = 66; property <= 71; ++property) {
+  for (int32_t property = UCHAR_BASIC_EMOJI; property <= UCHAR_RGI_EMOJI;
+       ++property) {
     status = U_ZERO_ERROR;
-    set.applyIntPropertyValue(static_cast<UProperty>(property), 1, status);
-    require(status == U_ILLEGAL_ARGUMENT_ERROR, "deferred U2 rejects");
+    set.applyIntPropertyValue(static_cast<UProperty>(property), 0, status);
+    require(status == U_ILLEGAL_ARGUMENT_ERROR, "string property has no N");
   }
 }
 void empty_and_string_sets() {
@@ -69,6 +72,52 @@ void empty_and_string_sets() {
   require(kept.containsAll(strings), "string intersection");
   kept.removeAll(strings);
   require(kept.isEmpty(), "string subtraction");
+}
+bool has_string(const icu::UnicodeSet &set,
+                std::initializer_list<char16_t> expected) {
+  icu::UnicodeSetIterator iterator(set);
+  iterator.skipToStrings();
+  while (iterator.next()) {
+    const auto &string = iterator.getString();
+    if (size_t(string.length()) == expected.size() &&
+        std::equal(expected.begin(), expected.end(), string.getBuffer()))
+      return true;
+  }
+  return false;
+}
+icu::UnicodeSet string_property(UProperty property) {
+  UErrorCode status = U_ZERO_ERROR;
+  icu::UnicodeSet set;
+  set.applyIntPropertyValue(property, 1, status);
+  require(U_SUCCESS(status) && set.hasStrings() && !set.isEmpty(),
+          "U2 property of strings is valid and nonempty");
+  return set;
+}
+void string_properties() {
+  auto keycap = string_property(UCHAR_EMOJI_KEYCAP_SEQUENCE);
+  require(keycap.getRangeCount() == 0 &&
+              has_string(keycap, {'#', 0xfe0f, 0x20e3}),
+          "keycap number sign");
+  auto modifier = string_property(UCHAR_RGI_EMOJI_MODIFIER_SEQUENCE);
+  require(has_string(modifier, {0x261d, 0xd83c, 0xdffb}),
+          "BMP base with light skin tone");
+  auto flag = string_property(UCHAR_RGI_EMOJI_FLAG_SEQUENCE);
+  require(has_string(flag, {0xd83c, 0xddee, 0xd83c, 0xddf1}), "flag IL");
+  auto tag = string_property(UCHAR_RGI_EMOJI_TAG_SEQUENCE);
+  require(has_string(tag, {0xd83c, 0xdff4, 0xdb40, 0xdc67, 0xdb40, 0xdc62,
+                           0xdb40, 0xdc65, 0xdb40, 0xdc6e, 0xdb40, 0xdc67,
+                           0xdb40, 0xdc7f}),
+          "England tag sequence");
+  auto zwj = string_property(UCHAR_RGI_EMOJI_ZWJ_SEQUENCE);
+  require(has_string(zwj, {0xd83d, 0xdc68, 0x200d, 0xd83d, 0xdc69, 0x200d,
+                           0xd83d, 0xdc67, 0x200d, 0xd83d, 0xdc66}),
+          "family ZWJ sequence");
+  auto rgi = string_property(UCHAR_RGI_EMOJI);
+  require(rgi.contains(0x231a) && has_string(rgi, {0x2764, 0xfe0f}) &&
+              rgi.containsAll(keycap) && rgi.containsAll(modifier) &&
+              rgi.containsAll(flag) && rgi.containsAll(tag) &&
+              rgi.containsAll(zwj),
+          "RGI_Emoji is Basic_Emoji plus every sequence property");
 }
 void set_operations() {
   icu::UnicodeSet left(1, 3);
@@ -131,7 +180,8 @@ extern "C" int bunsm_icu_host_controls() {
   empty_and_string_sets();
   set_operations();
   aliases();
-  return 4;
+  string_properties();
+  return 5;
 }
 extern "C" void bunsm_icu_host_oom() {
   bunsm_icu_fail_after(0);

@@ -22,6 +22,8 @@ SpiderMonkey's own tables remain Unicode 17.0.0.
 | `spidermonkey/irregexp-icu/generated/{special-case.cc,special-case.inputs.json}` | Generated, adapted from the pinned V8 template | `spidermonkey/generate-special-case.ts` renders the two computed sets into the pinned template. ROOT uppercase and simple folding use ICU4X 2.4.0. The receipt binds both generator implementations, the upstream files, Cargo.lock, exact crate checksums, source/data manifests, and the output hash. `--check` rejects stale output or custody. |
 | `spidermonkey/generate-special-case.ts`, `crates/bunwasm-spidermonkey/examples/unicode-special-case.rs` | Original generator driver | Run the host-only adapted algorithm and render its computed sets. No character exceptions are embedded in the generator. |
 | `spidermonkey/irregexp-icu/tests/`, `src/glue/ucd_tests.rs` | Original controls with adapted reference algorithm | Execute the unchanged pinned C++ predicate header against both original and generated support. The host `RegExpShim.h` substitutes only types, assertions, and static initialization. The allocator substitutes only `js/Utility.h`; it proves the allocator-to-fatal entry and exit 134, not a new native engine's fatal route. |
+| `crates/bunwasm-spidermonkey/src/glue/emoji_sequences.{rs,inputs.json}` | Generated from Unicode data | `emoji-sequences.txt` and `emoji-zwj-sequences.txt` from `https://www.unicode.org/Public/18.0.0/emoji/`, emoji version 18.0, SHA-256 `1823dce71f3dd9cb0ad1976797baee4ffbdc1909756f43af8ce4c57f732843a4` and `f61b5213bdf85a57741a9f903cb38d0f39a3d13be6ff4aca3b39857e859a9191`. Keycap bases, flag letter pairs and modifier bases are stored compactly; tag and ZWJ sequences are stored one per line. The receipt binds inputs, generator files, output hash, per-property counts and checksums, and the remaining gap list. |
+| `spidermonkey/emoji-sequences.ts`, `spidermonkey/generate-emoji-sequences.ts`, `crates/bunwasm-spidermonkey/src/glue/emoji.rs` | Original generator and adapter | Parse the two files, reject unknown types, ranges in sequence properties, partial modifier sets and malformed flags, tags or ZWJ sequences, then render the tables. `emoji.rs` expands them into UTF-16 strings for `bunsm_ucd_property_ranges` properties 66 to 71 without allocation. `--check --inputs DIR` replays the inputs; `--check` alone verifies recorded hashes. |
 | `spidermonkey/irregexp-icu/probe.cpp`, `spidermonkey/relink-unicode-c2.sh`, `spidermonkey/unicode-c2-receipt.ts`, `spidermonkey/check-irregexp-unicode.ts` | Original controls | Inventory all compiled irregexp units. Reconstruct the retained early G3 side from its recorded execution sources and immutable native archive, then retain all Unicode paths and complete adapter objects through explicit probe exports. No `mach`, native library build, or engine bootstrap runs. |
 
 ## Selected-data correction and holds
@@ -48,9 +50,9 @@ Its exception helper emits characters and a string directly. The adapter
 ignores full-fold string callbacks, and C1 checks simple-fold closure against
 inverse groups over all 1,114,112 code points. This is not string-closure proof.
 
-The six U2 sequence properties and U3 Final_Sigma remain explicit gaps.
-Test262 string/data classification, N2-N5, and native execution remain later
-work. N1 wires the exact overlay bytes into the ordinary native fetch and checks
+U3 Final_Sigma remains an explicit gap. The six U2 sequence properties are
+generated source (see below). Test262 conformance runs, N2-N5 for that
+source, and native execution remain later work. N1 wires the exact overlay bytes into the ordinary native fetch and checks
 the resulting library. It does not admit a producer artifact.
 
 ## Invalid-property boundary control
@@ -63,3 +65,27 @@ query link stubs are not reached by property-name lookup. Run this host control
 with Clang's `-fsanitize=enum -fno-sanitize-recover=enum`; the pre-correction
 header fails on the invalid-name path. The normal C1 adapter control also checks
 null and unknown names. This is host boundary proof, not native VM execution.
+
+## U2 properties of strings
+
+ICU4X 2.4.0 provides `Basic_Emoji` only. `Emoji_Keycap_Sequence`,
+`RGI_Emoji_Modifier_Sequence`, `RGI_Emoji_Flag_Sequence`,
+`RGI_Emoji_Tag_Sequence`, `RGI_Emoji_ZWJ_Sequence` and `RGI_Emoji` come from
+the generated tables. `RGI_Emoji` is ICU4X `Basic_Emoji` plus the five
+sequence properties, as UTS #51 ED-27 defines it. Only the value `Y` is valid;
+irregexp rejects negation of these properties before any query.
+
+The C++ adapter appends property strings without its general duplicate scan,
+because each query emits distinct strings. The host controls check that
+distinctness for every property and for the `RGI_Emoji` union. No new C entry
+point or ICU name is added, so the irregexp source, the WASI patch and the
+native symbol contract are unchanged.
+
+Host controls compare each property's expanded strings with the count and
+checksum of its input list, prove that ICU4X `Basic_Emoji` equals the input's
+`Basic_Emoji` lines (79 ranges, 207 strings, so both data sources are emoji
+18.0), and exercise the real adapter for keycap, flag, modifier, tag, ZWJ and
+`RGI_Emoji` sets. Every pinned test262 Unicode 17.0 string list equals
+Mozilla's pinned emoji 17.0 data, and the generated lists differ from it only
+by 19 emoji 18.0 additions. These are source and host controls. They do not
+establish native RegExp execution; that needs a new native generation.

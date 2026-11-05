@@ -3,6 +3,7 @@
 
 #include "unicode/uchar.h"
 #include "unicode/unistr.h"
+#include <utility>
 
 namespace icu {
 class UnicodeSet {
@@ -36,6 +37,10 @@ public:
   UBool hasStrings() const { return !strings_.empty(); }
 
   void addString(const UnicodeString &value);
+  // Property queries emit each string once, so they skip addString's lookup.
+  void appendDistinctString(UnicodeString &&value) {
+    strings_.push_back(std::move(value));
+  }
   size_t stringCount() const { return strings_.size(); }
   const UnicodeString &stringAt(size_t index) const { return strings_[index]; }
 

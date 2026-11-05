@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFi
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requiredIrregexpUnits } from "./native-source-closure.ts";
+import { checkEmojiCustody, unicodeGaps } from "./emoji-sequences.ts";
 
 const recipe = dirname(fileURLToPath(import.meta.url));
 const repo = dirname(recipe);
@@ -51,12 +52,12 @@ function checkGeneratedCustody(): Record<string, unknown> {
 export function nativeInputs() {
   const adapter = files(join(recipe, "irregexp-icu")).map((path) => `spidermonkey/irregexp-icu/${path}`);
   const glue = files(join(repo, "crates/bunwasm-spidermonkey/src/glue")).map((path) => `crates/bunwasm-spidermonkey/src/glue/${path}`);
-  const recipes = ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "native-source-closure.ts", "check-message-generation.ts", "mozconfig.in", "spidermonkey-wasi.patch", "generate-special-case.ts"];
+  const recipes = ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "native-source-closure.ts", "check-message-generation.ts", "mozconfig.in", "spidermonkey-wasi.patch", "generate-special-case.ts", "emoji-sequences.ts", "generate-emoji-sequences.ts"];
   return {
     profile: { intlApi: false, irregexpUnicode: "icu4x-subset", specialCase: "selected-data-generated", jit: false, sharedMemory: false, intlProvider: "FormatJS" },
     unicode: { engineTables: "17.0.0", icu4xData: "18.0.0" },
-    unsupported: ["Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence", "RGI_Emoji", "U3 Final_Sigma"],
-    u2Generation: { status: "deferred", generator: null, inputs: [], output: null },
+    unsupported: unicodeGaps,
+    u2Generation: { status: "generated", ...checkEmojiCustody(repo) },
     recipes: recipes.map((path) => identity(`spidermonkey/${path}`)),
     adapter: adapter.map(identity),
     rust: glue.concat(["Cargo.lock", "crates/bunwasm-spidermonkey/Cargo.toml", "crates/bunwasm-spidermonkey/examples/unicode-special-case.rs"]).map(identity),

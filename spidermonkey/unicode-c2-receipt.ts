@@ -5,6 +5,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { importDelta } from "../scripts/side-import-delta.ts";
 import { checkObject } from "./check-build.ts";
+import { checkEmojiCustody, unicodeGaps } from "./emoji-sequences.ts";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 function identity(path: string) {
@@ -102,8 +103,8 @@ function main() {
     finalSideLineBytes: 14000000, finalSideGate: "N2 not run",
     retainedExportDefinitions: required, rustStd, exceptionTagSections: 0, exceptionTagImports: 0, libjsrustIncluded: false, addedImports, addedCoreImports, selfBoundImports,
     unicode: { engineTables: "17.0.0", icu4xData: "18.0.0" },
-    unsupported: ["Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence", "RGI_Emoji", "U3 Final_Sigma"],
-    u2Generation: { status: "deferred", generator: null, inputs: [], output: null },
+    unsupported: unicodeGaps,
+    u2Generation: { status: "generated", ...checkEmojiCustody() },
     orderedGateAccepted: false,
   };
   writeFileSync(join(output, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n");

@@ -53,7 +53,9 @@ fn glue_full_domain_simple_fold_inverse() {
             .map_or(singleton.as_slice(), Vec::as_slice);
         assert_eq!(actual, expected, "simple-fold closure U+{cp:04X}");
     }
-    println!("C1a checked 1,114,112 code points including 2,048 surrogate code points; inverse groups built once");
+    println!(
+        "C1a checked 1,114,112 code points including 2,048 surrogate code points; inverse groups built once"
+    );
 }
 
 fn check_aliases<T: ParseableEnumeratedProperty>(
@@ -81,7 +83,9 @@ fn glue_exhaustive_strict_aliases() {
     let masks = check_aliases::<GeneralCategoryGroup>(GENERAL_CATEGORY_MASK as i32, u32::from);
     let script = check_aliases::<Script>(SCRIPT as i32, TrieValue::to_u32);
     let scx = check_aliases::<Script>(SCRIPT_EXTENSIONS as i32, TrieValue::to_u32);
-    println!("C1b strict values: gc {gc}, masks {masks}, sc {script}, scx {scx}; all 60 property names checked by C++");
+    println!(
+        "C1b strict values: gc {gc}, masks {masks}, sc {script}, scx {scx}; all 60 property names checked by C++"
+    );
     for (property, name) in [
         (GENERAL_CATEGORY_MASK, "digit"),
         (GENERAL_CATEGORY_MASK, "punct"),
@@ -135,12 +139,14 @@ fn glue_generated_special_case_cpp_full_bmp() {
         [0xdf, 0x1e9e],
         "old generated support is the failing baseline"
     );
-    println!("C1d complete BMP: selected actual C++ predicate and 67-member IgnoreSet match; old actual C++ predicate fails at {old_mismatches:x?}");
+    println!(
+        "C1d complete BMP: selected actual C++ predicate and 67-member IgnoreSet match; old actual C++ predicate fails at {old_mismatches:x?}"
+    );
 }
 
 #[test]
 fn glue_adapter_controls() {
-    assert_eq!(unsafe { bunsm_icu_host_controls() }, 4);
+    assert_eq!(unsafe { bunsm_icu_host_controls() }, 5);
 }
 
 #[test]
@@ -267,4 +273,141 @@ fn glue_valid_empty_string_only_and_unknown_values() {
     {
         assert!(string.encode_utf16().count() <= 4);
     }
+}
+
+#[derive(Default)]
+struct Collected {
+    ranges: Vec<(u32, u32)>,
+    strings: Vec<Vec<u32>>,
+}
+unsafe extern "C" fn collect_range(context: *mut c_void, first: u32, last: u32) {
+    (*context.cast::<Collected>()).ranges.push((first, last));
+}
+unsafe extern "C" fn collect_string(context: *mut c_void, units: *const u16, length: usize) {
+    let units = core::slice::from_raw_parts(units, length);
+    let string = char::decode_utf16(units.iter().copied())
+        .map(|ch| ch.expect("emoji strings are well formed") as u32)
+        .collect();
+    (*context.cast::<Collected>()).strings.push(string);
+}
+fn query(property: u32, value: i32) -> Option<Collected> {
+    let mut collected = Collected::default();
+    let context = (&mut collected as *mut Collected).cast();
+    let ok = unsafe {
+        bunsm_ucd_property_ranges(
+            property,
+            c"".as_ptr(),
+            value,
+            collect_range,
+            collect_string,
+            context,
+        )
+    };
+    ok.then_some(collected)
+}
+fn merged(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    ranges.sort_unstable();
+    let mut result: Vec<(u32, u32)> = Vec::new();
+    for (first, last) in ranges {
+        match result.last_mut() {
+            Some(previous) if previous.1 + 1 >= first => previous.1 = previous.1.max(last),
+            _ => result.push((first, last)),
+        }
+    }
+    result
+}
+/// Mirrors `checksum` in spidermonkey/emoji-sequences.ts.
+fn checksum(strings: &[Vec<u32>]) -> u64 {
+    let mut sorted = strings.to_vec();
+    sorted.sort_unstable();
+    let step = |state: u64, value: u32| (state ^ u64::from(value)).wrapping_mul(0x100000001b3);
+    sorted.iter().fold(0xcbf29ce484222325, |state, string| {
+        step(
+            string.iter().fold(state, |state, &cp| step(state, cp)),
+            0xffff_ffff,
+        )
+    })
+}
+fn assert_distinct(strings: &[Vec<u32>], name: &str) {
+    let mut sorted = strings.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), strings.len(), "{name} strings are distinct");
+}
+
+#[test]
+fn glue_u2_sequence_properties_match_generated_inputs() {
+    let mut total = 0;
+    for (property, (count, expected)) in emoji::SEQUENCES.zip(emoji::data::EXPECTED) {
+        let collected = query(property, 1).expect("valid string property");
+        assert!(
+            collected.ranges.is_empty(),
+            "property {property} has no code points"
+        );
+        assert_eq!(collected.strings.len(), count, "property {property} count");
+        assert_eq!(
+            checksum(&collected.strings),
+            expected,
+            "property {property} input checksum"
+        );
+        assert!(collected.strings.iter().all(|string| string.len() >= 2));
+        assert_distinct(&collected.strings, "sequence");
+        assert!(
+            query(property, 0).is_none(),
+            "property {property} has no N value"
+        );
+        assert!(
+            query(property, 2).is_none(),
+            "property {property} rejects other values"
+        );
+        total += count;
+    }
+    println!(
+        "U2 five sequence properties: {total} strings match the Unicode emoji 18.0 input lists"
+    );
+}
+
+#[test]
+fn glue_u2_basic_emoji_matches_emoji_input_version() {
+    let collected = query(65, 1).expect("Basic_Emoji");
+    let expected = merged(emoji::data::BASIC_EMOJI_RANGES.to_vec());
+    assert_eq!(
+        merged(collected.ranges),
+        expected,
+        "ICU4X Basic_Emoji code points"
+    );
+    let mut actual = collected.strings;
+    let mut strings: Vec<Vec<u32>> = emoji::data::BASIC_EMOJI_STRINGS
+        .iter()
+        .map(|s| s.to_vec())
+        .collect();
+    actual.sort_unstable();
+    strings.sort_unstable();
+    assert_eq!(actual, strings, "ICU4X Basic_Emoji strings");
+    println!(
+        "U2 ICU4X 2.4.0 Basic_Emoji equals emoji 18.0 input: {} ranges, {} strings",
+        expected.len(),
+        strings.len()
+    );
+}
+
+#[test]
+fn glue_u2_rgi_emoji_is_the_union() {
+    let rgi = query(71, 1).expect("RGI_Emoji");
+    let basic = query(65, 1).expect("Basic_Emoji");
+    assert_eq!(merged(rgi.ranges), merged(basic.ranges));
+    let mut expected = basic.strings;
+    for property in emoji::SEQUENCES {
+        expected.extend(query(property, 1).expect("sequence property").strings);
+    }
+    assert_distinct(&rgi.strings, "RGI_Emoji");
+    let mut actual = rgi.strings;
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+    assert!(query(71, 0).is_none());
+    println!(
+        "U2 RGI_Emoji: Basic_Emoji code points plus {} distinct strings",
+        actual.len()
+    );
 }
