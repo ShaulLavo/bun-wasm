@@ -72,7 +72,9 @@ def produce():
     run('source-cache-web-guests.log', shlex.join([BUN, 'scripts/test-web-guests.ts', 'browser']))
     run('publication-matrix-inputs.log', publication('smoke-inputs', 'matrix'))
     run('publication-inputs.log', publication('matrix-inputs'))
-    run('publication-matrix.log', f'BUN_WASM_INTERRUPTION_DIST={shlex.quote(str(ARTIFACT / "publication-matrix"))} ENGINE_INTERRUPTION_OUTPUT={shlex.quote(str(ARTIFACT / "publication/inputs/publication-matrix.json"))} ' + shlex.join([BUN, 'web/tests/browser-engine-interruption.ts', 'chromium', 'firefox', 'webkit']))
+    # The control wrapper gives the product runner the short browser scratch root
+    # and checks the real TMPDIR the runner derives from it.
+    run('publication-matrix.log', publication('publication-matrix'))
     run('split-verify.log', shlex.join([BUN, 'scripts/engine-producer.ts', 'verify', 'split']))
     run('native-after.log', native_check())
     run('capture-after.log', publication('capture', 'after'))`);

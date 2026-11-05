@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import type { C1PreflightConfig, FileIdentity } from "./c1-producer-preflight.ts";
 import type { GuestBuild } from "./guest-source-manifest.ts";
 import type { GuestBuildInputs } from "./guest-build-receipt.ts";
@@ -73,6 +74,21 @@ function copy(from: string, to: string): void {
   mkdirSync(dirname(to), { recursive: true });
   copyFileSync(from, to);
   assert.deepEqual(identity(to), identity(from), `Publication copy differs: ${to}`);
+}
+/**
+ * Replace a task-owned staged file. Admitted originals can be mode 0444 and
+ * copyFileSync carries that mode into every copy, so a later stage cannot open
+ * the earlier copy for writing. Only the destination's directory entry changes;
+ * the source keeps its bytes, mode and inode.
+ */
+function restage(from: string, to: string): void {
+  const existing = lstatSync(to, { throwIfNoEntry: false });
+  assert(!existing || existing.isFile(), `Staged destination is not a regular file: ${to}`);
+  const temporary = join(dirname(to), `.${basename(to)}.c1-staging`);
+  copyFileSync(from, temporary, constants.COPYFILE_EXCL);
+  chmodSync(temporary, 0o644);
+  renameSync(temporary, to);
+  assert.deepEqual(identity(to), identity(from), `Staged copy differs: ${to}`);
 }
 function git(root: string, ...args: string[]): string {
   return execFileSync("git", ["-C", root].concat(args), { encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }).trim();
@@ -246,17 +262,79 @@ function stageGuest(context: Context, build: string): void {
   const name = path.split("/").at(-1); assert(name);
   for (const suffix of ["", ".build.json"]) copy(join(context.source, "dist", name + suffix), join(context.root, path + suffix));
 }
-function smokeInputs(context: Context, variant: string): void {
+/** Stage the product dist a smoke variant consumes. Repeats for every variant. */
+export function smokeInputs(context: Pick<Context, "source" | "artifact" | "root">, variant: string): void {
   assert(["default", "source-cache", "matrix"].includes(variant));
   const output = join(context.source, "dist"); mkdirSync(output, { recursive: true });
   const split = join(context.artifact, "split/dist");
-  for (const file of readdirSync(split)) { const from = join(split, file); if (lstatSync(from).isFile()) copyFileSync(from, join(output, file)); }
+  for (const file of readdirSync(split)) { const from = join(split, file); if (lstatSync(from).isFile()) restage(from, join(output, file)); }
   const browser = join(context.root, variant === "source-cache" ? "browser/source-cache/bun-browser.wasm" : "browser/default/bun-browser.wasm");
-  for (const suffix of ["", ".build.json"]) copyFileSync(browser + suffix, join(output, "bun-browser.wasm" + suffix));
-  for (const suffix of ["", ".build.json"]) copyFileSync(join(context.root, "tools/bun-tools.wasm" + suffix), join(output, "bun-tools.wasm" + suffix));
+  for (const suffix of ["", ".build.json"]) restage(browser + suffix, join(output, "bun-browser.wasm" + suffix));
+  for (const suffix of ["", ".build.json"]) restage(join(context.root, "tools/bun-tools.wasm" + suffix), join(output, "bun-tools.wasm" + suffix));
   if (variant !== "matrix") return;
   const matrix = join(context.artifact, "publication-matrix"); mkdirSync(matrix);
   for (const name of ["bun.wasm", "bun.wasm.build.json", "quickjs.wasm", "bun-jsc.wasm", "bun-jsc.wasm.build.json", "jsc-engine.wasm", "bun-browser.wasm", "bun-browser.wasm.build.json"]) copy(join(output, name), join(matrix, name));
+}
+/** Product web/tests/browser-engine-interruption.ts nests its scratch under TMPDIR with this prefix. */
+const MATRIX_SCRATCH_PREFIX = "bun-wasm-engine-interruption-";
+const MATRIX_SCRATCH_CONTRACT = ["mkdtemp(join(scratchRoot, \"bun-wasm-engine-interruption-\"))", "process.env.TMPDIR = scratch;"];
+/** machine-fleet: Chromium appends about 45 bytes for its singleton socket. */
+export const BROWSER_TMPDIR_LIMIT = 48;
+/** Bytes of the effective TMPDIR the product matrix derives from this root. */
+export function matrixScratchBytes(root: string): number { return Buffer.byteLength(join(root, `${MATRIX_SCRATCH_PREFIX}XXXXXX`)); }
+/** The exact product must still derive its browser TMPDIR as measured above. */
+export function validateMatrixScratchContract(source: string): void {
+  const runner = readFileSync(join(source, "web/tests/browser-engine-interruption.ts"), "utf8");
+  for (const line of MATRIX_SCRATCH_CONTRACT) assert(runner.includes(line), `Product matrix scratch derivation changed: ${line}`);
+}
+export function checkBrowserTmpRoot(root: string): void {
+  assert(isAbsolute(root) && resolve(root) === root, `Browser scratch root is not canonical: ${root}`);
+  assert(matrixScratchBytes(root) <= BROWSER_TMPDIR_LIMIT, `Browser scratch root expands past ${BROWSER_TMPDIR_LIMIT} bytes: ${root}`);
+  assert.equal(realpathSync(root), root, `Browser scratch root is not a physical path: ${root}`);
+}
+/** Checks the real directory the product runner created, while it exists. */
+export function verifyMatrixScratch(root: string, scratch: string) {
+  assert.equal(dirname(scratch), root, `Matrix TMPDIR is outside the browser scratch root: ${scratch}`);
+  assert(/^bun-wasm-engine-interruption-[A-Za-z0-9]{6}$/.test(basename(scratch)), `Unexpected matrix TMPDIR: ${scratch}`);
+  const bytes = Buffer.byteLength(scratch);
+  assert(bytes <= BROWSER_TMPDIR_LIMIT, `Matrix TMPDIR has ${bytes} bytes: ${scratch}`);
+  assert.equal(realpathSync(scratch), scratch, `Matrix TMPDIR is not a physical path: ${scratch}`);
+  return { root, scratch, bytes, limit: BROWSER_TMPDIR_LIMIT, realpath: scratch };
+}
+function scratchLine(line: string): string | undefined {
+  if (!line.startsWith("{\"resources\":")) return;
+  const resources = object(object(JSON.parse(line)).resources);
+  return typeof resources.scratch === "string" ? resources.scratch : undefined;
+}
+/** The full Chromium/Firefox/WebKit matrix, run with a physically short TMPDIR. */
+export async function publicationMatrix(context: Pick<Context, "source" | "artifact" | "root" | "report">, root = process.env.C1_BROWSER_TMPDIR): Promise<void> {
+  assert(root, "Missing prepared browser scratch root");
+  checkBrowserTmpRoot(root); validateMatrixScratchContract(context.source);
+  assert.deepEqual(readdirSync(root), [], "Browser scratch root is not empty");
+  const env = { ...process.env, TMPDIR: root, TMP: root, TEMP: root, BUN_WASM_INTERRUPTION_DIST: join(context.artifact, "publication-matrix"),
+    ENGINE_INTERRUPTION_OUTPUT: join(context.root, "inputs/publication-matrix.json") };
+  const child = spawn(process.execPath, [join(context.source, "web/tests/browser-engine-interruption.ts"), "chromium", "firefox", "webkit"], { cwd: context.source, env, stdio: ["ignore", "pipe", "inherit"] });
+  // A recipe stop may signal only this wrapper; the runner owns browser cleanup.
+  const terminate = () => { child.kill("SIGTERM"); }; const interrupt = () => { child.kill("SIGINT"); };
+  process.on("SIGTERM", terminate); process.on("SIGINT", interrupt);
+  const exited = new Promise<number | null>((done, failed) => { child.once("error", failed); child.once("exit", code => done(code)); });
+  let observed: ReturnType<typeof verifyMatrixScratch> | undefined; let refused: unknown;
+  try {
+    for await (const line of createInterface({ input: child.stdout })) {
+      process.stdout.write(line + "\n");
+      const scratch = observed || refused ? undefined : scratchLine(line);
+      if (!scratch) continue;
+      try { observed = verifyMatrixScratch(root, scratch); }
+      catch (error) { refused = error; child.kill("SIGTERM"); }
+    }
+  } finally { await exited.catch(() => null); process.off("SIGTERM", terminate); process.off("SIGINT", interrupt); }
+  const code = await exited;
+  if (refused) throw refused;
+  assert(observed, "Matrix runner never reported its TMPDIR");
+  assert.equal(code, 0, `Publication matrix exited ${code}`);
+  const leftovers = readdirSync(root);
+  save(join(context.report, "publication-matrix-tmpdir.json"), { ...observed, removedByRunner: !existsSync(observed.scratch), leftovers });
+  assert.deepEqual(leftovers, [], "Publication matrix left browser scratch");
 }
 async function matrixInputs(context: Context): Promise<void> {
   const { prepareGuest }: typeof import("./guest-artifact.ts") = await import(join(context.source, "scripts/guest-artifact.ts"));
@@ -367,6 +445,7 @@ if (import.meta.main) {
   else if (command === "stage-guest" && argument) stageGuest(current, argument);
   else if (command === "smoke-inputs" && argument) smokeInputs(current, argument);
   else if (command === "matrix-inputs") await matrixInputs(current);
+  else if (command === "publication-matrix") await publicationMatrix(current);
   else if (command === "stage") stage(current);
   else if (command === "verify") await verify(current);
   else throw new Error("Unknown C1 publication command");

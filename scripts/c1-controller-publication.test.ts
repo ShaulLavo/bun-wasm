@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { preparedController } from "./c1-producer-controller.ts";
-import { publicationEvidencePaths, publicationFiles, requirePublicationPayload, verifyGateEvidence, verifyPhaseCustody, verifyRetainedBacking, verifyRetainedNetwork, verifyShellOrigin } from "./c1-controller-publication.ts";
+import { BROWSER_TMPDIR_LIMIT, checkBrowserTmpRoot, matrixScratchBytes, publicationEvidencePaths, publicationFiles, publicationMatrix, requirePublicationPayload, smokeInputs, validateMatrixScratchContract, verifyGateEvidence, verifyMatrixScratch, verifyPhaseCustody, verifyRetainedBacking, verifyRetainedNetwork, verifyShellOrigin } from "./c1-controller-publication.ts";
 import inputs from "./c1-producer-inputs.json";
 
 const template = readFileSync(join(import.meta.dir, "fixtures/c1-unit3-controller.txt"), "utf8");
@@ -214,4 +214,98 @@ assert not (report/'cleanup.json').exists()
 receipt=json.loads((report/'controller-cleanup.json').read_text())
 assert receipt['directChildStopped'] is True and receipt['filesystemTeardown']=='outer-owner-after-group-drain'
 `, root], { input: preparedController(template) });
+}));
+
+// Unit 5 failed here: the admitted shell is mode 0444, copyFileSync carries that
+// mode into product/dist, and the next variant could not overwrite its own copy.
+test("default, source-cache and matrix staging repeat over read-only originals without changing them", () => fixture(root => {
+  const context = { source: join(root, "product-checkout"), artifact: join(root, "artifact"), root: join(root, "artifact/publication") };
+  const originals: Record<string, string> = {
+    "split/dist/bash-web-shell.wasm": "admitted shell", "split/dist/bash-web-env.wasm": "admitted env", "split/dist/bash-web-guests.json": "{}",
+    "split/dist/bun.wasm": "core", "split/dist/bun.wasm.build.json": "core receipt", "split/dist/quickjs.wasm": "quickjs", "split/dist/bun-jsc.wasm": "jsc core",
+    "split/dist/bun-jsc.wasm.build.json": "jsc receipt", "split/dist/jsc-engine.wasm": "jsc engine",
+    "publication/browser/default/bun-browser.wasm": "default Browser", "publication/browser/default/bun-browser.wasm.build.json": "default receipt",
+    "publication/browser/source-cache/bun-browser.wasm": "source-cache Browser", "publication/browser/source-cache/bun-browser.wasm.build.json": "source-cache receipt",
+    "publication/tools/bun-tools.wasm": "tools", "publication/tools/bun-tools.wasm.build.json": "tools receipt",
+  };
+  for (const [path, text] of Object.entries(originals)) { put(join(context.artifact, path), text); chmodSync(join(context.artifact, path), 0o444); }
+  const before = () => Object.keys(originals).map(path => { const stat = statSync(join(context.artifact, path)); return { path, mode: stat.mode, ino: stat.ino, mtimeMs: stat.mtimeMs, ...digest(join(context.artifact, path)) }; });
+  const original = before();
+  const dist = join(context.source, "dist");
+  const staged = (variant: string) => {
+    smokeInputs(context, variant);
+    const browser = variant === "source-cache" ? "source-cache" : "default";
+    expect(digest(join(dist, "bun-browser.wasm"))).toEqual(digest(join(context.root, `browser/${browser}/bun-browser.wasm`)));
+    expect(digest(join(dist, "bun-browser.wasm.build.json"))).toEqual(digest(join(context.root, `browser/${browser}/bun-browser.wasm.build.json`)));
+    for (const path of Object.keys(originals).filter(path => path.startsWith("split/dist/"))) expect(digest(join(dist, path.slice("split/dist/".length)))).toEqual(digest(join(context.artifact, path)));
+    for (const name of readdirSync(dist)) expect(lstatSync(join(dist, name)).mode & 0o777).toBe(0o644);
+  };
+  for (const variant of ["default", "source-cache", "matrix"]) staged(variant);
+  expect(readdirSync(join(context.artifact, "publication-matrix")).sort()).toEqual(["bun-browser.wasm", "bun-browser.wasm.build.json", "bun-jsc.wasm", "bun-jsc.wasm.build.json", "bun.wasm", "bun.wasm.build.json", "jsc-engine.wasm", "quickjs.wasm"]);
+  expect(digest(join(context.artifact, "publication-matrix/bun-browser.wasm"))).toEqual(digest(join(context.root, "browser/default/bun-browser.wasm")));
+  expect(before()).toEqual(original);
+  expect(readdirSync(dist).filter(name => name.includes("c1-staging"))).toEqual([]);
+}));
+
+const shortRoot = () => `/tmp/c1${Math.random().toString(36).slice(2, 7).padEnd(5, "0")}`;
+const productRunner = execFileSync("git", ["show", `${inputs.source.head}:web/tests/browser-engine-interruption.ts`], { cwd: import.meta.dir, encoding: "utf8" });
+test("the exact product matrix runner's TMPDIR expansion is bounded before any browser starts", () => fixture(root => {
+  put(join(root, "product/web/tests/browser-engine-interruption.ts"), productRunner);
+  expect(() => validateMatrixScratchContract(join(root, "product"))).not.toThrow();
+  // Unit 5's 34-byte private root became a 70-byte browser TMPDIR.
+  expect(matrixScratchBytes("/work/tmp/bun-wasm-c1-u5-1104-01/t")).toBe(70);
+  expect(() => checkBrowserTmpRoot(join(root, "t"))).toThrow(`expands past ${BROWSER_TMPDIR_LIMIT} bytes`);
+  const short = shortRoot(); mkdirSync(short);
+  try {
+    expect(matrixScratchBytes(short)).toBe(BROWSER_TMPDIR_LIMIT);
+    expect(() => checkBrowserTmpRoot(short)).not.toThrow();
+    const scratch = join(short, "bun-wasm-engine-interruption-Ab12Cd"); mkdirSync(scratch);
+    expect(verifyMatrixScratch(short, scratch)).toEqual({ root: short, scratch, bytes: 48, limit: 48, realpath: scratch });
+    expect(() => verifyMatrixScratch(short, join(short, "bun-wasm-engine-interruption-Missin"))).toThrow();
+    rmSync(scratch, { recursive: true });
+    // A short name that resolves elsewhere is not a short physical path.
+    symlinkSync(root, scratch);
+    expect(() => verifyMatrixScratch(short, scratch)).toThrow("not a physical path");
+  } finally { rmSync(short, { recursive: true, force: true }); }
+  put(join(root, "product/web/tests/browser-engine-interruption.ts"), productRunner.replace('"bun-wasm-engine-interruption-"', '"bun-wasm-engine-interruption-nested/run-"'));
+  expect(() => validateMatrixScratchContract(join(root, "product"))).toThrow("scratch derivation changed");
+}));
+
+// Mirrors the product runner: mkdtemp under TMPDIR, report it, clean it up.
+const syntheticRunner = (body: string) => `import { mkdtemp, rm } from "node:fs/promises"; import { mkdirSync, writeFileSync } from "node:fs"; import { join } from "node:path";
+const scratchRoot = process.env.TMPDIR!;
+${body}
+const scratch = await (mkdtemp(join(scratchRoot, "bun-wasm-engine-interruption-")));
+process.env.TMPDIR = scratch;
+console.log(JSON.stringify({ resources: { scratch: process.env.C1_TEST_REPORTED ?? scratch } }));
+await Bun.sleep(200);
+mkdirSync(join(process.env.ENGINE_INTERRUPTION_OUTPUT!, ".."), { recursive: true });
+writeFileSync(process.env.ENGINE_INTERRUPTION_OUTPUT!, JSON.stringify({ argv: process.argv.slice(2), tmpdir: scratch, dist: process.env.BUN_WASM_INTERRUPTION_DIST, tmp: process.env.TMP, temp: process.env.TEMP }));
+await rm(scratch, { recursive: true });
+`;
+test.each([["", ""], ["reported elsewhere", "process.env.C1_TEST_REPORTED = '/work/tmp/bun-wasm-engine-interruption-AAAAAA';"]])("the matrix wrapper checks the runner's real TMPDIR while it exists %s", (label, body) => fixture(async root => {
+  const context = { source: join(root, "product"), artifact: join(root, "artifact"), root: join(root, "artifact/publication"), report: join(root, "report") };
+  put(join(context.source, "web/tests/browser-engine-interruption.ts"), syntheticRunner(body)); mkdirSync(context.report);
+  const short = shortRoot(); mkdirSync(short);
+  try {
+    if (label) { await expect(publicationMatrix(context, short)).rejects.toThrow("outside the browser scratch root"); return; }
+    await publicationMatrix(context, short);
+    const run = JSON.parse(readFileSync(join(context.root, "inputs/publication-matrix.json"), "utf8"));
+    expect(run.argv).toEqual(["chromium", "firefox", "webkit"]); expect(run.dist).toBe(join(context.artifact, "publication-matrix"));
+    expect(run.tmp).toBe(short); expect(run.temp).toBe(short);
+    const evidence = JSON.parse(readFileSync(join(context.report, "publication-matrix-tmpdir.json"), "utf8"));
+    expect(evidence).toEqual({ root: short, scratch: run.tmpdir, bytes: Buffer.byteLength(run.tmpdir), limit: 48, realpath: run.tmpdir, removedByRunner: true, leftovers: [] });
+    expect(evidence.bytes).toBeLessThanOrEqual(48);
+  } finally { rmSync(short, { recursive: true, force: true }); }
+  expect(existsSync(short)).toBe(false);
+}));
+test("the matrix wrapper refuses a long or symlinked root before starting the runner", () => fixture(async root => {
+  const context = { source: join(root, "product"), artifact: join(root, "artifact"), root: join(root, "artifact/publication"), report: join(root, "report") };
+  put(join(context.source, "web/tests/browser-engine-interruption.ts"), syntheticRunner("writeFileSync(" + JSON.stringify(join(root, "started")) + ", '');"));
+  mkdirSync(join(root, "t"));
+  await expect(publicationMatrix(context, join(root, "t"))).rejects.toThrow("expands past 48 bytes");
+  const short = shortRoot(); symlinkSync(join(root, "t"), short);
+  try { await expect(publicationMatrix(context, short)).rejects.toThrow("not a physical path"); }
+  finally { rmSync(short, { force: true }); }
+  expect(existsSync(join(root, "started"))).toBe(false);
 }));

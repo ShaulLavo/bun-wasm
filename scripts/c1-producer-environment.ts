@@ -24,7 +24,7 @@ export function preparedEnvironment(config: C1PreflightConfig): NodeJS.ProcessEn
     BUN_WASM_PRODUCER_REPORT_ROOT: config.reportRoot, RUSTUP_HOME: join(root, C1_COPIES.rustup), CARGO_HOME: join(root, C1_COPIES.cargo), WASM_TOOLS: tools,
     WASI_SDK_PATH: config.native.sdk, BUN_WASM_SYSROOT: config.native.sysroot, JSC_BUILD_DIR: config.native.jsc, BASH_WEB_GUESTS_DIR: config.native.shell,
     BUN_INSTALL_CACHE_DIR: join(root, C1_COPIES.bunCache), BUN_WASM_CACHE_DIR: join(root, "wasmtime-cache"), CARGO_TARGET_DIR: join(root, "targets"),
-    BUN_WASM_ENGINE_ROOT: join(config.artifactRoot, "split"), TMPDIR: join(root, "t"), TMP: join(root, "t"), TEMP: join(root, "t"),
+    BUN_WASM_ENGINE_ROOT: join(config.artifactRoot, "split"), TMPDIR: join(root, "t"), TMP: join(root, "t"), TEMP: join(root, "t"), C1_BROWSER_TMPDIR: config.browserTmpRoot,
     CC_wasm32_wasip1: join(config.native.sdk, "bin/clang"), CXX_wasm32_wasip1: join(config.native.sdk, "bin/clang++"), AR_wasm32_wasip1: join(config.native.sdk, "bin/llvm-ar"),
     CFLAGS_wasm32_wasip1: `--sysroot=${config.native.sysroot}`, CXXFLAGS_wasm32_wasip1: `--sysroot=${config.native.sysroot}`,
     CARGO_NET_OFFLINE: "true", WAFFLE_NETWORK_PREBUILT: "1", BASH_WEB_GUESTS: "required", CARGO_BUILD_JOBS: "2", JOBS: "2", CAGE: "" };

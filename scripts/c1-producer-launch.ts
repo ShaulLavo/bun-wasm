@@ -10,8 +10,9 @@ import { preparedEnvironment } from "./c1-producer-environment.ts";
 import { proveSourcedEntry, type SourcedEntryProof } from "./c1-producer-entry.ts";
 
 export type PreclaimMode = "check" | "dry-run" | "launch";
-/** The one producer unit the launcher may start. Unit 4 is exhausted. */
-export const C1_UNIT = "5";
+/** The one producer unit the launcher may start. Units 4 and 5 are exhausted. */
+export const C1_UNIT = "6";
+const EXHAUSTED_UNITS = ["4", "5"];
 const controlRoot = resolve(import.meta.dir, "..");
 const entry = join(import.meta.dir, "c1-producer-launch.ts");
 
@@ -84,6 +85,8 @@ export async function prepareC1PrivateRoot<T>(config: C1PreflightConfig, mode: "
   try {
     signal.throwIfAborted();
     mkdirSync(config.privateRoot, { mode: 0o700 }); created.push(config.privateRoot);
+    // Removed with the private root, after the owner drained every browser.
+    mkdirSync(config.browserTmpRoot, { mode: 0o700 }); created.push(config.browserTmpRoot);
     const productRoot = mode === "claimed" ? config.sourceRoot : join(config.privateRoot, mode === "dry-run" ? "source-snapshot" : "product-inputs");
     if (mode === "dry-run") exportProduct(config, productRoot);
     for (const [name, path] of Object.entries(C1_COPIES)) {
@@ -140,23 +143,25 @@ async function runController(config: C1PreflightConfig, result: C1PreflightResul
 }
 
 /**
- * The parent-issued record must authorize exactly one unit 5 for this product,
+ * The parent-issued record must authorize exactly one unit 6 for this product,
  * these configuration bytes, their fresh roots and this control checkout.
  */
 export function validateUnitAuthority(authority: unknown, config: C1PreflightConfig, configSha256: string, control: SourceIdentity): void {
   if (!record(authority)) fail("unit authority is not a JSON object");
-  if (String(authority.unit) === "4") fail("unit 4 authority is exhausted; launch requires the fresh unit 5 record");
-  if (String(authority.unit) !== C1_UNIT || authority.producerAuthorized !== true || authority.authorizedUnits !== 1) fail("launch requires exactly one authorized unit 5 producer");
+  const unit = String(authority.unit);
+  if (EXHAUSTED_UNITS.includes(unit)) fail(`unit ${unit} authority is exhausted; launch requires the fresh unit ${C1_UNIT} record`);
+  if (unit !== C1_UNIT || authority.producerAuthorized !== true || authority.authorizedUnits !== 1) fail(`launch requires exactly one authorized unit ${C1_UNIT} producer`);
   const { source, freshRoots, control: pinned, candidateConfig } = authority;
-  if (!record(source) || source.runnerFixCommit !== config.source.head || source.runnerFixTree !== config.source.tree) fail("unit 5 authority does not name the exact product source");
-  if (!record(freshRoots) || freshRoots.reportRoot !== config.reportRoot || freshRoots.artifactRoot !== config.artifactRoot || freshRoots.privateRoot !== config.privateRoot) fail("unit 5 authority does not bind this configuration's fresh roots");
-  if (!record(pinned) || pinned.head !== control.head || pinned.tree !== control.tree) fail("unit 5 authority does not pin this control checkout");
-  if (!record(candidateConfig) || candidateConfig.sha256 !== configSha256) fail("unit 5 authority does not bind these configuration bytes");
+  if (!record(source) || source.runnerFixCommit !== config.source.head || source.runnerFixTree !== config.source.tree) fail(`unit ${C1_UNIT} authority does not name the exact product source`);
+  if (!record(freshRoots) || freshRoots.reportRoot !== config.reportRoot || freshRoots.artifactRoot !== config.artifactRoot || freshRoots.privateRoot !== config.privateRoot
+    || freshRoots.browserTmpRoot !== config.browserTmpRoot) fail(`unit ${C1_UNIT} authority does not bind this configuration's fresh roots`);
+  if (!record(pinned) || pinned.head !== control.head || pinned.tree !== control.tree) fail(`unit ${C1_UNIT} authority does not pin this control checkout`);
+  if (!record(candidateConfig) || candidateConfig.sha256 !== configSha256) fail(`unit ${C1_UNIT} authority does not bind these configuration bytes`);
 }
 function authorizeFromEnvironment(configBytes: Uint8Array): (config: C1PreflightConfig) => void {
   return config => {
     const path = process.env.C1_AUTHORITY_PATH;
-    if (!path || !isAbsolute(path)) fail("launch requires the parent-issued unit 5 authority path in C1_AUTHORITY_PATH");
+    if (!path || !isAbsolute(path)) fail(`launch requires the parent-issued unit ${C1_UNIT} authority path in C1_AUTHORITY_PATH`);
     validateUnitAuthority(JSON.parse(readFileSync(path, "utf8")), config, sha256(configBytes), sourceIdentity(controlRoot));
   };
 }
@@ -183,7 +188,7 @@ export async function runC1Preclaim<T = SourcedEntryProof>(config: C1PreflightCo
   // No preparer imports, writes, report mkdir, guard or build before validation.
   const bytes = options.receipt ?? readFileSync(policy.network.receiptPath);
   const result = validateC1Preflight(config, bytes, policy);
-  if (mode === "launch" && !options.authorize) fail("launch requires the parent-issued unit 5 authority");
+  if (mode === "launch" && !options.authorize) fail(`launch requires the parent-issued unit ${C1_UNIT} authority`);
   if (mode === "launch") options.authorize?.(config);
   const signal = options.signal ?? new AbortController().signal;
   // Every mode runs the exact recipe entry read-only, in the environment staged

@@ -96,7 +96,8 @@ function fixture(root: string): { config: C1PreflightConfig; env: NodeJS.Process
     [named("cmake", join(canonical, "cmake/bin/cmake")), named("ninja", join(canonical, "ninja/ninja"))],
     ["clang", "clang++", "llvm-ar", "wasm-ld"].map(name => named(name, join(sdk, "bin", name))));
   const unused = fileIdentity(join(sysroot, "lib/wasm32-wasip1/libc.a"));
-  const config: C1PreflightConfig = { sourceRoot: product, source: C1_SOURCE, privateRoot: join(root, "p"), reportRoot: join(root, "report"), artifactRoot: join(root, "artifact"), copies,
+  const config: C1PreflightConfig = { sourceRoot: product, source: C1_SOURCE, privateRoot: join(root, "p"), reportRoot: join(root, "report"), artifactRoot: join(root, "artifact"),
+    browserTmpRoot: `/tmp/c1${Math.random().toString(36).slice(2, 7).padEnd(5, "0")}`, copies,
     runtime: unused, relay: unused, programs: unused, programChecksums: unused, programArchives: [], tools, helpers: [],
     native: { jsc, sdk, sysroot, shell: join(root, "native/shell"), files: [] }, guard: { node: unused, script: unused }, command: { executable: unused, args: [], files: [] } };
   return { config, env: environment(config), canonical };
@@ -109,8 +110,12 @@ function environment(config: C1PreflightConfig): NodeJS.ProcessEnv {
 }
 async function withFixture(run: (value: ReturnType<typeof fixture>) => Promise<void>): Promise<void> {
   const root = mkdtempSync(join(TEMP, "bun-wasm-c1-entry-"));
-  try { await run(fixture(root)); }
-  finally { rmSync(root, { recursive: true, force: true }); expect(existsSync(root)).toBe(false); }
+  let browser: string | undefined;
+  try { const value = fixture(root); browser = value.config.browserTmpRoot; await run(value); }
+  finally {
+    rmSync(root, { recursive: true, force: true }); expect(existsSync(root)).toBe(false);
+    if (browser) { expect(existsSync(browser)).toBe(false); rmSync(browser, { recursive: true, force: true }); }
+  }
 }
 const signal = new AbortController().signal;
 function staged(value: ReturnType<typeof fixture>, before: (privateTools: string) => void, env = value.env) {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import inventory from "./c1-producer-inputs.json";
 import { sysrootBuildTools } from "./c1-producer-environment.ts";
-import { publicationEvidencePaths, validatePublicationEvidence } from "./c1-controller-publication.ts";
+import { BROWSER_TMPDIR_LIMIT, matrixScratchBytes, publicationEvidencePaths, validateMatrixScratchContract, validatePublicationEvidence } from "./c1-controller-publication.ts";
 
 export const C1_SOURCE = inventory.source;
 export const C1_FD3 = inventory.networkReceipt;
@@ -22,6 +22,8 @@ export interface C1PreflightConfig {
   readonly privateRoot: string;
   readonly reportRoot: string;
   readonly artifactRoot: string;
+  /** Physically short fresh root for the browser matrix TMPDIR (machine-fleet Chromium socket limit). */
+  readonly browserTmpRoot: string;
   readonly copies: Readonly<Record<string, TreeIdentity>>;
   readonly runtime: FileIdentity;
   readonly relay: FileIdentity;
@@ -243,7 +245,7 @@ function validateHelpers(config: C1PreflightConfig): void {
   for (const value of config.helpers) assertIdentity(value, "source helper");
 }
 function unclaimed(config: C1PreflightConfig, claimed: boolean): void {
-  const roots = [config.artifactRoot, config.privateRoot].concat(claimed ? [] : [config.reportRoot]);
+  const roots = [config.artifactRoot, config.privateRoot, config.browserTmpRoot].concat(claimed ? [] : [config.reportRoot]);
   if (claimed && process.env.BUN_WASM_PRODUCER_REPORT_ROOT !== config.reportRoot) fail("outer guard report does not match the configuration");
   for (const root of roots) {
     if (!isAbsolute(root) || root === "/" || lstatSync(root, { throwIfNoEntry: false })) fail(`fresh root already exists or is invalid: ${root}`);
@@ -254,9 +256,18 @@ function unclaimed(config: C1PreflightConfig, claimed: boolean): void {
   const protectedRoots = [config.sourceRoot, config.native.jsc, config.native.sdk, config.native.sysroot, config.native.shell, dirname(C1_FD3.receiptPath)].concat(Object.values(config.copies).map(value => value.path));
   for (const root of roots) if (protectedRoots.some(input => inside(input, root) || inside(root, input))) fail(`fresh root overlaps an input: ${root}`);
   for (const path of ["dist", "web/dist"]) if (lstatSync(join(config.sourceRoot, path), { throwIfNoEntry: false })) fail(`product output already exists: ${path}`);
+  validateBrowserTmpRoot(config);
   for (const [name, path] of Object.entries(C1_COPIES)) {
     if (!inventory.privateCopies.includes(name) && lstatSync(join(config.sourceRoot, path), { throwIfNoEntry: false })) fail(`product private destination already exists: ${path}`);
   }
+}
+/** The product matrix nests its TMPDIR here; the real result must fit Chromium's socket path. */
+function validateBrowserTmpRoot(config: C1PreflightConfig): void {
+  const root = config.browserTmpRoot;
+  if (matrixScratchBytes(root) > BROWSER_TMPDIR_LIMIT) fail(`browser scratch root expands past ${BROWSER_TMPDIR_LIMIT} bytes: ${root}`);
+  if (realpathSync(dirname(root)) !== dirname(root)) fail(`browser scratch root parent is not a physical path: ${root}`);
+  try { validateMatrixScratchContract(config.sourceRoot); }
+  catch (error) { fail(error instanceof Error ? error.message : String(error)); }
 }
 export function validateLaunchCommands(config: C1PreflightConfig, policy = C1_POLICY): void {
   assertIdentity(config.guard.node, "guard Node"); executable(config.guard.node.path);
@@ -317,7 +328,7 @@ export function parseC1PreflightConfig(value: unknown): C1PreflightConfig {
     return { ...parseFile(item), name: item.name };
   });
   return { sourceRoot: absolute(value.sourceRoot), source: { head: value.source.head, tree: value.source.tree },
-    privateRoot: absolute(value.privateRoot), reportRoot: absolute(value.reportRoot), artifactRoot: absolute(value.artifactRoot),
+    privateRoot: absolute(value.privateRoot), reportRoot: absolute(value.reportRoot), artifactRoot: absolute(value.artifactRoot), browserTmpRoot: absolute(value.browserTmpRoot),
     copies: Object.fromEntries(Object.entries(value.copies).map(([name, copy]) => [name, parseTree(copy)])),
     runtime: parseFile(value.runtime), relay: parseFile(value.relay), programs: parseFile(value.programs), programChecksums: parseFile(value.programChecksums), programArchives: parseFiles(value.programArchives), tools, helpers: parseFiles(value.helpers),
     native: { jsc: absolute(value.native.jsc), sdk: absolute(value.native.sdk), sysroot: absolute(value.native.sysroot), shell: absolute(value.native.shell), files: parseFiles(value.native.files) },

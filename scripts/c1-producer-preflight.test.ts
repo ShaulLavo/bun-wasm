@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -104,8 +104,9 @@ function fixture(root: string): { config: C1PreflightConfig; policy: C1Policy } 
   put(join(jsc, "build/jsc/compile_commands.json"), JSON.stringify([{ file: "/fixture/jsc.cpp", directory: jsc, command: "clang++ -c /fixture/jsc.cpp" }]));
   put(join(jsc, ".bunwasm-artifacts"), artifactPaths.map(path => `${fileIdentity(join(jsc, path)).sha256}  ${join(jsc, path)}\n`).join(""));
   const checksums = join(root, "SHA256SUMS"); put(checksums, `${fileIdentity(program).sha256}  program.tgz\n`);
+  put(join(sourceRoot, "web/tests/browser-engine-interruption.ts"), productRunner);
   const source = commit(sourceRoot);
-  const config: C1PreflightConfig = { sourceRoot, source, copies, privateRoot: join(root, "private"), reportRoot: join(root, "report"), artifactRoot: join(root, "artifact"),
+  const config: C1PreflightConfig = { sourceRoot, source, copies, privateRoot: join(root, "private"), reportRoot: join(root, "report"), artifactRoot: join(root, "artifact"), browserTmpRoot: shortBrowserRoot(),
     runtime: fileIdentity(runtime), relay: fileIdentity(relay), programs: fileIdentity(programs), programChecksums: fileIdentity(checksums), programArchives: [fileIdentity(program)],
     tools: inventory.requiredToolchain.map(name => ({ ...fileIdentity(name === "bun" ? process.execPath : tool), name })), helpers: inventory.requiredHelpers.map(path => fileIdentity(join(sourceRoot, path))),
     native: { jsc, sdk, sysroot, shell, files: inventory.jscPaths.filter(path => path !== "webkit/.git").map(path => fileIdentity(join(jsc, path))).concat([fileIdentity(join(sdk, "VERSION")), fileIdentity(join(sysroot, "bun-wasm-sysroot.json")), fileIdentity(join(sysroot, "lib/wasm32-wasip1/libc.a")), fileIdentity(join(shell, "bash-web-guests.json"))], publicationEvidence.map(fileIdentity)) },
@@ -116,10 +117,17 @@ function fixture(root: string): { config: C1PreflightConfig; policy: C1Policy } 
     publicationEvidence: native => { for (const path of publicationEvidencePaths(native)) fileIdentity(path); } };
   return { config, policy };
 }
+// Only a physically short root keeps the product matrix TMPDIR within 48 bytes.
+const productRunner = execFileSync("git", ["show", `${C1_SOURCE.head}:web/tests/browser-engine-interruption.ts`], { encoding: "utf8" });
+const shortBrowserRoot = () => `/tmp/c1${Math.random().toString(36).slice(2, 7).padEnd(5, "0")}`;
 async function withFixture(run: (value: ReturnType<typeof fixture>) => void | Promise<void>): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "bun-wasm-c1-preclaim-"));
-  try { await run(fixture(root)); }
-  finally { rmSync(root, { recursive: true, force: true }); expect(existsSync(root)).toBe(false); }
+  let browser: string | undefined;
+  try { const value = fixture(root); browser = value.config.browserTmpRoot; await run(value); }
+  finally {
+    rmSync(root, { recursive: true, force: true }); expect(existsSync(root)).toBe(false);
+    if (browser) { expect(existsSync(browser)).toBe(false); rmSync(browser, { recursive: true, force: true }); }
+  }
 }
 // The sourced recipe entry has its own executable tests in c1-producer-entry.test.ts.
 // Here it is a recorder that sees the staged private root.
@@ -131,7 +139,7 @@ async function refused(value: ReturnType<typeof fixture>): Promise<void> {
   const calls: string[] = [];
   await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, ...recorded(calls) })).rejects.toThrow();
   expect(calls).toEqual([]);
-  for (const path of [value.config.reportRoot, value.config.artifactRoot, value.config.privateRoot]) expect(existsSync(path)).toBe(false);
+  for (const path of [value.config.reportRoot, value.config.artifactRoot, value.config.privateRoot, value.config.browserTmpRoot]) expect(existsSync(path)).toBe(false);
 }
 
 test("pre-claim inventory rejects incomplete config rather than trusting a source-only shape", () => {
@@ -376,7 +384,7 @@ while True: time.sleep(1)
 
 test("a launch reaches the read-only sourced entry only after unit authority", () => withFixture(async value => {
   const calls: string[] = [];
-  await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, entry: () => { calls.push("entry"); }, guard: () => { calls.push("guard"); } })).rejects.toThrow("unit 5 authority");
+  await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, entry: () => { calls.push("entry"); }, guard: () => { calls.push("guard"); } })).rejects.toThrow("unit 6 authority");
   await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, ...recorded(calls), authorize: () => { calls.push("authorize"); throw Error("refused authority"); } })).rejects.toThrow("refused authority");
   expect(calls).toEqual(["authorize"]);
   await runC1Preclaim(value.config, "check", { policy: value.policy, ...recorded(calls) });
@@ -393,17 +401,39 @@ test("a failed sourced entry leaves every root unclaimed and never reaches the g
 
 function unitAuthority(config: C1PreflightConfig, control: { head: string; tree: string }, configSha256: string, unit: string = C1_UNIT) {
   return { unit, producerAuthorized: true, authorizedUnits: 1, source: { runnerFixCommit: config.source.head, runnerFixTree: config.source.tree },
-    freshRoots: { reportRoot: config.reportRoot, artifactRoot: config.artifactRoot, privateRoot: config.privateRoot }, control, candidateConfig: { sha256: configSha256 } };
+    freshRoots: { reportRoot: config.reportRoot, artifactRoot: config.artifactRoot, privateRoot: config.privateRoot, browserTmpRoot: config.browserTmpRoot }, control, candidateConfig: { sha256: configSha256 } };
 }
-test("launch accepts only the fresh unit 5 record bound to this config, its roots and this control", () => withFixture(value => {
+test("launch accepts only the fresh unit 6 record bound to this config, its roots and this control", () => withFixture(value => {
   const control = { head: "c".repeat(40), tree: "d".repeat(40) }; const digest = "e".repeat(64);
   const authority = unitAuthority(value.config, control, digest);
+  expect(C1_UNIT).toBe("6");
   expect(() => validateUnitAuthority(authority, value.config, digest, control)).not.toThrow();
-  expect(() => validateUnitAuthority(unitAuthority(value.config, control, digest, "4"), value.config, digest, control)).toThrow("unit 4 authority is exhausted");
-  const changed: unknown[] = [{ ...authority, authorizedUnits: 2 }, { ...authority, producerAuthorized: "yes" }, { ...authority, unit: "6" },
+  for (const exhausted of ["4", "5"]) expect(() => validateUnitAuthority(unitAuthority(value.config, control, digest, exhausted), value.config, digest, control)).toThrow(`unit ${exhausted} authority is exhausted`);
+  const changed: unknown[] = [{ ...authority, authorizedUnits: 2 }, { ...authority, producerAuthorized: "yes" }, { ...authority, unit: "7" },
     { ...authority, source: { ...authority.source, runnerFixTree: "0".repeat(40) } }, { ...authority, freshRoots: { ...authority.freshRoots, privateRoot: "/work/tmp/bun-wasm-c1-u4-1104-01" } },
+    { ...authority, freshRoots: { ...authority.freshRoots, browserTmpRoot: undefined } }, { ...authority, freshRoots: { ...authority.freshRoots, browserTmpRoot: "/work/tmp/x9" } },
     { ...authority, control: { ...control, head: "f".repeat(40) } }, { ...authority, candidateConfig: { sha256: "0".repeat(64) } }, { ...authority, candidateConfig: undefined }];
-  for (const record of changed) expect(() => validateUnitAuthority(record, value.config, digest, control)).toThrow("unit 5");
+  for (const record of changed) expect(() => validateUnitAuthority(record, value.config, digest, control)).toThrow("unit 6");
+}));
+
+test("a browser scratch root that expands past Chromium's socket margin, resolves elsewhere or exists never reaches the guard", () => withFixture(async value => {
+  // Unit 5's 34-byte private /t root: the product matrix made it 70 bytes.
+  await refused({ ...value, config: { ...value.config, browserTmpRoot: join(value.config.privateRoot, "t") } });
+  const parent = `/tmp/c1l${Math.random().toString(36).slice(2, 4)}`; symlinkSync(tmpdir(), parent);
+  try { await refused({ ...value, config: { ...value.config, browserTmpRoot: join(parent, "b") } }); }
+  finally { rmSync(parent, { force: true }); }
+  const calls: string[] = []; mkdirSync(value.config.browserTmpRoot);
+  try { await expect(runC1Preclaim(value.config, "launch", { policy: value.policy, ...recorded(calls) })).rejects.toThrow(`fresh root already exists or is invalid: ${value.config.browserTmpRoot}`); }
+  finally { rmSync(value.config.browserTmpRoot, { recursive: true }); }
+  expect(calls).toEqual([]);
+}));
+test("the browser scratch root is created with the private root and removed after the owner drains", () => withFixture(async value => {
+  await prepareC1PrivateRoot(value.config, "dry-run", () => {
+    const stat = lstatSync(value.config.browserTmpRoot); expect(stat.isDirectory()).toBe(true); expect(stat.mode & 0o777).toBe(0o700);
+  });
+  expect(existsSync(value.config.browserTmpRoot)).toBe(false);
+  await expect(prepareC1PrivateRoot(value.config, "dry-run", () => { writeFileSync(join(value.config.browserTmpRoot, "browser-left"), ""); throw Error("consumer failed"); })).rejects.toThrow("consumer failed");
+  expect(existsSync(value.config.browserTmpRoot)).toBe(false);
 }));
 
 test("original publication evidence cannot be omitted from native identities before claim", () => withFixture(async value => {

@@ -39,21 +39,33 @@ product copies there. This snapshot is not a Git checkout. Neither mode invokes
 the guard, controller, guest builds or native builds.
 An absent input or changed identity is a blocker, not an admitted product result.
 
-After independent review, the parent supplies the fresh unit 5 authority record
+After independent review, the parent supplies the fresh unit 6 authority record
 and uses the normal runner for the same entry point with `launch`:
 
 ```sh
-C1_AUTHORITY_PATH=/parent/issued/unit5.json \
+C1_AUTHORITY_PATH=/parent/issued/unit6.json \
   bun /pinned/control/scripts/c1-producer-launch.ts /private/config.json launch
 ```
 
-The record must have `unit: "5"`, `producerAuthorized: true` and
+The record must have `unit: "6"`, `producerAuthorized: true` and
 `authorizedUnits: 1`. Its `source.runnerFixCommit` and `source.runnerFixTree`
-name the product, `freshRoots` names the configuration's report, artifact and
-private roots, `control.head` and `control.tree` name this control checkout,
-and `candidateConfig.sha256` is the SHA-256 of the configuration file's bytes.
-The exhausted unit 4 record is refused by name. Authority is checked after
-input validation and before the sourced entry proof.
+name the product, `freshRoots` names the configuration's report, artifact,
+private and browser scratch roots, `control.head` and `control.tree` name this
+control checkout, and `candidateConfig.sha256` is the SHA-256 of the
+configuration file's bytes. The exhausted unit 4 and unit 5 records are refused
+by name. Authority is checked after input validation and before the sourced
+entry proof.
+
+The configuration's `browserTmpRoot` is a fourth fresh root for the browser
+matrix. The product runner creates its TMPDIR as
+`<root>/bun-wasm-engine-interruption-XXXXXX`, 36 bytes longer than the root.
+machine-fleet keeps a browser TMPDIR at 48 bytes or fewer because Chromium adds
+about 45 bytes for its singleton socket, so the root may have at most 12 bytes,
+for example `/work/tmp/c6`. Its parent must be a physical path. Unit 5's
+34-byte `<private>/t` would have become 70 bytes. Pre-claim also checks that the
+exact product still derives the TMPDIR this way. The launcher creates the root
+with mode 0700 next to the private root and removes it in the same teardown,
+after the outer owner drains the recipe group.
 
 ## Sourced recipe environment
 
@@ -170,7 +182,20 @@ No old guest or component candidate is selected.
 
 The controller runs the maintained guest smokes for the default and source-cache
 Browser profiles, the JSC embedding check, split verification, and the normal
-Chromium, Firefox, and WebKit publication matrix. Completion requires their
+Chromium, Firefox, and WebKit publication matrix.
+
+Each smoke variant restages product `dist`. The admitted shell is mode 0444 and
+the split producer copies that mode into `split/dist`, so unit 5's second
+variant could not overwrite its own earlier copy. Staging now writes a fresh
+0644 copy beside the destination and renames it over the task-owned file. The
+original and `split/dist` files keep their bytes, modes and inodes.
+
+The `publication-matrix` command runs the product runner with
+`TMPDIR=TMP=TEMP=browserTmpRoot`. When the runner reports its scratch directory,
+the wrapper checks, while it exists, that it is a direct physical child of the
+root and at most 48 bytes, and stops the runner otherwise. It records the result
+in the report as `publication-matrix-tmpdir.json` and requires the root to be
+empty after the runner exits. Completion requires their
 actual successful exits and retained evidence, matching original build receipts,
 served gzip bytes, and complete phase custody.
 
