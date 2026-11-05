@@ -14,7 +14,7 @@ const units = requiredIrregexpUnits;
 const entries = units.map((name) => ({ file: irregexp + name, directory: root, arguments: ["clang++", "-DBUNWASM_EMBED=1", "-DV8_INTL_SUPPORT", "-DBUNWASM_IRREGEXP_ICU4X", "-I" + irregexp + "bunwasm-icu/include"] }));
 const firstEntry = entries[0];
 assert(firstEntry);
-const rust = ["mozilla_properties_glue_has_property", "mozilla_properties_glue_add_property_ranges", "bunsm_ucd_simple_fold", "bunsm_ucd_is_letter", "bunsm_ucd_close_over_scf", "bunsm_ucd_value_enum", "bunsm_ucd_property_ranges"];
+const rust = ["mozilla_properties_glue_has_property", "mozilla_properties_glue_add_property_ranges", "bunsm_ucd_simple_fold", "bunsm_ucd_is_letter", "bunsm_ucd_close_over_scf", "bunsm_ucd_value_enum", "bunsm_ucd_property_ranges", "bunsm_ucd_is_cased", "bunsm_ucd_is_case_ignorable"];
 const definitions = [
   "_ZN3icu10UnicodeSet10complementEv",
   "_ZN3icu10UnicodeSet21applyIntPropertyValueE13UPropertyEnumiRi",
@@ -58,12 +58,13 @@ test("native Unicode command gate rejects native Intl, ICU4C and escaping subset
   assert.throws(() => checkUnicodeCommands(entries.concat([outside]), root), /outside irregexp/);
 });
 
-test("archive symbols must resolve ICU in C++ and add only the seven documented Rust entries", () => {
-  assert.equal(checkSymbolDelta(symbols, baselineSymbols).added.length, 7);
+test("archive symbols must resolve ICU in C++ and add only the nine documented Rust entries", () => {
+  assert.equal(checkSymbolDelta(symbols, baselineSymbols).added.length, 9);
   assert(symbolSets("archive.a:\nu_foldCase U\nu_foldCase T 0 2").defined.has("u_foldCase"));
   assert.throws(() => checkSymbolDelta(symbols + "\nu_missing U", baselineSymbols), /ICU4C/);
   assert.throws(() => checkSymbolDelta(symbols + "\nnew_core_api U", baselineSymbols), /undocumented/);
   assert.throws(() => checkSymbolDelta(symbols.replace("bunsm_ucd_simple_fold U", ""), baselineSymbols), /missing Rust/);
+  assert.throws(() => checkSymbolDelta(symbols.replace("bunsm_ucd_is_cased U", ""), baselineSymbols), /missing Rust/);
 });
 
 test("compile database parser rejects untyped or incomplete compiler inputs", () => {

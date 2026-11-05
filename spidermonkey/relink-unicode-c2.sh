@@ -107,7 +107,8 @@ node scripts/src/engine-explicit-init.ts spidermonkey "$out/base.implicit.wasm" 
 
 probe_exports=(bunsm_icu_probe_property bunsm_icu_probe_sets bunsm_icu_probe_aliases bunsm_icu_probe_all_properties
   bunsm_ucd_simple_fold bunsm_ucd_is_letter bunsm_ucd_property_ranges bunsm_ucd_close_over_scf
-  bunsm_ucd_value_enum mozilla_properties_glue_has_property mozilla_properties_glue_add_property_ranges
+  bunsm_ucd_value_enum bunsm_ucd_is_cased bunsm_ucd_is_case_ignorable
+  mozilla_properties_glue_has_property mozilla_properties_glue_add_property_ranges
   bunsm_icu_is_exact_property_alias bunsm_icu_is_exact_property_value_alias js_irregexp_add_range_to_zone_list)
 # Export all adapter-owned definitions, including set operations not called by
 # the old no-Intl archive. Do not export unrelated inline std/Mozilla internals

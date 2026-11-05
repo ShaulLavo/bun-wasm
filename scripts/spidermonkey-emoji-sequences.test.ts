@@ -17,7 +17,7 @@ const zwjText = "# Version: 18.0\n1F468 200D 1F469 ; RGI_Emoji_ZWJ_Sequence ; co
 test("the committed U2 tables match their recorded generator and output hashes", () => {
   const custody = checkEmojiCustody();
   expect(custody.output.path).toBe(emojiOutput);
-  expect(custody.unsupported).toEqual(["U3 Final_Sigma"]);
+  expect(custody.unsupported).toEqual([]);
 });
 
 test("rendering compacts each property and records input checksums", () => {

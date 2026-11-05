@@ -14,7 +14,7 @@ SpiderMonkey's own tables remain Unicode 17.0.0.
 | Local source | Class | Upstream source and change |
 | --- | --- | --- |
 | `crates/bunwasm-spidermonkey/src/glue/properties.rs` | Adapted from Mozilla | `js/src/irregexp/properties_glue/src/lib.rs` at the Mozilla pin. Retain CWCF/CWKCF lookup, full case closure, and complement order. Extract helpers to keep nesting at three levels, and document unsafe entry contracts. C1 compares every exported mode with the upstream algorithm. Original source SHA-256: `5eff5dd636859c16d8a826b2fdd8a5f69593c56f13cc737d3451e19dec184831`. |
-| `crates/bunwasm-spidermonkey/src/glue/ucd.rs` | Original adapter | Calls ICU4X's strict property parsers, property range iterators, Basic Emoji strings, and default simple folding. Close a code point over the filtered ICU4X closure of its simple-fold key. Preserve surrogates as themselves. Return validity separately from callback counts. No Rust allocation occurs in these query paths. |
+| `crates/bunwasm-spidermonkey/src/glue/ucd.rs` | Original adapter | Calls ICU4X's strict property parsers, property range iterators, Basic Emoji strings, default simple folding, and the `Cased` and `Case_Ignorable` sets used by the U3 `String.cpp` arm. Close a code point over the filtered ICU4X closure of its simple-fold key. Preserve surrogates as themselves. Return validity separately from callback counts. No Rust allocation occurs in these query paths. |
 | `spidermonkey/irregexp-icu/include/unicode/{uchar,utypes,utf16}.h` | Adapted API definitions | Numeric constants and signatures from `intl/icu/source/common/unicode/{uchar,umachine,utypes,uset,utf16}.h` at the Mozilla pin. Provide only irregexp's names, UTF-16 iteration, and simple-fold flags. No ICU4C implementation or data is linked. |
 | `spidermonkey/irregexp-icu/{icu_subset.cpp,allocator.cpp,property_data.h,ucd.h,include/unicode/{uniset,unistr,usetiter,locid}.h}` | Original adapter | ICU4C API shape only, as consumed by `js/src/irregexp`. Sorted ranges and separately owned UTF-16 strings use checked SpiderMonkey allocation. The fatal path calls `AutoEnterOOMUnsafeRegion::crash`, not a bogus or silently empty set. Strict property names live in one sorted table. |
 | `crates/bunwasm-spidermonkey/src/glue/special_case.rs` | Adapted generator algorithm | `PrintSpecial`, `Canonicalize`, and `RemoveSupplementary` from `js/src/irregexp/imported/gen-regexp-special-case.cc` at the Mozilla pin. Use full-domain inverse simple-fold groups and ICU4X ROOT uppercase data instead of ICU4C. Preserve the special-add invariant check and exclude surrogates from BMP classification. Host-only, not linked into the Wasm side. |
@@ -50,8 +50,8 @@ Its exception helper emits characters and a string directly. The adapter
 ignores full-fold string callbacks, and C1 checks simple-fold closure against
 inverse groups over all 1,114,112 code points. This is not string-closure proof.
 
-U3 Final_Sigma remains an explicit gap. The six U2 sequence properties are
-generated source (see below). Test262 conformance runs, N2-N5 for that
+The six U2 sequence properties are generated source and U3 Final_Sigma is a
+patched source arm (see below). Test262 conformance runs, N1-N5 for that
 source, and native execution remain later work. N1 wires the exact overlay bytes into the ordinary native fetch and checks
 the resulting library. It does not admit a producer artifact.
 
@@ -111,3 +111,20 @@ checksum of its input list, prove that ICU4X `Basic_Emoji` equals the input's
 Mozilla's pinned emoji 17.0 data, and the generated lists differ from it only
 by 19 emoji 18.0 additions. These are source and host controls. They do not
 establish native RegExp execution; that needs a new native generation.
+
+## U3 Final_Sigma
+
+Without native Intl, upstream `String.prototype.toLowerCase` always maps
+U+03A3 to U+03C3, so `"ΟΔΟΣ".toLowerCase()` ends in U+03C3 instead of U+03C2.
+The WASI patch's `String.cpp` arm runs the upstream context scan with ICU4X
+`Cased` and `Case_Ignorable` (Unicode 18.0.0) through two new Rust exports. The
+rest of case mapping still uses SpiderMonkey's Unicode 17.0.0 tables, as Intl
+builds also mix engine tables with ICU data. `toLocaleLowerCase` without Intl
+uses the same path.
+
+The native symbol contract now expects these two exports as Rust requirements.
+Host controls check both exports against ICU4X over every code point and run
+the pinned test262 `special_casing_conditional.js` and `Final_Sigma_U180E.js`
+inputs through a code-point port of the upstream scan. The patched file
+compiles with the retained N1 compile command, and preprocessing shows the new
+arm active. No native library or VM execution has run this source.

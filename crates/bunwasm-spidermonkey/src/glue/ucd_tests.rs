@@ -465,3 +465,69 @@ fn glue_irregexp_lookup_dump() {
     std::fs::write(output, lines.join("\n") + "\n").unwrap();
     println!("irregexp u-mode lookups dumped: {}", lines.len());
 }
+
+/// The context scan of `Final_Sigma` in js/src/builtin/String.cpp at the
+/// Mozilla pin, over code points, calling the two exported predicates.
+fn cased_context<'a>(mut context: impl Iterator<Item = &'a u32>) -> bool {
+    context
+        .find(|&&cp| !bunsm_ucd_is_case_ignorable(cp))
+        .is_some_and(|&cp| bunsm_ucd_is_cased(cp))
+}
+fn final_sigma(chars: &[u32], index: usize) -> u32 {
+    let preceded = cased_context(chars[..index].iter().rev());
+    let followed = cased_context(chars[index + 1..].iter());
+    if preceded && !followed { 0x3c2 } else { 0x3c3 }
+}
+fn lower(text: &str) -> String {
+    let chars: Vec<u32> = text.chars().map(u32::from).collect();
+    let mapped = chars.iter().enumerate().map(|(index, &cp)| match cp {
+        0x3a3 => final_sigma(&chars, index),
+        _ => char::from_u32(cp)
+            .unwrap()
+            .to_lowercase()
+            .next()
+            .map_or(cp, u32::from),
+    });
+    mapped.map(|cp| char::from_u32(cp).unwrap()).collect()
+}
+
+#[test]
+fn glue_u3_final_sigma_predicates() {
+    let cased = CodePointSetData::new_for_ecma262(b"Cased").unwrap();
+    let ignorable = CodePointSetData::new_for_ecma262(b"Case_Ignorable").unwrap();
+    for cp in 0..=0x10ffff {
+        assert_eq!(
+            bunsm_ucd_is_cased(cp),
+            cased.contains32(cp),
+            "Cased U+{cp:04X}"
+        );
+        assert_eq!(
+            bunsm_ucd_is_case_ignorable(cp),
+            ignorable.contains32(cp),
+            "CI U+{cp:04X}"
+        );
+    }
+    // test262 special_casing_conditional.js and Final_Sigma_U180E.js at the pin.
+    for (input, expected) in [
+        ("\u{3a3}", "\u{3c3}"),
+        ("A\u{3a3}", "a\u{3c2}"),
+        ("\u{1d4a2}\u{3a3}", "\u{1d4a2}\u{3c2}"),
+        ("A.\u{3a3}", "a.\u{3c2}"),
+        ("A\u{ad}\u{3a3}", "a\u{ad}\u{3c2}"),
+        ("A\u{180e}\u{3a3}\u{180e}", "a\u{180e}\u{3c2}\u{180e}"),
+        ("A\u{180e}\u{3a3}\u{180e}B", "a\u{180e}\u{3c3}\u{180e}b"),
+        ("A\u{180e}\u{3a3}", "a\u{180e}\u{3c2}"),
+        ("A\u{180e}\u{3a3}B", "a\u{180e}\u{3c3}b"),
+        ("A\u{3a3}\u{180e}", "a\u{3c2}\u{180e}"),
+        ("A\u{3a3}\u{180e}B", "a\u{3c3}\u{180e}b"),
+        (
+            "\u{39f}\u{394}\u{39f}\u{3a3}",
+            "\u{3bf}\u{3b4}\u{3bf}\u{3c2}",
+        ),
+    ] {
+        assert_eq!(lower(input), expected, "{input:?}");
+    }
+    println!(
+        "U3 Cased and Case_Ignorable exports match ICU4X over all code points; Final_Sigma test262 cases pass"
+    );
+}

@@ -13,8 +13,8 @@ export const emojiInputs = [
 export const emojiOutput = "crates/bunwasm-spidermonkey/src/glue/emoji_sequences.rs";
 export const emojiReceipt = "crates/bunwasm-spidermonkey/src/glue/emoji_sequences.inputs.json";
 export const emojiGenerator = ["spidermonkey/emoji-sequences.ts", "spidermonkey/generate-emoji-sequences.ts", "crates/bunwasm-spidermonkey/src/glue/emoji.rs"];
-// U3 Final_Sigma is a String.prototype.toLowerCase gap, not a RegExp property.
-export const unicodeGaps = ["U3 Final_Sigma"];
+// U2 and U3 Final_Sigma are generated or patched source; nothing is listed.
+export const unicodeGaps: string[] = [];
 
 const sequenceProperties = ["Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence"] as const;
 type SequenceProperty = (typeof sequenceProperties)[number];

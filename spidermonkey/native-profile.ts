@@ -54,7 +54,7 @@ export function nativeInputs() {
   const glue = files(join(repo, "crates/bunwasm-spidermonkey/src/glue")).map((path) => `crates/bunwasm-spidermonkey/src/glue/${path}`);
   const recipes = ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "native-source-closure.ts", "check-message-generation.ts", "mozconfig.in", "spidermonkey-wasi.patch", "generate-special-case.ts", "emoji-sequences.ts", "generate-emoji-sequences.ts"];
   return {
-    profile: { intlApi: false, irregexpUnicode: "icu4x-subset", specialCase: "selected-data-generated", jit: false, sharedMemory: false, intlProvider: "FormatJS" },
+    profile: { intlApi: false, irregexpUnicode: "icu4x-subset", specialCase: "selected-data-generated", finalSigma: "icu4x-case-properties", jit: false, sharedMemory: false, intlProvider: "FormatJS" },
     unicode: { engineTables: "17.0.0", icu4xData: "18.0.0" },
     unsupported: unicodeGaps,
     u2Generation: { status: "generated", ...checkEmojiCustody(repo) },
@@ -209,7 +209,7 @@ export function symbolSets(text: string) {
   return { defined, undefinedSymbols };
 }
 export const embedHooks = ["bunsm_stack_base", "bunsm_poll_interrupt", "bunsm_pbl_entry", "bunsm_vm_fatal"];
-const rustRequirements = ["mozilla_properties_glue_has_property", "mozilla_properties_glue_add_property_ranges", "bunsm_ucd_simple_fold", "bunsm_ucd_is_letter", "bunsm_ucd_close_over_scf", "bunsm_ucd_value_enum", "bunsm_ucd_property_ranges"];
+const rustRequirements = ["mozilla_properties_glue_has_property", "mozilla_properties_glue_add_property_ranges", "bunsm_ucd_simple_fold", "bunsm_ucd_is_letter", "bunsm_ucd_close_over_scf", "bunsm_ucd_value_enum", "bunsm_ucd_property_ranges", "bunsm_ucd_is_cased", "bunsm_ucd_is_case_ignorable"];
 // Out-of-line definitions in icu_subset.cpp and allocator.cpp; inline helpers need not emit symbols.
 const requiredSubsetDefinitions = [
   "_ZN3icu10UnicodeSet10complementEv",

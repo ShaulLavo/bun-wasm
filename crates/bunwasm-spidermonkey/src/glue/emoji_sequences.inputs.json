@@ -21,8 +21,8 @@
   "generator": [
     {
       "path": "spidermonkey/emoji-sequences.ts",
-      "sha256": "31002d0e86efc63d5f5beeab1976be356c2d6b245336d29606948583ef44000c",
-      "bytes": 12063
+      "sha256": "48df529b0502db66950b66375f457c09b8dd18697351c9a0668dbdcad0fb5e42",
+      "bytes": 12054
     },
     {
       "path": "spidermonkey/generate-emoji-sequences.ts",
@@ -67,7 +67,5 @@
     "inputRanges": 301,
     "inputStrings": 207
   },
-  "unsupported": [
-    "U3 Final_Sigma"
-  ]
+  "unsupported": []
 }

@@ -3,7 +3,9 @@ use core::ffi::{CStr, c_char, c_void};
 use core::ops::RangeInclusive;
 use icu_casemap::{CaseMapperBorrowed, ClosureSink};
 use icu_collections::codepointtrie::TrieValue;
-use icu_properties::props::{BasicEmoji, GeneralCategory, GeneralCategoryGroup, Script};
+use icu_properties::props::{
+    BasicEmoji, CaseIgnorable, Cased, GeneralCategory, GeneralCategoryGroup, Script,
+};
 use icu_properties::script::ScriptWithExtensions;
 use icu_properties::{CodePointMapData, CodePointSetData, EmojiSetData, PropertyParser};
 
@@ -106,6 +108,18 @@ pub extern "C" fn bunsm_ucd_simple_fold(cp: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn bunsm_ucd_is_letter(cp: u32) -> bool {
     GeneralCategoryGroup::Letter.contains(CodePointMapData::<GeneralCategory>::new().get32(cp))
+}
+
+// U3: String.prototype.toLowerCase decides Final_Sigma with these, through the
+// WASI patch's String.cpp arm, as Intl builds do with ICU4C.
+#[no_mangle]
+pub extern "C" fn bunsm_ucd_is_cased(cp: u32) -> bool {
+    CodePointSetData::new::<Cased>().contains32(cp)
+}
+
+#[no_mangle]
+pub extern "C" fn bunsm_ucd_is_case_ignorable(cp: u32) -> bool {
+    CodePointSetData::new::<CaseIgnorable>().contains32(cp)
 }
 
 fn value_enum(property: u32, name: &[u8]) -> Option<i32> {

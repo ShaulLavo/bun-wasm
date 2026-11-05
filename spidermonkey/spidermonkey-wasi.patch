@@ -236,3 +236,64 @@ index b26a32f2e..691424f65 100644
 +#endif
      return ClassSetResult<mode>::Failure();
    }
+--- a/js/src/builtin/String.cpp
++++ b/js/src/builtin/String.cpp
+@@ -673,6 +673,21 @@
+  *
+  * Unicode 9.0, §3.13 Default Case Algorithms
+  */
++#if JS_HAS_INTL_API
++using FinalSigmaCaseProperties = mozilla::intl::String;
++#elif defined(__wasi__) && defined(BUNWASM_EMBED)
++// bun-wasm: ICU4X Cased and Case_Ignorable from the side's Unicode glue.
++extern "C" bool bunsm_ucd_is_cased(uint32_t codePoint);
++extern "C" bool bunsm_ucd_is_case_ignorable(uint32_t codePoint);
++struct FinalSigmaCaseProperties {
++  static bool IsCased(char32_t c) { return bunsm_ucd_is_cased(c); }
++  static bool IsCaseIgnorable(char32_t c) {
++    return bunsm_ucd_is_case_ignorable(c);
++  }
++};
++#  define BUNWASM_FINAL_SIGMA_ICU4X
++#endif
++
+ static char16_t Final_Sigma(const char16_t* chars, size_t length,
+                             size_t index) {
+   MOZ_ASSERT(index < length);
+@@ -680,7 +695,7 @@
+   MOZ_ASSERT(unicode::ToLowerCase(unicode::GREEK_CAPITAL_LETTER_SIGMA) ==
+              unicode::GREEK_SMALL_LETTER_SIGMA);
+
+-#if JS_HAS_INTL_API
++#if JS_HAS_INTL_API || defined(BUNWASM_FINAL_SIGMA_ICU4X)
+   // Tell the analysis the BinaryProperty.contains function pointer called by
+   // mozilla::intl::String::Is{CaseIgnorable, Cased} cannot GC.
+   JS::AutoSuppressGCAnalysis nogc;
+@@ -700,11 +715,11 @@
+     // Ignore any characters with the property Case_Ignorable.
+     // NB: We need to skip over all Case_Ignorable characters, even when
+     // they also have the Cased binary property.
+-    if (mozilla::intl::String::IsCaseIgnorable(codePoint)) {
++    if (FinalSigmaCaseProperties::IsCaseIgnorable(codePoint)) {
+       continue;
+     }
+
+-    precededByCased = mozilla::intl::String::IsCased(codePoint);
++    precededByCased = FinalSigmaCaseProperties::IsCased(codePoint);
+     break;
+   }
+   if (!precededByCased) {
+@@ -726,11 +741,11 @@
+     // Ignore any characters with the property Case_Ignorable.
+     // NB: We need to skip over all Case_Ignorable characters, even when
+     // they also have the Cased binary property.
+-    if (mozilla::intl::String::IsCaseIgnorable(codePoint)) {
++    if (FinalSigmaCaseProperties::IsCaseIgnorable(codePoint)) {
+       continue;
+     }
+
+-    followedByCased = mozilla::intl::String::IsCased(codePoint);
++    followedByCased = FinalSigmaCaseProperties::IsCased(codePoint);
+     break;
+   }
+   if (!followedByCased) {
