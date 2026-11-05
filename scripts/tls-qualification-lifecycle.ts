@@ -21,15 +21,21 @@ export async function qualifiedRun<T, R>(validate: () => Promise<T>, setup: (inp
   const input = await validate();
   signal.throwIfAborted();
   const owner = new TlsCleanup();
-  let result: unknown;
+  let outcome: { ok: true; result: unknown } | { ok: false; error: unknown };
   try {
     const services = await setup(input, owner);
     signal.throwIfAborted();
-    result = await exercise(services);
+    const result = await exercise(services);
     signal.throwIfAborted();
-  } finally { await owner.close(); }
+    outcome = { ok: true, result };
+  } catch (error) { outcome = { ok: false, error }; }
+  try { await owner.close(); } catch (cleanup) {
+    if (!outcome.ok) throw new AggregateError([outcome.error, cleanup], "TLS operation and cleanup failed", { cause: outcome.error });
+    throw cleanup;
+  }
+  if (!outcome.ok) throw outcome.error;
   signal.throwIfAborted();
-  return result;
+  return outcome.result;
 }
 export async function acquireOwned<T>(owner: TlsCleanup, signal: AbortSignal, acquire: () => T | Promise<T>, release: (resource: T) => void | Promise<void>): Promise<T> {
   signal.throwIfAborted();

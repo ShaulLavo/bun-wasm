@@ -680,3 +680,21 @@ describe("Pi TLS PostgreSQL ownership", () => {
     expect(fixture).toContain('process.once("SIGTERM", stop)');
   });
 });
+
+
+describe("primary TLS host failure evidence", () => {
+  test("a setup error remains the primary cause when cleanup also fails", async () => {
+    const primary = Object.assign(new Error("pre-ledger host probe failed"), { code: "ENOENT", syscall: "spawnSync mesh", path: "mesh", errno: -2 });
+    const cleanup = new Error("cleanup witness failed");
+    let exercised = false;
+    const failure = await qualifiedRun(async () => undefined, async (_input, owner) => {
+      owner.add(() => { throw cleanup; });
+      throw primary;
+    }, async () => { exercised = true; }).catch(error => error);
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(failure.cause).toBe(primary);
+    expect(failure.errors).toEqual([primary, expect.any(AggregateError)]);
+    expect(failure.errors[1].errors).toEqual([cleanup]);
+    expect(exercised).toBe(false);
+  });
+});
