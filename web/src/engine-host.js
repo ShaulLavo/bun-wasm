@@ -378,8 +378,10 @@ class EngineHost {
     this.building = new Set();
     // promise -> {state, value}, for console.log and Bun.peek.
     this.promiseStates = new WeakMap();
-    // Pending writes to o.modules, awaited before the next import().
+    // New writes to o.modules, moved to `writing` by the next import(). `writing` keeps each
+    // write until it settles, so every import that overlaps it waits for it.
     this.storing = [];
+    this.writing = new Set();
     this.paths = new Map();
     this.contentModules = o.moduleUrls === "blob" ? new ContentModules({
       named: o.modules, source: key => this.moduleSource(key), contentUrl: (source, key) => this.url(source, key),
@@ -603,8 +605,15 @@ class EngineHost {
   /** Builds module `key` and its static dependencies, waits until the store has them, imports it. */
   async importReady(key) {
     const url = this.ensureModule(key);
-    if (this.storing.length > 0) await Promise.all(this.storing.splice(0));
+    for (const write of this.storing.splice(0)) this.watchWrite(write);
+    if (this.writing.size > 0) await Promise.all(this.writing);
     return import(url);
+  }
+
+  watchWrite(write) {
+    this.writing.add(write);
+    const settled = () => this.writing.delete(write);
+    write.then(settled, settled);
   }
 
   /** The URL of module `key` (a path or a builtin name), built with its dependencies. */
@@ -1043,6 +1052,7 @@ class EngineHost {
   // then decide when to come back.
   pump() {
     if (this.exited) return;
+    this.enterRoot();
     // Read before stepping I/O, so a change published meanwhile still ends the next wait.
     const observedWake = this.o.processWake ? nativeAtomicsLoad(this.o.processWake, 0) : 0;
     this.guard(() => this.internal.pumpSignals(), false);
@@ -1068,6 +1078,17 @@ class EngineHost {
       return undefined;
     }
     return this.finish();
+  }
+
+  // Every turn is a host task with an empty stack: the scheduler's MessageChannel and
+  // timers, network readiness and process-wake notifications all arrive here. No request's
+  // frame applies to it. Without a native continuation provider the frame is the host's own
+  // slot, and a resumed continuation's restore microtask can leave an earlier request's
+  // frame there (installContextHooks). The request handler, signal handler or beforeExit
+  // listener this turn runs would then see it, and its `run` would copy that request's other
+  // stores.
+  enterRoot() {
+    if (!this.o.asyncContext) this.asyncContext = undefined;
   }
 
   // Pipe and child changes publish on the process wake word: run the loop for them rather than
@@ -1133,14 +1154,37 @@ class EngineHost {
   exit(code) {
     if (this.exited) return;
     this.exited = true;
-    this.internal?.workerStartup?.cancel();
-    this.o.sharedObjects?.close();
-    this.disposeNativeStreams?.();
-    this.native.closeAllDirs();
-    this.flush();
-    if (this.timer !== null) nativeClearTimeout(this.timer);
-    if (this.o.onExit) this.o.onExit(code);
-    this.resolveDone(code);
+    let cleanupError;
+    const recordCleanupError = error => {
+      if (!cleanupError) {
+        cleanupError = error;
+        return;
+      }
+      const previous = cleanupError instanceof AggregateError ? cleanupError.errors : [cleanupError];
+      cleanupError = new AggregateError(previous.concat(error), "Engine cleanup failed");
+    };
+    try {
+      this.internal?.workerStartup?.cancel();
+    } catch (error) {
+      recordCleanupError(error);
+    } finally {
+      try { this.o.sharedObjects?.close(); }
+      catch (error) { recordCleanupError(error); }
+      try { this.disposeNativeStreams?.(); }
+      catch (error) { recordCleanupError(error); }
+      try { this.native.tlsDispose(); }
+      catch (error) { recordCleanupError(error); }
+      try { this.native.closeAllDirs(); }
+      catch (error) { recordCleanupError(error); }
+      try { this.flush(); }
+      catch (error) { recordCleanupError(error); }
+      if (this.timer !== null) nativeClearTimeout(this.timer);
+      try { this.o.onExit?.(code); }
+      catch (error) { recordCleanupError(error); }
+      try { this.resolveDone(code); }
+      catch (error) { recordCleanupError(error); }
+    }
+    if (cleanupError) throw cleanupError;
   }
 }
 

@@ -39,6 +39,12 @@ test.each(["scripts/waffle-release-inputs.ts", "scripts/waffle-release-inputs.js
   expect(needsJsc([path])).toBe(true);
 });
 
+test("native handoff roots alone select producer and consumer engine gates", () => {
+  const paths = ["scripts/ci-native-handoff-paths.ts"];
+  expect(needsRust(paths)).toBe(true);
+  expect(needsJsc(paths)).toBe(true);
+});
+
 test.each(["src/index.ts", "web/src/worker.ts", "sandbox/src/main.ts", "site/src/main.ts", "docs/code-quality.md", "scripts/ci-quality.test.ts", "checks/web-leaf.json", "checks/quality-leaf.json"])("JavaScript/documentation input %s needs no Rust compilation", path => {
   expect(needsRust([path])).toBe(false);
 });
@@ -201,7 +207,7 @@ for (const path of [
   "scripts/guest-artifact.ts", "scripts/guest-build-receipt.ts", "scripts/guest-core-receipt.ts", "scripts/guest-engine-receipt.ts", "scripts/guest-source-manifest.ts", "scripts/guest-acceptance.ts",
   "scripts/src/engine-explicit-init.ts", "scripts/src/engine-init.c", "scripts/engine-producer.test.ts", "scripts/src/engine-explicit-init.test.ts",
   "src/engine-kind.ts", "src/assets.ts", "src/quickjs-program.ts", "web/src/engine-loader.ts",
-  "scripts/bench-jsc.sh", "scripts/ci-binaryen.ts", "tests/fixtures/shared-array-buffer/index.ts", "tests/jsc-embedding/growable-memory/index.ts",
+  "scripts/bench-jsc.sh", "scripts/ci-binaryen.ts", "scripts/ci-build-tools.ts", "tests/fixtures/shared-array-buffer/index.ts", "tests/jsc-embedding/growable-memory/index.ts",
   "tests/fixtures/strings-above-512mib/index.ts", "crates/bunwasm-cli/max-memory.txt",
   "web/scripts/node-host.ts", "web/scripts/node-worker.ts", "web/guest-tests/compose.ts", "web/src/net/trampoline.ts", "web/bun.lock",
   "web/src/native-direct-stream.ts",
@@ -276,3 +282,8 @@ for (const event of ["pull_request", "push"]) {
       .toBe("rust=false\njsc=false\nshared=false");
   });
 }
+
+test("TLS live inputs select native prerequisites while lightweight-only utility edits do not", () => {
+  for (const path of ["scripts/tls-probe.ts", "scripts/tls-probe-cargo.ts", "scripts/tls-probe-handoff.ts", "tests/native/tls-probe.cpp", "checks/native-probe-tls.json"]) expect(needsRust([path])).toBe(true);
+  expect(needsRust(["scripts/tls-probe.test.ts"])).toBe(false);
+});

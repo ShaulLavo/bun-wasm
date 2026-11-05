@@ -112,6 +112,25 @@ jobs:
           test -s /etc/apt/apt-mirrors.txt
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build nasm clang libclang-dev pkg-config ruby gperf bison
+      # The JSC stamp and sysroot receipt fingerprint CMake and Ninja, and jobs of one run can
+      # land on different runner images. Every producer and consumer uses the same pinned bytes.
+      - uses: actions/cache/restore@v4
+        id: build-tools-cache
+        with:
+          path: |
+            ${{ env.WASM_TOOLS }}/cmake-4.4.5-linux-x86_64.tar.gz
+            ${{ env.WASM_TOOLS }}/ninja-1.13.2-linux.zip
+          key: build-tools-cmake-4.4.5-ninja-1.13.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci-build-tools.ts') }}
+      - name: Install pinned CMake and Ninja
+        run: bun scripts/ci-build-tools.ts
+      - name: Save completed build-tools-cache setup
+        if: steps.build-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.WASM_TOOLS }}/cmake-4.4.5-linux-x86_64.tar.gz
+            ${{ env.WASM_TOOLS }}/ninja-1.13.2-linux.zip
+          key: ${{ steps.build-tools-cache.outputs.cache-primary-key }}
       # Image updates change many unrelated packages. Build caches follow the host
       # tools these builds run; each layer's own input hash covers its toolchain.
       - name: Identify host build tools
@@ -313,6 +332,7 @@ jobs:
     outputs:
       manifest-sha256: ${{ steps.native-artifact.outputs.manifest-sha256 }}
       producer-attempt: ${{ steps.native-artifact.outputs.producer-attempt }}
+      tls-sha256: ${{ steps.tls-artifact.outputs.tls-sha256 }}
       cargo-hit: ${{ steps.native-cargo-cache.outputs.cache-hit }}
       cargo-matched: ${{ steps.native-cargo-cache.outputs.cache-matched-key }}
       legacy-hit: ${{ steps.native-cache.outputs.cache-hit }}
@@ -371,6 +391,25 @@ jobs:
           test -s /etc/apt/apt-mirrors.txt
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build nasm clang libclang-dev pkg-config ruby gperf bison
+      # The JSC stamp and sysroot receipt fingerprint CMake and Ninja, and jobs of one run can
+      # land on different runner images. Every producer and consumer uses the same pinned bytes.
+      - uses: actions/cache/restore@v4
+        id: build-tools-cache
+        with:
+          path: |
+            ${{ env.WASM_TOOLS }}/cmake-4.4.5-linux-x86_64.tar.gz
+            ${{ env.WASM_TOOLS }}/ninja-1.13.2-linux.zip
+          key: build-tools-cmake-4.4.5-ninja-1.13.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci-build-tools.ts') }}
+      - name: Install pinned CMake and Ninja
+        run: bun scripts/ci-build-tools.ts
+      - name: Save completed build-tools-cache setup
+        if: steps.build-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.WASM_TOOLS }}/cmake-4.4.5-linux-x86_64.tar.gz
+            ${{ env.WASM_TOOLS }}/ninja-1.13.2-linux.zip
+          key: ${{ steps.build-tools-cache.outputs.cache-primary-key }}
       # Image updates change many unrelated packages. Build caches follow the host
       # tools these builds run; each layer's own input hash covers its toolchain.
       - name: Identify host build tools
@@ -523,14 +562,6 @@ jobs:
         with:
           name: jsc-prebuild.tar
           path: ${{ runner.temp }}/jsc-prebuild-transfer
-      - name: Unpack the verified JSC prebuild transfer
-        run: |
-          set -euo pipefail
-          transfer="$RUNNER_TEMP/jsc-prebuild-transfer/jsc-prebuild.tar"
-          bundle="$RUNNER_TEMP/jsc-prebuild-artifact"
-          [[ ! -e "$bundle" ]]
-          mkdir "$bundle"
-          tar --posix -xf "$transfer" -C "$bundle"
       - name: Import the verified JSC prebuild and sysroot
         env:
           JOBS: "2"
@@ -539,21 +570,29 @@ jobs:
         run: |
           set -euo pipefail
           source env.sh
-          bundle="$RUNNER_TEMP/jsc-prebuild-artifact"
+          # Members stream from the downloaded transfer straight into the final trees; no second unpacked copy.
+          transfer="$RUNNER_TEMP/jsc-prebuild-transfer/jsc-prebuild.tar"
+          manifest="$RUNNER_TEMP/jsc-prebuild-manifest"
           # Only the manifest this run's prebuild job reported, for this commit and these paths.
           [[ "$JSC_PREBUILD_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          echo "$JSC_PREBUILD_MANIFEST_SHA256  $bundle/manifest" | sha256sum --check --strict
+          [[ "$(tar --posix -tf "$transfer")" == $'prebuild.tar.zst\nsysroot.tar.zst\njsc-prebuild.log\nmanifest' ]]
+          [[ ! -e "$manifest" ]]
+          tar --posix -xOf "$transfer" manifest > "$manifest"
+          echo "$JSC_PREBUILD_MANIFEST_SHA256  $manifest" | sha256sum --check --strict
           expected=$(printf 'run=%s\nsha=%s\njsc-build-dir=%s\nsysroot=%s' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$JSC_BUILD_DIR" "$BUN_WASM_SYSROOT")
-          [[ "$(head -n 4 "$bundle/manifest")" == "$expected" ]]
-          [[ "$(tail -n +5 "$bundle/manifest" | cut -d' ' -f3)" == $'prebuild.tar.zst\nsysroot.tar.zst' ]]
-          (cd "$bundle" && tail -n +5 manifest | sha256sum --check --strict)
+          [[ "$(head -n 4 "$manifest")" == "$expected" ]]
+          [[ "$(tail -n +5 "$manifest" | cut -d' ' -f3)" == $'prebuild.tar.zst\nsysroot.tar.zst' ]]
+          prebuild_digest=$(tail -n +5 "$manifest" | awk '$2 == "prebuild.tar.zst" { print $1 }')
+          sysroot_digest=$(tail -n +5 "$manifest" | awk '$2 == "sysroot.tar.zst" { print $1 }')
+          [[ "$(tar --posix -xOf "$transfer" prebuild.tar.zst | sha256sum | cut -d' ' -f1)" == "$prebuild_digest" ]]
+          [[ "$(tar --posix -xOf "$transfer" sysroot.tar.zst | sha256sum | cut -d' ' -f1)" == "$sysroot_digest" ]]
           # Never overlay another tree.
           [[ ! -e "$JSC_BUILD_DIR" && ! -e "$BUN_WASM_SYSROOT" ]]
           mkdir -p "$(dirname "$JSC_BUILD_DIR")" "$(dirname "$BUN_WASM_SYSROOT")"
-          zstd -dc "$bundle/prebuild.tar.zst" | tar -C "$(dirname "$JSC_BUILD_DIR")" -xf -
-          zstd -dc "$bundle/sysroot.tar.zst" | tar -C "$(dirname "$BUN_WASM_SYSROOT")" -xf -
-          mv "$bundle/jsc-prebuild.log" "$RUNNER_TEMP/jsc-prebuild.log"
-          rm -r -- "$bundle" "$RUNNER_TEMP/jsc-prebuild-transfer"
+          tar --posix -xOf "$transfer" prebuild.tar.zst | zstd -dc | tar -C "$(dirname "$JSC_BUILD_DIR")" -xf -
+          tar --posix -xOf "$transfer" sysroot.tar.zst | zstd -dc | tar -C "$(dirname "$BUN_WASM_SYSROOT")" -xf -
+          tar --posix -xOf "$transfer" jsc-prebuild.log > "$RUNNER_TEMP/jsc-prebuild.log"
+          rm -r -- "$manifest" "$RUNNER_TEMP/jsc-prebuild-transfer"
           source jsc/common.sh
           check_jsc_inputs_stamp
       - name: Build patched WASI sysroot
@@ -592,7 +631,7 @@ jobs:
             ${{ env.CARGO_HOME }}/git
             ${{ env.CARGO_HOME }}/bin/cargo-machete
             ${{ env.CARGO_TARGET_DIR }}
-          key: native-cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'scripts/sync-*.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'crates/**/build.rs', 'crates/**/*.c', 'crates/**/*.h', 'crates/**/*.cc', 'crates/**/*.cpp', 'crates/**/*.hpp', '!crates/bunwasm-cli/build.rs', '!crates/bunwasm-cli/entry-split.c', '!third_party/rquickjs-sys/quickjs/quickjs.c') }}-${{ hashFiles('Cargo.*', 'crates/**', 'third_party/rquickjs-sys/quickjs/quickjs.c', 'tests/fixtures/runtime-proc-spawn-requests.json', 'scripts/quality*.ts', 'scripts/build-bun-tools.sh', 'scripts/build-bun-core.sh', 'scripts/src/program-profile.ts', 'scripts/guest-core-receipt.ts', 'scripts/guest-source-manifest.ts', 'scripts/waffle-release-inputs.*', '.github/workflows/ci.yml', 'env.sh', 'scripts/build-wasi-sysroot.ts') }}
+          key: native-cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'scripts/sync-*.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'crates/**/build.rs', 'crates/**/*.c', 'crates/**/*.h', 'crates/**/*.cc', 'crates/**/*.cpp', 'crates/**/*.hpp', '!crates/bunwasm-cli/build.rs', '!crates/bunwasm-cli/entry-split.c', '!third_party/rquickjs-sys/quickjs/quickjs.c') }}-${{ hashFiles('Cargo.*', 'crates/**', 'third_party/rquickjs-sys/quickjs/quickjs.c', 'tests/fixtures/runtime-proc-spawn-requests.json', 'scripts/quality*.ts', 'scripts/tls-probe*.ts', 'checks/native-probe-*.json', 'tests/native/tls-probe.cpp', 'scripts/build-bun-tools.sh', 'scripts/build-bun-core.sh', 'scripts/src/program-profile.ts', 'scripts/guest-core-receipt.ts', 'scripts/guest-source-manifest.ts', 'scripts/waffle-release-inputs.*', '.github/workflows/ci.yml', 'env.sh', 'scripts/build-wasi-sysroot.ts') }}
           restore-keys: |
             native-cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'scripts/sync-*.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'crates/**/build.rs', 'crates/**/*.c', 'crates/**/*.h', 'crates/**/*.cc', 'crates/**/*.cpp', 'crates/**/*.hpp', '!crates/bunwasm-cli/build.rs', '!crates/bunwasm-cli/entry-split.c', '!third_party/rquickjs-sys/quickjs/quickjs.c') }}-
       - uses: actions/cache/restore@v4
@@ -604,7 +643,7 @@ jobs:
             ${{ env.CARGO_HOME }}/git
             ${{ env.CARGO_HOME }}/bin/cargo-machete
             ${{ env.CARGO_TARGET_DIR }}
-          key: native-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('Cargo.*', '.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'env.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'scripts/check-wasi-cmake-cache.sh', 'scripts/ci-binaryen.ts') }}-${{ hashFiles('crates/**', 'tests/fixtures/runtime-proc-spawn-requests.json', 'scripts/quality*.ts') }}-${{ hashFiles('scripts/build-bun-tools.sh', 'scripts/src/program-profile.ts', '.github/workflows/ci.yml', 'scripts/build-wasi-sysroot.ts') }}
+          key: native-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('Cargo.*', '.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'env.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'scripts/check-wasi-cmake-cache.sh', 'scripts/ci-binaryen.ts') }}-${{ hashFiles('crates/**', 'tests/fixtures/runtime-proc-spawn-requests.json', 'scripts/quality*.ts', 'scripts/tls-probe*.ts', 'checks/native-probe-*.json', 'tests/native/tls-probe.cpp') }}-${{ hashFiles('scripts/build-bun-tools.sh', 'scripts/src/program-profile.ts', '.github/workflows/ci.yml', 'scripts/build-wasi-sysroot.ts') }}
           restore-keys: |
             native-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('Cargo.*', '.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'env.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'scripts/check-wasi-cmake-cache.sh', 'scripts/ci-binaryen.ts') }}-
       - name: Prepare pinned Rust standard-library dependencies
@@ -632,12 +671,25 @@ jobs:
           copy_jsc_config_inputs
           inputs=$(jsc_inputs_hash)
           echo "hash=$inputs" >> "$GITHUB_OUTPUT"
+      - name: Prepare exact TLS Cargo output recording
+        env:
+          TLS_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
+          NATIVE_HOST_TOOLS_HASH: ${{ steps.host-tools.outputs.hash }}
+          NATIVE_INPUTS_HASH: ${{ steps.native-inputs.outputs.hash }}
+        run: |
+          source env.sh
+          bun scripts/tls-probe-ci.ts prepare
       - name: Blocking native quality checks
         id: native-producers
+        env:
+          TLS_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
+          NATIVE_HOST_TOOLS_HASH: ${{ steps.host-tools.outputs.hash }}
+          NATIVE_INPUTS_HASH: ${{ steps.native-inputs.outputs.hash }}
         shell: bash
         run: |
           run_native_checks() {
             source env.sh
+            export BUNWASM_TLS_CARGO_RECORD_DIR="$CARGO_TARGET_DIR/tls-probe/cargo"
             bun scripts/quality-rust.ts --checks-only
             bun run quality:wasi
             bun test tests/memory-telemetry.test.ts
@@ -648,8 +700,33 @@ jobs:
           }
           run_native_checks
           echo "native-ready=true" >> "$GITHUB_OUTPUT"
+      - name: Link and authenticate the TLS probe from recorded Cargo archives
+        id: tls-artifact
+        env:
+          TLS_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
+          NATIVE_HOST_TOOLS_HASH: ${{ steps.host-tools.outputs.hash }}
+          NATIVE_INPUTS_HASH: ${{ steps.native-inputs.outputs.hash }}
+        run: |
+          source env.sh
+          bun scripts/tls-probe-ci.ts link
+      - name: Preserve TLS link failure diagnostics
+        if: ${{ failure() && steps.tls-artifact.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tls-link-failure-${{ github.run_attempt }}
+          path: |
+            target/tls-probe/prepared.json
+            target/tls-probe/cargo/*.json
+            target/tls-probe/output/*.json
+            target/tls-probe/output/*.jsonl
+            target/tls-probe/output/*.map
+            target/tls-probe/output/*.wasm
+            target/tls-probe/output/tls-probe-native
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
       - name: Save the native quality checkpoint
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.native-producers.outputs.native-ready == 'true' && steps.native-cargo-cache.outputs.cache-matched-key == '' && steps.native-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.native-producers.outputs.native-ready == 'true' && steps.tls-artifact.outputs.tls-sha256 != '' && steps.native-cargo-cache.outputs.cache-matched-key == '' && steps.native-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |
@@ -657,7 +734,7 @@ jobs:
             ${{ env.CARGO_HOME }}/git
             ${{ env.CARGO_HOME }}/bin/cargo-machete
             ${{ env.CARGO_TARGET_DIR }}
-          key: native-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('Cargo.*', '.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'env.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'scripts/check-wasi-cmake-cache.sh', 'scripts/ci-binaryen.ts') }}-${{ hashFiles('crates/**', 'tests/fixtures/runtime-proc-spawn-requests.json', 'scripts/quality*.ts') }}-${{ hashFiles('scripts/build-bun-tools.sh', 'scripts/src/program-profile.ts', '.github/workflows/ci.yml', 'scripts/build-wasi-sysroot.ts') }}
+          key: native-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('Cargo.*', '.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'env.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'scripts/check-wasi-cmake-cache.sh', 'scripts/ci-binaryen.ts') }}-${{ hashFiles('crates/**', 'tests/fixtures/runtime-proc-spawn-requests.json', 'scripts/quality*.ts', 'scripts/tls-probe*.ts', 'checks/native-probe-*.json', 'tests/native/tls-probe.cpp') }}-${{ hashFiles('scripts/build-bun-tools.sh', 'scripts/src/program-profile.ts', '.github/workflows/ci.yml', 'scripts/build-wasi-sysroot.ts') }}
       - name: Package the verified native quality checkpoint
         id: native-artifact
         shell: bash
@@ -748,6 +825,25 @@ jobs:
           test -s /etc/apt/apt-mirrors.txt
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build nasm clang libclang-dev pkg-config ruby gperf bison
+      # The JSC stamp and sysroot receipt fingerprint CMake and Ninja, and jobs of one run can
+      # land on different runner images. Every producer and consumer uses the same pinned bytes.
+      - uses: actions/cache/restore@v4
+        id: build-tools-cache
+        with:
+          path: |
+            ${{ env.WASM_TOOLS }}/cmake-4.4.5-linux-x86_64.tar.gz
+            ${{ env.WASM_TOOLS }}/ninja-1.13.2-linux.zip
+          key: build-tools-cmake-4.4.5-ninja-1.13.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci-build-tools.ts') }}
+      - name: Install pinned CMake and Ninja
+        run: bun scripts/ci-build-tools.ts
+      - name: Save completed build-tools-cache setup
+        if: steps.build-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.WASM_TOOLS }}/cmake-4.4.5-linux-x86_64.tar.gz
+            ${{ env.WASM_TOOLS }}/ninja-1.13.2-linux.zip
+          key: ${{ steps.build-tools-cache.outputs.cache-primary-key }}
       # Image updates change many unrelated packages. Build caches follow the host
       # tools these builds run; each layer's own input hash covers its toolchain.
       - name: Identify host build tools
@@ -876,14 +972,6 @@ jobs:
         with:
           name: jsc-prebuild.tar
           path: ${{ runner.temp }}/jsc-prebuild-transfer
-      - name: Unpack the verified JSC prebuild transfer
-        run: |
-          set -euo pipefail
-          transfer="$RUNNER_TEMP/jsc-prebuild-transfer/jsc-prebuild.tar"
-          bundle="$RUNNER_TEMP/jsc-prebuild-artifact"
-          [[ ! -e "$bundle" ]]
-          mkdir "$bundle"
-          tar --posix -xf "$transfer" -C "$bundle"
       - name: Import the verified JSC prebuild and sysroot
         env:
           JOBS: "2"
@@ -892,21 +980,29 @@ jobs:
         run: |
           set -euo pipefail
           source env.sh
-          bundle="$RUNNER_TEMP/jsc-prebuild-artifact"
+          # Members stream from the downloaded transfer straight into the final trees; no second unpacked copy.
+          transfer="$RUNNER_TEMP/jsc-prebuild-transfer/jsc-prebuild.tar"
+          manifest="$RUNNER_TEMP/jsc-prebuild-manifest"
           # Only the manifest this run's prebuild job reported, for this commit and these paths.
           [[ "$JSC_PREBUILD_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          echo "$JSC_PREBUILD_MANIFEST_SHA256  $bundle/manifest" | sha256sum --check --strict
+          [[ "$(tar --posix -tf "$transfer")" == $'prebuild.tar.zst\nsysroot.tar.zst\njsc-prebuild.log\nmanifest' ]]
+          [[ ! -e "$manifest" ]]
+          tar --posix -xOf "$transfer" manifest > "$manifest"
+          echo "$JSC_PREBUILD_MANIFEST_SHA256  $manifest" | sha256sum --check --strict
           expected=$(printf 'run=%s\nsha=%s\njsc-build-dir=%s\nsysroot=%s' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$JSC_BUILD_DIR" "$BUN_WASM_SYSROOT")
-          [[ "$(head -n 4 "$bundle/manifest")" == "$expected" ]]
-          [[ "$(tail -n +5 "$bundle/manifest" | cut -d' ' -f3)" == $'prebuild.tar.zst\nsysroot.tar.zst' ]]
-          (cd "$bundle" && tail -n +5 manifest | sha256sum --check --strict)
+          [[ "$(head -n 4 "$manifest")" == "$expected" ]]
+          [[ "$(tail -n +5 "$manifest" | cut -d' ' -f3)" == $'prebuild.tar.zst\nsysroot.tar.zst' ]]
+          prebuild_digest=$(tail -n +5 "$manifest" | awk '$2 == "prebuild.tar.zst" { print $1 }')
+          sysroot_digest=$(tail -n +5 "$manifest" | awk '$2 == "sysroot.tar.zst" { print $1 }')
+          [[ "$(tar --posix -xOf "$transfer" prebuild.tar.zst | sha256sum | cut -d' ' -f1)" == "$prebuild_digest" ]]
+          [[ "$(tar --posix -xOf "$transfer" sysroot.tar.zst | sha256sum | cut -d' ' -f1)" == "$sysroot_digest" ]]
           # Never overlay another tree.
           [[ ! -e "$JSC_BUILD_DIR" && ! -e "$BUN_WASM_SYSROOT" ]]
           mkdir -p "$(dirname "$JSC_BUILD_DIR")" "$(dirname "$BUN_WASM_SYSROOT")"
-          zstd -dc "$bundle/prebuild.tar.zst" | tar -C "$(dirname "$JSC_BUILD_DIR")" -xf -
-          zstd -dc "$bundle/sysroot.tar.zst" | tar -C "$(dirname "$BUN_WASM_SYSROOT")" -xf -
-          mv "$bundle/jsc-prebuild.log" "$RUNNER_TEMP/jsc-prebuild.log"
-          rm -r -- "$bundle" "$RUNNER_TEMP/jsc-prebuild-transfer"
+          tar --posix -xOf "$transfer" prebuild.tar.zst | zstd -dc | tar -C "$(dirname "$JSC_BUILD_DIR")" -xf -
+          tar --posix -xOf "$transfer" sysroot.tar.zst | zstd -dc | tar -C "$(dirname "$BUN_WASM_SYSROOT")" -xf -
+          tar --posix -xOf "$transfer" jsc-prebuild.log > "$RUNNER_TEMP/jsc-prebuild.log"
+          rm -r -- "$manifest" "$RUNNER_TEMP/jsc-prebuild-transfer"
           source jsc/common.sh
           check_jsc_inputs_stamp
       - name: Build patched WASI sysroot
@@ -956,6 +1052,16 @@ jobs:
           export NATIVE_SYSROOT_SHA256="$native_sysroot_sha256"
           bun scripts/ci-native-handoff.ts unpack "$RUNNER_TEMP/native-quality-artifact"
           rm -r -- "$RUNNER_TEMP/native-quality-artifact"
+      - name: Run the blocking TLS native probe from the authenticated checkpoint
+        env:
+          TLS_PRODUCER_ATTEMPT: ${{ needs.native-quality.outputs.producer-attempt }}
+          BUNWASM_TLS_PROBE_SHA256: ${{ needs.native-quality.outputs.tls-sha256 }}
+          NATIVE_HOST_TOOLS_HASH: ${{ steps.host-tools.outputs.hash }}
+          NATIVE_INPUTS_HASH: ${{ steps.native-inputs.outputs.hash }}
+        run: |
+          source env.sh
+          export BUNWASM_TLS_PROBE_OUTPUT="$CARGO_TARGET_DIR/tls-probe/output"
+          bun scripts/test-checks.ts native-probe
       - name: Carry the original native cache restore result
         id: native-cargo-cache
         env:
@@ -1108,7 +1214,7 @@ jobs:
             ${{ env.CARGO_HOME }}/git
             ${{ env.CARGO_HOME }}/bin/cargo-machete
             ${{ env.CARGO_TARGET_DIR }}
-          key: native-cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'scripts/sync-*.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'crates/**/build.rs', 'crates/**/*.c', 'crates/**/*.h', 'crates/**/*.cc', 'crates/**/*.cpp', 'crates/**/*.hpp', '!crates/bunwasm-cli/build.rs', '!crates/bunwasm-cli/entry-split.c', '!third_party/rquickjs-sys/quickjs/quickjs.c') }}-${{ hashFiles('Cargo.*', 'crates/**', 'third_party/rquickjs-sys/quickjs/quickjs.c', 'tests/fixtures/runtime-proc-spawn-requests.json', 'scripts/quality*.ts', 'scripts/build-bun-tools.sh', 'scripts/build-bun-core.sh', 'scripts/src/program-profile.ts', 'scripts/guest-core-receipt.ts', 'scripts/guest-source-manifest.ts', 'scripts/waffle-release-inputs.*', '.github/workflows/ci.yml', 'env.sh', 'scripts/build-wasi-sysroot.ts') }}
+          key: native-cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tools.outputs.hash }}-${{ steps.native-inputs.outputs.hash }}-${{ hashFiles('.cargo/**', 'rust-toolchain.toml', 'patches/bun/**', 'third_party/**', 'scripts/sync-*.sh', 'jsc/wasi-jsc.cmake', 'scripts/check-cmake-cache.cmake', 'crates/**/build.rs', 'crates/**/*.c', 'crates/**/*.h', 'crates/**/*.cc', 'crates/**/*.cpp', 'crates/**/*.hpp', '!crates/bunwasm-cli/build.rs', '!crates/bunwasm-cli/entry-split.c', '!third_party/rquickjs-sys/quickjs/quickjs.c') }}-${{ hashFiles('Cargo.*', 'crates/**', 'third_party/rquickjs-sys/quickjs/quickjs.c', 'tests/fixtures/runtime-proc-spawn-requests.json', 'scripts/quality*.ts', 'scripts/tls-probe*.ts', 'checks/native-probe-*.json', 'tests/native/tls-probe.cpp', 'scripts/build-bun-tools.sh', 'scripts/build-bun-core.sh', 'scripts/src/program-profile.ts', 'scripts/guest-core-receipt.ts', 'scripts/guest-source-manifest.ts', 'scripts/waffle-release-inputs.*', '.github/workflows/ci.yml', 'env.sh', 'scripts/build-wasi-sysroot.ts') }}
 
       - name: Blocking Web guest cases (QuickJS and host engine)
         shell: bash
@@ -1317,7 +1423,10 @@ jobs:
         run: bash ../scripts/test-web-host.sh --unit
       - name: Use Ubuntu HTTPS archives for browser dependencies
         run: |
-          sudo sed -i '\|^http://azure\.archive\.ubuntu\.com/ubuntu/|d' /etc/apt/apt-mirrors.txt
+          sudo sed -i '\|^http://[^/]*\.archive\.ubuntu\.com/ubuntu/|d' /etc/apt/apt-mirrors.txt
+          if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            sudo sed -i 's|http://security\.ubuntu\.com/ubuntu|https://security.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
           test -s /etc/apt/apt-mirrors.txt
           cat /etc/apt/apt-mirrors.txt
       # The apt list comes from `playwright install-deps`, so key on Playwright's version,
@@ -1403,7 +1512,10 @@ jobs:
       - run: bun install --frozen-lockfile --linker=isolated
       - name: Use Ubuntu HTTPS archives for browser dependencies
         run: |
-          sudo sed -i '\|^http://azure\.archive\.ubuntu\.com/ubuntu/|d' /etc/apt/apt-mirrors.txt
+          sudo sed -i '\|^http://[^/]*\.archive\.ubuntu\.com/ubuntu/|d' /etc/apt/apt-mirrors.txt
+          if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            sudo sed -i 's|http://security\.ubuntu\.com/ubuntu|https://security.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
           test -s /etc/apt/apt-mirrors.txt
           cat /etc/apt/apt-mirrors.txt
       # The apt list comes from `playwright install-deps`, so key on Playwright's version,

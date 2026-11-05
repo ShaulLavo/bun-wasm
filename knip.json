@@ -13,6 +13,7 @@
         "scripts/app-matrix/reclassify.mjs",
         "scripts/app-matrix/next-acceptance.ts",
         "scripts/app-matrix/next-acceptance-reference.ts",
+        "scripts/app-matrix/fixtures/browser-error-phase-observer/instrumentation.ts",
         "scripts/app-matrix/*.test.{ts,mjs}",
         "tests/package/*.test.ts",
         "tests/memory-telemetry.test.ts",
@@ -23,6 +24,8 @@
         "tests/package/fixtures/paired-asset-brand.ts",
         "scripts/**/*.test.ts",
         "scripts/fixtures/crypto-host-native-control.ts",
+        "scripts/fixtures/tls-identity/verify-upstream.ts",
+        "scripts/tls-qualification.ts",
         "scripts/fixtures/ci-jsc-worker-scenario.ts",
         "scripts/fixtures/event-rejections-control.ts",
         "scripts/fixtures/quickjs-async-context.ts",
@@ -105,7 +108,8 @@
       ],
       "ignoreDependencies": [
         "benchmark",
-        "miniflare"
+        "miniflare",
+        "pg"
       ],
       "ignoreUnresolved": [
         "../src/subprocess.js"
@@ -137,7 +141,10 @@
     "rustc",
     "ss",
     "build.mjs",
-    "^c\\+\\+$"
+    "^c\\+\\+$",
+    "findmnt",
+    "mesh",
+    "postgres"
   ],
   "ignoreUnresolved": [
     "./space # \u00fc.mjs"
