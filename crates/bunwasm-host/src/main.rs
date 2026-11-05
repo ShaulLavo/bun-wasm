@@ -4,9 +4,9 @@
 #[path = "../../bunwasm-cli/src/tool_args.rs"]
 mod tool_args;
 
+mod compile_observation;
 mod fs_watch;
 mod guest;
-mod compile_observation;
 mod linked;
 #[path = "../../bunwasm-cli/max_memory.rs"]
 mod max_memory;

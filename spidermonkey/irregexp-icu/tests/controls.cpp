@@ -167,6 +167,11 @@ void aliases() {
               bunsm_icu_is_exact_property_alias("space", UCHAR_WHITE_SPACE) &&
               u_getPropertyEnum("Space") == UCHAR_INVALID_CODE,
           "third White_Space alias");
+  // ECMA-262's alias table omits WSpace (tc39/ecma262#3286). ICU-backed
+  // SpiderMonkey, V8 and JSC accept it; keep that until the table decides.
+  require(bunsm_icu_is_exact_property_alias("WSpace", UCHAR_WHITE_SPACE) &&
+              u_getPropertyEnum("wspace") == UCHAR_INVALID_CODE,
+          "WSpace short alias");
   require(u_getPropertyEnum("id_start") == -1 &&
               u_getPropertyEnum("Block") == -1,
           "unsupported and loose names");

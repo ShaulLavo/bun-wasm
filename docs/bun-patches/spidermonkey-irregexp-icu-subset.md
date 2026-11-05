@@ -13,7 +13,7 @@ SpiderMonkey's own tables remain Unicode 17.0.0.
 
 | Local source | Class | Upstream source and change |
 | --- | --- | --- |
-| `crates/bunwasm-spidermonkey/src/glue/properties.rs` | Adapted from Mozilla | `js/src/irregexp/properties_glue/src/lib.rs` at the Mozilla pin. Retain CWCF/CWKCF lookup, full case closure, and complement order. Extract helpers to keep nesting at three levels, and document unsafe entry contracts. C1 compares every exported mode with the upstream algorithm. Original source SHA-256: `5eff5dd636859c16d8a826b2fdd8a5f69593c56f13cc737d3451e19dec184831`. |
+| `crates/bunwasm-spidermonkey/src/glue/properties.rs` | Adapted from Mozilla | `js/src/irregexp/properties_glue/src/lib.rs` at the Mozilla pin. Retain CWCF/CWKCF lookup, full case closure, and complement order. Extract helpers to keep nesting at three levels, document unsafe entry contracts, and use rustfmt's edition 2024 import order. C1 compares every exported mode with the upstream algorithm. Original source SHA-256: `5eff5dd636859c16d8a826b2fdd8a5f69593c56f13cc737d3451e19dec184831`. |
 | `crates/bunwasm-spidermonkey/src/glue/ucd.rs` | Original adapter | Calls ICU4X's strict property parsers, property range iterators, Basic Emoji strings, and default simple folding. Close a code point over the filtered ICU4X closure of its simple-fold key. Preserve surrogates as themselves. Return validity separately from callback counts. No Rust allocation occurs in these query paths. |
 | `spidermonkey/irregexp-icu/include/unicode/{uchar,utypes,utf16}.h` | Adapted API definitions | Numeric constants and signatures from `intl/icu/source/common/unicode/{uchar,umachine,utypes,uset,utf16}.h` at the Mozilla pin. Provide only irregexp's names, UTF-16 iteration, and simple-fold flags. No ICU4C implementation or data is linked. |
 | `spidermonkey/irregexp-icu/{icu_subset.cpp,allocator.cpp,property_data.h,ucd.h,include/unicode/{uniset,unistr,usetiter,locid}.h}` | Original adapter | ICU4C API shape only, as consumed by `js/src/irregexp`. Sorted ranges and separately owned UTF-16 strings use checked SpiderMonkey allocation. The fatal path calls `AutoEnterOOMUnsafeRegion::crash`, not a bogus or silently empty set. Strict property names live in one sorted table. |
@@ -87,6 +87,15 @@ The run found that `\p{space}`, the third `White_Space` alias in
 `PropertyAliases.txt`, was rejected. ICU4C accepts every listed alias, so the
 adapter now has a small extra-alias table. Other properties in the table have
 only long and short names, and test262 exercises every alias.
+
+The adapter also accepts `WSpace`, the `White_Space` short name. ECMA-262's
+binary property table lists only `White_Space` and `space` and forbids other
+aliases, but the omission is tracked as a table oversight in
+tc39/ecma262#3286, and no test262 test rejects `WSpace`. Upstream irregexp's
+ICU lookup, V8 and JSC accept it; QuickJS rejects it. Comparing the current
+ECMA-262 tables with `property_data.h` finds no other difference: `Any`,
+`ASCII` and `Assigned` are handled by irregexp before the adapter. The C++
+control pins this choice.
 
 ## U2 properties of strings
 
