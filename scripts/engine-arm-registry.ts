@@ -10,7 +10,7 @@ import { parseProgramFiles, programKind, verifyProgramSide, type ProgramFiles, t
 
 // Measurement labels, not another engine-kind registry. PBL shares the interpreter program.
 export const nativeArmLabels = ["quickjs", "jsc", "spidermonkey-interp", "spidermonkey-pbl"] as const;
-export type NativeArmLabel = typeof nativeArmLabels[number];
+type NativeArmLabel = typeof nativeArmLabels[number];
 export type ArmLabel = NativeArmLabel | "browser";
 export type MeasurementHost = "native" | "chromium";
 export const labelsForHost = (host: MeasurementHost): readonly ArmLabel[] => host === "native" ? nativeArmLabels : Array.from<ArmLabel>(nativeArmLabels).concat(["browser"]);
@@ -18,7 +18,7 @@ const tierKey = "BUN_WASM_SPIDERMONKEY_TIER";
 export const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 export interface FileIdentity { readonly path: string; readonly bytes: number; readonly sha256: string }
-export interface SourceIdentity { readonly sourceCommit: string; readonly sourceTree: string }
+interface SourceIdentity { readonly sourceCommit: string; readonly sourceTree: string }
 export interface Admission { readonly admitted: true; readonly manifest: FileIdentity; readonly receipt: FileIdentity }
 export interface ArmDescriptor extends SourceIdentity {
   readonly label: ArmLabel;
@@ -35,7 +35,7 @@ export interface ArmDescriptor extends SourceIdentity {
   readonly servedGzipSha256: string;
   readonly producerAdmission: Admission;
 }
-export interface BrowserReceipt extends SourceIdentity {
+interface BrowserReceipt extends SourceIdentity {
   readonly schemaVersion: 1;
   readonly engineKind: "browser";
   readonly profile: "browser-single";
@@ -70,7 +70,7 @@ function digest(value: unknown, pattern = /^[a-f0-9]{64}$/): string {
 function source(value: Record<string, unknown>): SourceIdentity {
   return { sourceCommit: digest(value.sourceCommit, /^[a-f0-9]{40}$/), sourceTree: digest(value.sourceTree, /^[a-f0-9]{40}$/) };
 }
-export function parseFileIdentity(value: unknown): FileIdentity {
+function parseFileIdentity(value: unknown): FileIdentity {
   const file = object(value);
   assert.ok(typeof file.path === "string" && isAbsolute(file.path) && resolve(file.path) === file.path && !file.path.includes("\0"), "artifact path must be absolute");
   assert.ok(typeof file.bytes === "number" && Number.isSafeInteger(file.bytes) && file.bytes > 0, "artifact byte count must be positive");
@@ -169,7 +169,7 @@ export function childEnvironment(arm: ArmDescriptor, inherited: NodeJS.ProcessEn
   delete env[tierKey];
   return { ...env, ...arm.environment };
 }
-export async function verifyFile(file: FileIdentity): Promise<Uint8Array> {
+async function verifyFile(file: FileIdentity): Promise<Uint8Array> {
   const bytes = await readFile(file.path);
   assert.equal(bytes.length, file.bytes, `changed byte count: ${file.path}`);
   assert.equal(sha256(bytes), file.sha256, `changed hash: ${file.path}`);

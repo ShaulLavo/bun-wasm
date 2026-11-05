@@ -26,7 +26,7 @@ export function verifyCensusProvenance(provenance: Record<string, unknown>, regi
   assert.equal(provenance.launcher_sha256, registry.launcher.sha256, "census launcher differs");
 }
 
-export interface ChromiumMeasurement {
+interface ChromiumMeasurement {
   readonly wallMs: number;
   // A direct compile-phase measurement from the host, not page-to-ready time.
   readonly compileMs: number | null;

@@ -3,8 +3,8 @@ import { readFile } from "node:fs/promises";
 import { parseArmRegistry, verifyMeasurementInput, type ArmDescriptor, type ArmRegistry, type MeasurementHost, sha256 } from "../engine-arm-registry.ts";
 import { censusArms, censusChild, verifyCensusProvenance } from "./engine-arms.ts";
 
-export type CensusHost = "native" | "playground";
-export type CensusPlan = {
+type CensusHost = "native" | "playground";
+type CensusPlan = {
   readonly schemaVersion: 2;
   readonly kind: "experimental-app-census";
   readonly host: CensusHost;

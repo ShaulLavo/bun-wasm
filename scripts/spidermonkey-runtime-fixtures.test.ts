@@ -407,7 +407,7 @@ function specializedEnvironment(box: SpecializedFixtureBox) {
   };
 }
 
-function runSpecializedHarness(box: SpecializedFixtureBox, tier: "interp" | "pbl", command: readonly string[]) {
+function runSpecializedHarness(box: SpecializedFixtureBox, tier: "interp" | "pbl", command: string[]) {
   writeFileSync(box.record, "");
   const result = Bun.spawnSync(command, {
     cwd: source,

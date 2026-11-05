@@ -17,7 +17,7 @@ export interface PlaygroundWorkload {
   readonly files: Readonly<Record<string, string>>;
   check(stdout: string): void;
 }
-export interface PlaygroundControls {
+interface PlaygroundControls {
   ready(page: Page, timeout: number): Promise<string>;
   run(page: Page, command: string, timeout: number): Promise<{ code: number | null; ms: number; output: string }>;
   writeFile(page: Page, path: string, contents: string): Promise<void>;

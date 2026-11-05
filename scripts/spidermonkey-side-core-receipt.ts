@@ -195,7 +195,7 @@ export function verifySide(bytes: Uint8Array, core: Uint8Array, expected: SideCo
   assert.equal(expected.profile, "split");
 }
 
-export function verifyCore(bytes: Uint8Array): void {
+function verifyCore(bytes: Uint8Array): void {
   const module = new WebAssembly.Module(Uint8Array.from(bytes));
   assert.equal(WebAssembly.Module.customSections(module, "bun-wasm-engine").length, 0, "Experimental core must be untagged before pairing");
   assert(WebAssembly.Module.exports(module).some(entry => entry.name === "bun_core_bind_engine" && entry.kind === "function"), "Core lacks engine binding");
@@ -209,7 +209,7 @@ function verifyTaggedCore(bytes: Uint8Array): void {
   assert(WebAssembly.Module.exports(module).some(entry => entry.name === "bun_core_bind_engine" && entry.kind === "function"), "Core lacks engine binding");
 }
 
-export function tagCore(bytes: Uint8Array, output: string): void {
+function tagCore(bytes: Uint8Array, output: string): void {
   verifyCore(bytes);
   writeFileSync(output, tagProgramCore(bytes, "spidermonkey"));
 }

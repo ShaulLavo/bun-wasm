@@ -1,12 +1,12 @@
 /** Host-only direct WebAssembly compiler spans for the optional benchmark observer. */
 
-export interface CompileObservationRequest {
+interface CompileObservationRequest {
   readonly runId: string;
   readonly program: { readonly kind: string };
   readonly [key: string]: unknown;
 }
 
-export interface Span { readonly part: string; readonly startMs: number; readonly endMs: number }
+interface Span { readonly part: string; readonly startMs: number; readonly endMs: number }
 interface ActiveObservation { readonly request: CompileObservationRequest; readonly spans: Span[]; failed: boolean }
 
 declare global {
