@@ -220,6 +220,10 @@ extern "C" UProperty u_getPropertyEnum(const char *name) {
         std::strcmp(name, info.short_name) == 0)
       return info.property;
   }
+  for (const auto &info : bun_extra_aliases) {
+    if (std::strcmp(name, info.name) == 0)
+      return info.property;
+  }
   return static_cast<UProperty>(UCHAR_INVALID_CODE);
 }
 extern "C" int32_t u_getPropertyValueEnum(UProperty property,

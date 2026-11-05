@@ -411,3 +411,57 @@ fn glue_u2_rgi_emoji_is_the_union() {
         actual.len()
     );
 }
+
+extern "C" {
+    fn bunsm_icu_host_lookup(
+        name: *const c_char,
+        value: *const c_char,
+        negate: bool,
+        sink: RangeSink,
+        context: *mut c_void,
+    ) -> bool;
+}
+unsafe extern "C" fn capture_range(context: *mut c_void, first: u32, last: u32) {
+    (*context.cast::<Vec<(u32, u32)>>()).push((first, last));
+}
+fn format_ranges(ranges: &[(u32, u32)]) -> String {
+    let items: Vec<String> = ranges.iter().map(|(a, b)| format!("{a:x}-{b:x}")).collect();
+    items.join(",")
+}
+fn lookup_line(line: &str) -> String {
+    let mut fields = line.split('\t');
+    let (name, value, negate) = (
+        fields.next().unwrap(),
+        fields.next().unwrap(),
+        fields.next() == Some("1"),
+    );
+    let (name, value) = (CString::new(name).unwrap(), CString::new(value).unwrap());
+    let mut ranges = Vec::<(u32, u32)>::new();
+    let context = (&mut ranges as *mut Vec<(u32, u32)>).cast();
+    let ok = unsafe {
+        bunsm_icu_host_lookup(
+            name.as_ptr(),
+            value.as_ptr(),
+            negate,
+            capture_range,
+            context,
+        )
+    };
+    if !ok {
+        return format!("{line}\tFAIL");
+    }
+    format!("{line}\tOK\t{}", format_ranges(&merged(ranges)))
+}
+
+/// Evidence harness, not CI: the input lists pinned test262 property escapes.
+/// Each line is `name<TAB>value<TAB>negate`; the output adds the adapter's set.
+#[test]
+#[ignore = "needs BUNWASM_PROPERTY_LOOKUPS and BUNWASM_PROPERTY_RESULTS"]
+fn glue_irregexp_lookup_dump() {
+    let input = std::env::var("BUNWASM_PROPERTY_LOOKUPS").unwrap();
+    let output = std::env::var("BUNWASM_PROPERTY_RESULTS").unwrap();
+    let text = std::fs::read_to_string(input).unwrap();
+    let lines: Vec<String> = text.lines().map(lookup_line).collect();
+    std::fs::write(output, lines.join("\n") + "\n").unwrap();
+    println!("irregexp u-mode lookups dumped: {}", lines.len());
+}

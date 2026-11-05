@@ -66,6 +66,28 @@ with Clang's `-fsanitize=enum -fno-sanitize-recover=enum`; the pre-correction
 header fails on the invalid-name path. The normal C1 adapter control also checks
 null and unknown names. This is host boundary proof, not native VM execution.
 
+## Property-escape lookups against test262
+
+`bunsm_icu_host_lookup` in `tests/controls.cpp` follows the pinned irregexp
+`u`-mode lookup order (general-category value, `Any`/`ASCII`/`Assigned`, then
+binary property with an exact alias, or `gc`/`sc`/`scx` with a value) through
+the real adapter functions. The ignored Rust test `glue_irregexp_lookup_dump`
+runs it over a list prepared from the pinned test262 `property-escapes`
+directory. It is evidence, not a CI check, because the list comes from the
+Mozilla tree.
+
+At this source, 3,491 positive lookups resolve. 2,795 match test262's
+Unicode 17.0 lists exactly. 648 differ only at code points first assigned in
+Unicode 18.0. The other 48 differ only where the Unicode 18.0 UCD changed
+existing characters: new uppercase pairs for U+0277, U+027C, U+AB4B and
+U+AB4C, three Arabic `Diacritic` additions, and the `Script_Extensions` of
+U+1CF5, U+1CF6 and U+0B83. All 105 expected syntax errors are rejected.
+
+The run found that `\p{space}`, the third `White_Space` alias in
+`PropertyAliases.txt`, was rejected. ICU4C accepts every listed alias, so the
+adapter now has a small extra-alias table. Other properties in the table have
+only long and short names, and test262 exercises every alias.
+
 ## U2 properties of strings
 
 ICU4X 2.4.0 provides `Basic_Emoji` only. `Emoji_Keycap_Sequence`,

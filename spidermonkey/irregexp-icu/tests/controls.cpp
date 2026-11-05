@@ -163,6 +163,10 @@ void aliases() {
     ++count;
   }
   require(count == 60, "all supported property names");
+  require(u_getPropertyEnum("space") == UCHAR_WHITE_SPACE &&
+              bunsm_icu_is_exact_property_alias("space", UCHAR_WHITE_SPACE) &&
+              u_getPropertyEnum("Space") == UCHAR_INVALID_CODE,
+          "third White_Space alias");
   require(u_getPropertyEnum("id_start") == -1 &&
               u_getPropertyEnum("Block") == -1,
           "unsupported and loose names");
@@ -188,6 +192,79 @@ extern "C" void bunsm_icu_host_oom() {
   icu::UnicodeSet set;
   set.add(1);
   std::abort();
+}
+namespace {
+// u-mode LookupPropertyValueName at the Mozilla pin, through the adapter.
+bool lookup_value(UProperty property, const char *value, bool negate,
+                  icu::UnicodeSet &out) {
+  UProperty lookup =
+      property == UCHAR_SCRIPT_EXTENSIONS ? UCHAR_SCRIPT : property;
+  int32_t number = u_getPropertyValueEnum(lookup, value);
+  if (number == UCHAR_INVALID_CODE ||
+      !bunsm_icu_is_exact_property_value_alias(value, lookup, number))
+    return false;
+  UErrorCode status = U_ZERO_ERROR;
+  out.applyIntPropertyValue(property, number, status);
+  if (U_FAILURE(status))
+    return false;
+  out.removeAllStrings();
+  if (negate)
+    out.complement();
+  return true;
+}
+bool lookup_special(const char *name, bool negate, icu::UnicodeSet &out) {
+  if (std::strcmp(name, "Any") == 0) {
+    if (!negate)
+      out.add(0, UCHAR_MAX_VALUE);
+    return true;
+  }
+  if (std::strcmp(name, "ASCII") == 0) {
+    out.add(0, 0x7f);
+    if (negate)
+      out.complement();
+    return true;
+  }
+  if (std::strcmp(name, "Assigned") == 0)
+    return lookup_value(UCHAR_GENERAL_CATEGORY_MASK, "Unassigned", !negate,
+                        out);
+  return false;
+}
+// u-mode AddPropertyClassRange at the Mozilla pin, without properties of
+// strings, which u mode rejects.
+bool lookup_lone(const char *name, bool negate, icu::UnicodeSet &out) {
+  if (lookup_value(UCHAR_GENERAL_CATEGORY_MASK, name, negate, out))
+    return true;
+  out = icu::UnicodeSet();
+  if (lookup_special(name, negate, out))
+    return true;
+  UProperty property = u_getPropertyEnum(name);
+  if (property < 0 || property >= UCHAR_BASIC_EMOJI ||
+      !bunsm_icu_is_exact_property_alias(name, property))
+    return false;
+  return lookup_value(property, negate ? "N" : "Y", false, out);
+}
+} // namespace
+extern "C" bool bunsm_icu_host_lookup(const char *name, const char *value,
+                                      bool negate, BunRangeSink sink,
+                                      void *context) {
+  icu::UnicodeSet set;
+  bool ok = false;
+  if (!*value) {
+    ok = lookup_lone(name, negate, set);
+  } else {
+    UProperty property = u_getPropertyEnum(name);
+    if (property == UCHAR_GENERAL_CATEGORY)
+      property = UCHAR_GENERAL_CATEGORY_MASK;
+    bool enumerated = property == UCHAR_GENERAL_CATEGORY_MASK ||
+                      property == UCHAR_SCRIPT ||
+                      property == UCHAR_SCRIPT_EXTENSIONS;
+    ok = enumerated &&
+         bunsm_icu_is_exact_property_alias(name, u_getPropertyEnum(name)) &&
+         lookup_value(property, value, negate, set);
+  }
+  for (int32_t i = 0; ok && i < set.getRangeCount(); ++i)
+    sink(context, set.getRangeStart(i), set.getRangeEnd(i));
+  return ok;
 }
 extern "C" int32_t bunsm_icu_alias_value(int32_t property, const char *name) {
   return u_getPropertyValueEnum(static_cast<UProperty>(property), name);
