@@ -170,12 +170,17 @@ export function supportObjectNames(backend: string): string[] {
   });
 }
 
+const supportDirectories = ["memory/build", "memory/mozalloc", "mfbt", "mozglue/misc", "mozglue/baseprofiler", "third_party/fmt"];
+function packingInputs(root: string): string[] {
+  const obj = join(root, "obj");
+  return [join(obj, "js/src/build/libjs_static_a.list")].concat(supportDirectories.map(dir => join(obj, dir, "backend.mk")));
+}
+
 function pack(root: string, sdk: string): { library: string; inputs: string[]; objects: string[] } {
   const obj = join(root, "obj");
   const jsList = join(obj, "js/src/build/libjs_static_a.list");
-  const support = ["memory/build", "memory/mozalloc", "mfbt", "mozglue/misc", "mozglue/baseprofiler", "third_party/fmt"];
-  const inputs = [jsList].concat(support.map((dir) => join(obj, dir, "backend.mk")));
-  const supportObjects = support.flatMap((dir) => supportObjectNames(readFileSync(join(obj, dir, "backend.mk"), "utf8")).map((name) => join(obj, dir, name)));
+  const inputs = packingInputs(root);
+  const supportObjects = supportDirectories.flatMap((dir) => supportObjectNames(readFileSync(join(obj, dir, "backend.mk"), "utf8")).map((name) => join(obj, dir, name)));
   const objects = Array.from(new Set(objectList(jsList).concat(supportObjects)));
   assert(supportObjects.length > 0 && objects.every((path) => path.startsWith(obj + "/") && existsSync(path)), "invalid archive object closure");
   const list = join(root, "receipt/archive-objects.txt");
@@ -428,7 +433,7 @@ function main(): void {
     recipeInputs: ["common.sh", "fetch-spidermonkey.sh", "build.sh", "check-build.ts", "native-profile.ts", "native-source-closure.ts", "check-message-generation.ts", "mozconfig.in"].map((path) => ({ path, sha256: fileHash(join(recipe, path)) })),
     patchSha256: fileHash(join(recipe, "spidermonkey-wasi.patch")), mozconfigSha256: fileHash(join(root, "mozconfig")),
     cargoManifestSha256: fileHash(join(root, "firefox/Cargo.toml")),
-    objectLists: packed.inputs.concat(irregexpClosure.inputs).map((path) => ({ path, sha256: fileHash(path) })),
+    objectLists: nativeObjectLists(packed.inputs, irregexpClosure.inputs),
     archiveObjectsSha256: hash(packed.objects.join("\n") + "\n"), relocationCounts,
     exceptionTagSections: 0, exceptionTagImports: 0, nonPicCodeRelocations: 0, absoluteLibcStateRelocations: 0,
     rustStaticlibIncluded: false,
@@ -436,7 +441,7 @@ function main(): void {
   const receiptPath = join(root, "receipt/vm-library.json");
   if (process.argv.includes("--verify")) assert.deepEqual(JSON.parse(readFileSync(receiptPath, "utf8")), receipt, "native receipt changed");
   else writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
-  process.stdout.write(JSON.stringify({ gate: receipt.gate, sha256: receipt.sha256, bytes: receipt.bytes, headers: receipt.headers, irregexpUnits: irregexpUnits.length, addedRequirements: receipt.symbols.added, replay: process.argv.includes("--verify") }) + "\n");
+  process.stdout.write(JSON.stringify({ gate: receipt.gate, receiptSha256: fileHash(receiptPath), sha256: receipt.sha256, bytes: receipt.bytes, headers: receipt.headers, irregexpUnits: irregexpUnits.length, addedRequirements: receipt.symbols.added, replay: process.argv.includes("--verify") }) + "\n");
 }
 
 function requiredBaseline(): string {
@@ -444,15 +449,22 @@ function requiredBaseline(): string {
   assert(path, "set SPIDERMONKEY_BASELINE_LIB to the immutable G2 native archive");
   return path;
 }
-function retainedPack(root: string) {
+export function nativeObjectLists(inputs: readonly string[], irregexpInputs: readonly string[]) {
+  const paths = inputs.concat(irregexpInputs);
+  assert.equal(new Set(paths).size, paths.length, "duplicate native receipt input path");
+  return paths.map(path => ({ path, sha256: fileHash(path) }));
+}
+
+export function retainedPack(root: string) {
   const saved: unknown = JSON.parse(readFileSync(join(root, "receipt/vm-library.json"), "utf8"));
   assert(record(saved) && Array.isArray(saved.objectLists));
   const inputs = saved.objectLists.map((entry: unknown) => {
-    assert(record(entry) && typeof entry.path === "string");
+    assert(record(entry) && typeof entry.path === "string" && typeof entry.sha256 === "string" && /^[0-9a-f]{64}$/.test(entry.sha256), "invalid native receipt input");
     assert.equal(fileHash(entry.path), entry.sha256);
     return entry.path;
   });
-  return { library: join(root, "libspidermonkey_bunwasm.a"), inputs, objects: readFileSync(join(root, "receipt/archive-objects.txt"), "utf8").trim().split("\n") };
+  assert.equal(new Set(inputs).size, inputs.length, "duplicate retained native receipt input path");
+  return { library: join(root, "libspidermonkey_bunwasm.a"), inputs: packingInputs(root), objects: readFileSync(join(root, "receipt/archive-objects.txt"), "utf8").trim().split("\n") };
 }
 function sourceIdentity(root: string) {
   const firefox = join(root, "firefox");

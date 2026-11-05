@@ -14,7 +14,7 @@ cargo install --locked --version 0.29.4 cbindgen
 ```
 
 Choose a private build directory and run the build through your machine's build
-scheduler. The default parallelism is six jobs.
+scheduler. The default parallelism is four jobs.
 
 ```sh
 source env.sh
@@ -62,3 +62,33 @@ uncatchable interrupts that bypass catch and finally. It also loads the real
 side through the native launcher's test-only profile using a small VM bootstrap.
 That bootstrap is not Bun's runtime, and this probe does not implement `Engine`.
 The outputs remain experimental and are not producer-admitted engine artifacts.
+
+## Stage fresh N1 inputs for controlled N2
+
+N2 staging requires explicit parent admission after a fresh build and a successful
+`check-build.ts BUILD_DIR --verify`. Keep the checker's unmodified JSON stdout as
+the qualification file. Successful replay output has `replay: true` and the full
+saved receipt's `receiptSha256`. The checker emits it only after full equality
+passes. Initial-check output has `replay: false` and cannot qualify staging.
+
+The parent admission has `status: "ADMITTED_FOR_CONTROLLED_N2_INPUTS"`,
+`admitted: true`, and these fields:
+
+- `compiledSource` with the build's exact `head` and `tree`.
+- `archive` with absolute `path`, `bytes`, and `sha256`.
+- `profile`, `nativeReceipt`, and `qualification`, each with absolute `path` and
+  `sha256`. These name the native profile, original `receipt/vm-library.json`,
+  and successful replay JSON respectively.
+- `headers` with absolute `includeRoot`, `manifest`, and `confdefs`, plus `count`,
+  `manifestSha256`, and `confdefsSha256`.
+
+The reader binds every admitted identity to the original native receipt. It also
+checks captured compiler, cbindgen, SDK, and sysroot provenance and the replay's
+full-receipt digest. Do not supply `originalAttempt` or `originalBuildToolchain`,
+which describe historical failed artifacts rather than fresh N1 success.
+
+`prepare-engine-inputs.ts` copies the original receipt to `vm-library.json` and
+replay output to `qualification.json` alongside the archive, profile, and headers.
+It emits a schema 3 `native-inputs.json`. Repeating staging checks the same bytes;
+it never relabels an existing receipt. This does not start N2, execute either
+interpreter, or admit a normal producer packet.

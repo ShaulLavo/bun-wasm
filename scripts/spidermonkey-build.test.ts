@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkMessageGeneration } from "../spidermonkey/check-message-generation.ts";
-import { archiveMembers, checkArchive, checkCommands, checkObject, checkRelocations, headerIdentity, supportObjectNames } from "../spidermonkey/check-build.ts";
+import { archiveMembers, checkArchive, checkCommands, checkObject, checkRelocations, headerIdentity, nativeObjectLists, retainedPack, supportObjectNames } from "../spidermonkey/check-build.ts";
 
 const header = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
 const sdk = "/work/cache/sdk";
@@ -146,3 +146,80 @@ test("archive ownership reads GNU and BSD long filenames without altering member
   assert.deepEqual(archiveMembers(extended), [{ name, bytes: payload }]);
   assert.throws(() => archiveMembers(named), /filename index/);
 });
+
+function withReceiptFixture(run: (fixture: ReturnType<typeof receiptFixture>) => void): void {
+  const fixture = receiptFixture();
+  try { run(fixture); }
+  finally { rmSync(fixture.root, { recursive: true, force: true }); }
+}
+
+function receiptFixture() {
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-native-receipt-"));
+  const names = ["js/src/build/libjs_static_a.list", "memory/build/backend.mk", "memory/mozalloc/backend.mk", "mfbt/backend.mk", "mozglue/misc/backend.mk", "mozglue/baseprofiler/backend.mk", "third_party/fmt/backend.mk"];
+  const irregexpNames = ["backend.mk", "Unified_cpp_js_src_irregexp0.cpp", "Unified_cpp_js_src_irregexp1.cpp", "Unified_cpp_js_src_irregexp2.cpp"];
+  const inputs = names.map(name => join(root, "obj", name));
+  const irregexpInputs = irregexpNames.map(name => join(root, "obj/js/src/irregexp", name));
+  for (const path of inputs.concat(irregexpInputs)) {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, `synthetic list: ${path}`);
+  }
+  mkdirSync(join(root, "receipt"));
+  const objects = [join(root, "obj/synthetic.o")];
+  writeFileSync(join(root, "receipt/archive-objects.txt"), objects.join("\n") + "\n");
+  const receipt = { gate: "N1", source: { commit: "synthetic" }, objectLists: nativeObjectLists(inputs, irregexpInputs), archiveObjectsSha256: "synthetic" };
+  const path = join(root, "receipt/vm-library.json");
+  writeFileSync(path, JSON.stringify(receipt));
+  return { root, path, inputs, irregexpInputs, objects, receipt };
+}
+
+test("fresh receipt construction and retained replay reproduce all 11 unique records exactly", () => withReceiptFixture(f => {
+  const original = readFileSync(f.path);
+  assert.equal(f.receipt.objectLists.length, 11);
+  assert.equal(new Set(f.receipt.objectLists.map(entry => entry.path)).size, 11);
+  const retained = retainedPack(f.root);
+  assert.deepEqual(retained.objects, f.objects);
+  const replay = { ...f.receipt, objectLists: nativeObjectLists(retained.inputs, f.irregexpInputs) };
+  assert.deepEqual(JSON.parse(original.toString()), replay, "native receipt changed");
+  assert(readFileSync(f.path).equals(original), "replay rewrote its evidence");
+}));
+
+test("receipt construction rejects duplicated generic, irregexp and overlapping input paths", () => withReceiptFixture(f => {
+  assert.throws(() => nativeObjectLists(f.inputs.concat(f.inputs), f.irregexpInputs), /duplicate/i);
+  assert.throws(() => nativeObjectLists(f.inputs, f.irregexpInputs.concat(f.irregexpInputs)), /duplicate/i);
+  assert.throws(() => nativeObjectLists(f.inputs.concat(f.irregexpInputs), f.irregexpInputs), /duplicate/i);
+}));
+
+test("retained replay rejects duplicate records even when their hashes agree", () => withReceiptFixture(f => {
+  const duplicate = { ...f.receipt, objectLists: f.receipt.objectLists.concat(f.receipt.objectLists) };
+  writeFileSync(f.path, JSON.stringify(duplicate));
+  const evidence = readFileSync(f.path);
+  assert.throws(() => retainedPack(f.root), /duplicate/i);
+  assert(readFileSync(f.path).equals(evidence));
+}));
+
+test("retained replay rejects changed or malformed recorded hashes without rewriting evidence", () => withReceiptFixture(f => {
+  for (const sha256 of ["0".repeat(64), "invalid", null]) {
+    writeFileSync(f.path, JSON.stringify({ ...f.receipt, objectLists: f.receipt.objectLists.map(entry => ({ ...entry, sha256 })) }));
+    const evidence = readFileSync(f.path);
+    assert.throws(() => retainedPack(f.root));
+    assert(readFileSync(f.path).equals(evidence));
+  }
+  writeFileSync(f.path, JSON.stringify(f.receipt));
+  writeFileSync(f.inputs[0]!, "changed list");
+  assert.throws(() => retainedPack(f.root));
+}));
+
+test("full receipt equality still rejects removed, reordered and extra records", () => withReceiptFixture(f => {
+  const extra = join(f.root, "extra.list");
+  writeFileSync(extra, "synthetic extra");
+  const extraEntry = nativeObjectLists([extra], []);
+  const variants = [f.receipt.objectLists.slice(1), f.receipt.objectLists.toReversed(), f.receipt.objectLists.concat(extraEntry)];
+  for (const objectLists of variants) {
+    const saved = { ...f.receipt, objectLists };
+    writeFileSync(f.path, JSON.stringify(saved));
+    const retained = retainedPack(f.root);
+    const replay = { ...f.receipt, objectLists: nativeObjectLists(retained.inputs, f.irregexpInputs) };
+    assert.throws(() => assert.deepEqual(saved, replay, "native receipt changed"), /native receipt changed/);
+    assert.deepEqual(JSON.parse(readFileSync(f.path, "utf8")), saved);
+  }
+}));

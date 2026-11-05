@@ -38,25 +38,65 @@ function admittedInputs(admissionPath: string) {
   assert(record(admission.headers) && digest(admission.headers.manifestSha256) && positiveInteger(admission.headers.count) && digest(admission.headers.confdefsSha256));
   assert(record(admission.profile) && digest(admission.profile.sha256));
   assert(record(admission.qualification) && digest(admission.qualification.sha256));
+  assert(record(admission.nativeReceipt) && digest(admission.nativeReceipt.sha256), "Fresh N1 receipt is required");
   assert(record(admission.compiledSource) && typeof admission.compiledSource.head === "string" && /^[0-9a-f]{40}$/.test(admission.compiledSource.head)
     && typeof admission.compiledSource.tree === "string" && /^[0-9a-f]{40}$/.test(admission.compiledSource.tree));
-  assert(record(admission.originalAttempt) && admission.originalAttempt.status === "FAILED", "Original N1 failure must be preserved");
-  assert(record(admission.originalBuildToolchain) && admission.originalBuildToolchain.originalCompilerProvenanceClaimed === false, "Original compiler provenance is unclaimed");
+  assert(!("originalAttempt" in admission) && !("originalBuildToolchain" in admission), "Historical failure claims are not fresh N1 provenance");
   return { admission, archive: { path: absolutePath(admission.archive.path, "archive path"), sha256: admission.archive.sha256, bytes: admission.archive.bytes },
     profile: { path: absolutePath(admission.profile.path, "profile path"), sha256: admission.profile.sha256 },
     qualification: { path: absolutePath(admission.qualification.path, "qualification path"), sha256: admission.qualification.sha256 },
+    nativeReceipt: { path: absolutePath(admission.nativeReceipt.path, "native receipt path"), sha256: admission.nativeReceipt.sha256 },
     headers: { includeRoot: absolutePath(admission.headers.includeRoot, "include root"), manifest: absolutePath(admission.headers.manifest, "header manifest"),
       manifestSha256: admission.headers.manifestSha256, count: admission.headers.count,
       confdefs: absolutePath(admission.headers.confdefs, "confdefs path"), confdefsSha256: admission.headers.confdefsSha256 } };
 }
 
 function inputReceipt(input: ReturnType<typeof admittedInputs>, admissionSha256: string) {
-  return { schema: 2, status: "ADMITTED_FOR_CONTROLLED_N2_INPUTS", parentAdmission: true, admissionSha256,
+  return { schema: 3, status: "ADMITTED_FOR_CONTROLLED_N2_INPUTS", parentAdmission: true, admissionSha256,
     source: input.admission.compiledSource, qualification: input.admission.qualification,
-    originalAttempt: input.admission.originalAttempt, originalBuildToolchain: input.admission.originalBuildToolchain,
+    nativeReceipt: input.admission.nativeReceipt,
     archive: { path: "libspidermonkey_bunwasm.a", bytes: input.archive.bytes, sha256: input.archive.sha256 },
     profile: { path: "native-profile.json", sha256: input.profile.sha256 },
     headers: { count: input.headers.count, manifestSha256: input.headers.manifestSha256, confdefsSha256: input.headers.confdefsSha256 } };
+}
+
+function verifyBuildToolchain(native: Record<string, unknown>): void {
+  assert.equal(native.target, "wasm32-unknown-wasip1");
+  assert(typeof native.compiler === "string" && native.compiler.length > 0, "Missing build compiler provenance");
+  assert.equal(native.cbindgen, "cbindgen 0.29.4");
+  assert(digest(native.cbindgenSha256), "Missing build cbindgen identity");
+  assert(record(native.commandInputs), "Missing build command inputs");
+  const sdk = absolutePath(native.commandInputs.sdk, "build SDK");
+  const sysroot = absolutePath(native.commandInputs.sysroot, "build sysroot");
+  absolutePath(native.commandInputs.cargoHome, "build Cargo home");
+  assert(Array.isArray(native.toolchain), "Missing build toolchain identities");
+  const paths = native.toolchain.map((entry: unknown) => {
+    assert(record(entry) && digest(entry.sha256), "Invalid build toolchain identity");
+    return absolutePath(entry.path, "build toolchain path");
+  });
+  assert.deepEqual(paths, [join(sdk, "bin/clang++"), join(sdk, "bin/clang++.cfg"), join(sdk, "bin/llvm-ar"), join(sdk, "bin/llvm-nm"), join(sysroot, "bun-wasm-sysroot.json")], "Build toolchain paths differ");
+}
+
+function verifyFreshNative(input: ReturnType<typeof admittedInputs>, receiptPath: string, qualificationPath: string, profilePath: string): void {
+  assert.equal(hash(receiptPath), input.nativeReceipt.sha256, "Native receipt identity changed");
+  assert.equal(hash(qualificationPath), input.qualification.sha256, "Replay identity changed");
+  assert.equal(hash(profilePath), input.profile.sha256, "Native profile identity changed");
+  const native = readRecord(receiptPath);
+  assert.equal(native.gate, "N1");
+  assert.equal(native.scope, "fresh native library only; not N2, VM execution, G3 or complete ES RegExp");
+  assert(record(native.source));
+  assert.deepEqual({ head: native.source.commit, tree: native.source.tree }, input.admission.compiledSource, "Compiled source differs from native receipt");
+  assert.equal(native.source.diffSha256, createHash("sha256").update("").digest("hex"), "Native build source must be clean");
+  assert.deepEqual({ path: native.library, bytes: native.bytes, sha256: native.sha256 }, input.archive, "Archive differs from native receipt");
+  assert.deepEqual(native.headers, { count: input.headers.count, sha256: input.headers.manifestSha256 }, "Headers differ from native receipt");
+  assert.equal(native.confdefsSha256, input.headers.confdefsSha256, "Confdefs differ from native receipt");
+  const profileKeys = ["profile", "unicode", "unsupported", "u2Generation", "recipes", "adapter", "rust", "generatedCustody"];
+  const profile = Object.fromEntries(profileKeys.map(key => [key, native[key]]));
+  assert.deepEqual(readRecord(profilePath), profile, "Native profile differs from native receipt");
+  verifyBuildToolchain(native);
+  assert(Array.isArray(native.irregexpUnits) && native.irregexpUnits.length > 0 && record(native.symbols));
+  assert.deepEqual(readRecord(qualificationPath), { gate: "N1", receiptSha256: input.nativeReceipt.sha256, sha256: native.sha256, bytes: native.bytes, headers: native.headers,
+    irregexpUnits: native.irregexpUnits.length, addedRequirements: native.symbols.added, replay: true }, "Successful fresh N1 replay is required");
 }
 
 export function verifyEngineInputs(target: string): void {
@@ -67,8 +107,7 @@ export function verifyEngineInputs(target: string): void {
   const archive = join(target, "libspidermonkey_bunwasm.a");
   assert.equal(hash(archive), input.archive.sha256);
   assert.equal(statSync(archive).size, input.archive.bytes);
-  assert.equal(hash(join(target, "qualification.json")), input.qualification.sha256);
-  assert.equal(hash(join(target, "native-profile.json")), input.profile.sha256);
+  verifyFreshNative(input, join(target, "vm-library.json"), join(target, "qualification.json"), join(target, "native-profile.json"));
   assert.equal(hash(join(target, "headers.json")), input.headers.manifestSha256);
   assert.equal(hash(join(target, "js-confdefs.h")), input.headers.confdefsSha256);
   const headers = parseHeaders(join(target, "headers.json"), input.headers.count);
@@ -78,9 +117,11 @@ export function verifyEngineInputs(target: string): void {
 export function prepareEngineInputs(admissionPath: string, target: string): void {
   const input = admittedInputs(admissionPath);
   const headers = parseHeaders(input.headers.manifest, input.headers.count);
+  verifyFreshNative(input, input.nativeReceipt.path, input.qualification.path, input.profile.path);
   const admissionSha256 = hash(admissionPath);
   copyVerified(admissionPath, join(target, "parent-admission.json"), admissionSha256);
   copyVerified(input.qualification.path, join(target, "qualification.json"), input.qualification.sha256);
+  copyVerified(input.nativeReceipt.path, join(target, "vm-library.json"), input.nativeReceipt.sha256);
   copyVerified(input.archive.path, join(target, "libspidermonkey_bunwasm.a"), input.archive.sha256);
   assert.equal(statSync(join(target, "libspidermonkey_bunwasm.a")).size, input.archive.bytes);
   copyVerified(input.profile.path, join(target, "native-profile.json"), input.profile.sha256);

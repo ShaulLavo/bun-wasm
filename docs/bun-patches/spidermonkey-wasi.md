@@ -65,3 +65,21 @@ Receipt creation writes the exported-header manifest. Artifact replay reads and
 compares the saved manifest without repairing or replacing it, including on
 failure. Missing or changed headers and missing or corrupt manifests fail closed.
 The profile tests have a feature-owned blocking quality manifest under scripts.
+
+## Fresh receipt replay and N2 staging
+
+The original `check-build.ts` adapter separates the seven packing input lists
+from the generated irregexp backend and unified-source inputs. Both construction
+and retained replay hash the same ordered union. Duplicate paths fail, including
+identical duplicates. Replay checks every saved input hash and compares the full
+receipt without normalization or rewriting evidence. Its successful JSON output
+binds the complete saved receipt with `receiptSha256`, including source, profile,
+headers and build-time tool identities.
+
+`spidermonkey/prepare-engine-inputs.ts` is an original provenance adapter, not
+copied upstream code. It accepts only a parent-admitted fresh N1 receipt and the
+maintained checker's successful replay JSON. It rejects historical failed-attempt
+claims and artifact-only qualifications. Staged schema 3 preserves both original
+files and their admitted hashes. Verification checks those copies without
+requiring live access to the original build root or tool binaries. This is input
+custody for controlled N2, not another native qualification or a producer gate.
