@@ -306,6 +306,10 @@ function scratchLine(line: string): string | undefined {
   const resources = object(object(JSON.parse(line)).resources);
   return typeof resources.scratch === "string" ? resources.scratch : undefined;
 }
+function observeMatrixScratch(root: string, scratch: string, child: Pick<ReturnType<typeof spawn>, "kill">) {
+  try { return { observed: verifyMatrixScratch(root, scratch), refused: undefined }; }
+  catch (refused) { child.kill("SIGTERM"); return { observed: undefined, refused }; }
+}
 /** The full Chromium/Firefox/WebKit matrix, run with a physically short TMPDIR. */
 export async function publicationMatrix(context: Pick<Context, "source" | "artifact" | "root" | "report">, root = process.env.C1_BROWSER_TMPDIR): Promise<void> {
   assert(root, "Missing prepared browser scratch root");
@@ -324,8 +328,7 @@ export async function publicationMatrix(context: Pick<Context, "source" | "artif
       process.stdout.write(line + "\n");
       const scratch = observed || refused ? undefined : scratchLine(line);
       if (!scratch) continue;
-      try { observed = verifyMatrixScratch(root, scratch); }
-      catch (error) { refused = error; child.kill("SIGTERM"); }
+      ({ observed, refused } = observeMatrixScratch(root, scratch, child));
     }
   } finally { await exited.catch(() => null); process.off("SIGTERM", terminate); process.off("SIGINT", interrupt); }
   const code = await exited;
