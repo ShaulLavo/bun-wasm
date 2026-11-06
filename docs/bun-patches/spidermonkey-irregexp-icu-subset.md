@@ -83,10 +83,10 @@ existing characters: new uppercase pairs for U+0277, U+027C, U+AB4B and
 U+AB4C, three Arabic `Diacritic` additions, and the `Script_Extensions` of
 U+1CF5, U+1CF6 and U+0B83. All 105 expected syntax errors are rejected.
 
-The run found that `\p{space}`, the third `White_Space` alias in
-`PropertyAliases.txt`, was rejected. ICU4C accepts every listed alias, so the
-adapter now has a small extra-alias table. Other properties in the table have
-only long and short names, and test262 exercises every alias.
+The run found that `\p{space}` was rejected. The language-facing row accepts
+`White_Space` and `space`, the spellings permitted by ECMAScript. ICU's additional
+`WSpace` alias is rejected by both lookup and exact-alias controls. No extra-alias
+table is needed. Other properties retain their existing long and short names.
 
 ## U2 properties of strings
 

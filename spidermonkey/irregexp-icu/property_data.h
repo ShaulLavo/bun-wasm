@@ -70,13 +70,8 @@ inline constexpr BunPropertyInfo bun_properties[] = {
     {UCHAR_UNIFIED_IDEOGRAPH, "Unified_Ideograph", "UIdeo"},
     {UCHAR_UPPERCASE, "Uppercase", "Upper"},
     {UCHAR_VARIATION_SELECTOR, "Variation_Selector", "VS"},
-    {UCHAR_WHITE_SPACE, "White_Space", "WSpace"},
+    {UCHAR_WHITE_SPACE, "White_Space", "space"},
     {UCHAR_XID_CONTINUE, "XID_Continue", "XIDC"},
     {UCHAR_XID_START, "XID_Start", "XIDS"},
-};
-// PropertyAliases.txt names beyond the long and short ones. ICU4C enumerates
-// these too; test262 checks `\p{space}`.
-inline constexpr BunPropertyInfo bun_extra_aliases[] = {
-    {UCHAR_WHITE_SPACE, "space", "space"},
 };
 #endif

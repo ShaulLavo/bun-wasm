@@ -166,7 +166,10 @@ void aliases() {
   require(u_getPropertyEnum("space") == UCHAR_WHITE_SPACE &&
               bunsm_icu_is_exact_property_alias("space", UCHAR_WHITE_SPACE) &&
               u_getPropertyEnum("Space") == UCHAR_INVALID_CODE,
-          "third White_Space alias");
+          "ECMAScript White_Space aliases");
+  require(u_getPropertyEnum("WSpace") == UCHAR_INVALID_CODE &&
+              !bunsm_icu_is_exact_property_alias("WSpace", UCHAR_WHITE_SPACE),
+          "ECMAScript rejects ICU-only WSpace alias");
   require(u_getPropertyEnum("id_start") == -1 &&
               u_getPropertyEnum("Block") == -1,
           "unsupported and loose names");
