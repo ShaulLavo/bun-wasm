@@ -42,6 +42,12 @@ artifact and benchmark branches and their bounds remain unchanged.
 `browser-process-hosted.ts` uses the public shared host and Playwright driver for
 local diagnostics, including seeded foreign-data survival and errors before
 retirement. Its seeded database belongs only to each fresh control profile.
+List checks database absence before execution. Finish checks absence only after
+acknowledged completion, under the existing combined 10-second observation bound.
+The `delayed-finish` regression defers finish entry initialization by 500 ms;
+it does not change command budgets or any original case. The late-error control
+also permits the shared host's existing single interrupted-finish cleanup document,
+never another execution of the case body.
 No native or whole-suite acceptance is implied. This checkpoint uses an explicitly
 authorized unpublished Waffle fixture locally; publication and durable dependency
 updates remain gated on coordinated delivery.

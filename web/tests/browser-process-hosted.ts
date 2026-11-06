@@ -6,7 +6,7 @@ import { processAdapter } from "./process-ios-adapter";
 import { checkProcessResult, processCommandId, processFilesystemName } from "./process-page-adapter";
 
 type Engine = "chromium" | "webkit";
-type Control = "observe" | "assertion" | "late-error";
+type Control = "observe" | "assertion" | "late-error" | "delayed-finish";
 type Observations = { roles: string[]; foreignSurvived: boolean; lateError: boolean; failure: string | null };
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
 
@@ -93,8 +93,9 @@ class ObservedProcessDriver extends PlaywrightDriver {
     if (state.role === "case") return;
     assert.equal(state.progress, "undefined", "list/finish must not invoke the original envelope");
     assert.equal(state.nativeWorker, true, "list/finish must not replace Worker");
+    if (state.role !== "list") return;
     const databases = await this.dispatch(names, signal);
-    assert.deepEqual(databases.names, ["waffle-workspace"], "list/finish must not open the process filesystem");
+    assert.deepEqual(databases.names, ["waffle-workspace"], "list must not open the process filesystem");
   }
 
   override async script(source: string, signal: AbortSignal): Promise<unknown> {
@@ -112,7 +113,10 @@ class ObservedProcessDriver extends PlaywrightDriver {
   private async finishObservation(): Promise<DriverCleanup> {
     try {
       if (this.seeded) {
-        await this.dispatch(verifyAndDeleteSentinel, AbortSignal.timeout(10_000));
+        const signal = AbortSignal.timeout(10_000);
+        const databases = await this.dispatch(names, signal);
+        assert.deepEqual(databases.names, ["waffle-workspace"], "acknowledged finish must remove the process filesystem");
+        await this.dispatch(verifyAndDeleteSentinel, signal);
         this.observations.foreignSurvived = true;
       }
     } catch (error) { this.observations.failure = String(error); }
@@ -125,6 +129,9 @@ export async function runHostedProcess(engine: Engine, resultPath: string, port:
   const observations: Observations = { roles: [], foreignSurvived: false, lateError: false, failure: null };
   const adapter = {
     ...processAdapter,
+    page: control === "delayed-finish"
+      ? { path: "/current/", script: "/process-delayed-finish.js" }
+      : processAdapter.page,
     policy: {
       ...processAdapter.policy,
       check(id: string, result: unknown) {
@@ -134,17 +141,25 @@ export async function runHostedProcess(engine: Engine, resultPath: string, port:
     },
     async assets(context: Parameters<typeof processAdapter.assets>[0]) {
       const assets = await processAdapter.assets(context);
-      return { ...assets, "/process-control.html": new Blob(["<!doctype html><title>Bun process control</title>"], { type: "text/html" }) };
+      return {
+        ...assets,
+        "/process-control.html": new Blob(["<!doctype html><title>Bun process control</title>"], { type: "text/html" }),
+        "/process-delayed-finish.js": new Blob([
+          'if (window.__suiteConfiguration.role === "finish") await new Promise(resolve => setTimeout(resolve, 500)); await import("/current/process-browser-main.js");',
+        ], { type: "application/javascript" }),
+      };
     },
   };
   const options: RunOptions = { resultPath, startedAt, port };
   const result = await runPageSuite(adapter, scratch => new ObservedProcessDriver(engine, scratch, observations, control), options);
   await writeResult(`${resultPath}.controls.json`, observations);
-  const expectedExit = control === "observe" ? 0 : control === "assertion" ? 1 : 2;
+  const expectedExit = control === "assertion" ? 1 : control === "late-error" ? 2 : 0;
   assert.equal(result.exit, expectedExit, JSON.stringify(result));
   assert.equal(observations.failure, null);
   assert.equal(observations.foreignSurvived, true);
-  assert.deepEqual(observations.roles, ["list", "case", "finish"]);
+  const expectedRoles = control === "late-error" && observations.roles.length === 4
+    ? ["list", "case", "finish", "finish"] : ["list", "case", "finish"];
+  assert.deepEqual(observations.roles, expectedRoles);
   assert.equal(result.ledger.length, 1);
   assert.deepEqual(result.ledger[0], { kind: "indexeddb", name: processFilesystemName(result.run) });
   assert.deepEqual(result.storageRemaining, []);
@@ -158,8 +173,8 @@ export async function runHostedProcess(engine: Engine, resultPath: string, port:
 
 if (import.meta.main) {
   const [engine, flag, resultPath, control = "observe"] = process.argv.slice(2);
-  if ((engine !== "chromium" && engine !== "webkit") || flag !== "--result" || !resultPath || !isAbsolute(resultPath) || !["observe", "assertion", "late-error"].includes(control)) throw new Error("Usage: browser-process-hosted.ts chromium|webkit --result /absolute/result.json [observe|assertion|late-error]");
-  if (control !== "observe" && control !== "assertion" && control !== "late-error") throw new Error("unknown control");
+  if ((engine !== "chromium" && engine !== "webkit") || flag !== "--result" || !resultPath || !isAbsolute(resultPath) || !["observe", "assertion", "late-error", "delayed-finish"].includes(control)) throw new Error("Usage: browser-process-hosted.ts chromium|webkit --result /absolute/result.json [observe|assertion|late-error|delayed-finish]");
+  if (control !== "observe" && control !== "assertion" && control !== "late-error" && control !== "delayed-finish") throw new Error("unknown control");
   const port = Number(process.env.PROCESS_SMOKE_PORT ?? 4186);
   await runHostedProcess(engine, resultPath, port, control);
 }
