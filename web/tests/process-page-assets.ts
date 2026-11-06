@@ -1,4 +1,5 @@
 import { lstat, mkdir, readdir } from "node:fs/promises";
+import type { PreparationContext } from "waffle/testing/page-runner";
 import { extname, join } from "node:path";
 
 type BundleProducer = Pick<Bun.Subprocess, "exited" | "kill">;
@@ -62,7 +63,7 @@ export async function processDirectoryAssets(directory: string, signal: AbortSig
   return assets;
 }
 
-export async function prepareProcessAssets(context: { scratch: string; signal: AbortSignal }): Promise<Record<string, Blob>> {
+export async function prepareProcessAssets(context: PreparationContext): Promise<Record<string, Blob>> {
   context.signal.throwIfAborted();
   const out = join(context.scratch, "current");
   // The host's fresh scratch owns this new directory. Never merge into old output.

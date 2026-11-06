@@ -1,23 +1,24 @@
 import { expect, test } from "bun:test";
 import ts from "typescript-api";
 import {
-  afterProcessFinally,
   checkProcessResult,
   processResultForTransport,
   evaluateProcessObservation,
-  openProcessFilesystem,
   processCheckLabels,
-  processCommandDeadline,
   processCommandLimits,
   processFilesystemName,
   type ProcessObservation,
 } from "./process-page-adapter";
+import { createProcessPageSuite } from "./process-page-suite";
+import { processAdapter } from "./process-ios-adapter";
+import { ownedDatabase } from "waffle/testing/page-runner";
 import { automaticChecks } from "../../scripts/test-checks";
 
 const pageSource = await Bun.file(new URL("./process-browser-main.ts", import.meta.url)).text();
 const runnerSource = await Bun.file(new URL("./browser-process.ts", import.meta.url)).text();
 const pageAST = ts.createSourceFile("process-browser-main.ts", pageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-const pageTry = pageAST.statements.find(ts.isTryStatement);
+const envelope = pageAST.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === "runProcessCases");
+const pageTry = envelope && ts.isFunctionDeclaration(envelope) ? envelope.body?.statements.find(ts.isTryStatement) : undefined;
 if (!pageTry?.finallyBlock) throw new Error("original process command finally missing");
 const finallySource = pageTry.finallyBlock.getText(pageAST);
 
@@ -41,6 +42,12 @@ function runOriginalFinally(options: { observation: ProcessObservation; dispose:
     `return (async () => { try {} finally ${finallySource} })();`);
   const completion: Promise<unknown> = execute({ dispose: options.dispose }, activeWorkers, "original Worker", checks, localGlobal);
   return { completion, localGlobal, observe: () => ({ ...options.observation, result: localGlobal.processResult }) };
+}
+
+async function runFinalizerControl(options: { completion: Promise<unknown>; observe: () => ProcessObservation }, errors: readonly string[] = []) {
+  const suite = createProcessPageSuite(async () => { await options.completion; return options.observe(); }, errors);
+  const result = await suite.run({ databaseName: processFilesystemName("unit-run") }, async () => {});
+  return evaluateProcessObservation({ result, progress: undefined, pageErrors: errors });
 }
 
 function isRegistration(statement: ts.Statement): boolean {
@@ -127,7 +134,7 @@ test("the actual original deferred finalizer blocks observation and restores Wor
   const entered = deferred<void>();
   const events: string[] = [];
   const fixture = runOriginalFinally({ observation: success(), events, async dispose() { entered.resolve(); await disposed.promise; events.push("dispose"); } });
-  const result = afterProcessFinally({ completion: fixture.completion, observe() { events.push("observe"); expect(fixture.localGlobal.Worker).toBe("original Worker"); return fixture.observe(); } });
+  const result = runFinalizerControl({ completion: fixture.completion, observe() { events.push("observe"); expect(fixture.localGlobal.Worker).toBe("original Worker"); return fixture.observe(); } });
   await entered.promise;
   await Promise.resolve();
   expect(events).toEqual([]);
@@ -138,7 +145,7 @@ test("the actual original deferred finalizer blocks observation and restores Wor
 
 test("the actual original finally replaces provisional success on cleanup failure", async () => {
   const fixture = runOriginalFinally({ observation: success(), events: [], async dispose() { throw new Error("runtime disposal failed"); } });
-  const evaluation = await afterProcessFinally(fixture);
+  const evaluation = await runFinalizerControl(fixture);
   expect(evaluation.status).toBe("fail");
   expect(evaluation.result).toMatchObject({ ok: false, cleanupError: "Error: runtime disposal failed" });
   expect(evaluation.cases.every(entry => entry.status === "pass")).toBe(true);
@@ -150,7 +157,7 @@ test("an error after provisional success survives until the original finally set
   const entered = deferred<void>();
   const pageErrors: string[] = [];
   const fixture = runOriginalFinally({ observation: { ...success(), pageErrors }, events: [], async dispose() { entered.resolve(); await disposed.promise; } });
-  const evaluation = afterProcessFinally(fixture);
+  const evaluation = runFinalizerControl(fixture, pageErrors);
   await entered.promise;
   pageErrors.push("late pageerror.message");
   disposed.resolve();
@@ -161,83 +168,11 @@ test("an error after provisional success survives until the original finally set
 test("a rejected completion propagates to the shared-host seam without inventing page errors", async () => {
   const failure = new Error("host import or finalization failed");
   let observed = false;
-  await expect(afterProcessFinally({ completion: Promise.reject(failure), observe() { observed = true; return success(); } })).rejects.toBe(failure);
+  await expect(runFinalizerControl({ completion: Promise.reject(failure), observe() { observed = true; return success(); } })).rejects.toBe(failure);
   expect(observed).toBe(false);
 });
 
 const run = "run_0123456789abcdef";
-const requestedName = processFilesystemName(run);
-const pageURL = "http://127.0.0.1:4186/current/?native";
-
-test("allocation ACK precedes the first filesystem open and uses the published name option", async () => {
-  const ack = deferred<unknown>();
-  const registered = deferred<void>();
-  const events: string[] = [];
-  const opened = openProcessFilesystem({ run, requestedName, pageURL,
-    async register(exactName) { events.push(`register ${exactName}`); registered.resolve(); return ack.promise; },
-    open(options) { events.push("open"); expect(options.name).toBe(requestedName); expect(String(options.workerURL)).toBe("http://127.0.0.1:4186/current/fs-worker.js"); expect("mode" in options).toBe(false); return options; },
-  });
-  await registered.promise;
-  await Promise.resolve();
-  expect(events).toEqual([`register ${requestedName}`]);
-  ack.resolve(requestedName);
-  await opened;
-  expect(events).toEqual([`register ${requestedName}`, "open"]);
-});
-
-test("a rejected or missing allocation ACK never opens a filesystem", async () => {
-  let opens = 0;
-  const open = () => { opens++; };
-  await expect(openProcessFilesystem({ run, requestedName, pageURL, register: async () => { throw new Error("registration rejected"); }, open })).rejects.toThrow("registration rejected");
-  for (const ack of [undefined, null, true, processFilesystemName("another-run")]) {
-    await expect(openProcessFilesystem({ run, requestedName, pageURL, register: async () => ack, open })).rejects.toThrow("not acknowledged");
-  }
-  expect(opens).toBe(0);
-});
-
-test("foreign names and invalid runs are rejected before registration or open", async () => {
-  const events: string[] = [];
-  for (const foreign of ["waffle-workspace", "", requestedName + "-extra", requestedName + "-1", requestedName + "-128", `bun-wasm-process-${run}-workspace`, processFilesystemName("another-run")]) {
-    await expect(openProcessFilesystem({ run, requestedName: foreign, pageURL,
-      register: async () => { events.push("register"); }, open: () => { events.push("open"); },
-    })).rejects.toThrow("does not belong to this run");
-  }
-  for (const invalid of ["", "../foreign", "with spaces", "x".repeat(129), "line\nbreak"]) expect(() => processFilesystemName(invalid)).toThrow("invalid process run ID");
-  expect(events).toEqual([]);
-});
-
-test("sequential scopes reuse only the acknowledged name in an isolated storage seam", async () => {
-  const foreignName = processFilesystemName("another-run");
-  const storage = new Map([["waffle-workspace", "owner data"], [foreignName, "another run"]]);
-  const opened: string[] = [];
-  function open(filesystem: { name?: string }) {
-    if (!filesystem.name) throw new Error("unqualified filesystem open");
-    opened.push(filesystem.name);
-    storage.set(filesystem.name, "fixture data");
-  }
-  const options = { run, requestedName, pageURL, register: async (exactName: string) => exactName, open };
-  await openProcessFilesystem(options);
-  await openProcessFilesystem(options);
-  expect(opened).toEqual([requestedName, requestedName]);
-  expect(storage.get("waffle-workspace")).toBe("owner data");
-  expect(storage.get(foreignName)).toBe("another run");
-  expect(storage.get(requestedName)).toBe("fixture data");
-  expect(storage.size).toBe(3);
-});
-
-test("absolute command deadline includes port probing and bundling, not a fresh budget after startup", () => {
-  const deadline = processCommandDeadline(1_000, 1_000);
-  expect(deadline.expiresAt).toBe(121_000);
-  expect(deadline.resultWait(1_001, 1_001)).toBe(90_000);
-  expect(deadline.remaining(111_000)).toBe(10_000);
-  expect(deadline.resultWait(31_000, 111_000)).toBe(10_000);
-  for (const now of [121_000, 122_000, 511_000]) {
-    expect(deadline.remaining(now)).toBe(0);
-    expect(deadline.resultWait(31_000, now)).toBe(0);
-  }
-  expect(processCommandLimits).toEqual({ commandMs: 120_000, resultMs: 90_000, pageWaitMs: 10_000 });
-  expect(() => processCommandDeadline(NaN)).toThrow("invalid process command start time");
-});
 
 test("the unchanged original command arms its deadline before port probing and bundling", () => {
   expect(runnerSource).toContain("benchmark ? 360_000 : 120_000");
@@ -271,11 +206,6 @@ test("missing required result is protocol failure while present null is a test f
   expect(evaluateProcessObservation({ ...success(), result: null })).toMatchObject({ status: "fail", failure: "test" });
 });
 
-test("future same-process command timestamps are rejected", () => {
-  expect(() => processCommandDeadline(performance.now() + 1_000)).toThrow("invalid process command start time");
-});
-
-
 test("transport carries only actual observed pageerror messages and preserves partial failure evidence", () => {
   const pageErrors = ["observed pageerror.message"];
   const checks = processCheckLabels.slice(0, 2);
@@ -287,15 +217,51 @@ test("transport carries only actual observed pageerror messages and preserves pa
   expect(() => checkProcessResult(processResultForTransport({ ...success(), pageErrors: undefined }))).toThrow("pageerror.message array");
 });
 
-test("the result calculation starts its 90-second wait at navigation completion", () => {
-  const deadline = processCommandDeadline(1_000, 1_000);
-  expect(deadline.resultWait(20_000, 20_000)).toBe(90_000);
-  expect(deadline.resultWait(20_000, 109_999)).toBe(1);
-  expect(deadline.resultWait(20_000, 110_000)).toBe(0);
-  expect(deadline.remaining(110_000)).toBe(11_000);
-  expect(deadline.resultWait(50_000, 120_999)).toBe(1);
-  expect(deadline.resultWait(50_000, 121_000)).toBe(0);
-  expect(() => deadline.resultWait(500, 2_000)).toThrow("precedes process command start");
-  expect(() => deadline.resultWait(3_000, 2_000)).toThrow("invalid process navigation completion time");
-  for (const startedAt of [Infinity, -Infinity, NaN, 2_001]) expect(() => processCommandDeadline(startedAt, 2_000)).toThrow("invalid process command start time");
+test("the actual shared allocation policy accepts only the exact running IndexedDB name", () => {
+  const policy = ownedDatabase("bun-process");
+  const name = processFilesystemName(run);
+  expect(() => policy({ kind: "indexeddb", name }, ["bun-process: default"], run)).not.toThrow();
+  expect(() => policy({ kind: "indexeddb", name }, [], run)).toThrow();
+  expect(() => policy({ kind: "opfs-directory", name }, ["bun-process: default"], run)).toThrow();
+  for (const foreign of ["waffle-workspace", name + "-1", name + "-128", `bun-wasm-process-${run}-workspace`, processFilesystemName("another-run")]) {
+    expect(() => policy({ kind: "indexeddb", name: foreign }, ["bun-process: default"], run)).toThrow();
+  }
+});
+
+test("the real page-suite waits for allocation ACK before invoking the body exactly once", async () => {
+  const ack = deferred<void>();
+  let calls = 0;
+  const suite = createProcessPageSuite(async databaseName => { calls++; expect(databaseName).toBe(processFilesystemName(run)); return success(); }, []);
+  expect(await suite.list()).toEqual({ ids: ["bun-process: default"] });
+  expect(await suite.finish([])).toEqual([]);
+  expect(calls).toBe(0);
+  const result = suite.run({ databaseName: processFilesystemName(run) }, () => ack.promise);
+  await Promise.resolve();
+  expect(calls).toBe(0);
+  ack.resolve();
+  expect(evaluateProcessObservation({ result: await result, progress: undefined, pageErrors: [] }).status).toBe("pass");
+  expect(calls).toBe(1);
+});
+
+test("rejected allocation cannot invoke the original command envelope", async () => {
+  let calls = 0;
+  const suite = createProcessPageSuite(async () => { calls++; return success(); }, []);
+  await expect(suite.run({ databaseName: processFilesystemName(run) }, async () => { throw new Error("allocation rejected"); })).rejects.toThrow("allocation rejected");
+  expect(calls).toBe(0);
+});
+
+test("the actual typed adapter requires results and retains the original command budgets", () => {
+  expect(processAdapter.policy.requireResult).toBe(true);
+  expect(processAdapter.resultWaitMs).toBe(90_000);
+  expect(processAdapter.budgets(1)).toEqual({ hello: 20_000, heartbeat: 10_000, case: 120_000, group: 120_000, run: 120_000 });
+  expect(processCommandLimits.pageWaitMs).toBe(10_000);
+  expect(processAdapter.inventory()[0]?.request(run)).toEqual({ databaseName: `bun-process-${run}` });
+});
+
+test("native dispatch precedes desktop-only Playwright value imports and allocations", () => {
+  const dispatch = runnerSource.indexOf('if (process.argv[2] === "ios-safari")');
+  expect(dispatch).toBeGreaterThan(0);
+  expect(dispatch).toBeLessThan(runnerSource.indexOf('await import("playwright")'));
+  expect(dispatch).toBeLessThan(runnerSource.indexOf("await freePort()"));
+  expect(runnerSource).not.toContain('import { chromium, firefox, webkit');
 });

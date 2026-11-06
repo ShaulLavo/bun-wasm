@@ -1,37 +1,47 @@
 # Process page test adapter
 
 Class **Host feature**, **original test adapters** in
-`web/tests/process-page-adapter.ts` and `web/tests/process-page-assets.ts`.
-No upstream Bun, Node or WebKit code is copied or patched. The original command
-and page remain unchanged from bun-wasm
+`web/tests/process-ios-adapter.ts`, `process-page-suite.ts`,
+`process-page-adapter.ts` and `process-page-assets.ts`.
+No upstream Bun, Node or WebKit implementation is copied or patched.
+
+The page wraps the original command in one callable envelope. Hosted list and
+finish do not replace Worker or start the command. Hosted run awaits the actual
+shared allocation callback before invoking the envelope. The original desktop
+branch still invokes it once. The original case bodies, assertions and awaited
+scope finalizers remain unchanged from bun-wasm
 `3b46c7fb6cc4eef1fb5493d05ebf16a90473d396`.
 
-The local result check requires a transported non-null record, strict success,
-the complete ordered 23-case inventory, and an actual `errors` array equal to
-`[]`. That array carries the original host's `pageerror.message` evidence, not
-console output. Missing results remain distinct from present wrong results;
-the eventual shared policy must set `requireResult: true`. Partial checks and
-currentTest survive failure. Observation waits for complete original-module
-finalization, not the provisional desktop global.
+The shared policy requires a result and validates a transported non-null record,
+strict success, all 23 ordered labels and the actual page-error message array.
+The page snapshots error messages separately from host transport and cleanup
+failures. Shared error observation remains active through retirement. Results
+return only after the original finally, including cleanup-failure replacement
+and Worker restoration. Partial checks and currentTest survive failure.
 
-Filesystem options derive from the published Waffle `RuntimeOptions` type.
-Waffle 0.0.110 supports `filesystem.name`; omitting `mode` preserves IndexedDB
-fast mode. The exact native name is `bun-process-${run}`, matching the approved
-`ownedDatabase("bun-process")` policy. A local registration callback confirms
-that name before opening; it does not implement the shared wire ACK or ledger.
+The runtime filesystem uses the supported `name` option without changing its
+IndexedDB fast default. The shared `ownedDatabase("bun-process")` policy accepts
+only `bun-process-${run}`. The page awaits its allocation ACK before opening any
+runtime. Sequential scopes reuse that exact name after disposal. Finish uses the
+shared exact-ledger cleanup. The controller-root setup supplies the candidate
+runtime's required `memory: []` declaration; it is a JavaScript controller, not a
+registered guest program.
 
-Asset preparation invokes only the existing `processBundle("supervisor", out)`
-in an owned Bun subprocess, retaining its captured-bundle branch. Cancellation
-kills that producer and awaits exit before settling. If exit remains unconfirmed,
-the promise stays pending and the host must retain scratch under its cleanup
-bounds. Every output file maps lazily below `/current/`, including chunks, Worker
-siblings, mirrors, maps and index HTML. Mapping rejects symlinks and preserves
-Blob MIME types. Preparation never deletes caller-owned or captured input data.
+Asset preparation invokes only existing `processBundle("supervisor", out)` in
+one owned Bun subprocess and preserves its captured-bundle branch. Cancellation
+requests termination and joins the producer before settlement. Every output file
+maps lazily under `/current/`, including chunks, Worker siblings, mirrors, maps
+and index HTML. Blob MIME types are preserved. The shared host owns isolation
+headers, token-bound documents, reserved routes and scratch cleanup.
 
-These helpers are not a native runner. The pinned package has no supported shared
-test-host export. Native dispatch, page roles, early error hooks, reporting,
-retirement and exact-name storage cleanup remain unwired. The same-process
-monotonic calculation rejects future or nonfinite start times and retains the
-120-second absolute limit, 90 seconds from navigation completion, and original
-10-second page waits. It is not a watchdog. Artifact and benchmark modes are
-unchanged.
+The actual shared adapter retains a 120-second absolute clock from before setup,
+a 90-second result wait after navigation, and the original 10-second page waits.
+Native CLI dispatch precedes desktop-only Playwright value imports. Desktop
+artifact and benchmark branches and their bounds remain unchanged.
+
+`browser-process-hosted.ts` uses the public shared host and Playwright driver for
+local diagnostics, including seeded foreign-data survival and errors before
+retirement. Its seeded database belongs only to each fresh control profile.
+No native or whole-suite acceptance is implied. This checkpoint uses an explicitly
+authorized unpublished Waffle fixture locally; publication and durable dependency
+updates remain gated on coordinated delivery.

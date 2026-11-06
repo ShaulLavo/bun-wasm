@@ -1,5 +1,3 @@
-import type { RuntimeOptions } from "waffle";
-
 export const processCheckLabels: readonly string[] = Object.freeze([
   "generic-preview1-without-bun-slots",
   "cpu-default-signal-2-status-130",
@@ -25,6 +23,9 @@ export const processCheckLabels: readonly string[] = Object.freeze([
   "foreground-descendants-reaped-background-survives-next-command",
   "pids-never-reuse-when-completed-process-capacity-is-released",
 ]);
+
+export const processCommandId = "bun-process: default";
+export type ProcessRequest = { databaseName: string };
 
 export const processCommandLimits = Object.freeze({ commandMs: 120_000, resultMs: 90_000, pageWaitMs: 10_000 });
 
@@ -91,52 +92,7 @@ export function processResultForTransport(observation: ProcessObservation): unkn
   };
 }
 
-// This waits for the original module's complete finally, not its provisional result global.
-// The shared host must still observe errors and retirement after this local observation.
-export async function afterProcessFinally(options: {
-  completion: Promise<unknown>;
-  observe: () => ProcessObservation;
-}): Promise<ProcessEvaluation> {
-  await options.completion;
-  const observation = options.observe();
-  return evaluateProcessObservation({ ...observation, result: processResultForTransport(observation) });
-}
-
 export function processFilesystemName(run: string): string {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(run)) throw new Error("invalid process run ID");
   return `bun-process-${run}`;
-}
-
-// register is a local binding seam, not a wire ACK. Its implementation must await
-// the supported shared host's allocation ACK before returning this exact name.
-export async function openProcessFilesystem<T>(options: {
-  run: string;
-  requestedName: string;
-  pageURL: string;
-  register: (exactName: string) => Promise<unknown>;
-  open: (filesystem: NonNullable<RuntimeOptions["filesystem"]>) => T;
-}): Promise<T> {
-  const exactName = processFilesystemName(options.run);
-  if (options.requestedName !== exactName) throw new Error("process filesystem name does not belong to this run");
-  if (await options.register(exactName) !== exactName) throw new Error("process filesystem allocation was not acknowledged");
-  return options.open({ name: exactName, workerURL: new URL("./fs-worker.js", options.pageURL) });
-}
-
-function pastTimestamp(value: number, now: number, label: string): void {
-  if (!Number.isFinite(value) || !Number.isFinite(now) || value > now) throw new Error(`invalid process ${label} time`);
-}
-
-// Calculation only. W1 owns the watchdog and the same-process performance.now clock.
-export function processCommandDeadline(startedAt: number, now = performance.now()) {
-  pastTimestamp(startedAt, now, "command start");
-  const expiresAt = startedAt + processCommandLimits.commandMs;
-  return {
-    expiresAt,
-    remaining(at = performance.now()) { return Math.max(0, expiresAt - at); },
-    resultWait(navigatedAt: number, at = performance.now()) {
-      pastTimestamp(navigatedAt, at, "navigation completion");
-      if (navigatedAt < startedAt) throw new Error("navigation completion precedes process command start");
-      return Math.max(0, Math.min(expiresAt, navigatedAt + processCommandLimits.resultMs) - at);
-    },
-  };
 }
