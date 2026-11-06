@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import ts from "typescript-api";
 import {
   afterProcessFinally,
+  checkProcessResult,
+  processResultForTransport,
   evaluateProcessObservation,
   openProcessFilesystem,
   processCheckLabels,
@@ -20,7 +22,7 @@ if (!pageTry?.finallyBlock) throw new Error("original process command finally mi
 const finallySource = pageTry.finallyBlock.getText(pageAST);
 
 function success(): ProcessObservation {
-  return { result: { ok: true, checks: processCheckLabels.slice(), cleanup: { activeWorkers: 0 } }, progress: { currentTest: processCheckLabels.at(-1) }, pageErrors: [] };
+  return { result: { ok: true, checks: processCheckLabels.slice(), errors: [], cleanup: { activeWorkers: 0 } }, progress: { currentTest: processCheckLabels.at(-1) }, pageErrors: [] };
 }
 
 function deferred<T>() {
@@ -112,12 +114,12 @@ test("out-of-order checks never turn later successors into passes", () => {
 
 test("pageerror messages stay distinct from transport and cleanup errors", () => {
   const pageErrors = ["page fault"];
-  const evaluation = evaluateProcessObservation({ ...success(), pageErrors });
+  const evaluation = evaluateProcessObservation({ ...success(), result: { ok: true, checks: processCheckLabels, errors: pageErrors } });
   pageErrors.push("later observation");
   expect(evaluation.status).toBe("fail");
   expect(evaluation.pageErrors).toEqual(["page fault"]);
   expect(evaluation.issues).toEqual(["pageerror.message array must deep-equal []"]);
-  expect(evaluateProcessObservation({ ...success(), pageErrors: undefined }).status).toBe("fail");
+  expect(evaluateProcessObservation({ ...success(), result: { ok: true, checks: processCheckLabels } }).status).toBe("fail");
 });
 
 test("the actual original deferred finalizer blocks observation and restores Workers before observation", async () => {
@@ -195,7 +197,7 @@ test("a rejected or missing allocation ACK never opens a filesystem", async () =
 
 test("foreign names and invalid runs are rejected before registration or open", async () => {
   const events: string[] = [];
-  for (const foreign of ["waffle-workspace", "", requestedName + "-extra", processFilesystemName("another-run")]) {
+  for (const foreign of ["waffle-workspace", "", requestedName + "-extra", requestedName + "-1", requestedName + "-128", `bun-wasm-process-${run}-workspace`, processFilesystemName("another-run")]) {
     await expect(openProcessFilesystem({ run, requestedName: foreign, pageURL,
       register: async () => { events.push("register"); }, open: () => { events.push("open"); },
     })).rejects.toThrow("does not belong to this run");
@@ -224,14 +226,14 @@ test("sequential scopes reuse only the acknowledged name in an isolated storage 
 });
 
 test("absolute command deadline includes port probing and bundling, not a fresh budget after startup", () => {
-  const deadline = processCommandDeadline(1_000);
+  const deadline = processCommandDeadline(1_000, 1_000);
   expect(deadline.expiresAt).toBe(121_000);
-  expect(deadline.resultWait(1_001)).toBe(90_000);
+  expect(deadline.resultWait(1_001, 1_001)).toBe(90_000);
   expect(deadline.remaining(111_000)).toBe(10_000);
-  expect(deadline.resultWait(111_000)).toBe(10_000);
+  expect(deadline.resultWait(31_000, 111_000)).toBe(10_000);
   for (const now of [121_000, 122_000, 511_000]) {
     expect(deadline.remaining(now)).toBe(0);
-    expect(deadline.resultWait(now)).toBe(0);
+    expect(deadline.resultWait(31_000, now)).toBe(0);
   }
   expect(processCommandLimits).toEqual({ commandMs: 120_000, resultMs: 90_000, pageWaitMs: 10_000 });
   expect(() => processCommandDeadline(NaN)).toThrow("invalid process command start time");
@@ -249,4 +251,51 @@ test("the unchanged original command arms its deadline before port probing and b
 
 test("the focused test retains the existing automatic Web check owner without a second manifest", () => {
   expect(automaticChecks()).toContainEqual({ owner: "web", path: "web/tests/process-page-adapter.test.ts" });
+});
+
+test("the approved ownedDatabase name is exactly bun-process followed by the run", () => {
+  expect(processFilesystemName(run)).toBe(`bun-process-${run}`);
+});
+
+test("transported results require their own actual errors array", () => {
+  for (const errors of [undefined, null, {}, "", ["page fault"]]) {
+    const result = { ok: true, checks: processCheckLabels, errors };
+    expect(evaluateProcessObservation({ ...success(), result }).status).toBe("fail");
+    expect(() => checkProcessResult(result)).toThrow("pageerror.message array");
+  }
+  expect(() => checkProcessResult(success().result)).not.toThrow();
+});
+
+test("missing required result is protocol failure while present null is a test failure", () => {
+  expect(evaluateProcessObservation({ ...success(), result: undefined })).toMatchObject({ status: "fail", failure: "protocol" });
+  expect(evaluateProcessObservation({ ...success(), result: null })).toMatchObject({ status: "fail", failure: "test" });
+});
+
+test("future same-process command timestamps are rejected", () => {
+  expect(() => processCommandDeadline(performance.now() + 1_000)).toThrow("invalid process command start time");
+});
+
+
+test("transport carries only actual observed pageerror messages and preserves partial failure evidence", () => {
+  const pageErrors = ["observed pageerror.message"];
+  const checks = processCheckLabels.slice(0, 2);
+  const progress = { checks, currentTest: "cpu-default-signal-15-status-143" };
+  const result = processResultForTransport({ result: { ok: false, checks, error: "assertion" }, progress, pageErrors });
+  pageErrors.push("later page error");
+  expect(result).toEqual({ ok: false, checks, error: "assertion", currentTest: progress.currentTest, errors: ["observed pageerror.message"] });
+  expect(processResultForTransport({ result: undefined, progress, pageErrors })).toBeUndefined();
+  expect(() => checkProcessResult(processResultForTransport({ ...success(), pageErrors: undefined }))).toThrow("pageerror.message array");
+});
+
+test("the result calculation starts its 90-second wait at navigation completion", () => {
+  const deadline = processCommandDeadline(1_000, 1_000);
+  expect(deadline.resultWait(20_000, 20_000)).toBe(90_000);
+  expect(deadline.resultWait(20_000, 109_999)).toBe(1);
+  expect(deadline.resultWait(20_000, 110_000)).toBe(0);
+  expect(deadline.remaining(110_000)).toBe(11_000);
+  expect(deadline.resultWait(50_000, 120_999)).toBe(1);
+  expect(deadline.resultWait(50_000, 121_000)).toBe(0);
+  expect(() => deadline.resultWait(500, 2_000)).toThrow("precedes process command start");
+  expect(() => deadline.resultWait(3_000, 2_000)).toThrow("invalid process navigation completion time");
+  for (const startedAt of [Infinity, -Infinity, NaN, 2_001]) expect(() => processCommandDeadline(startedAt, 2_000)).toThrow("invalid process command start time");
 });
