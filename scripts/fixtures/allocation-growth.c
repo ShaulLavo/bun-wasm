@@ -35,6 +35,8 @@ void *__real_malloc(size_t size) {
     if (!strcmp(mode, "unknown")) __wrap_sbrk(65536);
     if (!strcmp(mode, "overflow")) { growth.attempts = UNKNOWN - 1; __wrap_sbrk(65536); }
     if (!strcmp(mode, "pending")) { growth.pending = 1; }
+    if (!strcmp(mode, "count-overflow")) { growth.successes = UNKNOWN - 1; __wrap_sbrk(65536); }
+    if (!strcmp(mode, "invalid")) __wrap_sbrk(1);
     if (!strcmp(mode, "success") || !strcmp(mode, "fallback-success")) return storage;
     errno = EBUSY;
     return NULL;
@@ -61,12 +63,17 @@ static void verify_preservation(void) {
     errno = EDOM;
     __wrap_free(NULL);
     assert(errno == EDOM);
+    void *out = storage;
+    errno = EDOM;
+    assert(__wrap_posix_memalign(&out, 16, 64) == ENOMEM && errno == EDOM && out == storage);
+    assert(!memcmp(&first, bun_memory_allocation_growth_v1(), sizeof(first)));
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
     mode = argv[1];
     if (!strcmp(mode, "preserve")) { verify_preservation(); puts(argv[1]); return 0; }
     if (!strcmp(mode, "uncorrelated")) __wrap_sbrk(65536);
+    if (!strcmp(mode, "id-overflow")) transaction_sequence = UNKNOWN - 1;
     if (!strcmp(mode, "calloc-overflow")) __wrap_calloc(SIZE_MAX, 2);
     else __wrap_malloc(64);
     if (!strcmp(mode, "success") || !strcmp(mode, "fallback-success")) {
@@ -93,6 +100,9 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "success-fail")) assert(growth_failure.state == GROWTH_SUCCEEDED && growth_failure.successes == 1);
     if (!strcmp(mode, "unknown")) assert(growth_failure.state == GROWTH_UNKNOWN && growth_failure.last.outcome == ATTEMPT_UNKNOWN);
     if (!strcmp(mode, "overflow")) assert(growth_failure.coverage == COUNT_OVERFLOW && growth_failure.attempts == UNKNOWN);
+    if (!strcmp(mode, "id-overflow")) assert(growth_failure.transaction == UNKNOWN && growth_failure.coverage == COUNT_OVERFLOW);
+    if (!strcmp(mode, "count-overflow")) assert(growth_failure.successes == UNKNOWN && growth_failure.coverage == COUNT_OVERFLOW);
+    if (!strcmp(mode, "invalid")) assert(growth_failure.coverage == INVALID_INCREMENT && growth_failure.attempts == 0);
     if (!strcmp(mode, "pending")) assert(growth_failure.state == GROWTH_PENDING && growth_failure.pending == 1);
     struct AllocationGrowth first = growth_failure;
     __wrap_malloc(777);

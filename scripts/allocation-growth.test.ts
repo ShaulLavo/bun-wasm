@@ -15,7 +15,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => 
 test("correlated allocation attempts, fallback, nesting, overflow and exact errno/ownership", () => {
   const binary = join(scratch, "fixture");
   execFileSync("cc", ["-std=c11", "-Wall", "-Wextra", "-Werror", "-fno-builtin", join(root, "scripts/fixtures/allocation-growth.c"), "-o", binary]);
-  for (const scenario of ["none", "success", "failed", "mixed", "fallback-success", "success-fail", "nested", "query", "uncorrelated", "unknown", "overflow", "pending", "calloc-overflow", "preserve"]) {
+  for (const scenario of ["none", "success", "failed", "mixed", "fallback-success", "success-fail", "nested", "query", "uncorrelated", "unknown", "overflow", "pending", "id-overflow", "count-overflow", "invalid", "calloc-overflow", "preserve"]) {
     assert.equal(execFileSync(binary, [scenario], { encoding: "utf8" }).trim(), scenario);
   }
 });
