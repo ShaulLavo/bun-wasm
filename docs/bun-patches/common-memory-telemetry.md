@@ -127,3 +127,43 @@ allocator-only reader before constructor execution, and publish cached terminal
 data before disposal. Linking and memory reservation remain Waffle's public
 implementation. The shared cells, schema, allocator wrappers, and root
 attribution are original adapters.
+
+## Local allocation growth diagnostic
+
+`BUN_WASM_ALLOCATION_GROWTH=1` adds an original, nonallocating adapter around
+`sbrk` in the final CLI link. It is restricted to the nonshared engine-host,
+bun-build profile. Shared-group builds reject it. No allocator or libc source
+is changed. The receipt-bound wasi-libc `sbrk` remains the only growth operation.
+Valid positive page increments execute one `memory.grow`; zero only queries.
+Every wrapper preserves the original return and errno, including old errno on
+success. The existing 80-byte and 72-byte records keep their layouts and meaning.
+
+The separate `bun_memory_allocation_growth_v1` getter returns 29 little-endian
+u64 words, 232 bytes. Ordered fields are version, byte length, state, coverage,
+transaction, allocation category, requested bytes, outer memory before/after,
+attempts, completed, successes, failures, zero queries, pending, then two seven-word
+attempt tuples. The tuples are first failed and last completed, each containing
+ordinal, requested bytes, requested pages, outcome, previous pages, memory before,
+and memory after. UINT64_MAX is unknown. An absent tuple has outcome zero and
+its other fields are not observations. Outcomes are none 0, success 1, failure 2,
+and unknown 3. Previous pages are unknown on failure, not zero.
+
+States are none 0, no attempt 1, success-only 2, failure observed 3, unknown 4,
+and pending 5. Coverage bits are counter/ID overflow 1, unknown result 2,
+pending call 4, invalid increment 8. Counters saturate to unknown instead of
+wrapping. The first failed outer allocation freezes this record on the same
+latch as the older ABIs. Nested wrappers inherit its transaction. Uncorrelated
+calls never enter the accumulator. A failed sbrk followed by a successful outer
+allocation does not freeze anything. This describes calls, not allocator causes.
+
+The local TypeScript reader, worker arm and page adapter use a separate
+`bunwasm.local.allocationGrowth.v1` BroadcastChannel. The actual worker installs
+the arm before constructing the caller. On the first native trap it copies only
+validated scalar fields from the new getter, before teardown. It neither reads
+RESULT nor frees the native-owned input, retries a native, or refreshes the VM.
+The original thrown object survives getter and sink failures. The older 24-field
+first-trap observation and decoder transport remain separate and unchanged.
+These are original diagnostic adapters, not copied upstream implementations.
+Tiny bounded Wasm fixtures test the unchanged libc under test-only memory caps.
+They do not change the measured guest's 1 GiB declaration or identify a historical
+allocation cause.

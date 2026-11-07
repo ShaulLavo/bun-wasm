@@ -126,6 +126,14 @@ fn memory_telemetry() {
         std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("memory-telemetry.o");
     let compiler = std::env::var("CC_wasm32_wasip1").expect("source env.sh");
     let sysroot = std::env::var("BUN_WASM_SYSROOT").expect("source env.sh");
+    println!("cargo:rerun-if-env-changed=BUN_WASM_ALLOCATION_GROWTH");
+    let growth = std::env::var_os("BUN_WASM_ALLOCATION_GROWTH").is_some();
+    if growth {
+        assert_eq!(std::env::var("BUN_WASM_ALLOCATION_GROWTH").unwrap(), "1");
+        assert!(!shared_group(), "allocation growth diagnostic is nonshared only");
+        assert!(std::env::var_os("CARGO_FEATURE_ENGINE_HOST").is_some());
+        assert!(std::env::var_os("CARGO_FEATURE_BUN_BUILD").is_some());
+    }
     let status = std::process::Command::new(compiler)
         .args([
             "--target=wasm32-wasip1",
@@ -135,6 +143,7 @@ fn memory_telemetry() {
             "-c",
         ])
         .args(entry_flags())
+        .args(if growth { &["-DBUN_WASM_ALLOCATION_GROWTH=1"][..] } else { &[] })
         .arg(&source)
         .arg("-o")
         .arg(&object)
@@ -155,6 +164,10 @@ fn memory_telemetry() {
         "__libc_free",
     ] {
         println!("cargo:rustc-link-arg-bin=bun=--wrap={name}");
+    }
+    if growth {
+        println!("cargo:rustc-link-arg-bin=bun=--wrap=sbrk");
+        println!("cargo:rustc-link-arg-bin=bun=--export=bun_memory_allocation_growth_v1");
     }
     println!("cargo:rustc-link-arg-bin=bun=--export=bun_memory_telemetry");
 }

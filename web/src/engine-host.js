@@ -1,3 +1,5 @@
+import { createAllocationGrowthTrap } from "./allocation-growth.local.ts";
+import { createFirstTrapAllocation } from "./first-trap-allocation.local.ts";
 import { createResultDecodeObservation } from "./result-decode-observation.ts";
 import { createScriptEvaluation } from "./script-evaluation.ts";
 import { observePromise } from "./promise-reactions.ts";
@@ -359,6 +361,8 @@ function wasmCaller(exports) {
   const wasmMemory = exports.memory;
   const memory = memoryViews(wasmMemory);
   const observation = createResultDecodeObservation();
+  const trapObservation = createFirstTrapAllocation(exports);
+  const growthObservation = createAllocationGrowthTrap(exports);
   const result = (status = null, index = null) => {
     const ptr = exports.bunwasm_result_ptr() >>> 0;
     const len = exports.bunwasm_result_len() >>> 0;
@@ -382,14 +386,18 @@ function wasmCaller(exports) {
     w.value(args);
     const ptr = exports.bunwasm_alloc(w.len);
     memory.bytes().set(w.buf.subarray(0, w.len), ptr);
-    const status = exports.bunwasm_call(index, ptr, w.len);
+    const invoke = () => trapObservation ? trapObservation.call(index, args, ptr, w.len) : exports.bunwasm_call(index, ptr, w.len);
+    const status = growthObservation ? growthObservation.call(index, invoke) : invoke();
     const value = result(status, index);
     if (status !== 0) throw nativeError(value);
     return value;
   }
   function describe() {
     exports.bunwasm_describe();
-    return result();
+    const value = result();
+    trapObservation?.describe(value);
+    growthObservation?.describe(value);
+    return value;
   }
   return { call, describe };
 }

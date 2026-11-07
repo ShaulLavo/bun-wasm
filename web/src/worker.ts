@@ -1,3 +1,6 @@
+import "./allocation-growth-arm.local.ts";
+import "./first-trap-arm.local.ts";
+import "./restore-decode-arm.local.ts";
 // Worker entry: Waffle's process bootstrap running Bun's executor (bun-executor.ts).
 import { bootstrap } from "waffle/browser/worker";
 import { createBunExecutor, hasTerminalMetadata, type RunRequest, type TerminalModule } from "./bun-executor.js";
