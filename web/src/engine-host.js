@@ -1,3 +1,4 @@
+import { createResultDecodeObservation } from "./result-decode-observation.ts";
 import { createScriptEvaluation } from "./script-evaluation.ts";
 import { observePromise } from "./promise-reactions.ts";
 import { installNativeStreamState } from "./native-stream-state.ts";
@@ -229,16 +230,19 @@ class Writer {
 }
 
 class Reader {
-  constructor(bytes, view, pos, end) {
+  constructor(bytes, view, pos, end, observation) {
     this.bytes = bytes;
     this.view = view;
     this.pos = pos;
     this.end = end;
+    this.observation = observation;
   }
   need(n) {
     if (n > this.end - this.pos) throw new RangeError("corrupt native result");
   }
   u32() {
+    this.observation?.at("u32", this.pos);
+    if (this.observation) this.observation.header = null;
     this.need(4);
     const n = this.view.getUint32(this.pos, true);
     this.pos += 4;
@@ -246,14 +250,40 @@ class Reader {
   }
   raw() {
     const n = this.u32();
+    const observation = this.observation;
+    observation?.at("raw-range", this.pos);
+    if (observation) {
+      observation.header = n;
+      observation.requestedStart = this.pos;
+      observation.requestedEnd = this.pos + n;
+    }
     this.need(n);
     const s = this.bytes.subarray(this.pos, this.pos + n);
     this.pos += n;
     return s;
   }
+  copy() {
+    const bytes = this.raw();
+    const observation = this.observation;
+    if (observation) {
+      observation.operation = "copy";
+      observation.sliceStart = bytes.byteOffset;
+      observation.sliceEnd = bytes.byteOffset + bytes.byteLength;
+    }
+    return bytes.slice();
+  }
+  text() {
+    const bytes = this.copy();
+    this.observation?.at("text", this.pos);
+    return wireFromUtf8.decode(bytes);
+  }
   value() {
+    const observation = this.observation;
+    observation?.at("tag", this.pos);
+    if (observation) observation.tag = observation.header = null;
     this.need(1);
     const tag = this.bytes[this.pos++];
+    if (observation) observation.tag = tag;
     switch (tag) {
       case T.UNDEFINED:
         return undefined;
@@ -264,28 +294,31 @@ class Reader {
       case T.TRUE:
         return true;
       case T.NUM: {
+        this.observation?.at("scalar", this.pos);
         this.need(8);
         const n = this.view.getFloat64(this.pos, true);
         this.pos += 8;
         return n;
       }
       case T.BIGINT: {
+        this.observation?.at("scalar", this.pos);
         this.need(8);
         const n = this.view.getBigInt64(this.pos, true);
         this.pos += 8;
         return n;
       }
       case T.BIGUINT: {
+        this.observation?.at("scalar", this.pos);
         this.need(8);
         const n = this.view.getBigUint64(this.pos, true);
         this.pos += 8;
         return n;
       }
       case T.STR:
-        return wireFromUtf8.decode(this.raw().slice());
+        return this.text();
       case T.BYTES:
         // Copied out: wasm memory can grow (and detach) on the next call.
-        return this.raw().slice();
+        return this.copy();
       case T.ARRAY:
         return this.array();
       case T.OBJECT:
@@ -296,6 +329,8 @@ class Reader {
   }
   array() {
     const n = this.u32();
+    this.observation?.at("array", this.pos);
+    if (this.observation) this.observation.header = n;
     this.need(n);
     const out = new Array(n);
     for (let i = 0; i < n; i++) out[i] = this.value();
@@ -303,11 +338,13 @@ class Reader {
   }
   object() {
     const n = this.u32();
+    this.observation?.at("object", this.pos);
+    if (this.observation) this.observation.header = n;
     // Each field needs a four-byte key length and at least a value tag.
     this.need(n * 5);
     const out = {};
     for (let i = 0; i < n; i++) {
-      const k = wireFromUtf8.decode(this.raw().slice());
+      const k = this.text();
       Object.defineProperty(out, k, {
         value: this.value(), enumerable: true, writable: true, configurable: true,
       });
@@ -319,17 +356,26 @@ class Reader {
 // --- calling the wasm --------------------------------------------------------------------
 
 function wasmCaller(exports) {
-  const memory = memoryViews(exports.memory);
-  const result = () => {
+  const wasmMemory = exports.memory;
+  const memory = memoryViews(wasmMemory);
+  const observation = createResultDecodeObservation();
+  const result = (status = null, index = null) => {
     const ptr = exports.bunwasm_result_ptr() >>> 0;
     const len = exports.bunwasm_result_len() >>> 0;
     const bytes = memory.bytes();
     const end = ptr + len;
-    if (end > bytes.byteLength) throw new RangeError("corrupt native result");
-    const reader = new Reader(bytes, memory.view(), ptr, end);
-    const value = reader.value();
-    if (reader.pos !== end) throw new RangeError("corrupt native result");
-    return value;
+    observation?.reset(ptr);
+    try {
+      if (end > bytes.byteLength) throw new RangeError("corrupt native result");
+      const reader = new Reader(bytes, memory.view(), ptr, end, observation);
+      const value = reader.value();
+      observation?.at("trailing", reader.pos);
+      if (reader.pos !== end) throw new RangeError("corrupt native result");
+      return value;
+    } catch (error) {
+      observation?.report(index, status, wasmMemory, ptr, len);
+      throw error;
+    }
   };
   function call(index, args) {
     const w = new Writer();
@@ -337,7 +383,7 @@ function wasmCaller(exports) {
     const ptr = exports.bunwasm_alloc(w.len);
     memory.bytes().set(w.buf.subarray(0, w.len), ptr);
     const status = exports.bunwasm_call(index, ptr, w.len);
-    const value = result();
+    const value = result(status, index);
     if (status !== 0) throw nativeError(value);
     return value;
   }

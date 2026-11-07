@@ -1,4 +1,5 @@
 import { test } from "bun:test";
+import { createResultDecodeObservation, type DecodeFailureRecord, type DecodeObservationEvent } from "../web/src/result-decode-observation.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -29,7 +30,7 @@ const wire: unknown = runInNewContext(`${host.slice(start, end)}
   },
   bridge: wasmCaller,
 })`, {
-  NativeTextEncoder: TextEncoder, NativeTextDecoder: TextDecoder, memoryViews,
+  NativeTextEncoder: TextEncoder, NativeTextDecoder: TextDecoder, memoryViews, createResultDecodeObservation,
   Uint8Array, ArrayBuffer, DataView, Array: ObservedArray, Error, TypeError, RangeError, SyntaxError,
 });
 
@@ -49,7 +50,7 @@ function encode(value: unknown): Uint8Array {
   return packet;
 }
 
-function fixture(shared: boolean, grow = false) {
+function fixture(shared: boolean, grow = false, observer?: (record: DecodeObservationEvent) => void) {
   const memory = new WebAssembly.Memory({ initial: 6, maximum: 10, shared });
   let packet = encode(undefined);
   let pointer = 4099;
@@ -62,6 +63,8 @@ function fixture(shared: boolean, grow = false) {
     if (packet.length) new Uint8Array(memory.buffer).set(packet, pointer);
     return status;
   }
+  const hook = Symbol.for("bunwasm.internal.resultDecodeObservation");
+  if (observer) Object.defineProperty(globalThis, hook, { value: observer, configurable: true });
   const caller = bridge({
     memory,
     bunwasm_alloc() {
@@ -76,6 +79,7 @@ function fixture(shared: boolean, grow = false) {
     bunwasm_result_ptr: () => pointer,
     bunwasm_result_len() { lengthCalls++; return length; },
   });
+  Reflect.deleteProperty(globalThis, hook);
   return {
     memory,
     call: () => method(caller, "call")(11, [7, "é", new Uint8Array([1, 2])]),
@@ -244,3 +248,123 @@ for (const shared of [false, true]) {
     assert.deepEqual(args[2], new Uint8Array([1, 2]));
   });
 }
+
+function observedFixture(shared: boolean, grow = false, failReporting = false) {
+  const records: DecodeFailureRecord[] = [];
+  let armed = 0;
+  const f = fixture(shared, grow, record => {
+    assert.ok(record && typeof record === "object" && "kind" in record);
+    if (record.kind === "result-decode-observer-armed") armed++;
+    if (record.kind === "result-decode-failure") records.push(record);
+    if (failReporting) throw new Error("reporter failed");
+  });
+  assert.equal(armed, 1);
+  return { ...f, records };
+}
+
+for (const shared of [false, true]) {
+  const label = shared ? "shared" : "unshared";
+  test(`${label} observer records bounded scalar/header failures without fabricated slices`, () => {
+    for (const packet of [Uint8Array.of(4, 0), Uint8Array.of(6, 1, 0)]) {
+      const f = observedFixture(shared);
+      f.packet(packet, 1);
+      corrupt(f.call, true);
+      corrupt(f.call, true);
+      assert.equal(f.records.length, 1);
+      const record = f.records[0]!;
+      assert.equal(record.nativeStatus, 1);
+      assert.equal(record.nativeIndex, 11);
+      assert.equal(record.resultPointer, 4099);
+      assert.equal(record.encodedLength, packet.length);
+      assert.equal(record.logicalEnd, 4099 + packet.length);
+      assert.equal(record.backingByteLength, 6 * 65536);
+      assert.equal(record.position, 4100);
+      assert.equal(record.operation, packet[0] === 4 ? "scalar" : "u32");
+      assert.equal(record.tag, packet[0]);
+      assert.equal(record.header, null);
+      assert.equal(record.sliceStart, null);
+      assert.equal(record.sliceEnd, null);
+      assert.equal(record.requestedStart, null);
+    }
+  });
+  test(`${label} oversized header reports declared range but no attempted slice`, () => {
+    const f = observedFixture(shared);
+    f.packet(header(6, 0xffffffff));
+    corrupt(f.call, true);
+    const record = f.records[0]!;
+    assert.equal(record.operation, "raw-range");
+    assert.equal(record.header, 0xffffffff);
+    assert.equal(record.requestedStart, 4104);
+    assert.equal(record.requestedEnd, 4104 + 0xffffffff);
+    assert.equal(record.sliceStart, null);
+    assert.equal(record.sliceEnd, null);
+  });
+  test(`${label} copy failure keeps exact exception even when reporting throws`, () => {
+    const f = observedFixture(shared, true, true);
+    const payload = Uint8Array.of(5, 6, 7);
+    const pointer = 7 * 65536 + 3;
+    f.packet(encode(payload), 0, pointer);
+    const original = new RangeError("controlled copy failure");
+    const slice = Uint8Array.prototype.slice;
+    Uint8Array.prototype.slice = function (start?: number, end?: number) {
+      if (this.byteOffset === pointer + 5) throw original;
+      return slice.call(this, start, end);
+    };
+    try { assert.throws(f.call, error => error === original); }
+    finally { Uint8Array.prototype.slice = slice; }
+    const record = f.records[0]!;
+    assert.equal(record.operation, "copy");
+    assert.equal(record.backingByteLength, 8 * 65536);
+    assert.equal(record.resultPointer, pointer);
+    assert.equal(record.encodedLength, 8);
+    assert.equal(record.tag, 6);
+    assert.equal(record.header, 3);
+    assert.equal(record.sliceStart, pointer + 5);
+    assert.equal(record.sliceEnd, pointer + 8);
+    f.packet(encode(new Uint8Array([99])));
+    assert.deepEqual(f.call(), new Uint8Array([99]));
+    assert.equal(f.records.length, 1);
+  });
+  test(`${label} observer ignores ordinary native errors and leaves returned bytes independent`, () => {
+    const f = observedFixture(shared);
+    f.packet(encode({ kind: "TypeError", message: "native failure" }), 1);
+    assert.throws(f.call, { name: "TypeError", message: "native failure" });
+    assert.equal(f.records.length, 0);
+    const payload = Uint8Array.of(1, 2, 3);
+    f.packet(encode(payload));
+    const output = f.call();
+    assert.ok(output instanceof Uint8Array);
+    f.packet(encode(new Uint8Array([8])));
+    f.call();
+    f.memory.grow(1);
+    assert.deepEqual(output, payload);
+    assert.notEqual(output.buffer, f.memory.buffer);
+    assert.equal(f.records.length, 0);
+  });
+}
+
+test("observer lookup does not invoke an accessor hook", () => {
+  const hook = Symbol.for("bunwasm.internal.resultDecodeObservation");
+  let reads = 0;
+  Object.defineProperty(globalThis, hook, { configurable: true, get() { reads++; throw new Error("accessor"); } });
+  try { assert.equal(createResultDecodeObservation(), undefined); }
+  finally { Reflect.deleteProperty(globalThis, hook); }
+  assert.equal(reads, 0);
+});
+
+test("invalid exported region reports no tag, header or slice", () => {
+  const f = observedFixture(false);
+  const pointer = f.memory.buffer.byteLength - 1;
+  f.packet(encode(undefined), 0, pointer, 2);
+  corrupt(f.describe, true);
+  const record = f.records[0]!;
+  assert.equal(record.operation, "region");
+  assert.equal(record.nativeIndex, null);
+  assert.equal(record.nativeStatus, null);
+  assert.equal(record.position, pointer);
+  assert.equal(record.logicalEnd, pointer + 2);
+  assert.equal(record.tag, null);
+  assert.equal(record.header, null);
+  assert.equal(record.sliceStart, null);
+  assert.equal(record.sliceEnd, null);
+});

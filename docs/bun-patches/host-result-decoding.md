@@ -48,3 +48,24 @@ payload is 262,144 bytes. No guest build, browser, device, or memory-pressure ru
 is part of these controls.
 
 [Ledger scope and pinned revisions](scope.md).
+
+## Local failure observation
+
+`web/src/result-decode-observation.ts` is an original internal development adapter,
+not upstream code. A worker-local callback at
+`Symbol.for("bunwasm.internal.resultDecodeObservation")` opts one engine caller in
+before startup. It receives an arm acknowledgement and the first result-decode
+failure only. It is not a published package option or native guest export.
+
+The failure record contains native index/status, current backing byte length,
+result pointer/encoded length/logical end, operation/cursor, numeric tag and
+length/count header, and raw-range/copy bounds. It contains no payload bytes,
+strings, error object, memory reference or returned guest alias. A rejected raw
+range has requested bounds but null slice bounds. Scalar/header failures have
+null slice bounds. Copy bounds describe the actual source view passed to slice,
+not the caller's requested read cap. Text decoding is separate from copying.
+
+The observer never catches a native export failure or replaces normal native
+status handling. Reporting is best effort and cannot replace the original decode
+exception. The byte/string/key copies remain independent. The existing bounded
+Reader regression owns its shared/unshared observation controls.
