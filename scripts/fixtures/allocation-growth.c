@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <errno.h>
 static uint64_t pages = 2;
 static uint64_t test_capacity(void) { return pages * 65536; }
@@ -10,6 +11,8 @@ static uint64_t test_capacity(void) { return pages * 65536; }
 #define BUN_WASM_ALLOCATION_GROWTH 1
 #define malloc_usable_size test_usable
 #include "../../crates/bunwasm-cli/memory-telemetry.c"
+_Static_assert(offsetof(struct AllocationGrowth, first_failed) == 120, "first tuple offset");
+_Static_assert(offsetof(struct AllocationGrowth, last) == 176, "last tuple offset");
 static unsigned char storage[512];
 static const char *mode;
 size_t test_usable(void *pointer) { errno = ERANGE; return pointer ? 64 : 0; }
@@ -45,7 +48,7 @@ void *__real_calloc(size_t count, size_t size) { (void) count; (void) size; __wr
 void *__real_realloc(void *pointer, size_t size) { (void) pointer; if (!size) return NULL; errno = EBUSY; return NULL; }
 void __real_free(void *pointer) { (void) pointer; }
 void *__real_aligned_alloc(size_t align, size_t size) { (void) align; return __real_malloc(size); }
-int __real_posix_memalign(void **out, size_t align, size_t size) { (void) out; (void) align; (void) size; return ENOMEM; }
+int __real_posix_memalign(void **out, size_t align, size_t size) { (void) out; (void) align; (void) size; return !strcmp(mode, "posix-invalid") ? EINVAL : ENOMEM; }
 
 static void verify_preservation(void) {
     mode = "success";
@@ -67,10 +70,30 @@ static void verify_preservation(void) {
     errno = EDOM;
     assert(__wrap_posix_memalign(&out, 16, 64) == ENOMEM && errno == EDOM && out == storage);
     assert(!memcmp(&first, bun_memory_allocation_growth_v1(), sizeof(first)));
+    uint64_t failures = counters.failures;
+    mode = "posix-invalid";
+    assert(__wrap_posix_memalign(&out, 3, 64) == EINVAL && out == storage && errno == EDOM);
+    assert(counters.failures == failures);
+}
+static void verify_zero(void) {
+    mode = "none";
+    assert(__wrap_malloc(0) == NULL);
+    assert(__wrap_calloc(0, 64) == NULL);
+    assert(__wrap_realloc(NULL, 0) == NULL);
+    assert(__wrap_aligned_alloc(16, 0) == NULL);
+    void *out = storage;
+    assert(__wrap_posix_memalign(&out, 16, 0) == ENOMEM && out == storage);
+    assert(counters.failures == 0 && growth_failure.state == GROWTH_NONE);
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
     mode = argv[1];
+    if (!strcmp(mode, "zero")) { verify_zero(); puts(argv[1]); return 0; }
+    if (!strcmp(mode, "aligned")) {
+        assert(__wrap_aligned_alloc(16, 64) == NULL);
+        assert(growth_failure.category == ALIGNED_ALLOC && failure.failed_category == ALIGNED_ALLOC);
+        puts(argv[1]); return 0;
+    }
     if (!strcmp(mode, "preserve")) { verify_preservation(); puts(argv[1]); return 0; }
     if (!strcmp(mode, "uncorrelated")) __wrap_sbrk(65536);
     if (!strcmp(mode, "id-overflow")) transaction_sequence = UNKNOWN - 1;
@@ -97,7 +120,12 @@ int main(int argc, char **argv) {
         assert(growth_failure.last.previous_pages == 2 && growth_failure.last.after == 196608);
     }
     if (!strcmp(mode, "nested")) assert(growth_failure.transaction == 1 && growth_failure.attempts == 1 && growth_failure.category == MALLOC);
-    if (!strcmp(mode, "success-fail")) assert(growth_failure.state == GROWTH_SUCCEEDED && growth_failure.successes == 1);
+    if (!strcmp(mode, "success-fail")) {
+        assert(growth_failure.state == GROWTH_SUCCEEDED && growth_failure.successes == 1);
+        assert(growth_failure.last.requested == 65536 && growth_failure.last.pages == 1);
+        assert(growth_failure.last.previous_pages == 2 && growth_failure.last.before == 131072 && growth_failure.last.after == 196608);
+        assert(growth_failure.before == 131072 && growth_failure.after == 196608);
+    }
     if (!strcmp(mode, "unknown")) assert(growth_failure.state == GROWTH_UNKNOWN && growth_failure.last.outcome == ATTEMPT_UNKNOWN);
     if (!strcmp(mode, "overflow")) assert(growth_failure.coverage == COUNT_OVERFLOW && growth_failure.attempts == UNKNOWN);
     if (!strcmp(mode, "id-overflow")) assert(growth_failure.transaction == UNKNOWN && growth_failure.coverage == COUNT_OVERFLOW);

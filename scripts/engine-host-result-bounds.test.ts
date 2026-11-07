@@ -1,4 +1,6 @@
 import { test } from "bun:test";
+import { createFirstTrapAllocation } from "../web/src/first-trap-allocation.local.ts";
+import { createAllocationGrowthTrap } from "../web/src/allocation-growth.local.ts";
 import { createResultDecodeObservation, type DecodeFailureRecord, type DecodeObservationEvent } from "../web/src/result-decode-observation.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -30,7 +32,7 @@ const wire: unknown = runInNewContext(`${host.slice(start, end)}
   },
   bridge: wasmCaller,
 })`, {
-  NativeTextEncoder: TextEncoder, NativeTextDecoder: TextDecoder, memoryViews, createResultDecodeObservation,
+  NativeTextEncoder: TextEncoder, NativeTextDecoder: TextDecoder, memoryViews, createResultDecodeObservation, createFirstTrapAllocation, createAllocationGrowthTrap,
   Uint8Array, ArrayBuffer, DataView, Array: ObservedArray, Error, TypeError, RangeError, SyntaxError,
 });
 
