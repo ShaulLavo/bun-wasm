@@ -1,7 +1,8 @@
 # Shared nested Wasm, QuickJS and native host
 
 Classification: Original host adapters. The runtime's `wasm/nested.rs`, native
-host `nested.rs` and `shm/nested.rs`, and QuickJS-side `nested_bridge.rs` connect
+host `nested.rs` and `shm/nested.rs`, and QuickJS-side `nested_bridge.rs` and
+`nested_token.rs` connect
 the existing `bunwasm-nested` regionizer to native execution. No interpreter,
 compiler algorithm or upstream runtime implementation is copied into these files.
 The QuickJS-ng 0.16.2 source bundled by rquickjs-sys 0.13.0 is adapted in
@@ -18,6 +19,8 @@ transport allocations, returned as `[pointer, length]` and freed by the core.
 No JS callback, JS root or thrown object is serialized. An exit or trap from a
 reentered core allocator, dispatcher or free entry terminates the member with the
 original native error. No reply or cleanup call reenters that unwound core.
+These member-fatal diagnostics print the root cause rather than an unbounded
+recursive Wasm backtrace. Error contexts preserve the original exit or trap type.
 A trap confined to nested Wasm remains catchable, and a pending JS exception
 keeps its exact engine-side value. Invocation tokens wrap, skip zero, and avoid
 identities still active on the invocation stack. Frame validation checks ownership

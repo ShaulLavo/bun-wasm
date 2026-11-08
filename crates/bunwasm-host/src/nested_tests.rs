@@ -209,6 +209,15 @@ fn core_entry_failures_are_fatal_but_pending_values_are_not() {
                 7
             );
             assert!(caller.data().nested.core_failed);
+            let result: Result<()> =
+                core_result(&mut caller, Err(wasmtime::Trap::StackOverflow.into()));
+            let error = result.unwrap_err();
+            assert!(error.is::<wasmtime::Trap>());
+            assert_eq!(
+                fatal_diagnostic(&error).unwrap(),
+                "reentered core failed: wasm trap: call stack exhausted"
+            );
+            assert!(fatal_diagnostic(&anyhow!("ordinary trap diagnostic")).is_none());
             Ok(())
         })
         .unwrap();

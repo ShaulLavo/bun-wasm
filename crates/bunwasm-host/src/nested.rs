@@ -218,14 +218,27 @@ fn free(caller: &mut Caller<'_, Host>, pointer: u32, bytes: u32) -> Result<()> {
     core_result(caller, result)
 }
 
-fn core_result<T>(caller: &mut Caller<'_, Host>, result: Result<T>) -> Result<T> {
-    if result
-        .as_ref()
-        .is_err_and(|error| error.downcast_ref::<PendingException>().is_none())
-    {
-        caller.data_mut().nested.core_failed = true;
+#[derive(Debug)]
+struct CoreFailure;
+impl std::fmt::Display for CoreFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("reentered core failed")
     }
-    result
+}
+impl std::error::Error for CoreFailure {}
+
+pub(crate) fn fatal_diagnostic(error: &anyhow::Error) -> Option<String> {
+    error.downcast_ref::<CoreFailure>()?;
+    Some(format!("reentered core failed: {}", error.root_cause()))
+}
+fn core_result<T>(caller: &mut Caller<'_, Host>, result: Result<T>) -> Result<T> {
+    match result {
+        Err(error) if !error.is::<PendingException>() => {
+            caller.data_mut().nested.core_failed = true;
+            Err(error.context(CoreFailure))
+        }
+        result => result,
+    }
 }
 
 pub(crate) fn add_imports(linker: &mut Linker<Host>) -> Result<()> {
