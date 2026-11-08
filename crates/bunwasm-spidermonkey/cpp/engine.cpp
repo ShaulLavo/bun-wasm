@@ -27,6 +27,8 @@
 #include "js/Promise.h"
 #include "js/Realm.h"
 #include "js/ScriptPrivate.h"
+#include "js/SavedFrameAPI.h"
+#include "js/Symbol.h"
 #include "js/SourceText.h"
 #include "js/Stack.h"
 #include "js/String.h"
@@ -147,6 +149,67 @@ const JSClassOps nativeOps = {
 const JSClass nativeClass = {"BunNative", JSCLASS_HAS_RESERVED_SLOTS(1) | JSCLASS_FOREGROUND_FINALIZE, &nativeOps, nullptr, nullptr, nullptr};
 const JSClass frameClass = {"BunAsyncFrame", JSCLASS_HAS_RESERVED_SLOTS(1), nullptr, nullptr, nullptr, nullptr};
 const JSClass globalClass = {"Bun", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps, nullptr, nullptr, nullptr};
+
+JSObject* saved_frame_object(JSContext* cx, JS::HandleObject frame) {
+  JS::RootedString source(cx), name(cx);
+  uint32_t line = 0;
+  JS::TaggedColumnNumberOneOrigin column;
+  if (JS::GetSavedFrameSource(cx, nullptr, frame, &source) != JS::SavedFrameResult::Ok ||
+      JS::GetSavedFrameFunctionDisplayName(cx, nullptr, frame, &name) != JS::SavedFrameResult::Ok ||
+      JS::GetSavedFrameLine(cx, nullptr, frame, &line) != JS::SavedFrameResult::Ok ||
+      JS::GetSavedFrameColumn(cx, nullptr, frame, &column) != JS::SavedFrameResult::Ok) return nullptr;
+  JS::RootedObject result(cx, JS_NewPlainObject(cx));
+  if (!result) return nullptr;
+  JS::RootedValue field(cx, name ? JS::StringValue(name) : JS::NullValue());
+  if (!JS_DefineProperty(cx, result, "name", field, JSPROP_ENUMERATE)) return nullptr;
+  field.setString(source);
+  if (!JS_DefineProperty(cx, result, "file", field, JSPROP_ENUMERATE)) return nullptr;
+  field.setNumber(line);
+  if (!JS_DefineProperty(cx, result, "line", field, JSPROP_ENUMERATE)) return nullptr;
+  field.setNumber(column.oneOriginValue());
+  if (!JS_DefineProperty(cx, result, "column", field, JSPROP_ENUMERATE)) return nullptr;
+  return result;
+}
+
+bool error_frames(JSContext* cx, unsigned argc, JS::Value* vp) {
+  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+  args.rval().setUndefined();
+  if (args.length() < 2 || !args[0].isObject() || !args[1].isString()) return true;
+  JS::RootedObject error(cx, &args[0].toObject());
+  JS::RootedObject frame(cx, JS::ExceptionStackOrNull(error));
+  if (!frame) return true;
+  JS::RootedString original(cx), observed(cx, args[1].toString());
+  if (!JS::BuildStackString(cx, nullptr, frame, &original, 0, js::StackFormat::SpiderMonkey)) return false;
+  int32_t order = 0;
+  if (!JS_CompareStrings(cx, original, observed, &order)) return false;
+  if (order != 0) return true;
+  JS::RootedObject frames(cx, JS::NewArrayObject(cx, 0));
+  if (!frames) return false;
+  for (uint32_t index = 0; frame; ++index) {
+    JS::RootedString cause(cx);
+    if (JS::GetSavedFrameAsyncCause(cx, nullptr, frame, &cause) != JS::SavedFrameResult::Ok) return true;
+    if (cause) break;
+    JS::RootedObject item(cx, saved_frame_object(cx, frame));
+    if (!item) return !JS_IsExceptionPending(cx);
+    if (!JS_SetElement(cx, frames, index, item)) return false;
+    JS::RootedObject parent(cx);
+    if (JS::GetSavedFrameParent(cx, nullptr, frame, &parent) != JS::SavedFrameResult::Ok) return true;
+    frame = parent;
+  }
+  args.rval().setObject(*frames);
+  return true;
+}
+
+bool install_error_frames(JSContext* cx, JS::HandleObject target) {
+  JS::RootedString key(cx, JS_NewStringCopyZ(cx, "bunwasm.internal.spidermonkey.errorFrames"));
+  if (!key) return false;
+  JS::RootedSymbol symbol(cx, JS::GetSymbolFor(cx, key));
+  JS::RootedFunction reader(cx, JS_NewFunction(cx, error_frames, 2, 0, "errorFrames"));
+  if (!symbol || !reader) return false;
+  JS::RootedId id(cx, JS::PropertyKey::Symbol(symbol));
+  JS::RootedValue function(cx, JS::ObjectValue(*JS_GetFunctionObject(reader)));
+  return JS_DefinePropertyById(cx, target, id, function, JSPROP_READONLY | JSPROP_PERMANENT);
+}
 
 bool native_dispatch(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
@@ -506,6 +569,7 @@ extern "C" void bsm_init(const bsm_config* config) {
   require(JS::InitRealmStandardClasses(context), "standard classes failed");
   // Keep async allocation ancestry distinguishable from live frames for the runtime formatter.
   js::SetStackFormat(context, js::StackFormat::SpiderMonkey);
+  require(install_error_frames(context, object), "saved-frame reader installation failed");
   asyncContext = new JS::PersistentRootedValue(context, JS::UndefinedValue());
   JS::RootedObject buffers(context, JS::NewWeakMapObject(context));
   require(buffers != nullptr, "external buffer identity map allocation failed");

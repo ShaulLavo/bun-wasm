@@ -187,3 +187,15 @@ test("CommonJS uses its original named expression, not a with-object self bindin
   expect(compile).not.toContain("JS::EnvironmentChain");
   expect(compile).toContain("JS::Compile(context, options, text)");
 });
+
+test("error formatting reads saved-frame metadata through an immutable internal capability", () => {
+  const capture = definition(shim, "bool error_frames(");
+  expect(capture).toContain("JS::ExceptionStackOrNull");
+  expect(capture).toContain("JS::GetSavedFrameAsyncCause");
+  expect(capture).toContain("JS::GetSavedFrameParent");
+  expect(capture).toContain("JS_CompareStrings");
+  expect(capture).not.toContain("JS_GetProperty");
+  const install = definition(shim, "bool install_error_frames(");
+  expect(install).toContain("JSPROP_READONLY | JSPROP_PERMANENT");
+  expect(shim).toContain("saved-frame reader installation failed");
+});
