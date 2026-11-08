@@ -272,6 +272,9 @@ JSObject* load_module(const std::string& name) {
   return module;
 }
 
+bool finish_module_load(JSContext* cx, JS::HandleValue referrer, JS::HandleObject request,
+                        JS::HandleValue payload, JS::HandleObject module);
+
 bool module_load(JSContext* cx, JS::HandleValue referrer, JS::HandleObject request,
                  JS::HandleValue, JS::HandleValue payload, uint32_t, JS::ColumnNumberOneOrigin) {
   JS::RootedString specifier(cx, JS::GetModuleRequestSpecifier(cx, request));
@@ -286,8 +289,7 @@ bool module_load(JSContext* cx, JS::HandleValue referrer, JS::HandleObject reque
   if (!resolve(spec.data(), spec.size(), ref, &name)) return false;
   JS::RootedObject module(cx, load_module(name));
   if (!module) return false;
-  // Host loads complete synchronously, so link and evaluate without a deferred promise job.
-  return JS::FinishLoadingImportedModule(cx, referrer, request, payload, module, false);
+  return finish_module_load(cx, referrer, request, payload, module);
 }
 
 bool metadata(JSContext*, JS::HandleObject module, JS::HandleObject meta) {
@@ -322,6 +324,39 @@ bool module_rejected(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::RootedValue reason(cx, args.get(0));
   args.rval().setUndefined();
   return JS::RejectPromise(cx, promise, reason);
+}
+
+bool dynamic_module_loaded(JSContext* cx, unsigned argc, JS::Value* vp) {
+  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+  JS::RootedObject closure(cx, &js::GetFunctionNativeReserved(&args.callee(), 0).toObject());
+  JS::RootedValue referrer(cx, JS::GetReservedSlot(closure, 0));
+  JS::RootedObject request(cx, &JS::GetReservedSlot(closure, 1).toObject());
+  JS::RootedValue payload(cx, JS::GetReservedSlot(closure, 2));
+  JS::RootedObject module(cx, &JS::GetReservedSlot(closure, 3).toObject());
+  args.rval().setUndefined();
+  return JS::FinishLoadingImportedModule(cx, referrer, request, payload, module, true);
+}
+
+bool finish_module_load(JSContext* cx, JS::HandleValue referrer, JS::HandleObject request,
+                        JS::HandleValue payload, JS::HandleObject module) {
+  JS::RootedObject promise(cx, payload.isObject() ? &payload.toObject() : nullptr);
+  if (!promise || !JS::IsPromiseObject(promise)) {
+    return JS::FinishLoadingImportedModule(cx, referrer, request, payload, module, true);
+  }
+  static const JSClass closureClass = {
+      "BunDynamicImport", JSCLASS_HAS_RESERVED_SLOTS(4), nullptr, nullptr, nullptr, nullptr};
+  JS::RootedObject closure(cx, JS_NewObjectWithGivenProto(cx, &closureClass, nullptr));
+  if (!closure) return false;
+  JS::SetReservedSlot(closure, 0, referrer);
+  JS::SetReservedSlot(closure, 1, JS::ObjectValue(*request));
+  JS::SetReservedSlot(closure, 2, payload);
+  JS::SetReservedSlot(closure, 3, JS::ObjectValue(*module));
+  JS::RootedObject fulfilled(cx, module_handler(closure, dynamic_module_loaded, "dynamicModuleLoaded"));
+  JS::RootedObject rejected(cx, module_handler(promise, module_rejected, "dynamicModuleRejected"));
+  if (!fulfilled || !rejected) return false;
+  JS::RootedObject loading(cx);
+  if (!JS::LoadRequestedModules(cx, module, JS::UndefinedHandleValue, &loading)) return false;
+  return JS::AddPromiseReactions(cx, loading, fulfilled, rejected);
 }
 
 bool reject_module_failure(JSContext* cx, JS::HandleObject promise) {

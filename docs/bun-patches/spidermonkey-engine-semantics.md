@@ -21,9 +21,14 @@ The adapter targets `mozilla-firefox/firefox` revision
 - Module evaluation waits on `LoadRequestedModules` before linking and evaluating.
   Internal reactions forward evaluation settlement without adopting its promise
   through public `then`. Top-level import adds the namespace reaction afterward.
-  Synchronous host loads use SpiderMonkey's direct dynamic-import link/evaluate
-  path instead of deferring through a promise. Dynamic imports keep the existing
-  native load hook and opaque payload. Cached module names retain
+  Dynamic imports first load the imported module's dependency graph, then finish
+  the import from an internal loading-promise reaction. Static graph loads finish
+  directly. The opaque native payload is preserved. The earlier direct-path
+  correction still linked a New module because it never loaded that graph.
+  This sequence is adapted from `js/src/shell/ModuleLoader.cpp` at the same
+  upstream revision, using a traced four-slot closure to retain the referrer,
+  request, payload and module across the loading reaction. No shell path or
+  filesystem implementation is copied. Cached module names retain
   one module identity instead of allocating an unused persistent root.
 - Job callbacks retain their existing captured async frame. Draining stops on an
   exception or interruption, and checkpoint completion clears kept weak objects.

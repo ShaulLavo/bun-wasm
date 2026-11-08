@@ -152,7 +152,7 @@ function parseLargeOutput(stdout: string): InnerTimes {
   return {};
 }
 
-const workloads: readonly Workload[] = [
+export const workloads: readonly Workload[] = [
   { name: "hello-cold", precompiled: false, args: ["run", "/hello.ts"], output: exactOutput("hello") },
   { name: "hello-precompiled", precompiled: true, args: ["run", "/hello.ts"], output: exactOutput("hello") },
   { name: "eval-precompiled", precompiled: true, args: ["-e", 'console.log("eval-ok")'], output: exactOutput("eval-ok") },
@@ -276,7 +276,7 @@ async function persist(report: Report, output?: string): Promise<void> {
   await writeFile(output, `${JSON.stringify(report, null, 2)}\n`);
 }
 
-async function bundleLargeWorkload(fixtureDir: string): Promise<{ path: string; bytes: number; sha256: string }> {
+export async function bundleLargeWorkload(fixtureDir: string): Promise<{ path: string; bytes: number; sha256: string }> {
   const result = await Bun.build({
     entrypoints: [join(root, "tests/bench/large-bundle.ts")],
     target: "bun",

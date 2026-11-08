@@ -20,9 +20,13 @@ function definition(source: string, signature: string): string {
   return source.slice(start, end + 1);
 }
 
-test("synchronous module loads use direct dynamic-import linking", () => {
-  const load = definition(shim, "bool module_load(");
-  expect(load).toContain("JS::FinishLoadingImportedModule(cx, referrer, request, payload, module, false)");
+test("dynamic imports load their dependency graph before finishing the native import", () => {
+  expect(definition(shim, "bool module_load(")).toContain("finish_module_load(cx, referrer, request, payload, module)");
+  const load = definition(shim, "bool finish_module_load(JSContext* cx, JS::HandleValue referrer, JS::HandleObject request,\n                        JS::HandleValue payload, JS::HandleObject module) {");
+  expect(load).toContain("JS::IsPromiseObject");
+  expect(load).toContain("JS::LoadRequestedModules(cx, module, JS::UndefinedHandleValue, &loading)");
+  expect(load).toContain("JS::AddPromiseReactions(cx, loading, fulfilled, rejected)");
+  expect(definition(shim, "bool dynamic_module_loaded(")).toContain("JS::FinishLoadingImportedModule(cx, referrer, request, payload, module, true)");
 });
 
 test("module evaluation waits for graph loading and keeps the namespace reaction separate", () => {
