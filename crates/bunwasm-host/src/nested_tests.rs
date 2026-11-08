@@ -213,3 +213,31 @@ fn core_entry_failures_are_fatal_but_pending_values_are_not() {
         })
         .unwrap();
 }
+
+#[test]
+fn host_start_errors_remain_catchable_without_closing_admission() {
+    let mut control = Control::new();
+    let mut wasm = wasm_encoder::Module::new();
+    let mut types = wasm_encoder::TypeSection::new();
+    types.ty().function([], []);
+    wasm.section(&types);
+    let mut imports = wasm_encoder::ImportSection::new();
+    imports.import("env", "start", wasm_encoder::EntityType::Function(0));
+    wasm.section(&imports);
+    wasm.section(&wasm_encoder::StartSection { function_index: 0 });
+    let module = Module::new(control.store.engine(), wasm.finish()).unwrap();
+    control.store.data_mut().nested.modules.push(module);
+    let plain = Module::new(control.store.engine(), b"\0asm\x01\0\0\0").unwrap();
+    control.store.data_mut().nested.modules.push(plain);
+    control.run(|mut caller| {
+        let region = NestedMemory::new(caller.data().shm.as_ref().unwrap(), 1, 2).unwrap();
+        let memory = caller.data_mut().nested.memories.insert(region)?;
+        let bindings = vec![Binding::Callback { module: "env".into(), name: "start".into(), id: 0 }];
+        let error = instantiate(&mut caller, BACKEND, memory, bindings).err().unwrap();
+        assert!(error.is::<NestedExecution>());
+        assert!(matches!(error_reply(error, "LinkError"), Reply::Error { category, .. } if category == "RuntimeError"));
+        assert!(caller.data().nested.admission_error.is_none());
+        assert!(instantiate(&mut caller, BACKEND | 1, memory, Vec::new()).is_ok());
+        Ok(())
+    }).unwrap();
+}

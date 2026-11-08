@@ -68,7 +68,9 @@ instance whose start traps. The existing native Store limit remains 40 instances
 The adapter does not increase that ceiling. Import order, function types, callback
 limits and immutable global types are checked before any Store wrapper is created.
 A rejected user import leaves later valid instantiation available. A catchable
-start trap or pending JS exception also leaves admission open. Repeated failed
+start trap or pending JS exception also leaves admission open. Errors raised by
+nested host callbacks carry an execution marker, so an imported start function
+that fails without a Wasm backtrace cannot be mistaken for an admission failure. Repeated failed
 starts can exhaust the remaining Store slots and produce a LinkError. Once a
 prechecked instantiation fails outside execution, later attempts return that
 native admission error before allocating more wrappers. This also closes

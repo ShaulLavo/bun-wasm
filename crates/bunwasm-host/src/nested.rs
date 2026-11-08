@@ -133,6 +133,15 @@ impl std::fmt::Display for PendingException {
 }
 impl std::error::Error for PendingException {}
 
+#[derive(Debug)]
+struct NestedExecution;
+impl std::fmt::Display for NestedExecution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("nested execution failed")
+    }
+}
+impl std::error::Error for NestedExecution {}
+
 pub(crate) fn bind(core: Instance, store: &mut wasmtime::Store<Host>) -> Result<()> {
     let entries = Entries {
         alloc: core
@@ -259,7 +268,9 @@ fn error_reply(error: anyhow::Error, category: &str) -> Reply {
     if error.downcast_ref::<PendingException>().is_some() {
         return Reply::PendingException;
     }
-    let category = if error.downcast_ref::<wasmtime::Trap>().is_some() {
+    let category = if error.downcast_ref::<wasmtime::Trap>().is_some()
+        || error.downcast_ref::<NestedExecution>().is_some()
+    {
         "RuntimeError"
     } else {
         category
@@ -412,6 +423,7 @@ fn instantiate(
             // failures close admission, so a saturated Store cannot retain more wrappers.
             if error.downcast_ref::<wasmtime::Trap>().is_none()
                 && error.downcast_ref::<PendingException>().is_none()
+                && error.downcast_ref::<NestedExecution>().is_none()
             {
                 caller.data_mut().nested.admission_error = Some(format!("{error:#}"));
             }
@@ -543,7 +555,7 @@ fn callback_import(
     );
     let results: Vec<_> = ty.results().collect();
     Ok(Func::new(&mut *caller, ty, move |mut caller, args, out| {
-        dispatch(&mut caller, id, args, out, &results)
+        dispatch(&mut caller, id, args, out, &results).context(NestedExecution)
     })
     .into())
 }
@@ -579,15 +591,21 @@ fn region_import(
         )?
         .into()),
         "length" => Ok(Func::wrap(&mut *caller, move || -> Result<i64> {
-            Ok(upgrade(&weak)?.len() as i64)
+            upgrade(&weak)
+                .map(|region| region.len() as i64)
+                .context(NestedExecution)
         })
         .into()),
         "pages" => Ok(Func::wrap(&mut *caller, move || -> Result<i32> {
-            Ok(upgrade(&weak)?.pages() as i32)
+            upgrade(&weak)
+                .map(|region| region.pages() as i32)
+                .context(NestedExecution)
         })
         .into()),
         "grow" => Ok(Func::wrap(&mut *caller, move |delta: u32| -> Result<i32> {
-            Ok(upgrade(&weak)?.grow(delta).map_or(-1, |old| old as i32))
+            upgrade(&weak)
+                .map(|region| region.grow(delta).map_or(-1, |old| old as i32))
+                .context(NestedExecution)
         })
         .into()),
         "wait32" => Ok(wait32_import(caller, weak)),
@@ -604,13 +622,17 @@ fn wait32_import(caller: &mut Caller<'_, Host>, weak: shm::nested::WeakNestedMem
     Func::wrap(
         caller,
         move |caller: Caller<'_, Host>, addr: u32, expected: i32, timeout: i64| -> Result<i32> {
-            let region = upgrade(&weak)?;
-            ensure!(region.contains(addr, 4), "nested wait32 outside region");
-            let member = caller.data().shm.as_ref().context("group member")?;
-            let status = shm::futex_wait32(member, addr, expected, timeout, &caller.data().cancel);
-            caller.data().cancel.check()?;
-            ensure!(status >= 0, "nested wait32 failed: {status}");
-            Ok(status)
+            (|| {
+                let region = upgrade(&weak)?;
+                ensure!(region.contains(addr, 4), "nested wait32 outside region");
+                let member = caller.data().shm.as_ref().context("group member")?;
+                let status =
+                    shm::futex_wait32(member, addr, expected, timeout, &caller.data().cancel);
+                caller.data().cancel.check()?;
+                ensure!(status >= 0, "nested wait32 failed: {status}");
+                Ok(status)
+            })()
+            .context(NestedExecution)
         },
     )
     .into()
@@ -619,13 +641,17 @@ fn wait64_import(caller: &mut Caller<'_, Host>, weak: shm::nested::WeakNestedMem
     Func::wrap(
         caller,
         move |caller: Caller<'_, Host>, addr: u32, expected: i64, timeout: i64| -> Result<i32> {
-            let region = upgrade(&weak)?;
-            ensure!(region.contains(addr, 8), "nested wait64 outside region");
-            let member = caller.data().shm.as_ref().context("group member")?;
-            let status = shm::futex_wait64(member, addr, expected, timeout, &caller.data().cancel);
-            caller.data().cancel.check()?;
-            ensure!(status >= 0, "nested wait64 failed: {status}");
-            Ok(status)
+            (|| {
+                let region = upgrade(&weak)?;
+                ensure!(region.contains(addr, 8), "nested wait64 outside region");
+                let member = caller.data().shm.as_ref().context("group member")?;
+                let status =
+                    shm::futex_wait64(member, addr, expected, timeout, &caller.data().cancel);
+                caller.data().cancel.check()?;
+                ensure!(status >= 0, "nested wait64 failed: {status}");
+                Ok(status)
+            })()
+            .context(NestedExecution)
         },
     )
     .into()
@@ -634,13 +660,16 @@ fn notify_import(caller: &mut Caller<'_, Host>, weak: shm::nested::WeakNestedMem
     Func::wrap(
         caller,
         move |caller: Caller<'_, Host>, addr: u32, count: u32| -> Result<i32> {
-            let region = upgrade(&weak)?;
-            ensure!(region.contains(addr, 4), "nested notify outside region");
-            Ok(shm::futex_wake(
-                caller.data().shm.as_ref().context("group member")?,
-                addr,
-                count,
-            ))
+            (|| {
+                let region = upgrade(&weak)?;
+                ensure!(region.contains(addr, 4), "nested notify outside region");
+                Ok(shm::futex_wake(
+                    caller.data().shm.as_ref().context("group member")?,
+                    addr,
+                    count,
+                ))
+            })()
+            .context(NestedExecution)
         },
     )
     .into()

@@ -1,3 +1,4 @@
+shared-wasm-memory core trap: pass
 shared-wasm-memory callback exits: pass
 shared-wasm-memory Global validation: pass
 shared-wasm-memory SIMD boundary: pass

@@ -1,3 +1,4 @@
+await import('./core-trap-control.ts');
 await import('./exit-controls.ts');
 await import('./corrections.ts');
 await import('./index.ts');

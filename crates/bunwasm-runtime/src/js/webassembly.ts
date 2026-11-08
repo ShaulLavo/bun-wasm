@@ -347,8 +347,8 @@
   }
   function globalImport(item: Extract<BunWasm.WasmImport, { kind: 'global' }>, value: unknown) {
     if (value instanceof Global) {
-      const state = globalState(value);
-      if (state.type !== item.type || state.mutable !== item.mutable) throw new LinkError('Incompatible WebAssembly global import');
+      const state = globalStates.get(value);
+      if (!state || state.type !== item.type || state.mutable !== item.mutable) throw new LinkError('Incompatible WebAssembly global import');
       return coerce(value.value, item.type);
     }
     const expected = item.type === 'i64' ? 'bigint' : 'number';

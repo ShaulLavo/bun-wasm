@@ -16,6 +16,7 @@ for (const invalid of [
   { i: undefined }, { f: undefined }, { s: undefined }, { l: undefined },
   { i: '5' }, { i: true }, { f: '5' }, { f: false }, { s: '5' },
   { l: 5 }, { i: 5n }, { f: 5n }, { s: 5n },
+  { i: Object.create(WebAssembly.Global.prototype) }, { i: new Number(5) },
   { f: source.exports.i }, { i: source.exports.f }, { i: source.exports.mutable },
 ]) {
   assert.throws(() => new WebAssembly.Instance(module, { env: { ...defaults, ...invalid } }), WebAssembly.LinkError);
