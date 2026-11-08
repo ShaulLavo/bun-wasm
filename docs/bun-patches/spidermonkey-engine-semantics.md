@@ -50,7 +50,13 @@ The adapter targets `mozilla-firefox/firefox` revision
   offsets remain an unresolved Engine contract gap. Unsigned overflow and silent
   clamping are not substitutes for implementing that contract.
 - Native errors retain their original built-in constructors despite replacement
-  of globals. Stacks use the engine's V8 formatter. Interruption consumes the
+  of globals. Stacks use the engine's native SpiderMonkey format to retain the `async*`
+  allocation-ancestry boundary. The V8 formatter discards that metadata in
+  `js/src/vm/SavedStacks.cpp`. `js/src/vm/AsyncFunction.cpp` attaches callers from
+  promise allocation even for detached calls. The runtime formatter can therefore
+  omit allocation ancestry without hiding synchronous CommonJS callers. Raw
+  `Error.stack` retains the ancestry. This does not add V8 CallSites or claim
+  awaiting-caller reconstruction. Interruption consumes the
   latched engine outcome instead of polling the host again. Primitive inputs to
   native promise reactions return an error rather than dereferencing null.
 

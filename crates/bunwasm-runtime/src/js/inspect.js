@@ -1388,7 +1388,11 @@
     if (typeof stack !== "string") return [];
     const frames = [];
     for (const raw of stack.split("\n")) {
-      const frame = parseFrameLine(raw.trim());
+      const line = raw.trim();
+      // SpiderMonkey attaches the async function's allocation callers, even
+      // when nobody awaits its result. They are not live calling frames.
+      if (native.engine === "spidermonkey" && line.startsWith("async*")) break;
+      const frame = parseFrameLine(line);
       if (frame) frames.push(frame);
     }
     return frames;
@@ -1405,7 +1409,16 @@
     return start < column - 1 ? start + 1 : column;
   }
 
-  // JavaScriptCore frames: `name@file:line:col`, `module code@…`,
+  // SpiderMonkey points a constructor call at `new`, unlike Bun's callee.
+  function constructorColumn(file, lineNo, column) {
+    if (typeof internal.getSourceLine !== "function") return column;
+    const text = internal.getSourceLine(file, lineNo);
+    if (typeof text !== "string") return column;
+    const prefix = /^new\s+/.exec(text.slice(column - 1));
+    return prefix ? column + prefix[0].length : column;
+  }
+
+  // JavaScriptCore and SpiderMonkey frames: `name@file:line:col`, `module code@…`,
   // `forEach@[native code]`. Positions are in evaluated code; map them back.
   function parseJscFrameLine(line) {
     const m = /^(.*?)@(.*):(\d+):(\d+)$/.exec(line);
@@ -1415,8 +1428,9 @@
     let [file, lineNo, column] = [url, Number(m[3]), Number(m[4])];
     const mapped = typeof internal.mapPosition === "function" ? internal.mapPosition(generated ? m[2] : file, lineNo, column) : undefined;
     if (mapped) [lineNo, column] = mapped;
-    if (!generated) column = calleeColumn(file, lineNo, column);
-    const topLevel = m[1] === "global code" || m[1] === "module code" || m[1] === "eval code" || m[1] === "__bunwasm_cjs__";
+    const spiderMonkey = native.engine === "spidermonkey";
+    if (!generated) column = spiderMonkey ? constructorColumn(file, lineNo, column) : calleeColumn(file, lineNo, column);
+    const topLevel = (spiderMonkey && !m[1]) || m[1] === "global code" || m[1] === "module code" || m[1] === "eval code" || m[1] === "__bunwasm_cjs__";
     return { name: topLevel ? "" : m[1] || "<anonymous>", file, line: lineNo, column };
   }
 

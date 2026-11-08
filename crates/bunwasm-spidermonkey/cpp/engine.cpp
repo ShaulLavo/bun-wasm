@@ -504,7 +504,8 @@ extern "C" void bsm_init(const bsm_config* config) {
   global = new JS::PersistentRootedObject(context, object);
   JSAutoRealm realm(context, object);
   require(JS::InitRealmStandardClasses(context), "standard classes failed");
-  js::SetStackFormat(context, js::StackFormat::V8);
+  // Keep async allocation ancestry distinguishable from live frames for the runtime formatter.
+  js::SetStackFormat(context, js::StackFormat::SpiderMonkey);
   asyncContext = new JS::PersistentRootedValue(context, JS::UndefinedValue());
   JS::RootedObject buffers(context, JS::NewWeakMapObject(context));
   require(buffers != nullptr, "external buffer identity map allocation failed");

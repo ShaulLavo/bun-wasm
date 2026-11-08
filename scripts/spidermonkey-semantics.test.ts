@@ -55,7 +55,7 @@ test("external buffers are pinned and only their own weak identities may be deta
 
 test("native errors use captured constructors and CommonJS compilation keeps body line one", () => {
   expect(definition(shim, 'extern "C" bsm_handle bsm_error(')).not.toContain("JS_GetProperty");
-  expect(shim).toContain("js::SetStackFormat(context, js::StackFormat::V8)");
+  expect(shim).toContain("js::SetStackFormat(context, js::StackFormat::SpiderMonkey)");
   expect(definition(shim, 'extern "C" bool bsm_eval_script(')).not.toContain("line > 0 ? line : 1");
   expect(definition(shim, "bool compile_commonjs(")).toContain("JS::Compile(context, options, text)");
 });
