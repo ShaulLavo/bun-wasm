@@ -175,6 +175,11 @@ impl Transport {
         self.allocation(pointer, bytes)?.copy()
     }
 
+    #[cfg(any(test, bun_wasm_shared_group))]
+    pub fn validate(&self, pointer: u32, bytes: u32) -> Result<(), Status> {
+        self.allocation(pointer, bytes).map(|_| ())
+    }
+
     pub fn dispatch(&self, dispatcher: &Dispatcher, frame_ptr: u32) -> Status {
         match self.call(dispatcher, frame_ptr) {
             Ok(status) => status,
