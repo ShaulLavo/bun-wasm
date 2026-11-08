@@ -64,6 +64,10 @@ compiler through `rustup run stable`, which does not install a toolchain.
 regression driver. Its syntax is checked against retained headers, but it has not
 been linked or run. It does not add a native build recipe or CI build demand.
 
-There is no accepted fresh Unicode N1 archive. No new Mozilla library, engine
-side, core, launcher, producer, or runtime acceptance evidence is created by this
-source delta. Both interpreter and portable-baseline execution remain required.
+The November 8 development run reused the retained Unicode native archive and
+rebuilt the side, core and launcher for the graph-loading correction. The existing
+`esm-async-dependency-reimport` and `cjs-interop` fixtures now pass in both
+interpreter and portable-baseline mode. Each tier passed 10 of 12 selected
+ordinary runtime fixtures. The unmodified `self-spawn` expectation and
+`errors-rejection` stack presentation still failed. This is bounded development
+evidence, not full runtime, direct-C++ semantics or browser acceptance.
