@@ -19,7 +19,7 @@ struct Invocation {
     thrown: RefCell<Option<Value<'static>>>,
 }
 thread_local! {
-    static NEXT: Cell<u32> = const { Cell::new(0) };
+    static NEXT: Cell<u32> = const { Cell::new(u32::MAX - 2) };
     static ACTIVE: RefCell<Vec<Rc<Invocation>>> = const { RefCell::new(Vec::new()) };
 }
 struct Guard;

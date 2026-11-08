@@ -300,3 +300,20 @@ fn call_error(status: Status) -> crate::data::NativeError {
         _ => crate::data::NativeError::error("invalid core transport allocation"),
     }
 }
+
+#[cfg(test)]
+mod nested_frame_controls {
+    use super::*;
+
+    #[test]
+    fn validation_requires_an_exact_live_owned_frame_without_retaining_it() {
+        let transport = Transport::default();
+        let pointer = transport.alloc(520, Frame::ALIGN);
+        assert_ne!(pointer, 0);
+        assert!(transport.validate(pointer, 520).is_ok());
+        assert!(transport.validate(pointer, 519).is_err());
+        assert!(transport.validate(pointer + 1, 520).is_err());
+        transport.free(pointer, 520, Frame::ALIGN).unwrap();
+        assert!(transport.validate(pointer, 520).is_err());
+    }
+}
