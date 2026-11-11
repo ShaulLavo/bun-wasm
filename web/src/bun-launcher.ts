@@ -55,6 +55,15 @@ export function bunLauncher(engine: Engine, options: BunLauncherOptions): GuestL
   return (context, service) => launchBunProcess(engine, options, context, service);
 }
 
+function observeMemoryProcess(engine: Engine, id: string, context: Parameters<GuestLauncher>[0], terminal: boolean): void {
+  const observer: unknown = Reflect.get(globalThis, "__bunDiagnosticMemoryProcess");
+  if (typeof observer !== "function") return;
+  let result: ReturnType<typeof readOutcome> = null;
+  try { if (terminal) result = readOutcome(context.outcome); } catch { /* A collected outcome stays unknown. */ }
+  observer({ id, engine, pid: context.pid, parentPid: context.parentPid, job: context.job,
+    argv: context.request.argv, terminal, exit: result ? { kind: result.kind, code: result.code } : null });
+}
+
 async function launchBunProcess(engine: Engine, options: BunLauncherOptions, context: Parameters<GuestLauncher>[0], service: Parameters<GuestLauncher>[1]) {
   const memoryTelemetryId = crypto.randomUUID();
   let revoked = false;
@@ -71,6 +80,7 @@ async function launchBunProcess(engine: Engine, options: BunLauncherOptions, con
     if (released) return;
     released = true;
     endMemorySnapshot(memoryTelemetryId);
+    observeMemoryProcess(engine, memoryTelemetryId, context, true);
     unregister();
     const failures: unknown[] = [];
     try { helper?.dispose(); }
@@ -118,6 +128,7 @@ async function launchBunProcess(engine: Engine, options: BunLauncherOptions, con
     dispatch = message => dispatchBunNetwork(session, message);
     if (engine === "browser") sharedRoute = runtimeSharedObjectRoute(options.runtime);
     const memoryTelemetry = beginMemorySnapshot(engine, memoryTelemetryId, memoryCommandId(options.runtime, context.job));
+    observeMemoryProcess(engine, memoryTelemetryId, context, false);
     return service.launchWorker<RunRequest>(context, {
       workerUrl: options.workerUrl,
       notificationWorkerUrl: options.notificationWorkerUrl,

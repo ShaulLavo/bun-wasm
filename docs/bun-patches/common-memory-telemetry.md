@@ -1,5 +1,11 @@
 # Common memory telemetry
 
+Private iPhone allocation observation adds an opt-in page-side launch callback in
+`web/src/bun-launcher.ts` to correlate existing telemetry IDs with the actual
+process PID, parent PID, job and argv. This original diagnostic host hook changes
+no allocator, memory reader, guest, limit or runtime profile. It is not a shipped
+product change.
+
 | Source | Class | Origin and change |
 | --- | --- | --- |
 | `crates/bunwasm-cli/memory-telemetry.c` and `build.rs` | Port | Original adapter around the existing WASI libc allocation ABI. No upstream allocator implementation is copied or changed. |
