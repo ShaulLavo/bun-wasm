@@ -56,14 +56,15 @@ async function packageIdentity() {
   return result;
 }
 
-function check(config: Options): void {
-  if (config.timeoutMs !== 90_000 || config.profile || config.retryFailures || config.resume) throw new Error("Diagnostic requires unchanged split defaults and 90000 ms bounds");
+export function validateMemoryObservationOptions(config: Options): void {
+  if (config.timeoutMs !== 90_000 || Object.values(config.installTimeouts).some(value => value !== 90_000)
+    || config.profile !== "split" || config.retryFailures || config.resume) throw new Error("Diagnostic requires unchanged split defaults and 90000 ms bounds");
   if (config.frameworks.join() !== "tanstack-start" || config.engines.join() !== "spidermonkey" || config.browsers.join() !== "iphone-safari") throw new Error("Diagnostic permits only TanStack Start, SpiderMonkey, iPhone Safari");
   if (!config.iphoneControlUrl || !config.iphoneAgentCommand || config.deviceUDID !== "99A393DC-CDEC-4B17-A138-3202D9817838") throw new Error("Missing exact visible iPhone configuration");
 }
 
 export async function observe(config: Options, signal: AbortSignal): Promise<void> {
-  check(config);
+  validateMemoryObservationOptions(config);
   const identity = await initialReport(config);
   if (identity.source.dirty) throw new Error("Diagnostic source is not committed and clean");
   const { iphoneControlUrl, iphoneAgentCommand, deviceUDID } = config;
@@ -148,7 +149,7 @@ export async function observe(config: Options, signal: AbortSignal): Promise<voi
 if (import.meta.main) {
   const preflight = process.argv.includes("--preflight");
   const config = options(process.argv.slice(2).filter(arg => arg !== "--preflight"));
-  check(config);
+  validateMemoryObservationOptions(config);
   const report = await initialReport(config);
   if (report.source.dirty) throw new Error("Diagnostic source must be committed and clean");
   if (preflight) console.log(JSON.stringify({ source: report.source, deadlineMs: config.timeoutMs, bounds: "install/dev 90000; cleanup 20000" }));
