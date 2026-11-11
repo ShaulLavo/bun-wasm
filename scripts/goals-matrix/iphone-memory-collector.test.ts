@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hasChildCoverage, sanitizeChild, type ChildObservation } from "./iphone-memory-collector";
+import { hasChildCoverage, failedChildCoverage, sanitizeChild, type ChildObservation } from "./iphone-memory-collector";
 import type { MemorySnapshot } from "../../web/src/memory-telemetry";
 
 function observation(): ChildObservation {
@@ -30,4 +30,15 @@ test("sanitization preserves unknown SM counters and excludes raw argv", () => {
   expect(safe).toContain('"engineCounters":{}');
   expect(safe).not.toContain("/tmp/__sm_memory_positive.ts");
   expect(safe).not.toContain("runtime:7");
+});
+
+test("failed-child coverage names missing counters rather than crediting the shell or unknown capacity", () => {
+  const row = observation(); row.process.exit = { kind: "exited", code: 134 };
+  if (!row.terminal) throw new Error("Missing fixture terminal");
+  row.terminal.allocatorFailure = { bytes: 1_048_576, category: "libc.posix_memalign" };
+  expect(failedChildCoverage(row)).toEqual([]);
+  row.terminal.wasmCapacityBytes = null;
+  expect(failedChildCoverage(row)).toContain("wasmCapacityBytes");
+  row.process.id = "shell";
+  expect(failedChildCoverage(row)).toContain("exact process and command correlation");
 });

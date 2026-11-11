@@ -54,7 +54,7 @@ export function armMemoryCollector(): void {
 export function hasChildCoverage(row: ChildObservation): boolean {
   const { process, live, terminal } = row;
   if (!live || !terminal || process.engine !== "spidermonkey" || process.pid <= 0 || process.parentPid <= 0) return false;
-  if (process.exit?.kind !== "exited" || process.exit.code !== 0 || live.terminal || !terminal.terminal || live.id !== terminal.id || process.id !== live.id || live.commandId !== terminal.commandId) return false;
+  if (!process.terminal || process.exit?.kind !== "exited" || process.exit.code !== 0 || live.terminal || !terminal.terminal || live.id !== terminal.id || process.id !== live.id || live.commandId !== terminal.commandId) return false;
   if (!process.argv.some(value => value.includes("__sm_memory_positive.ts"))) return false;
   return [live, terminal].every(snapshot => snapshot.engine === "spidermonkey"
     && Number(snapshot.commandId.slice(snapshot.commandId.lastIndexOf(":") + 1)) === process.job
@@ -62,6 +62,23 @@ export function hasChildCoverage(row: ChildObservation): boolean {
     && typeof snapshot.allocatorLiveBytes === "number" && snapshot.allocatorLiveBytes > 0
     && typeof snapshot.allocatorPeakBytes === "number" && snapshot.allocatorPeakBytes >= snapshot.allocatorLiveBytes
     && snapshot.memoryLimitBytes === 1_073_741_824 && snapshot.jsHeapBytes === null);
+}
+
+export function failedChildCoverage(row: ChildObservation): string[] {
+  const missing: string[] = [];
+  const snapshot = row.terminal;
+  if (!snapshot) return ["terminal child snapshot"];
+  if (!row.live || row.live.id !== snapshot.id) missing.push("matching live child snapshot");
+  if (!row.process.terminal || row.process.exit === null || row.process.exit.code === 0) missing.push("terminal nonzero child outcome");
+  if (row.process.id !== snapshot.id || Number(snapshot.commandId.slice(snapshot.commandId.lastIndexOf(":") + 1)) !== row.process.job) missing.push("exact process and command correlation");
+  if (snapshot.engine !== "spidermonkey" || !snapshot.terminal) missing.push("terminal SM identity");
+  for (const key of ["wasmCapacityBytes", "memoryLimitBytes", "allocatorLiveBytes", "allocatorPeakBytes"]) {
+    const value: unknown = Reflect.get(snapshot, key);
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) missing.push(key);
+  }
+  const failure = snapshot.frozenAllocatorFailure ?? snapshot.allocatorFailure ?? snapshot.failedAllocation;
+  if (!failure || typeof failure.bytes !== "number" || !failure.category) missing.push("numeric allocation request and failure category");
+  return missing;
 }
 
 export function sanitizeChild(row: ChildObservation): unknown {

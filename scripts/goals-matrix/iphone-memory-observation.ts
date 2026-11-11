@@ -1,4 +1,4 @@
-import { appendFile, writeFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Runtime } from "waffle";
 import { options, initialReport, playgroundURL, type Options } from "./run";
@@ -7,8 +7,9 @@ import { createIphoneTransport } from "./iphone-transport";
 import { command, ready, start, stopServer, terminal } from "./playground";
 import { bounded } from "./bounded";
 import { withSignals } from "./lifetime";
-import { armMemoryCollector, hasChildCoverage, sanitizeChild, type ChildObservation } from "./iphone-memory-collector";
+import { armMemoryCollector, hasChildCoverage, failedChildCoverage, sanitizeChild, type ChildObservation } from "./iphone-memory-collector";
 import type { Transport } from "./transport";
+import { object } from "./evidence";
 
 declare const playground: { fs: Runtime["filesystem"] };
 interface Phase { phase: string; status: "pass" | "fail"; timeoutMs: number; durationMs: number; error?: string }
@@ -86,12 +87,16 @@ export async function observe(config: Options, signal: AbortSignal): Promise<voi
   async function persistChildren(): Promise<void> {
     const rows = (await collect()).filter(row => row.process.stage === "dev");
     const failed = rows.filter(row => row.terminal?.terminal && row.process.exit !== null && row.process.exit.code !== 0);
-    const allocationFailed = failed.filter(row => row.terminal?.allocatorFailure || row.terminal?.frozenAllocatorFailure || row.terminal?.failedAllocation);
+    const recorded = rows.filter(row => {
+      const snapshot = row.terminal ?? row.live;
+      return snapshot?.allocatorFailure || snapshot?.frozenAllocatorFailure || snapshot?.failedAllocation;
+    });
+    const allocationFailed = failed.filter(row => recorded.includes(row));
+    const coverage = recorded.map(row => ({ pid: row.process.pid, missing: failedChildCoverage(row) }));
     await save("raw-numeric-child-snapshots.json", { capturedAt: new Date().toISOString(), refresh: false,
-      failedChildren: failed.map(sanitizeChild), allocationFailedChildCount: allocationFailed.length,
-      terminalChildren: rows.filter(row => row.terminal?.terminal).map(sanitizeChild),
-      liveChildren: rows.filter(row => !row.terminal).map(sanitizeChild),
-      ambiguous: allocationFailed.length !== 1,
+      children: rows.map(sanitizeChild), failedChildPids: failed.map(row => row.process.pid),
+      allocationFailedChildCount: allocationFailed.length, coverage,
+      ambiguous: allocationFailed.length !== 1 || coverage.some(row => row.missing.length > 0),
       missing: allocationFailed.length ? [] : ["No terminal failed child with a recorded allocator failure was observed"] });
     result.snapshotPersistedAt = new Date().toISOString();
     result.allocatorFailedChildCount = allocationFailed.length;
@@ -147,5 +152,12 @@ if (import.meta.main) {
   const report = await initialReport(config);
   if (report.source.dirty) throw new Error("Diagnostic source must be committed and clean");
   if (preflight) console.log(JSON.stringify({ source: report.source, deadlineMs: config.timeoutMs, bounds: "install/dev 90000; cleanup 20000" }));
-  else await withSignals(signal => observe(config, signal));
+  else {
+    await withSignals(signal => observe(config, signal));
+    const result = object(JSON.parse(await readFile(join(config.output, "RESULT.json"), "utf8")));
+    const cleanupFailed = Array.isArray(result.phases) && result.phases.some((row: unknown) => {
+      const value = object(row); return value.phase === "cleanup" && value.status === "fail";
+    });
+    if (result.productAttempts !== 1 || cleanupFailed || Array.isArray(result.evidenceErrors) && result.evidenceErrors.length) process.exitCode = 1;
+  }
 }
