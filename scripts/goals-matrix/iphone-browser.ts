@@ -48,6 +48,7 @@ export function presentIphonePreview(url: string | null): void {
   frame.title = "Goals framework preview";
   frame.style.cssText = "position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483647;background:white";
   frame.src = url;
+  frame.addEventListener("load", () => frame.focus(), { once: true });
   document.body.appendChild(frame);
 }
 
@@ -57,6 +58,7 @@ export function armIphoneClick(button: string, clicked: string): IphoneClickArm 
   const before = document.querySelector(clicked)?.textContent?.trim() ?? "";
   if (!target || target.disabled) return { ready: false, before };
   if (!/\b0\b/.test(before)) throw new Error(`iPhone counter must start at zero, received ${before}`);
+  if (!document.hasFocus()) return { ready: false, before };
   target.scrollIntoView({ block: "center" });
   const box = target.getBoundingClientRect();
   if (document.visibilityState !== "visible" || document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) !== target) throw new Error("iPhone counter is not visibly hittable");
