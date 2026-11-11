@@ -6,10 +6,10 @@ import { parseMemoryProfile, profileAsset, requireProfileEngine, verifyMemoryPro
 test("memory profile is explicit and independent of engine selection", async () => {
   expect(parseMemoryProfile(null)).toBe("split");
   expect(parseMemoryProfile("shared-group")).toBe("shared-group");
-  for (const value of ["", "shared", "jsc", "quickjs", 1]) expect(() => parseMemoryProfile(value)).toThrow("Unknown Bun program memory profile");
+  for (const value of ["", "shared", "jsc", "quickjs", 1]) expect(() => parseMemoryProfile(value)).toThrow("Unknown Bun program profile");
   for (const engine of ["quickjs", "jsc"] as const) expect(() => requireProfileEngine(engine, "shared-group")).not.toThrow();
   for (const engine of ["browser", "spidermonkey"] as const) {
-    await expect(loadEngineProgram(engine, "shared-group", () => {})).rejects.toThrow("unavailable");
+    await expect(loadEngineProgram(engine, "shared-group", () => {})).rejects.toThrow("does not support");
   }
 });
 
@@ -42,8 +42,8 @@ test("both production pages validate selection before creating one runtime with 
       for (const profile of ["split", "shared-group"]) {
         await new Page("?engine=quickjs&mode=memory&profile=" + profile).start();
       }
-      assert.throws(() => new Page("?profile=shared"), /Unknown Bun program memory profile/);
-      assert.throws(() => new Page("?engine=browser&profile=shared-group"), /unavailable/);
+      assert.throws(() => new Page("?profile=shared"), /Unknown Bun program profile/);
+      assert.throws(() => new Page("?engine=browser&profile=shared-group"), /does not support/);
     }
     assert.equal(requests.length, 4);
     for (const request of requests) assert.deepEqual(request.memoryGroups, BUN_MEMORY_GROUP_POLICY);

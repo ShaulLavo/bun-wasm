@@ -5,12 +5,12 @@ export type ProgramMemoryProfile = "split" | "shared-group";
 export function parseMemoryProfile(value: unknown): ProgramMemoryProfile {
   if (value === null || value === undefined || value === "split") return "split";
   if (value === "shared-group") return value;
-  throw new TypeError(`Unknown Bun program memory profile: ${String(value)}`);
+  throw new TypeError(`Unknown Bun program profile: ${String(value)}`);
 }
 
 export function requireProfileEngine(engine: Engine, profile: ProgramMemoryProfile): void {
   if (profile === "shared-group" && engine !== "quickjs" && engine !== "jsc") {
-    throw new TypeError(`Bun ${engine} shared-group profile is unavailable in this host`);
+    throw new TypeError(`The ${engine} engine does not support the shared-group playground profile`);
   }
 }
 

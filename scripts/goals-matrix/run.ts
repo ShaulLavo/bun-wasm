@@ -112,9 +112,9 @@ function selectedCell(cell: Cell, config: Options): boolean {
   return true;
 }
 export function playgroundURL(base: string, framework: Framework, engine: Engine, profile: ProgramMemoryProfile = "split"): string {
+  requireProfileEngine(engine, profile);
   const url = new URL(base);
   url.searchParams.set("template", framework.template); url.searchParams.set("engine", engine);
-  requireProfileEngine(engine, profile);
   url.searchParams.set("profile", profile);
   url.searchParams.set("prompt", "off"); url.searchParams.set("mode", "memory");
   if (framework.rootPreview) url.searchParams.set("root-previews", "");

@@ -6,10 +6,10 @@ import { finish, type Attempt, type Cell, type Phase, type PhaseResult } from ".
 import type { Transport } from "./transport";
 import { checkClick, command, edit, ready, render, start, openPreview, stopServer, terminal } from "./playground";
 export interface Execution {
+  profile?: ProgramMemoryProfile;
   box: Box;
   framework: Framework;
   url: string;
-  profile?: ProgramMemoryProfile;
   port?: number;
   timeoutMs: number;
   installTimeoutMs?: number;

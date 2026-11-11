@@ -100,6 +100,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
   const runs: { args: string[]; env: Record<string, string>; done: ReturnType<typeof deferred<{ code: number }>>; kills: number[] }[] = [];
   const promptCreates: PromptOptions[] = [];
   const sessionCreates: SessionOptions[] = [];
+  const load = async (url: string) => { loads.push(url); return { module: new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])), size: 8, build: null }; };
   let runtime = { filesystem: filesystem(fixture), disposed: false, dispose: async () => {}, processes: async () => {}, registerAdapter: () => () => {}, registerProgram: () => () => {} };
   const boundary = {
     ...stateModule, ...viewModule, EditorView: View, EditorState,
@@ -108,7 +109,11 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     createRuntime: () => (runtime = { ...runtime }),
     BrowserPrograms: class { ready() { return Promise.resolve({ path: "/bin" }); } dispose() { return Promise.resolve(); } },
     registerModuleScope: async () => true,
-    loadWasm: async (url: string) => { loads.push(url); return { module: {}, size: 1, build: null }; },
+    loadWasm: load,
+    loadEngineProgram: async (engine: keyof typeof engineLoader.ENGINES, profile: string, _update: unknown, url?: string) => {
+      if (profile !== "split") throw new TypeError("UI model fixture has only split program inputs");
+      return load(url ?? engineLoader.ENGINES[engine].wasm);
+    },
     Previews: class { ready = Promise.resolve("ready"); register() {} unregister() {} url() { return "https://preview.test/"; } },
     HostedPreviews: class {},
     linkLocalUrls() {}, openTerminal() {},
@@ -138,7 +143,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     "@codemirror/state": Object.keys(stateModule), "@codemirror/view": Object.keys(viewModule),
     "@xterm/addon-fit": ["FitAddon"], "@xterm/xterm": ["Terminal"],
     waffle: ["createRuntime", "declareModuleMemory", "pages"], "browser-programs": ["BrowserPrograms"],
-    "engine-loader": ["ENGINES", "WasmMissing", "isEngine", "loadWasm", "mb", "registerModuleScope"],
+    "engine-loader": ["ENGINES", "WasmMissing", "isEngine", "loadWasm", "loadEngineProgram", "mb", "registerModuleScope"],
     "preview": ["Previews"], "hosted-previews": ["HostedPreviews"], "terminal-links": ["linkLocalUrls"],
     "terminal-mount": ["openTerminal"],
     "runner": ["startRun"], "bash-web/session": ["BrowserSession"], "bash-web/prompt": ["createPrompt"], "examples": ["examples", "HOME"],
