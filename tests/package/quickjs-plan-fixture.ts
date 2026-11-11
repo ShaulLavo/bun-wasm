@@ -49,3 +49,33 @@ export function sharedQuickjsPair(): { core: Uint8Array<ArrayBuffer>; side: Uint
   const side = module(parts.concat([exported(["quickjs_initialize_memory", "quickjs_apply_data_relocs", "quickjs_call_ctors", "quickjs_register", "quickjs_run"]), code]));
   return { core: tagProgramCore(appendCustomSection(core, "dylink.0", new Uint8Array()), "quickjs"), side };
 }
+
+/** Synthetic linker/staging inputs only; no executable worker or production proof. */
+export function sharedQuickjsPlanPair(): ReturnType<typeof quickjsPair> {
+  const imports = [
+    name("env").concat(name("memory"), [2, 3, 1, 0x80, 0x40]),
+    name("env").concat(name("__indirect_function_table"), [1, 0x70, 0, 1]),
+    name("env").concat(name("__stack_pointer"), [3, 0x7f, 1]),
+  ];
+  const memoryInfo = section(0, name("dylink.0").concat([1, 4, 0, 0, 0, 0]));
+  const coreNames = ["_start", "core_initialize_memory", "__wasm_apply_data_relocs", "__wasm_call_ctors", "bun_core_alloc", "bun_core_bind_engine", "core_checkpoint"];
+  const coreImports = imports.concat([name("runtime_proc").concat(name("signal"), [0, 0])]);
+  const coreBodies = [[], [], [], [], [0x41, 0], [0x20, 0], []];
+  const core = module([
+    memoryInfo,
+    section(1, [3, 0x60, 0, 0, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f]),
+    section(2, [coreImports.length].concat(...coreImports)),
+    section(3, [7, 0, 0, 0, 0, 1, 2, 0]),
+    section(7, [coreNames.length].concat(...coreNames.map((label, index) => entry(label, 0, index + 1)))),
+    section(10, [coreBodies.length].concat(...coreBodies.map(body))),
+  ]);
+  const sideImports = imports.concat([name("env").concat(name("core_checkpoint"), [0, 0])]);
+  const sideNames = ["quickjs_initialize_memory", "quickjs_apply_data_relocs", "quickjs_call_ctors", "quickjs_register", "quickjs_run"];
+  const side = module([
+    memoryInfo, section(1, [1, 0x60, 0, 0]), section(2, [sideImports.length].concat(...sideImports)),
+    section(3, [5, 0, 0, 0, 0, 0]),
+    section(7, [sideNames.length].concat(...sideNames.map((label, index) => entry(label, 0, index + 1)))),
+    section(10, [sideNames.length].concat(...sideNames.map(() => body([])))),
+  ]);
+  return { core: tagProgramCore(core, "quickjs"), side };
+}
