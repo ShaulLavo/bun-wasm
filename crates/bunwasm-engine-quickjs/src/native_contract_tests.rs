@@ -66,3 +66,8 @@ fn frame_stack_native_contracts() {
 fn frame_stack_wasi_contracts() {
     native_contracts("scripts/check-quickjs-frame-wasi.ts");
 }
+
+#[test]
+fn stack_guard_trace_native_contracts() {
+    native_contracts("scripts/check-quickjs-stack-guard-trace.ts");
+}

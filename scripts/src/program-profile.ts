@@ -77,6 +77,15 @@ export function sharedGroupCoreLink(): string[] {
  * for any narrower group memory. The side declares the group address space itself, so a side
  * linked for another stage is refused like its core.
  */
+/** Diagnostic variant: the core imports and runtime calls the QuickJS stack guard trace glue wraps
+ * (crates/bunwasm-engine-quickjs/stack-guard-trace.c), so the Rust engine compiles unchanged. */
+export const QUICKJS_GUARD_TRACE_WRAPS = ["bun_core_dispatch", "bun_core_idle", "bun_core_poll", "bun_core_exit", "JS_NewRuntime", "JS_FreeRuntime"] as const;
+
+/** The link arguments that wrap them, recorded in every QuickJS side receipt. */
+export function quickjsGuardTraceLink(): string[] {
+  return QUICKJS_GUARD_TRACE_WRAPS.map(name => `--wrap=${name}`);
+}
+
 export function sharedGroupSideLink(): string[] {
   return ["--shared", "--shared-memory", `--max-memory=${groupAddressSpaceBytes()}`, "--Bsymbolic", "--no-export-dynamic", "--gc-sections", "--no-entry",
     "--import-memory=env,memory", "--import-table", "--allow-undefined"];
@@ -197,6 +206,10 @@ if (import.meta.main) {
   // A shared-group side links at the group address space, never at the guest memory maximum.
   if (command === "group-address-space" && !kind) {
     console.log(groupAddressSpaceBytes());
+    process.exit(0);
+  }
+  if (command === "guard-trace-wraps" && !kind) {
+    console.log(quickjsGuardTraceLink().join(" "));
     process.exit(0);
   }
   if (command === "link-proof" && kind && output) {

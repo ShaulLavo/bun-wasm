@@ -468,6 +468,7 @@ struct JSRuntime {
     void *user_opaque;
     void *libc_opaque;
     JSRuntimeFinalizerState *finalizers;
+    struct JSBunwasmGuardState *bunwasm_guard; /* NULL while the stack guard trace is off */
 };
 
 struct JSClass {
@@ -1487,7 +1488,16 @@ static JSProperty *add_property(JSContext *ctx,
                                 JSObject *p, JSAtom prop, int prop_flags);
 static void free_property(JSRuntime *rt, JSProperty *pr, int prop_flags);
 static int JS_ToBigInt64Free(JSContext *ctx, int64_t *pres, JSValue val);
-static JSValue JS_ThrowStackOverflow(JSContext *ctx);
+/* bun-wasm: every stack refusal passes the line of its guard to the stack
+   guard trace (quickjs.h). The shift is the number of lines this change adds
+   above the first guard, so a reported site is a line of the unchanged source.
+   scripts/check-quickjs-stack-guard-sites.ts verifies it for every guard. */
+#define JS_BUNWASM_GUARD_LINE_SHIFT 11
+#define JS_ThrowStackOverflow(ctx) \
+    js_throw_stack_overflow_at(ctx, __LINE__ - JS_BUNWASM_GUARD_LINE_SHIFT)
+static JSValue js_throw_stack_overflow_at(JSContext *ctx, int site);
+static void js_bunwasm_guard_free(JSRuntime *rt);
+static JSValue js_bunwasm_guard_stack_read(JSContext *ctx, JSObject *p);
 static void js_frame_free_all(JSRuntime *rt);
 static JSValue JS_ThrowTypeErrorRevokedProxy(JSContext *ctx);
 static JSValue js_proxy_getPrototypeOf(JSContext *ctx, JSValueConst obj);
@@ -3085,6 +3095,7 @@ void JS_FreeRuntime(JSRuntime *rt)
 
     rt->in_free = true;
     JS_FreeValueRT(rt, rt->current_exception);
+    js_bunwasm_guard_free(rt);
 
     list_for_each_safe(el, el1, &rt->job_list) {
         JSJobEntry *e = list_entry(el, JSJobEntry, link);
@@ -9482,10 +9493,10 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
     return JS_EXCEPTION;
 }
 
-static JSValue JS_ThrowStackOverflow(JSContext *ctx)
-{
-    return JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");
-}
+/* bun-wasm: js_throw_stack_overflow_at, at the end of this file, records the
+   refusal in the stack guard trace and then throws this RangeError. These
+   four lines replace four, so the guards below keep their line shift. */
+#define JS_STACK_OVERFLOW_MESSAGE "Maximum call stack size exceeded"
 
 static JSValue JS_ThrowTypeErrorNotAConstructor(JSContext *ctx,
                                                 JSValueConst func_obj)
@@ -44414,7 +44425,7 @@ static JSValue js_error_get_stack(JSContext *ctx, JSValueConst this_val)
     p = JS_VALUE_GET_OBJ(this_val);
     if (p->class_id != JS_CLASS_ERROR)
         return JS_UNDEFINED;
-    return js_dup(p->u.object_data);
+    return unlikely(ctx->rt->bunwasm_guard) ? js_bunwasm_guard_stack_read(ctx, p) : js_dup(p->u.object_data);
 }
 
 static JSValue js_error_set_stack(JSContext *ctx, JSValueConst this_val,
@@ -66742,6 +66753,313 @@ uintptr_t js_std_cmd(int cmd, ...) {
 
     return rv;
 }
+
+/* bun-wasm: stack guard trace (quickjs.h describes what it reports). Once the
+   trace is on, recording calls neither JavaScript nor the allocator. Every
+   loss of information is a sticky invalid bit that only freeing the runtime
+   clears: a reader can trust a trace only while its status has no bit set. */
+#define JS_BUNWASM_GUARD_WALK 1024
+
+_Static_assert(sizeof(JSBunwasmGuardFrame) == 80 && _Alignof(JSBunwasmGuardFrame) == 4,
+               "guard frame layout");
+_Static_assert(offsetof(JSBunwasmGuardFrame, file) == 24 && offsetof(JSBunwasmGuardFrame, line) == 68 &&
+               offsetof(JSBunwasmGuardFrame, column) == 72 && offsetof(JSBunwasmGuardFrame, kind) == 76,
+               "guard frame offsets");
+_Static_assert(sizeof(JSBunwasmGuardEvent) == 532 && _Alignof(JSBunwasmGuardEvent) == 4,
+               "guard event layout");
+_Static_assert(offsetof(JSBunwasmGuardEvent, observer_native_used) == 12 &&
+               offsetof(JSBunwasmGuardEvent, live) == 32 && offsetof(JSBunwasmGuardEvent, newest) == 52,
+               "guard event offsets");
+_Static_assert(sizeof(JSBunwasmGuardStatus) == 24 && _Alignof(JSBunwasmGuardStatus) == 4 &&
+               offsetof(JSBunwasmGuardStatus, waiting) == 20, "guard status layout");
+
+typedef struct JSBunwasmGuardState {
+    uint32_t count;       /* events waiting in 'events' */
+    uint32_t invalid;     /* JS_BUNWASM_GUARD_INVALID_* bits, never cleared */
+    uint32_t reported;    /* 'invalid' as the last take reported it */
+    uint32_t dropped;     /* events lost to a full buffer, saturating */
+    uint32_t sequence;    /* refusals seen, saturating */
+    uint32_t error_count;
+    /* The first recorded error objects, kept alive so that a later read of
+       their stack is matched by identity and not by a reused address. None
+       is ever replaced: a later error that does not fit makes the trace invalid. */
+    JSValue errors[JS_BUNWASM_GUARD_ERRORS];
+    uint32_t error_sequence[JS_BUNWASM_GUARD_ERRORS];
+    uint32_t error_reads[JS_BUNWASM_GUARD_ERRORS];
+    JSBunwasmGuardEvent events[JS_BUNWASM_GUARD_EVENTS];
+} JSBunwasmGuardState;
+
+/* Adds one to a counter, or latches the counter bit once it is saturated. */
+static uint32_t js_bunwasm_guard_next(JSBunwasmGuardState *s, uint32_t *counter)
+{
+    if (*counter == UINT32_MAX) {
+        s->invalid |= JS_BUNWASM_GUARD_INVALID_COUNTER;
+        return *counter;
+    }
+    return ++*counter;
+}
+
+/* Printable ASCII of the start, or the end, of a string. */
+static void js_bunwasm_guard_copy(char *dst, size_t size, JSString *str, bool tail)
+{
+    uint32_t len = str->len, start = 0, i, c;
+
+    if (tail && len > size - 1)
+        start = len - (size - 1);
+    for (i = 0; i < size - 1 && start + i < len; i++) {
+        c = str->is_wide_char ? str16(str)[start + i] : str8(str)[start + i];
+        dst[i] = c >= 0x20 && c < 0x7f ? (char)c : '?';
+    }
+    dst[i] = '\0';
+}
+
+static void js_bunwasm_guard_copy_atom(JSRuntime *rt, char *dst, size_t size,
+                                       JSAtom atom, bool tail)
+{
+    JSAtomStruct *p;
+
+    if (__JS_AtomIsTaggedInt(atom) || atom == JS_ATOM_NULL || atom >= rt->atom_size)
+        return;
+    p = rt->atom_array[atom];
+    if (!atom_is_free(p))
+        js_bunwasm_guard_copy(dst, size, p, tail);
+}
+
+/* The JS_BUNWASM_FRAME_* kind of a live frame, 0 for one it cannot classify.
+   An ordinary bytecode function always runs in a record js_frame_push made,
+   so that record says whether a C call or the dispatch loop entered it. */
+static uint32_t js_bunwasm_guard_kind(JSStackFrame *sf, JSObject **pp)
+{
+    JSObject *p;
+
+    if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
+        return 0;
+    p = *pp = JS_VALUE_GET_OBJ(sf->cur_func);
+    if (!js_class_has_bytecode(p->class_id))
+        return JS_BUNWASM_FRAME_NATIVE;
+    if (p->u.func.function_bytecode->func_kind != JS_FUNC_NORMAL)
+        return JS_BUNWASM_FRAME_COROUTINE;
+    return ((JSExecFrame *)sf)->ordinary_caller ?
+        JS_BUNWASM_FRAME_INLINE : JS_BUNWASM_FRAME_FROM_C;
+}
+
+/* A function's own string "name", as get_func_name reads it, else the name
+   its bytecode carries; then where a bytecode function currently is. */
+static void js_bunwasm_guard_frame(JSContext *ctx, JSBunwasmGuardFrame *out,
+                                   JSStackFrame *sf, uint32_t kind, JSObject *p)
+{
+    JSFunctionBytecode *b = kind == JS_BUNWASM_FRAME_NATIVE ? NULL : p->u.func.function_bytecode;
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, p, JS_ATOM_name);
+    int column = 0;
+
+    out->kind = kind;
+    if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+        JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_STRING)
+        js_bunwasm_guard_copy(out->name, sizeof(out->name), JS_VALUE_GET_STRING(pr->u.value), false);
+    else if (b)
+        js_bunwasm_guard_copy_atom(ctx->rt, out->name, sizeof(out->name), b->func_name, false);
+    if (!b)
+        return;
+    js_bunwasm_guard_copy_atom(ctx->rt, out->file, sizeof(out->file), b->filename, true);
+    if (!sf->cur_pc)
+        return;
+    out->line = find_line_num(ctx, b, sf->cur_pc - b->byte_code_buf - 1, &column);
+    out->column = column;
+}
+
+/* Counts the live frames and copies the newest into 'e'. A frame it cannot
+   classify, or a walk that stops at its bound, makes the trace invalid. */
+static void js_bunwasm_guard_walk(JSContext *ctx, JSBunwasmGuardState *s, JSBunwasmGuardEvent *e)
+{
+    JSStackFrame *sf;
+    JSObject *p = NULL;
+    uint32_t kind, walked = 0, shown = 0;
+
+    for (sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
+        if (walked++ == JS_BUNWASM_GUARD_WALK) {
+            e->live[0] = 1;
+            s->invalid |= JS_BUNWASM_GUARD_INVALID_WALK_TRUNCATED;
+            return;
+        }
+        kind = js_bunwasm_guard_kind(sf, &p);
+        if (kind == 0) {
+            s->invalid |= JS_BUNWASM_GUARD_INVALID_UNKNOWN_FRAME;
+            continue;
+        }
+        e->live[kind]++;
+        if (shown < JS_BUNWASM_GUARD_FRAMES)
+            js_bunwasm_guard_frame(ctx, &e->newest[shown++], sf, kind, p);
+    }
+}
+
+/* Appends one event describing the live frames, or counts it as lost. The
+   sampled native use is this function's own shadow stack position, not the
+   position at the refusing comparison. */
+static no_inline void js_bunwasm_guard_event(JSContext *ctx, JSBunwasmGuardState *s,
+                                             uint32_t event_kind, uint32_t sequence,
+                                             uint32_t site)
+{
+    JSRuntime *rt = ctx->rt;
+    JSBunwasmGuardEvent *e;
+
+    if (s->count == JS_BUNWASM_GUARD_EVENTS) {
+        js_bunwasm_guard_next(s, &s->dropped);
+        s->invalid |= JS_BUNWASM_GUARD_INVALID_EVENT_LOSS;
+        return;
+    }
+    e = &s->events[s->count++];
+    memset(e, 0, sizeof(*e));
+    e->kind = event_kind;
+    e->sequence = sequence;
+    e->site = site;
+    e->observer_native_used = (uint32_t)(rt->stack_top - js_get_stack_pointer());
+    e->native_budget = (uint32_t)rt->stack_size;
+    e->frame_live = (uint32_t)rt->frame_live;
+    e->frame_committed = (uint32_t)rt->frame_committed;
+    e->frame_limit = (uint32_t)rt->frame_limit;
+    js_bunwasm_guard_walk(ctx, s, e);
+}
+
+/* Keeps the RangeError a refusal just threw. Anything else in its place, or
+   no room for it, makes the trace invalid; nothing already kept is replaced. */
+static void js_bunwasm_guard_keep(JSContext *ctx, JSBunwasmGuardState *s, uint32_t sequence)
+{
+    JSValue error = ctx->rt->current_exception;
+    JSObject *p;
+
+    if (!JS_IsObject(error)) {
+        s->invalid |= JS_BUNWASM_GUARD_INVALID_CAPTURE;
+        return;
+    }
+    p = JS_VALUE_GET_OBJ(error);
+    if (p->class_id != JS_CLASS_ERROR ||
+        p->shape->proto != JS_VALUE_GET_OBJ(ctx->native_error_proto[JS_RANGE_ERROR])) {
+        s->invalid |= JS_BUNWASM_GUARD_INVALID_CAPTURE;
+        return;
+    }
+    if (s->error_count == JS_BUNWASM_GUARD_ERRORS) {
+        s->invalid |= JS_BUNWASM_GUARD_INVALID_IDENTITY_CAP;
+        return;
+    }
+    s->error_sequence[s->error_count] = sequence;
+    s->errors[s->error_count++] = js_dup(error);
+}
+
+static no_inline JSValue js_throw_stack_overflow_at(JSContext *ctx, int site)
+{
+    JSBunwasmGuardState *s = ctx->rt->bunwasm_guard;
+    bool formatting = ctx->rt->in_build_stack_trace;
+    uint32_t sequence;
+
+    if (likely(!s))
+        return JS_ThrowRangeError(ctx, JS_STACK_OVERFLOW_MESSAGE);
+    sequence = js_bunwasm_guard_next(s, &s->sequence);
+    js_bunwasm_guard_event(ctx, s, formatting ? JS_BUNWASM_GUARD_FORMAT_THROW : JS_BUNWASM_GUARD_THROW,
+                           sequence, site);
+    JS_ThrowRangeError(ctx, JS_STACK_OVERFLOW_MESSAGE);
+    if (!formatting)
+        js_bunwasm_guard_keep(ctx, s, sequence);
+    return JS_EXCEPTION;
+}
+
+/* The stored stack of an error, as before; a read of a kept error's stack is
+   an event that names the refusal and the reader. For such an event 'site'
+   is which read of that error it is, from 1. */
+static no_inline JSValue js_bunwasm_guard_stack_read(JSContext *ctx, JSObject *p)
+{
+    JSBunwasmGuardState *s = ctx->rt->bunwasm_guard;
+    uint32_t i;
+
+    for (i = 0; i < s->error_count; i++) {
+        if (JS_VALUE_GET_OBJ(s->errors[i]) != p)
+            continue;
+        if (s->error_reads[i] == JS_BUNWASM_GUARD_READS) {
+            s->invalid |= JS_BUNWASM_GUARD_INVALID_READ_CAP;
+            continue;
+        }
+        js_bunwasm_guard_event(ctx, s, JS_BUNWASM_GUARD_STACK_READ, s->error_sequence[i],
+                               ++s->error_reads[i]);
+    }
+    return js_dup(p->u.object_data);
+}
+
+/* Teardown only: releasing the kept errors can run finalizers. */
+static void js_bunwasm_guard_free(JSRuntime *rt)
+{
+    JSBunwasmGuardState *s = rt->bunwasm_guard;
+    uint32_t i;
+
+    if (!s)
+        return;
+    rt->bunwasm_guard = NULL;
+    for (i = 0; i < s->error_count; i++)
+        JS_FreeValueRT(rt, s->errors[i]);
+    js_free_rt(rt, s);
+}
+
+int JS_bunwasm_EnableStackGuardTrace(JSRuntime *rt)
+{
+    if (!rt->bunwasm_guard)
+        rt->bunwasm_guard = js_mallocz_rt(rt, sizeof(JSBunwasmGuardState));
+    return rt->bunwasm_guard ? 0 : -1;
+}
+
+bool JS_bunwasm_StackGuardPending(JSRuntime *rt)
+{
+    JSBunwasmGuardState *s = rt->bunwasm_guard;
+
+    return s && (s->count != 0 || s->invalid != s->reported);
+}
+
+uint32_t JS_bunwasm_TakeStackGuardEvents(JSRuntime *rt, JSBunwasmGuardEvent *events,
+                                         uint32_t capacity, JSBunwasmGuardStatus *status)
+{
+    JSBunwasmGuardState *s = rt->bunwasm_guard;
+    uint32_t taken;
+
+    memset(status, 0, sizeof(*status));
+    if (!s)
+        return 0;
+    taken = s->count < capacity ? s->count : capacity;
+    memcpy(events, s->events, taken * sizeof(*events));
+    memmove(s->events, s->events + taken, (s->count - taken) * sizeof(*events));
+    s->count -= taken;
+    s->reported = s->invalid;
+    status->enabled = 1;
+    status->invalid = s->invalid;
+    status->dropped = s->dropped;
+    status->sequence = s->sequence;
+    status->errors = s->error_count;
+    status->waiting = s->count;
+    return taken;
+}
+
+/* The errno this code's libc calls set, for a trace writer that must leave
+   it as it found it. cutils.h includes errno.h only for some targets. */
+#include <errno.h>
+
+int JS_bunwasm_GetErrno(void)
+{
+    return errno;
+}
+
+void JS_bunwasm_SetErrno(int value)
+{
+    errno = value;
+}
+
+#ifdef JS_BUNWASM_GUARD_TEST
+/* Host controls only: brings the counters next to saturation so the counter
+   bit can be tested without four billion refusals. Never built into a guest. */
+void JS_bunwasm_StackGuardTestSaturate(JSRuntime *rt)
+{
+    JSBunwasmGuardState *s = rt->bunwasm_guard;
+
+    if (s)
+        s->sequence = UINT32_MAX - 1;
+}
+#endif
 
 #undef malloc
 #undef free

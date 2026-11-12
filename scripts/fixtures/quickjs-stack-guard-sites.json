@@ -1,0 +1,102 @@
+{
+  "baselineCommit": "0def720c821873c5f57b53f799a294376e883f19",
+  "baselineBlob": "93f9bb02ccc1f99adbdf91ee559c269fbfc11f76",
+  "baselineHeaderBlob": "eff75cf2c09d018fc0fe059b257a1a14e93c07b8",
+  "changedBlob": "2c77a2a833c50b89164da190946f76afcbd559e2",
+  "changedHeaderBlob": "291f913bc3ef549e56c4bd21472f48f36694e7fa",
+  "shift": 11,
+  "sites": [
+    {
+      "line": 3802,
+      "holder": "js_frame_new_chunk"
+    },
+    {
+      "line": 3846,
+      "holder": "js_frame_push_chunk"
+    },
+    {
+      "line": 7416,
+      "holder": "js_call_c_function_data"
+    },
+    {
+      "line": 7541,
+      "holder": "js_call_c_closure"
+    },
+    {
+      "line": 18782,
+      "holder": "js_call_c_function"
+    },
+    {
+      "line": 18908,
+      "holder": "js_call_bound_function"
+    },
+    {
+      "line": 19069,
+      "holder": "JS_CallBytecode"
+    },
+    {
+      "line": 22262,
+      "holder": "async_func_resume"
+    },
+    {
+      "line": 24188,
+      "holder": "next_token"
+    },
+    {
+      "line": 24839,
+      "holder": "json_next_token"
+    },
+    {
+      "line": 29965,
+      "holder": "js_parse_stmt_push"
+    },
+    {
+      "line": 32982,
+      "holder": "js_inner_module_linking"
+    },
+    {
+      "line": 33558,
+      "holder": "gather_available_ancestors"
+    },
+    {
+      "line": 33607,
+      "holder": "js_async_module_execution_rejected"
+    },
+    {
+      "line": 33765,
+      "holder": "js_inner_module_evaluation"
+    },
+    {
+      "line": 40616,
+      "holder": "JS_WriteObjectRec"
+    },
+    {
+      "line": 41913,
+      "holder": "JS_ReadObjectRec"
+    },
+    {
+      "line": 46121,
+      "holder": "JS_FlattenIntoArray"
+    },
+    {
+      "line": 52559,
+      "holder": "json_parse_value"
+    },
+    {
+      "line": 52785,
+      "holder": "internalize_json_property"
+    },
+    {
+      "line": 53076,
+      "holder": "js_json_to_str"
+    },
+    {
+      "line": 53634,
+      "holder": "get_proxy_method1"
+    },
+    {
+      "line": 54476,
+      "holder": "js_proxy_isArray"
+    }
+  ]
+}

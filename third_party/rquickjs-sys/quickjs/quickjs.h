@@ -690,6 +690,71 @@ JS_EXTERN uint32_t JS_bunwasm_GetAllocationFailure(JSRuntime *rt,
                                                  uint64_t *size, bool *size_known);
 JS_EXTERN void JS_bunwasm_ClearAllocationFailure(JSRuntime *rt);
 
+/* bun-wasm: stack guard trace, a diagnostic. Off until enabled, and never
+   turned off before the runtime is freed. Each "Maximum call stack size
+   exceeded" refusal is recorded at its guard, before the error object and its
+   stack are built, without calling JavaScript or the allocator. Fixed layout;
+   names are truncated printable-ASCII copies, never pointers or JS values. */
+#define JS_BUNWASM_GUARD_EVENTS 16
+#define JS_BUNWASM_GUARD_FRAMES 6
+#define JS_BUNWASM_GUARD_ERRORS 8
+#define JS_BUNWASM_GUARD_READS 8
+#define JS_BUNWASM_GUARD_THROW 1        /* a refusal outside stack formatting */
+#define JS_BUNWASM_GUARD_FORMAT_THROW 2 /* a refusal while a stack was being formatted */
+#define JS_BUNWASM_GUARD_STACK_READ 3   /* the stack of a kept error was read */
+#define JS_BUNWASM_FRAME_NATIVE 1       /* a native function, bound function or proxy */
+#define JS_BUNWASM_FRAME_FROM_C 2       /* ordinary bytecode, entered through a C call */
+#define JS_BUNWASM_FRAME_INLINE 3       /* ordinary bytecode, entered by the dispatch loop */
+#define JS_BUNWASM_FRAME_COROUTINE 4    /* generator or async bytecode */
+/* Sticky reasons a trace is incomplete. Taking events never clears them. */
+#define JS_BUNWASM_GUARD_INVALID_EVENT_LOSS (1u << 0)     /* an event did not fit */
+#define JS_BUNWASM_GUARD_INVALID_IDENTITY_CAP (1u << 1)   /* an error was not kept: all slots used */
+#define JS_BUNWASM_GUARD_INVALID_READ_CAP (1u << 2)       /* a kept error was read too often */
+#define JS_BUNWASM_GUARD_INVALID_CAPTURE (1u << 3)        /* a refusal left no RangeError to keep */
+#define JS_BUNWASM_GUARD_INVALID_UNKNOWN_FRAME (1u << 4)  /* a live frame had no function */
+#define JS_BUNWASM_GUARD_INVALID_WALK_TRUNCATED (1u << 5) /* the frame walk stopped at its bound */
+#define JS_BUNWASM_GUARD_INVALID_COUNTER (1u << 6)        /* a counter saturated */
+typedef struct JSBunwasmGuardFrame {
+    char name[24];
+    char file[44]; /* the end of the file name */
+    int32_t line, column; /* 0 when unknown */
+    uint32_t kind; /* JS_BUNWASM_FRAME_* */
+} JSBunwasmGuardFrame;
+typedef struct JSBunwasmGuardEvent {
+    uint32_t kind;     /* JS_BUNWASM_GUARD_* */
+    uint32_t sequence; /* which refusal this event belongs to, from 1 */
+    /* quickjs.c line of the guard that refused; for a stack read, which read
+       of that error it is, from 1 */
+    uint32_t site;
+    /* Native stack in use where the observer sampled it, below the guard:
+       not the exact use at the refusing comparison, nor the host's headroom. */
+    uint32_t observer_native_used, native_budget;
+    uint32_t frame_live, frame_committed, frame_limit;
+    /* live activations by JS_BUNWASM_FRAME_* kind; index 0 is 1 when the
+       walk stopped at its bound and the counts are of the newest frames */
+    uint32_t live[5];
+    JSBunwasmGuardFrame newest[JS_BUNWASM_GUARD_FRAMES]; /* newest first */
+} JSBunwasmGuardEvent;
+typedef struct JSBunwasmGuardStatus {
+    uint32_t enabled;  /* 1 when this runtime has a trace */
+    uint32_t invalid;  /* JS_BUNWASM_GUARD_INVALID_* bits since the trace started */
+    uint32_t dropped;  /* events lost to a full buffer since the trace started, saturating */
+    uint32_t sequence; /* refusals seen, saturating */
+    uint32_t errors;   /* error objects kept, at most JS_BUNWASM_GUARD_ERRORS */
+    uint32_t waiting;  /* events still waiting after this take */
+} JSBunwasmGuardStatus;
+/* Starts recording. Returns -1 when the trace cannot be allocated. */
+JS_EXTERN int JS_bunwasm_EnableStackGuardTrace(JSRuntime *rt);
+/* True when events wait or the invalid bits changed since the last take. */
+JS_EXTERN bool JS_bunwasm_StackGuardPending(JSRuntime *rt);
+/* Moves up to 'capacity' waiting events, oldest first, into 'events', fills
+   'status' and returns how many events moved. */
+JS_EXTERN uint32_t JS_bunwasm_TakeStackGuardEvents(JSRuntime *rt, JSBunwasmGuardEvent *events,
+                                                   uint32_t capacity, JSBunwasmGuardStatus *status);
+/* errno as this library's libc sees it, saved and restored by a trace writer. */
+JS_EXTERN int JS_bunwasm_GetErrno(void);
+JS_EXTERN void JS_bunwasm_SetErrno(int value);
+
 /* atom support */
 #define JS_ATOM_NULL 0
 

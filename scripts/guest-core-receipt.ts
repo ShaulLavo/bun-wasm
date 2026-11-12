@@ -3,7 +3,7 @@ import { lstatSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isSupportedPairedEngine, programKindForBuild, tagProgramCore, verifyProgramSide, type SupportedPairedEngine } from "../src/engine-kind.ts";
 import { captureSourceManifest, guestBuilds, hash, run, sourceOptions, type SourceOptions } from "./guest-source-manifest.ts";
-import { parseProgramProfile, SHARED_GROUP_OPTIMIZER, sharedGroupCoreLink, sharedGroupEnvironment, sharedGroupSideLink, verifySharedSysroot,
+import { parseProgramProfile, quickjsGuardTraceLink, SHARED_GROUP_OPTIMIZER, sharedGroupCoreLink, sharedGroupEnvironment, sharedGroupSideLink, verifySharedSysroot,
   verifySplitSysroot, type ProgramProfile } from "./src/program-profile.ts";
 
 export interface ProgramInputSnapshot {
@@ -205,7 +205,8 @@ export async function captureProgramInputs(options: SourceOptions, scope: Progra
     ? { target: "wasm32-wasip1", release: true, locked: true, offline: true, buildStd: false, optimizer,
       environment: Object.fromEntries(["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS", "CFLAGS_wasm32_wasip1", "CXXFLAGS_wasm32_wasip1"].map(name => [name, process.env[name] ?? ""])) }
     : { target: "wasm32-wasip1", release: true, locked: true, offline: true, buildStd: ["std", "panic_abort"], environment: engineEnvironment(scope, options.sysroot),
-      link: ["--shared", "--Bsymbolic", "--no-export-dynamic", "--gc-sections", "--no-entry", "--import-memory=env,memory", "--import-table", "--allow-undefined"], spillPointers: scope === "jsc", smokeExports: false };
+      link: ["--shared", "--Bsymbolic", "--no-export-dynamic", "--gc-sections", "--no-entry", "--import-memory=env,memory", "--import-table", "--allow-undefined"]
+        .concat(scope === "quickjs" ? quickjsGuardTraceLink() : []), spillPointers: scope === "jsc", smokeExports: false };
   const content = { selection: selected, command, groups: manifest.groups, tools: manifest.tools, omissions: manifest.omissions };
   return { schema: 1, scope, source: manifest.source, content, contentSha256: hash(JSON.stringify(content)) };
 }
@@ -227,7 +228,7 @@ function sharedGroupContent(options: SourceOptions, scope: ProgramInputSnapshot[
   const base = { target: "wasm32-wasip1", release: true, locked: true, offline: true, buildStd: ["std", "panic_abort"], environment };
   const command = scope === "core"
     ? { ...base, optimizer: SHARED_GROUP_OPTIMIZER, link: sharedGroupCoreLink(), finalize: "core_initialize_memory" }
-    : { ...base, link: sharedGroupSideLink(), spillPointers: scope === "jsc", smokeExports: false };
+    : { ...base, link: sharedGroupSideLink().concat(scope === "quickjs" ? quickjsGuardTraceLink() : []), spillPointers: scope === "jsc", smokeExports: false };
   const selection = core ?? { kind: scope, profile: "shared-group" };
   return { selection, sharedSysroot, command, groups: manifest.groups, tools: manifest.tools, omissions: manifest.omissions };
 }

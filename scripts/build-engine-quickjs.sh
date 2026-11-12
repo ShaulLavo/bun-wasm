@@ -61,6 +61,12 @@ sysroot=$("$RUSTC" --print sysroot)
 "$CC_wasm32_wasip1" --target=wasm32-wasip1 --sysroot="$BUN_WASM_SYSROOT" -fPIC "${init_profile[@]}" -O2 -fno-builtin-malloc -fno-builtin-free \
   -DENGINE_CTOR_VALUE=quickjs_ctor_value -c "$root/scripts/src/engine-init.c" -o "$out/engine-init.o"
 archive="$CARGO_TARGET_DIR/wasm32-wasip1/release/libbunwasm_engine_quickjs.a"
+# Diagnostic variant: the stack guard trace glue, linked by wrapping core imports and runtime calls
+# (docs/bun-patches/quickjs-stack-guard-trace.md); the Rust archive is unchanged.
+"$CC_wasm32_wasip1" --target=wasm32-wasip1 --sysroot="$BUN_WASM_SYSROOT" -fPIC "${init_profile[@]}" -O2 \
+  -I "$root/third_party/rquickjs-sys/quickjs" \
+  -c "$root/crates/bunwasm-engine-quickjs/stack-guard-trace.c" -o "$out/stack-guard-trace.o"
+read -r -a guard_trace_link <<< "$(bun "$root/scripts/src/program-profile.ts" guard-trace-wraps)"
 group_objects=()
 if [[ ${#group_errno_wraps[@]} -gt 0 ]]; then
   "$CC_wasm32_wasip1" --target=wasm32-wasip1 --sysroot="$BUN_WASM_SYSROOT" -fPIC "${init_profile[@]}" -O2 \
@@ -79,9 +85,9 @@ else
 fi
 args=()
 for name in "${exports[@]}"; do args+=("--export=$name"); done
-"$WASI_SDK_PATH/bin/wasm-ld" --shared "${link_profile[@]}" --Bsymbolic --no-export-dynamic --gc-sections --no-entry \
+"$WASI_SDK_PATH/bin/wasm-ld" --shared "${link_profile[@]}" "${guard_trace_link[@]}" --Bsymbolic --no-export-dynamic --gc-sections --no-entry \
   --import-memory=env,memory --import-table --allow-undefined "${args[@]}" \
-  -o "$out/engine.implicit.wasm" "$out/engine-init.o" "${group_objects[@]}" "$archive"
+  -o "$out/engine.implicit.wasm" "$out/engine-init.o" "$out/stack-guard-trace.o" "${group_objects[@]}" "$archive"
 node "$root/scripts/src/engine-explicit-init.ts" quickjs "$out/engine.implicit.wasm" "$out/engine.wasm" "${explicit_profile[@]}"
 wasm-tools validate "$out/engine.wasm"
 if [[ -n "$inputs" ]]; then

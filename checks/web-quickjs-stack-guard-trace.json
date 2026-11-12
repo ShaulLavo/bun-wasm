@@ -1,0 +1,5 @@
+{
+  "owner": "web",
+  "path": "scripts/quickjs-stack-guard-trace.test.ts",
+  "localRuntime": true
+}

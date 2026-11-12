@@ -2366,3 +2366,105 @@ pub const JS_ATOM_Symbol_dispose: _bindgen_ty_4 = 240;
 pub const JS_ATOM_Symbol_asyncDispose: _bindgen_ty_4 = 241;
 pub const JS_ATOM_END: _bindgen_ty_4 = 242;
 pub type _bindgen_ty_4 = ::core::ffi::c_uint;
+// bun-wasm: stack guard trace (quickjs.h), written in bindgen's form. The same
+// block is in wasm32-wasip1.rs; quickjs.c asserts the C layout.
+pub const JS_BUNWASM_GUARD_EVENTS: u32 = 16;
+pub const JS_BUNWASM_GUARD_FRAMES: u32 = 6;
+pub const JS_BUNWASM_GUARD_ERRORS: u32 = 8;
+pub const JS_BUNWASM_GUARD_READS: u32 = 8;
+pub const JS_BUNWASM_GUARD_THROW: u32 = 1;
+pub const JS_BUNWASM_GUARD_FORMAT_THROW: u32 = 2;
+pub const JS_BUNWASM_GUARD_STACK_READ: u32 = 3;
+pub const JS_BUNWASM_FRAME_NATIVE: u32 = 1;
+pub const JS_BUNWASM_FRAME_FROM_C: u32 = 2;
+pub const JS_BUNWASM_FRAME_INLINE: u32 = 3;
+pub const JS_BUNWASM_FRAME_COROUTINE: u32 = 4;
+pub const JS_BUNWASM_GUARD_INVALID_EVENT_LOSS: u32 = 1;
+pub const JS_BUNWASM_GUARD_INVALID_IDENTITY_CAP: u32 = 2;
+pub const JS_BUNWASM_GUARD_INVALID_READ_CAP: u32 = 4;
+pub const JS_BUNWASM_GUARD_INVALID_CAPTURE: u32 = 8;
+pub const JS_BUNWASM_GUARD_INVALID_UNKNOWN_FRAME: u32 = 16;
+pub const JS_BUNWASM_GUARD_INVALID_WALK_TRUNCATED: u32 = 32;
+pub const JS_BUNWASM_GUARD_INVALID_COUNTER: u32 = 64;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct JSBunwasmGuardFrame {
+    pub name: [::core::ffi::c_char; 24usize],
+    pub file: [::core::ffi::c_char; 44usize],
+    pub line: i32,
+    pub column: i32,
+    pub kind: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of JSBunwasmGuardFrame"][::core::mem::size_of::<JSBunwasmGuardFrame>() - 80usize];
+    ["Alignment of JSBunwasmGuardFrame"][::core::mem::align_of::<JSBunwasmGuardFrame>() - 4usize];
+    ["Offset of field: JSBunwasmGuardFrame::name"]
+        [::core::mem::offset_of!(JSBunwasmGuardFrame, name) - 0usize];
+    ["Offset of field: JSBunwasmGuardFrame::file"]
+        [::core::mem::offset_of!(JSBunwasmGuardFrame, file) - 24usize];
+    ["Offset of field: JSBunwasmGuardFrame::line"]
+        [::core::mem::offset_of!(JSBunwasmGuardFrame, line) - 68usize];
+    ["Offset of field: JSBunwasmGuardFrame::column"]
+        [::core::mem::offset_of!(JSBunwasmGuardFrame, column) - 72usize];
+    ["Offset of field: JSBunwasmGuardFrame::kind"]
+        [::core::mem::offset_of!(JSBunwasmGuardFrame, kind) - 76usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct JSBunwasmGuardEvent {
+    pub kind: u32,
+    pub sequence: u32,
+    pub site: u32,
+    pub observer_native_used: u32,
+    pub native_budget: u32,
+    pub frame_live: u32,
+    pub frame_committed: u32,
+    pub frame_limit: u32,
+    pub live: [u32; 5usize],
+    pub newest: [JSBunwasmGuardFrame; 6usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of JSBunwasmGuardEvent"][::core::mem::size_of::<JSBunwasmGuardEvent>() - 532usize];
+    ["Alignment of JSBunwasmGuardEvent"][::core::mem::align_of::<JSBunwasmGuardEvent>() - 4usize];
+    ["Offset of field: JSBunwasmGuardEvent::site"]
+        [::core::mem::offset_of!(JSBunwasmGuardEvent, site) - 8usize];
+    ["Offset of field: JSBunwasmGuardEvent::observer_native_used"]
+        [::core::mem::offset_of!(JSBunwasmGuardEvent, observer_native_used) - 12usize];
+    ["Offset of field: JSBunwasmGuardEvent::frame_limit"]
+        [::core::mem::offset_of!(JSBunwasmGuardEvent, frame_limit) - 28usize];
+    ["Offset of field: JSBunwasmGuardEvent::live"]
+        [::core::mem::offset_of!(JSBunwasmGuardEvent, live) - 32usize];
+    ["Offset of field: JSBunwasmGuardEvent::newest"]
+        [::core::mem::offset_of!(JSBunwasmGuardEvent, newest) - 52usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct JSBunwasmGuardStatus {
+    pub enabled: u32,
+    pub invalid: u32,
+    pub dropped: u32,
+    pub sequence: u32,
+    pub errors: u32,
+    pub waiting: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of JSBunwasmGuardStatus"][::core::mem::size_of::<JSBunwasmGuardStatus>() - 24usize];
+    ["Alignment of JSBunwasmGuardStatus"][::core::mem::align_of::<JSBunwasmGuardStatus>() - 4usize];
+    ["Offset of field: JSBunwasmGuardStatus::waiting"]
+        [::core::mem::offset_of!(JSBunwasmGuardStatus, waiting) - 20usize];
+};
+unsafe extern "C" {
+    pub fn JS_bunwasm_EnableStackGuardTrace(rt: *mut JSRuntime) -> ::core::ffi::c_int;
+    pub fn JS_bunwasm_StackGuardPending(rt: *mut JSRuntime) -> bool;
+    pub fn JS_bunwasm_TakeStackGuardEvents(
+        rt: *mut JSRuntime,
+        events: *mut JSBunwasmGuardEvent,
+        capacity: u32,
+        status: *mut JSBunwasmGuardStatus,
+    ) -> u32;
+    pub fn JS_bunwasm_GetErrno() -> ::core::ffi::c_int;
+    pub fn JS_bunwasm_SetErrno(value: ::core::ffi::c_int);
+}
