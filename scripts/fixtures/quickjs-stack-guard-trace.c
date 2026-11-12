@@ -418,6 +418,9 @@ static void glue_failures(void)
     expect("a writer that never progresses stops after a bounded number of tries", sink.calls < 64);
     expect("its failure is a sticky output bit", JS_bunwasm_GuardTestInvalid() & (1u << 16));
     sink.zero = 0;
+    __wrap_bun_core_dispatch(2);
+    expect("an empty crossing retries an unreported output failure",
+           strstr(sink.bytes, "\"record\":\"checkpoint\",\"valid\":false,\"invalid\":[\"output\"]") != NULL);
     code = setjmp(exited);
     if (!code)
         __wrap_bun_core_exit(1);
@@ -461,9 +464,46 @@ static void glue_exception_and_reentry(void)
     JSRuntime *second = __wrap_JS_NewRuntime();
     expect("a second traced runtime is refused", JS_bunwasm_GuardTestTraced() == rt && (JS_bunwasm_GuardTestInvalid() & (1u << 18)));
     __wrap_JS_FreeRuntime(second);
+    size_t before = sink.used;
+    __wrap_bun_core_dispatch(1);
+    expect("an empty final crossing publishes glue-only invalidity", sink.used > before &&
+           strstr(sink.bytes, "\"valid\":false,\"invalid\":[\"start\"]") != NULL);
+    before = sink.used;
+    __wrap_bun_core_dispatch(2);
+    expect("a fully reported glue failure does not repeatedly drain", sink.used == before);
+    glue_free(rt, ctx);
+}
+
+static void glue_pending_free(void)
+{
+    JSContext *ctx;
+    JSRuntime *rt = glue_runtime(&ctx, 0, 0);
+    int code;
+
     glue_refuse(ctx);
     __wrap_bun_core_dispatch(1);
-    expect("the next checkpoint reports it", strstr(sink.bytes, "\"valid\":false,\"invalid\":[\"start\"]") != NULL);
+    glue_refuse(ctx);
+    expect("pending teardown event exists before free", JS_bunwasm_StackGuardPending(rt));
+    glue_free(rt, ctx);
+    code = setjmp(exited);
+    if (!code)
+        __wrap_bun_core_exit(0);
+    const char *end = strstr(sink.bytes, "{\"record\":\"end\"");
+    expect("free drains the last refusal before clearing the handle", end && strstr(end, "\"sequence\":2"));
+}
+
+void JS_bunwasm_GuardTestRecords(uint32_t records);
+
+static void glue_record_limit(void)
+{
+    JSContext *ctx;
+    JSRuntime *rt = glue_runtime(&ctx, 0, 0);
+
+    JS_bunwasm_GuardTestRecords(UINT32_MAX - 1);
+    glue_refuse(ctx);
+    __wrap_bun_core_dispatch(1);
+    expect("record saturation publishes an invalid terminal marker before output stops",
+           strstr(sink.bytes, "\"record\":\"checkpoint\",\"valid\":false,\"invalid\":[\"record-count\"]") != NULL);
     glue_free(rt, ctx);
 }
 
@@ -474,6 +514,8 @@ static int glue(void)
     glue_drain_and_exit();
     glue_failures();
     glue_exception_and_reentry();
+    glue_pending_free();
+    glue_record_limit();
     unsetenv("BUN_WASM_QUICKJS_STACK_GUARD_TRACE");
     printf("glue %s\n", glue_failed ? "FAIL" : "ok");
     return glue_failed;
