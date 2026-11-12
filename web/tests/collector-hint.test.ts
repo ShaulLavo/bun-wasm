@@ -1,14 +1,20 @@
 import { expect, test } from "bun:test";
-import { captureHintIntrinsics, createCollectorHint, hostCollectorHint, webKitHost, type HintIntrinsics } from "../src/collector-hint";
+import { captureHintIntrinsics, createCollectorHint, hostCollectorHint, webKitHost, type CollectorHintRecord, type HintIntrinsics } from "../src/collector-hint";
 import { observeMemoryImports } from "../src/memory-channel";
 
-/** Intrinsics with an injected clock and clone; the buffer reads and brand check are the real ones. */
-function injected(options: { throwOn?: number } = {}) {
+const SMALL = 65536;
+
+/**
+ * Intrinsics with an injected clock, clone and allocation; the buffer reads and brand check are
+ * the real ones. Allocation is small so no test reserves the production 512 MiB.
+ */
+function injected(options: { throwOn?: number; refuseAllocation?: boolean; allocateUnshared?: boolean } = {}) {
   const real = captureHintIntrinsics();
   if (!real) throw new Error("the test host lacks the hint's intrinsics");
   let time = 0;
   const reads: number[] = [];
   const clones: SharedArrayBuffer[] = [];
+  const allocations: number[] = [];
   const intrinsics: HintIntrinsics = {
     now() { reads.push(time); return time; },
     clone(buffer) {
@@ -18,78 +24,185 @@ function injected(options: { throwOn?: number } = {}) {
     },
     buffer: real.buffer,
     shared: real.shared,
+    allocate(bytes) {
+      allocations.push(bytes);
+      if (options.refuseAllocation) throw new RangeError("reservation refused");
+      return options.allocateUnshared ? new ArrayBuffer(bytes) : new SharedArrayBuffer(bytes);
+    },
   };
-  return { intrinsics, reads, clones, at(value: number) { time = value; } };
+  return { intrinsics, reads, clones, allocations, at(value: number) { time = value; } };
+}
+
+function hint(host: ReturnType<typeof injected>, reports: CollectorHintRecord[] = []) {
+  return createCollectorHint(host.intrinsics, { intervalMs: 25, pressureBytes: SMALL, report: record => { reports.push(record); } });
 }
 
 const sharedMemory = () => new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+const unsharedMemory = () => new WebAssembly.Memory({ initial: 1, maximum: 4 });
 
-test("attempts are at least one interval apart, exactly at the boundary, with no catch-up after a long gap", () => {
+test("admission trial-clones at once, then attempts are at least one interval apart with no catch-up", () => {
   const host = injected();
-  const hint = createCollectorHint(host.intrinsics, 25);
+  const subject = hint(host);
   host.at(100);
-  hint.bind(sharedMemory());
-  for (const time of [110, 124.9]) { host.at(time); hint.tick(); }
-  expect(host.clones).toHaveLength(0);
-  host.at(125); hint.tick();
+  subject.bind(sharedMemory());
   expect(host.clones).toHaveLength(1);
-  host.at(149.9); hint.tick();
+  for (const time of [110, 124.9]) { host.at(time); subject.tick(); }
   expect(host.clones).toHaveLength(1);
-  // A ten-second gap earns one attempt, not four hundred.
-  host.at(10_150); hint.tick();
-  host.at(10_160); hint.tick();
+  host.at(125); subject.tick();
   expect(host.clones).toHaveLength(2);
-  host.at(10_175); hint.tick();
+  // A ten-second gap earns one attempt, not four hundred.
+  host.at(10_125); subject.tick();
+  host.at(10_140); subject.tick();
   expect(host.clones).toHaveLength(3);
-  expect(hint.stats()).toMatchObject({ ticks: 7, attempts: 3, failures: 0 });
-  expect(hint.stats().longestGapMs).toBeCloseTo(10_000.1, 6);
+  host.at(10_150); subject.tick();
+  expect(host.clones).toHaveLength(4);
+  expect(subject.record()).toMatchObject({ state: "active", kind: "shared-memory", targetBytes: SMALL, privateBytes: 0, boundAt: 100, firstAttemptAt: 100,
+    lastBoundaryAt: 10_150, ticks: 6, attempts: 4, failures: 0, longestGapMs: 10_000 });
 });
 
-test("a failed clone disables the hint for the process without throwing", () => {
-  const host = injected({ throwOn: 1 });
-  const hint = createCollectorHint(host.intrinsics, 25);
-  hint.bind(sharedMemory());
-  host.at(25);
-  expect(() => hint.tick()).not.toThrow();
-  const reads = host.reads.length;
-  for (const time of [50, 75, 100]) { host.at(time); hint.tick(); }
-  hint.bind(sharedMemory());
-  host.at(200); hint.tick();
-  expect(host.clones).toHaveLength(1);
-  expect(host.reads).toHaveLength(reads);
-  expect(hint.stats()).toMatchObject({ attempts: 1, failures: 1 });
-});
-
-test("a released hint does no work", () => {
+test("an unshared memory gets exactly one private buffer, and only that buffer is cloned", () => {
   const host = injected();
-  const hint = createCollectorHint(host.intrinsics, 25);
-  hint.bind(sharedMemory());
-  hint.release();
-  const reads = host.reads.length;
-  for (const time of [25, 50, 1000]) { host.at(time); hint.tick(); }
-  expect(host.reads).toHaveLength(reads);
+  const memory = unsharedMemory();
+  new Uint8Array(memory.buffer).set([4, 5, 6]);
+  const subject = hint(host);
+  subject.bind(memory);
+  subject.bind(memory);
+  subject.bind(sharedMemory());
+  host.at(25); subject.tick();
+  expect(host.allocations).toEqual([SMALL]);
+  expect(host.clones).toHaveLength(2);
+  expect(host.clones[0]).toBe(host.clones[1]!);
+  expect(host.clones[0]).not.toBe(memory.buffer);
+  expect(host.clones[0]!.byteLength).toBe(SMALL);
+  expect(Array.from(new Uint8Array(memory.buffer).subarray(0, 3))).toEqual([4, 5, 6]);
+  expect(memory.buffer).toBeInstanceOf(ArrayBuffer);
+  expect(subject.record()).toMatchObject({ kind: "private-buffer", targetBytes: SMALL, privateBytes: SMALL, attempts: 2 });
+});
+
+test("a refused allocation ends the hint without throwing or cloning", () => {
+  const host = injected({ refuseAllocation: true });
+  const reports: CollectorHintRecord[] = [];
+  const subject = hint(host, reports);
+  expect(() => subject.bind(unsharedMemory())).not.toThrow();
+  host.at(25); subject.tick();
+  subject.release();
   expect(host.clones).toHaveLength(0);
+  expect(reports).toEqual([expect.objectContaining({ state: "finished", end: "allocation", kind: null, privateBytes: 0 })]);
 });
 
-test("a disabled host does no clock or clone work", () => {
+test("an allocation that is not a SharedArrayBuffer never reaches the clone", () => {
+  const host = injected({ allocateUnshared: true });
+  const subject = hint(host);
+  subject.bind(unsharedMemory());
+  host.at(25); subject.tick();
+  expect(host.clones).toHaveLength(0);
+  expect(subject.record().end).toBe("allocation");
+});
+
+test("a failed trial drops the private buffer at once and disables the hint for good", () => {
+  const host = injected({ throwOn: 1 });
+  const reports: CollectorHintRecord[] = [];
+  const subject = hint(host, reports);
+  expect(() => subject.bind(unsharedMemory())).not.toThrow();
+  const reads = host.reads.length;
+  for (const time of [25, 50, 1000]) { host.at(time); subject.tick(); }
+  subject.bind(unsharedMemory());
+  subject.release();
+  expect(host.clones).toHaveLength(1);
+  expect(host.allocations).toHaveLength(1);
+  expect(host.reads).toHaveLength(reads);
+  expect(reports).toEqual([expect.objectContaining({ end: "trial-clone", attempts: 1, failures: 1, privateBytes: 0 })]);
+});
+
+test("a later failed clone ends the hint without throwing", () => {
+  const host = injected({ throwOn: 2 });
+  const subject = hint(host);
+  subject.bind(unsharedMemory());
+  host.at(25);
+  expect(() => subject.tick()).not.toThrow();
+  host.at(50); subject.tick();
+  expect(host.clones).toHaveLength(2);
+  expect(subject.record()).toMatchObject({ state: "finished", end: "clone", attempts: 2, failures: 1, privateBytes: 0 });
+});
+
+test("release is terminal, idempotent and reports once, after references are dropped", () => {
   const host = injected();
-  const disabled = hostCollectorHint("global code@https://example.test/w.js:1:1", "Mozilla/5.0 (X11; Linux x86_64) Chrome/157.0 Safari/537.36", host.intrinsics);
+  const reports: CollectorHintRecord[] = [];
+  const subject = hint(host, reports);
+  subject.bind(unsharedMemory());
+  host.at(40);
+  subject.release();
+  subject.release();
+  subject.bind(unsharedMemory());
+  const reads = host.reads.length;
+  for (const time of [75, 100, 1000]) { host.at(time); subject.tick(); }
+  expect(host.reads).toHaveLength(reads);
+  expect(host.allocations).toHaveLength(1);
+  expect(reports).toHaveLength(1);
+  // The final gap, admission to finish, is counted.
+  expect(reports[0]).toMatchObject({ state: "finished", end: "released", endedAt: 40, privateBytes: 0, longestGapMs: 40, uncoveredMs: 15 });
+});
+
+test("a throwing report neither escapes nor keeps the hint alive", () => {
+  const host = injected();
+  const subject = createCollectorHint(host.intrinsics, { pressureBytes: SMALL, report() { throw new Error("report refused"); } });
+  subject.bind(unsharedMemory());
+  expect(() => subject.release()).not.toThrow();
+  host.at(1000); subject.tick();
+  expect(host.clones).toHaveLength(1);
+  expect(subject.record()).toMatchObject({ state: "finished", end: "released", privateBytes: 0 });
+});
+
+test("an unbound hint still reports once when released", () => {
+  const host = injected();
+  const reports: CollectorHintRecord[] = [];
+  const subject = hint(host, reports);
+  subject.release();
+  expect(reports).toEqual([expect.objectContaining({ state: "finished", end: "released", kind: null, attempts: 0 })]);
+});
+
+test("anything but a memory is refused without allocating", () => {
+  const host = injected();
+  const subject = hint(host);
+  subject.bind({ buffer: new SharedArrayBuffer(SMALL) });
+  expect(host.allocations).toHaveLength(0);
+  expect(subject.record().end).toBe("not-memory");
+});
+
+test("a disabled host does no clock, allocation or clone work", () => {
+  const host = injected();
+  const disabled = hostCollectorHint("global code@https://example.test/w.js:1:1", "Mozilla/5.0 (X11; Linux x86_64) Chrome/157.0 Safari/537.36", host.intrinsics, { pressureBytes: SMALL });
   expect(disabled.enabled).toBe(false);
-  disabled.bind(sharedMemory());
+  disabled.bind(unsharedMemory());
   for (const time of [25, 50, 1000]) { host.at(time); disabled.tick(); }
+  disabled.release();
   expect(host.reads).toHaveLength(0);
+  expect(host.allocations).toHaveLength(0);
   expect(host.clones).toHaveLength(0);
   expect(createCollectorHint(undefined).enabled).toBe(false);
 });
 
-test("an unshared memory never reaches the clone", () => {
-  const host = injected();
-  const hint = createCollectorHint(host.intrinsics, 25);
-  hint.bind(new WebAssembly.Memory({ initial: 1, maximum: 4 }));
-  hint.bind({ buffer: new SharedArrayBuffer(65536) });
-  for (const time of [25, 50, 1000]) { host.at(time); hint.tick(); }
-  expect(host.clones).toHaveLength(0);
-  expect(hint.stats().ticks).toBe(0);
+test("missing capabilities leave the host without intrinsics", () => {
+  const base = { performance, structuredClone, SharedArrayBuffer, WebAssembly };
+  const scope = (changes: Record<string, unknown>) => ({ ...base, ...changes }) as unknown as typeof globalThis;
+  expect(captureHintIntrinsics(scope({}))).toBeDefined();
+  for (const missing of ["performance", "structuredClone", "SharedArrayBuffer", "WebAssembly"]) expect(captureHintIntrinsics(scope({ [missing]: undefined }))).toBeUndefined();
+  expect(captureHintIntrinsics(scope({ crossOriginIsolated: false }))).toBeUndefined();
+});
+
+test("intrinsics captured before guest code ignore later global and prototype replacement", () => {
+  const scope = { performance, structuredClone, SharedArrayBuffer, WebAssembly } as unknown as typeof globalThis;
+  const intrinsics = captureHintIntrinsics(scope);
+  if (!intrinsics) throw new Error("capture failed");
+  const original = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, "buffer")!;
+  Object.assign(scope, { structuredClone: () => { throw new Error("replaced clone"); }, SharedArrayBuffer: function Fake() { throw new Error("replaced constructor"); } });
+  Object.defineProperty(WebAssembly.Memory.prototype, "buffer", { configurable: true, get() { throw new Error("replaced getter"); } });
+  try {
+    const memory = sharedMemory();
+    expect(intrinsics.shared(intrinsics.buffer(memory))).toBe(true);
+    expect(intrinsics.shared(intrinsics.allocate(SMALL))).toBe(true);
+    expect(intrinsics.shared(intrinsics.clone(new SharedArrayBuffer(SMALL)))).toBe(true);
+  } finally { Object.defineProperty(WebAssembly.Memory.prototype, "buffer", original); }
 });
 
 test("the real clone aliases the current shared memory after growth and leaves its bytes unchanged", () => {
@@ -97,16 +210,18 @@ test("the real clone aliases the current shared memory after growth and leaves i
   if (!intrinsics) throw new Error("the test host lacks the hint's intrinsics");
   const clones: unknown[] = [];
   let time = 0;
-  const hint = createCollectorHint({ ...intrinsics, now: () => time, clone(buffer) { const copy = intrinsics.clone(buffer); clones.push(copy); return copy; } }, 25);
+  const subject = createCollectorHint({ ...intrinsics, now: () => time, clone(buffer) { const copy = intrinsics.clone(buffer); clones.push(copy); return copy; },
+    allocate() { throw new Error("a shared memory needs no private buffer"); } }, { intervalMs: 25 });
   const memory = sharedMemory();
   new Uint8Array(memory.buffer).set([1, 2, 3], 10);
-  hint.bind(memory);
+  subject.bind(memory);
   memory.grow(2);
   new Uint8Array(memory.buffer).set([9], 3 * 65536 - 1);
   time = 25;
-  hint.tick();
-  const clone = clones[0];
+  subject.tick();
+  const clone = clones[1];
   if (!(clone instanceof SharedArrayBuffer)) throw new Error("the clone is not a SharedArrayBuffer");
+  expect((clones[0] as SharedArrayBuffer).byteLength).toBe(65536);
   expect(clone.byteLength).toBe(3 * 65536);
   const view = new Uint8Array(clone);
   expect(Array.from(view.subarray(10, 13))).toEqual([1, 2, 3]);

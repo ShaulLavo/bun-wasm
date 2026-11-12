@@ -180,8 +180,9 @@ export function createBunExecutor(req: RunRequest, host: BunExecutorHost = globa
       else installHostSlots(instance, impls);
     },
     beforeFinish() {
-      // Release the memory before the linked group is disposed; this is also the failed-start path.
-      hint.release();
+      // Drop the hint's references before the linked group is disposed; this is also the failed-start
+      // path. Its failure must not skip the teardown below or change the process outcome.
+      releaseQuietly(hint);
       try { linked.beforeFinish?.(); }
       finally {
         try { terminal?.dispose(); }
@@ -217,6 +218,11 @@ function attach(req: RunRequest, terminalModule: TerminalModule, checkActive: ()
   if (terminalModule) return terminalModule.attachBunTerminal(req, checkActive);
   if (hasTerminalMetadata(req)) throw new TypeError("Terminal metadata arrived without its terminal module");
   return undefined;
+}
+
+function releaseQuietly(hint: CollectorHint): void {
+  try { hint.release(); }
+  catch { /* observation never changes teardown */ }
 }
 
 function finishHostServices(sharedObjects: SharedObjectService | undefined, lookupClient: LookupClient | undefined, lookupPort: MessagePort | undefined) {
