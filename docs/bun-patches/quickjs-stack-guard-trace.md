@@ -92,6 +92,8 @@ crosses a wrapped import after the last JavaScript ran.
   holding a shadow-stack frame across the real call fail).
 - `scripts/compare-quickjs-guard-trace-wasm.ts`: the static gate on the produced side
   against the original, with relocation normalization and enumerated differences.
+  Initialized bytes without a proven object relocation must keep their region-relative
+  position. Equal bytes elsewhere are insufficient; unanchored relocation words fail closed.
 
 ## Classification
 

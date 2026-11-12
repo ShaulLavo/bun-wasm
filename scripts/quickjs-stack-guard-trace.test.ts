@@ -48,7 +48,7 @@ function moduleText({ body, data = "A".repeat(64), prefix = "", wrapper = "", ex
     (import "env" "__stack_pointer" (global $__stack_pointer (mut i32)))
     (import "env" "bun_core_dispatch" (func $bun_core_dispatch (result i32)))
     (data $.rodata "${"r".repeat(64)}")
-    (data $.data "${placed}")
+    (data $.data "${placed.replaceAll("\0", "\\00")}")
     (func $__wasm_init_memory
       global.get $__memory_base i32.const 512 i32.add drop
       i32.const 0 global.get $__memory_base i32.add i32.const 0 i32.const 64 memory.init $.rodata
@@ -106,6 +106,13 @@ test("the gate rejects changed referenced data, an unproven address and an off-o
   // The same move, but the base is a local nothing proves holds it.
   expect(compare({ body: "i32.const 0 i32.const 256 i32.add i32.load" }, { body: "i32.const 0 i32.const 272 i32.add i32.load", prefix: "N".repeat(16) }).passed).toBe(false);
   expect(compare({ body: "i32.const 0", extra: runtime("968") }, { body: "i32.const 0", extra: runtime("976") }).passed).toBe(false);
+});
+
+test("unanchored initialized bytes cannot be replaced by equal bytes at another address", () => {
+  const body = "global.get $__memory_base i32.const 256 i32.or i32.load8_u";
+  const duplicate = "A".repeat(64) + "\0";
+  const changed = "B".repeat(64) + "\0";
+  expect(compare({ body, data: duplicate + duplicate }, { body, data: changed + duplicate }).passed).toBe(false);
 });
 
 test("the opt-in is the exact value 1 and the glue never takes write's address in a guest", () => {

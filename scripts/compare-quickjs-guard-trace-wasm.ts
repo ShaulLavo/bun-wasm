@@ -555,30 +555,28 @@ function checkData(anchors: Anchor[], original: Module, diagnostic: Module, find
 }
 
 /**
- * Initialized data no relocation reaches must not change either. Outside the anchored objects, each
- * NUL-delimited piece of the original must still exist in the diagnostic's same region: a string as a
- * whole string (build-environment paths normalized), other bytes as one run between relocated words.
+ * Without an object relocation proof, initialized bytes must stay at the same region-relative
+ * position. Finding equal bytes elsewhere does not prove that a reader still sees them. Relocation
+ * words outside the proven objects are rejected rather than removed from this comparison.
  */
 function unanchoredData(extents: { anchor: Anchor; length: number }[], before: Map<number, DataReloc>,
   original: Module, diagnostic: Module, findings: Finding[]): void {
   for (const region of original.regions) {
     const other = diagnostic.regions.find(candidate => candidate.name === region.name);
-    if (!region.bytes || !other?.bytes) continue;
+    if (!region.bytes) continue;
+    if (!other?.bytes) {
+      findings.push({ func: `(data ${region.name})`, kind: "data", detail: "initialized region is missing" });
+      continue;
+    }
     const covered = new Uint8Array(region.bytes.length);
     for (const { anchor, length } of extents) covered.fill(1, Math.max(0, anchor.from - region.start), Math.max(0, anchor.from - region.start + length));
-    for (const address of before.keys()) covered.fill(2, Math.max(0, address - region.start), Math.max(0, address - region.start + 4));
-    const texts = new Set(other.bytes.toString("latin1").split("\0").map(environmentPath));
-    let start = 0;
-    for (let k = 0; k <= region.bytes.length; k++) {
-      const boundary = k === region.bytes.length || covered[k] !== 0 || region.bytes[k] === 0;
-      if (!boundary) continue;
-      const piece = region.bytes.subarray(start, k);
-      start = k + 1;
-      if (!piece.length) continue;
-      const text = piece.toString("latin1");
-      const printable = piece.every(byte => byte >= 0x20 && byte < 0x7f) && region.bytes[k] === 0;
-      const found = printable ? texts.has(environmentPath(text)) || other.bytes.includes(piece) : other.bytes.includes(piece);
-      if (!found) findings.push({ func: `(data ${region.name})`, kind: "data", detail: `unanchored bytes at ${region.start + k - piece.length} changed: ${JSON.stringify(text.slice(0, 40))}` });
+    const bytes = other.bytes;
+    const changed = region.bytes.findIndex((byte, offset) => covered[offset] === 0 && bytes[offset] !== byte);
+    if (changed >= 0) findings.push({ func: `(data ${region.name})`, kind: "data", detail: `unproven initialized placement changed at ${region.start + changed}` });
+    for (const address of before.keys()) {
+      const offset = address - region.start;
+      if (offset < 0 || offset >= covered.length) continue;
+      if (!covered.subarray(offset, offset + 4).every(Boolean)) findings.push({ func: `(data ${region.name})`, kind: "data", detail: `unanchored relocation word at ${address}` });
     }
   }
 }
