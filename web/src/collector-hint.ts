@@ -14,7 +14,7 @@
 // executor sees the memory run unhinted.
 
 /** Minimum time between hint attempts. A starting value from the reproducer, not a tuned optimum. */
-export const COLLECTOR_HINT_INTERVAL_MS = 25;
+const COLLECTOR_HINT_INTERVAL_MS = 25;
 
 /** Host callables, captured before any guest code can replace the globals they come from. */
 export interface HintIntrinsics {
@@ -26,7 +26,7 @@ export interface HintIntrinsics {
   shared(value: unknown): value is SharedArrayBuffer;
 }
 
-export interface CollectorHintStats {
+interface CollectorHintStats {
   /** Host boundaries observed while a memory was bound. */
   readonly ticks: number;
   readonly attempts: number;

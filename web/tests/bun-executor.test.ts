@@ -17,6 +17,7 @@ import type { SharedObjectService } from "../src/shared-objects/service";
 import { installLookupServer } from "../src/net/lookup";
 import { createMemoryChannel, memoryChannelReady, requestMemoryChannel } from "../src/memory-channel";
 import { beginMemorySnapshot, endMemorySnapshot } from "../src/memory-telemetry.ts";
+import type { CollectorHint } from "../src/collector-hint";
 
 // The Bun executor is Waffle's bootstrap plus Bun policy. These tests run the real bootstrap with
 // an injected host and a hand-assembled guest; only the browser engine host is replaced.
@@ -963,3 +964,147 @@ function setupLocalFilesystem(context: WorkerSetupContext<RunRequest>, executor:
   context.fs.release = () => {};
   executor.setup?.(context);
 }
+
+/** A collector hint that records the executor's calls in order (collector-hint.ts has the real one). */
+function recordingHint(enabled = true) {
+  const events: string[] = [];
+  const bound: unknown[] = [];
+  const hint: CollectorHint = {
+    enabled,
+    bind(memory) { events.push("bind"); bound.push(memory); },
+    tick() { events.push("tick"); },
+    release() { events.push(`release after ${linkedDisposals} disposals`); },
+    stats: () => ({ ticks: 0, attempts: 0, failures: 0, longestGapMs: 0, uncoveredMs: 0 }),
+  };
+  return { hint, events, bound };
+}
+
+test("a Browser process without a link plan binds the hint before start with slots off and observes its host imports", controlled(async () => {
+  const connection = createFilesystemConnection();
+  const request: RunRequest = { controlGrant: control.grant, engine: "browser", module: guest(1, [{ namespace: "wasi_snapshot_preview1", name: "sched_yield" }]),
+    args: ["bun"], env: {}, filesystem: connection.client, runtimeProcess: createWorkerProcessTransport({ pid: 1, job: 1 }), trace: false, net: null, slots: "off" };
+  const host: BunExecutorHost & RuntimeWorkerHost = { crossOriginIsolated: true, location: { href: "https://example.test/worker.js" },
+    postMessage(message: WorkerMessage) { if (message.type === "shared-control-allocation") control.allocated(message.buffer); }, async fetch() { throw new Error("unexpected fetch"); } };
+  const recorded = recordingHint();
+  const executor = createBunExecutor(request, host, undefined, undefined, recorded.hint);
+  let original: WebAssembly.ImportValue | undefined;
+  let observed: WebAssembly.ImportValue | undefined;
+  let memory: unknown;
+  let returned: unknown;
+  linkedDisposals = 0;
+  try {
+    control.attach(request.runtimeProcess);
+    await bootstrap(request, { ...executor,
+      setup: context => setupLocalFilesystem(context, executor),
+      imports(imports, context) {
+        original = imports.wasi_snapshot_preview1?.sched_yield;
+        const result = executor.imports?.(imports, context);
+        observed = result?.wasi_snapshot_preview1?.sched_yield;
+        return result;
+      },
+      run(context, exited) {
+        memory = context.instance.exports.memory;
+        recorded.events.push("run");
+        if (typeof observed !== "function" || typeof original !== "function") throw new Error("sched_yield was not observed");
+        returned = observed();
+        expect(returned).toBe(original());
+        return exited ?? 0;
+      },
+    }, host);
+    expect(observed).not.toBe(original);
+    expect(recorded.bound).toEqual([memory]);
+    expect(recorded.events).toEqual(["bind", "run", "tick", "release after 0 disposals"]);
+  } finally { connection.client.port.close(); connection.server.port.close(); }
+}));
+
+test("an inert collector hint leaves every host import untouched", controlled(() => {
+  const connection = createFilesystemConnection();
+  try {
+    const request: RunRequest = { controlGrant: control.grant, engine: "browser", module: guest(1), args: ["bun"], env: {}, filesystem: connection.client, trace: false, net: null };
+    const host: BunExecutorHost = { location: { href: "https://example.test/worker.js" }, postMessage() {}, async fetch() { throw new Error("unexpected fetch"); } };
+    const imports = { wasi_snapshot_preview1: { sched_yield: () => 0 } };
+    const executor = createBunExecutor(request, host, undefined, undefined, recordingHint(false).hint);
+    expect(executor.imports?.(imports, {} as Parameters<NonNullable<typeof executor.imports>>[1])).toBeUndefined();
+  } finally { connection.client.port.close(); connection.server.port.close(); }
+}));
+
+test("a linked program binds its process memory before group initialization and its waits tick the same hint", controlled(async () => {
+  const { quickjsPair } = await import("../../tests/package/quickjs-plan-fixture");
+  const { prepareProgram, programMetadata } = await import("../../src/assets");
+  const module = await prepareProgram({ kind: "quickjs", ...quickjsPair("quickjs") });
+  const connection = createFilesystemConnection();
+  const request: RunRequest = { controlGrant: control.grant, engine: "quickjs", module, linkPlan: programMetadata(module).linkPlan, args: ["bun"], env: {},
+    filesystem: connection.client, trace: false, net: null, slots: "off" };
+  const host: BunExecutorHost & RuntimeWorkerHost = { crossOriginIsolated: true, location: { href: "https://example.test/worker.js" },
+    postMessage() {}, async fetch() { throw new Error("unexpected fetch"); } };
+  const recorded = recordingHint();
+  let idle: WebAssembly.ImportValue | undefined;
+  let provider: WebAssembly.ImportValue | undefined;
+  let checkpoint: WebAssembly.ImportValue | undefined;
+  let memory: unknown;
+  const NativeInstance = WebAssembly.Instance;
+  WebAssembly.Instance = new Proxy(NativeInstance, { construct(Target, args: ConstructorParameters<typeof WebAssembly.Instance>) {
+    const instance = new Target(...args);
+    provider ??= instance.exports.core_checkpoint;
+    idle ??= args[1]?.env?.bun_core_idle;
+    checkpoint ??= args[1]?.env?.core_checkpoint;
+    return instance;
+  } });
+  const executor = createBunExecutor(request, host, undefined, undefined, recorded.hint);
+  linkedDisposals = 0;
+  try {
+    control.attach(request.runtimeProcess);
+    await bootstrap(request, { ...executor,
+      setup: context => setupLocalFilesystem(context, executor),
+      imports(imports, context) {
+        expect(executor.imports?.(imports, context)).toBeUndefined();
+      },
+      initialize(context) {
+        memory = context.instance.exports.memory;
+        recorded.events.push("initialize");
+        executor.initialize?.(context);
+      },
+      run() {
+        if (typeof idle !== "function") throw new Error("side instance did not receive bun_core_idle");
+        const before = recorded.events.length;
+        idle();
+        expect(recorded.events.slice(before)).toEqual(["tick"]);
+        return 0;
+      },
+    }, host);
+    expect(recorded.bound).toEqual([memory]);
+    expect(recorded.events.indexOf("bind")).toBeLessThan(recorded.events.indexOf("initialize"));
+    expect(checkpoint).toBe(provider);
+    expect(recorded.events.at(-1)).toBe("release after 0 disposals");
+    expect(linkedDisposals).toBe(1);
+  } finally {
+    WebAssembly.Instance = NativeInstance;
+    connection.client.port.close(); connection.server.port.close();
+  }
+}));
+
+test("a failed linked admission releases the hint without changing its outcome", controlled(async () => {
+  const { quickjsPair } = await import("../../tests/package/quickjs-plan-fixture");
+  const { prepareProgram, programMetadata } = await import("../../src/assets");
+  const module = await prepareProgram({ kind: "quickjs", ...quickjsPair("quickjs") });
+  const connection = createFilesystemConnection();
+  const messages: WorkerMessage[] = [];
+  const request: RunRequest = { controlGrant: control.grant, engine: "quickjs", module, linkPlan: programMetadata(module).linkPlan, args: ["bun"], env: {},
+    filesystem: connection.client, trace: false, net: null, slots: "off" };
+  const host: BunExecutorHost & RuntimeWorkerHost = { crossOriginIsolated: true, location: { href: "https://example.test/worker.js" },
+    postMessage(message) { messages.push(message); }, async fetch() { throw new Error("unexpected fetch"); } };
+  const recorded = recordingHint();
+  linkedInitializationFailure = new Error("group initialization refused");
+  linkedDisposals = 0;
+  const executor = createBunExecutor(request, host, undefined, undefined, recorded.hint);
+  try {
+    control.attach(request.runtimeProcess);
+    await bootstrap(request, { ...executor, setup: context => setupLocalFilesystem(context, executor) }, host);
+    expect(JSON.stringify(exits(messages))).toContain("group initialization refused");
+    expect(recorded.events).toEqual(["bind", "release after 0 disposals"]);
+    expect(linkedDisposals).toBe(1);
+  } finally {
+    linkedInitializationFailure = undefined;
+    connection.client.port.close(); connection.server.port.close();
+  }
+}));
