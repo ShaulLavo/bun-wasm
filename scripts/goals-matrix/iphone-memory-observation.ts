@@ -30,7 +30,7 @@ async function cleanupObservation(transport: Transport, armed: boolean, capture:
   result.normalCleanupStartedAt = new Date().toISOString();
   await attempt(() => stopServer(transport, 4000, 5173), 4000, errors);
   if (!transport.cleanup) throw new Error("Maintained native cleanup is missing");
-  await transport.cleanup(Math.min(10_000, Math.max(1, 20_000 - Math.ceil(performance.now() - started))));
+  await transport.cleanup(Math.max(1, 20_000 - Math.ceil(performance.now() - started)));
 }
 
 function summary(error: unknown): string {
