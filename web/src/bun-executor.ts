@@ -16,6 +16,7 @@ import { createLookupClient, type LookupClient } from "./net/lookup.js";
 import { exportSharedObjects, type SharedObjectService } from "./shared-objects/service.js";
 import type { BunSharedConnection, BunSharedNativeHost } from "./shared-objects/protocol.js";
 import type { BunTerminal } from "./bun-terminal.js";
+import { hostCollectorHint, type CollectorHint } from "./collector-hint.js";
 
 import type { Engine } from "../../src/engine-kind.js";
 export type { Engine } from "../../src/engine-kind.js";
@@ -90,14 +91,18 @@ function stackEnvironment(req: RunRequest, stack: string, userAgent: string): Re
   return withDefault(budgeted, "BUN_WASM_JSC_PARSER_RESERVE", jscParserReserve(stack, userAgent, req.stackHost));
 }
 
-export function createBunExecutor(req: RunRequest, host: BunExecutorHost = globalThis as unknown as BunExecutorHost, terminalModule: TerminalModule = undefined, nestedModule: NestedModule = undefined): WorkerExecutor<RunRequest> {
+export function createBunExecutor(req: RunRequest, host: BunExecutorHost = globalThis as unknown as BunExecutorHost, terminalModule: TerminalModule = undefined, nestedModule: NestedModule = undefined, collectorHint?: CollectorHint): WorkerExecutor<RunRequest> {
   let nested: import("./nested/host.js").NestedHost | undefined;
   let groupMemory: WebAssembly.Memory | undefined;
   let netHost: NetHost | null = null;
   let sharedObjects: SharedObjectService | undefined;
   let terminal: BunTerminal | undefined;
   const slots = req.adapter === "preview1" ? "off" : req.slots ?? "imports";
-  const baseEnv = stackEnvironment(req, new Error().stack ?? "", globalThis.navigator?.userAgent ?? "");
+  const stack = new Error().stack ?? "";
+  const userAgent = globalThis.navigator?.userAgent ?? "";
+  // One hint per process worker (collector-hint.ts), shared by every observed import.
+  const hint = collectorHint ?? hostCollectorHint(stack, userAgent);
+  const baseEnv = stackEnvironment(req, stack, userAgent);
   const generation = allocationBoundaryGeneration(req);
   const env = generation === undefined ? baseEnv : { ...baseEnv, BUN_WASM_JSC_ALLOCATION_BOUNDARY_GENERATION: String(generation) };
   const lookupClient: LookupClient | undefined = req.lookupPort
@@ -106,13 +111,20 @@ export function createBunExecutor(req: RunRequest, host: BunExecutorHost = globa
       ? createLookupClient(new BroadcastChannel(req.lookupChannel))
       : undefined;
   const lookup = lookupClient;
-  const linked = linkedExecutor(req, host, generation, group => {
+  const linked = linkedExecutor(req, host, generation, hint, group => {
     groupMemory = group.memory;
+    hint.bind(group.entry.exports.memory ?? group.memory);
     nested?.bindCore(group.entry, group.memory);
   });
   return {
     ...linked,
     hostCallFd: HOST_CALL_FD,
+    // A linked program observes its own core imports. Without a link plan (the Browser engine),
+    // the host imports get the hint here; an inert hint leaves them untouched.
+    imports(imports) {
+      if (req.linkPlan || !hint.enabled) return;
+      return observeMemoryImports(imports, () => { hint.tick(); }, false);
+    },
     namespaces(context): WebAssembly.Imports {
       if (!req.memoryGroup) return {};
       if (!nestedModule || nestedModule instanceof Error) throw nestedModule ?? new TypeError("A group member needs the nested execution host");
@@ -143,6 +155,8 @@ export function createBunExecutor(req: RunRequest, host: BunExecutorHost = globa
     signalError(signal): never { throw new DefaultSignal(signal); },
     terminalSignal: error => error instanceof DefaultSignal ? error.signal : undefined,
     async instantiated({ instance, wasi, fs, checkActive, notifications }) {
+      // Before _start, whatever the slots. A linked program already bound its process memory.
+      if (!req.linkPlan) hint.bind(instance.exports.memory);
       // No guest code runs until this member holds every pre-attached buffer; a failed grant fails the start.
       if (sharedObjects) { await sharedObjects.ready; checkActive(); }
       netHost = req.net ? new NetHost(req.net, (net, transfer = []) => host.postMessage({ type: "net", req: net }, transfer), (path, bytes) => fs.writeFile(path, bytes), { shared: true }) : null;
@@ -166,6 +180,8 @@ export function createBunExecutor(req: RunRequest, host: BunExecutorHost = globa
       else installHostSlots(instance, impls);
     },
     beforeFinish() {
+      // Release the memory before the linked group is disposed; this is also the failed-start path.
+      hint.release();
       try { linked.beforeFinish?.(); }
       finally {
         try { terminal?.dispose(); }
@@ -225,7 +241,7 @@ async function engineDiagnostics(generation: number | undefined): Promise<Engine
   return (await import("./jsc-allocation-boundary.js")).allocationBoundaryDiagnostics(generation);
 }
 
-function linkedExecutor(req: RunRequest, host: BunExecutorHost, generation: number | undefined, onLinked: (group: LinkedGroup) => void): Pick<WorkerExecutor<RunRequest>, "instantiate" | "initialize" | "beforeFinish"> {
+function linkedExecutor(req: RunRequest, host: BunExecutorHost, generation: number | undefined, hint: CollectorHint, onLinked: (group: LinkedGroup) => void): Pick<WorkerExecutor<RunRequest>, "instantiate" | "initialize" | "beforeFinish"> {
   if (!req.linkPlan) return {};
   const request = { ...req, linkPlan: req.linkPlan };
   const limitBytes = req.memoryLimitBytes ?? null;
@@ -247,7 +263,7 @@ function linkedExecutor(req: RunRequest, host: BunExecutorHost, generation: numb
       if (declared === "spidermonkey" && req.memoryGroup) checkStack = spiderMonkeyGroupStack(imports, req.memoryGroup.stackBytes);
       context.checkActive();
       if (finished) throw new Error("link executor finished during admission");
-      const capture = (normal: boolean, force: boolean) => { if (normal) context.checkActive(); publisher?.capture(normal, force); };
+      const capture = (normal: boolean, force: boolean) => { if (normal) context.checkActive(); hint.tick(); publisher?.capture(normal, force); };
       const linked = instantiateLinkPlan(plan, { wasi: context.wasi,
         coreImports: observeMemoryImports(imports, capture, false), checkActive: context.checkActive, bindMemory: context.bindMemory });
       group = linked;
@@ -260,7 +276,7 @@ function linkedExecutor(req: RunRequest, host: BunExecutorHost, generation: numb
     initialize(context) {
       context.checkActive();
       if (!group || finished) throw new Error("link group is unavailable");
-      const capture = (normal: boolean, force: boolean) => { if (normal) context.checkActive(); publisher?.capture(normal, force); };
+      const capture = (normal: boolean, force: boolean) => { if (normal) context.checkActive(); hint.tick(); publisher?.capture(normal, force); };
       checkStack?.();
       const originalImports = context.wasi.imports;
       context.wasi.imports = (module, bindings) => observeMemoryImports(originalImports.call(context.wasi, module, bindings), capture, true, bindings);
