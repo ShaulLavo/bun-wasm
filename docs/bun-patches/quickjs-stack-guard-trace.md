@@ -87,7 +87,9 @@ crosses a wrapped import after the last JavaScript ran.
   invalid bit; and the glue's opt-in, sink failures, errno, pending exception,
   reentry and pre-exit end record.
 - `scripts/quickjs-stack-guard-trace.test.ts` (`checks/web-quickjs-stack-guard-trace.json`):
-  the site table and the glue/link wrap binding.
+  the site table, the glue/link wrap binding, and the static gate's controls (unmodified and moved-data
+  modules pass; changed literals, changed data, unproven addresses, off-operand sizes and a wrapper
+  holding a shadow-stack frame across the real call fail).
 - `scripts/compare-quickjs-guard-trace-wasm.ts`: the static gate on the produced side
   against the original, with relocation normalization and enumerated differences.
 
