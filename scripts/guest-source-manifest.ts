@@ -210,7 +210,7 @@ function scopedRepositoryPaths(scope: ProgramInputScope, sharedGroup: boolean): 
   const program = ["driver.rs", "client.rs", "loader.rs", "program.rs", "natives.rs", "value_natives.rs", "allocator.rs", "transport.rs", "side_modules.rs", "nested_bridge.rs", "nested_token.rs"].map(path => `crates/bunwasm-engine-quickjs/src/${path}`);
   const owned = {
     quickjs: ["crates/bunwasm-engine-quickjs", "third_party/rquickjs", "third_party/rquickjs-sys"],
-    jsc: ["crates/bunwasm-engine-jsc", "crates/bunwasm-jsc", "jsc"],
+    jsc: ["crates/bunwasm-engine-jsc", "crates/bunwasm-jsc", "jsc", "scripts/jsc-proxy-get-roots.ts", "scripts/src/wasm-code.ts"],
   };
   const own = owned[scope];
   return common.concat(shared, program, own, [`scripts/build-engine-${scope}.sh`, "scripts/src/engine-explicit-init.ts", "scripts/src/engine-init.c", "scripts/src/group-errno-wraps.sh", "crates/bunwasm-engine-quickjs/group-errno.c"]);

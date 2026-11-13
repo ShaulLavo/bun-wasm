@@ -134,7 +134,7 @@ test("the JSC gate runs Proxy forwarding semantics and recovery on a small host 
 
 test("WASI Proxy forwarding charges each iterative level before its guard", () => {
   const section = patch.split("diff --git a/Source/JavaScriptCore/runtime/ProxyObject.cpp")[1]?.split("diff --git")[0] ?? "";
-  const loop = section.split("+#if OS(WASI)")[1]?.split("+#else")[0] ?? "";
+  const loop = section.split("+static JSValue performProxyGet(")[1]?.split("+#if OS(WASI)")[1]?.split("+#else")[0] ?? "";
   const next = loop.indexOf("+        auto* next = dynamicDowncast<ProxyObject>(target);");
   const fallback = loop.indexOf("performDefaultProxyGet(globalObject, target, receiver, propertyName)", next);
   const reserve = loop.indexOf("+        WASM_RESERVE_STACK(512);", fallback);
@@ -217,13 +217,4 @@ test("bound calls run in the WASI C loop through their own call entry, after the
   expect(step("stack.setCurrentStackPointer(targetFrame);")).toBeLessThan(step("entry = firstCallToJSFunction("));
   expect(step("stack.setCurrentStackPointer(boundStackPointer);")).toBeGreaterThan(step("entry = firstCallToJSFunction("));
   expect(step("if (throwScope.exception()) [[unlikely]]")).toBeGreaterThan(step("stack.setCurrentStackPointer(boundStackPointer);"));
-});
-
-test("WASI Proxy captures stay in native stack slots through lookup and the trap call", () => {
-  const proxy = patch.split("diff --git a/Source/JavaScriptCore/runtime/ProxyObject.cpp")[1]!.split("diff --git")[0]!;
-  expect(proxy).toContain("JSObject* volatile handler = uncheckedDowncast<JSObject>(handlerValue)");
-  expect(proxy).toContain("JSObject* volatile handlerRoot = handler;");
-  expect(proxy).toContain("JSObject* volatile trapRoot = getHandler;");
-  expect(proxy).toContain("ensureStillAliveHere(handlerRoot);");
-  expect(proxy).toContain("ensureStillAliveHere(trapRoot);");
 });

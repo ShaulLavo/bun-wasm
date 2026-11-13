@@ -24,11 +24,18 @@ The loop allocates no heap continuation records. Target links keep each current 
 
 The blocking JSC embedding control runs the fixture with a 320 KiB Node worker stack and the existing 800 KiB diagnostic guest budget. The unmodified engine traps at that tuple. `scripts/jsc-embedding.test.ts` checks that the WASI loop charges each forward before its guard and does not recursively call `performProxyGet`. The original `stack-getter-headroom` fixture and its 1 MiB worker, 800 KiB guest, must-catch assertion remain unchanged.
 
+`scripts/jsc-proxy-get-roots.ts check SIDE...` inspects the finalized instructions. The side producer runs it for both split and shared builds, including reuse. It requires the captured handler's stack store before `getHandlerTrap`, the helper's handler and fresh-trap stores before symbol/string key allocation, and their reads immediately after `JSC::call`, before exception handling. It checks that the slots lie inside the published stack allocation, their frame address stays fixed, and no stack restoration or slot overwrite interrupts those lifetimes. Missing function names or changed instruction shapes fail the check.
+
+The finalized split side `af5b7973604d75d1b50b02b2d702bf9757ed68ee13b5570ae1c0e87c651215ec` and shared side `bbe30e9b697cd5e8f2288e1165f2f491ae1c4cf6f465db1885bdccf82ab83e95` both retain these roots at frame offsets 616, 628 and 624 within an 848-byte allocation. The split lookup, symbol allocation, string allocation and call occur at instructions 190, 306, 393 and 598. The shared inlined copy uses instructions 328, 442, 527 and 722. Both pass the unchanged CLoop frame and value-slot controls. The finalized pre-root split side fails the new check because it has no handler stack store before lookup. No collection timeout is passing evidence.
+
+The fixture directory and native manifest select the blocking JSC job even when changed alone. Selector regressions exercise its source, expected output and manifest through real PR and push diffs.
+
 ## Classification
 
 | Patch or source | Class | Change |
 | --- | --- | --- |
 | [`jsc/webkit-wasi.patch`, `ProxyObject.cpp`](#jsc-proxy-gets-forwarded-without-native-recursion) | Port | Walk empty-trap Proxy [[Get]] chains iteratively on WASI, retaining observable behavior and per-level stack accounting. |
 | `tests/fixtures/proxy-get-forwarding` and its JSC gate | Original adapter | Exercise forwarding semantics, lifetime, overflow and recovery through the guest entry point. |
+| `scripts/jsc-proxy-get-roots.ts` | Original adapter | Reject finalized sides without scanned native capture slots across lookup, key conversion and trap invocation. |
 
 [Ledger scope and pinned revisions](scope.md).

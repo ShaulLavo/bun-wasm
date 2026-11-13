@@ -48,6 +48,7 @@ side="$out/engine.wasm"
 # (docs/stack-limits.md): every native reentry path's depth depends on it.
 check_interpreter_frame() {
   bun "$root/scripts/jsc-cloop-frame.ts" check "$side"
+  bun "$root/scripts/jsc-proxy-get-roots.ts" check "$side"
 }
 if [[ -e "$side" || -e "$side.engine.json" ]]; then
   bun "$root/scripts/guest-engine-receipt.ts" verify "$side" "$inputs"
