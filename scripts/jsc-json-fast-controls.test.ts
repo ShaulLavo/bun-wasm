@@ -118,7 +118,7 @@ for (const [depth, array, frames, roots, movedFrames, movedRoots] of [
   }, 600_000);
 }
 
-for (const depth of [4094, 4095, 4096, 4097, 39998, 39999]) {
+for (const depth of [4094, 4095, 4096, 4097, 39999, 40000]) {
   test(`compact depth ${depth} succeeds across the fast cap`, () => {
     const result = run("record", `assert.equal(equal(() => chain(${depth})), ${depth * 6 + 1});`);
     expect(result.records.some(record => record.outcome === (depth <= 4095 ? "success" : "FastNesting"))).toBe(true);
@@ -127,7 +127,7 @@ for (const depth of [4094, 4095, 4096, 4097, 39998, 39999]) {
 
 test("general depth limit remains authoritative", () => {
   run("record", String.raw`
-const graph = chain(40000);
+const graph = chain(40001);
 let fast, general;
 try { JSON.stringify(graph); } catch (e) { assert.ok(e instanceof RangeError); fast = String(e); }
 try { JSON.stringify(graph, (_k, v) => v); } catch (e) { assert.ok(e instanceof RangeError); general = String(e); }
