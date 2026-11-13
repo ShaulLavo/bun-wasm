@@ -1424,7 +1424,7 @@ diff --git a/Source/JavaScriptCore/runtime/ProxyObject.cpp b/Source/JavaScriptCo
      auto arguments = WTF::toArray<EncodedJSValue>({
          JSValue::encode(target),
          JSValue::encode(identifierToSafePublicJSValue(vm, Identifier::fromUid(vm, propertyName.uid()))),
-@@ -197,2 +183,6 @@ static JSValue performProxyGet(JSGlobalObject* globalObject, ProxyObject* proxyObject, JSValue receiver, PropertyName propertyName)
+@@ -198,2 +184,6 @@ static JSValue performProxyGet(JSGlobalObject* globalObject, ProxyObject* proxyObject, JSValue receiver, PropertyName propertyName)
      JSValue trapResult = call(globalObject, getHandler, callData, handler, ArgList { arguments.data(), arguments.size() });
 +#if OS(WASI)
 +    ensureStillAliveHere(handlerRoot);
