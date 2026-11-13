@@ -17,7 +17,7 @@ test("host backing is smaller than both unchanged source import maxima", () => {
   const pair = initializationPair("quickjs", true);
   expect(importedMemory(pair.core)?.maximum).toBe(32768);
   expect(importedMemory(pair.side)?.maximum).toBe(32768);
-  expect(BUN_MEMORY_GROUP_POLICY.maximumPages).toBe(32768);
+  expect(BUN_MEMORY_GROUP_POLICY.maximumPages).toBe(20480);
   expect(() => verifySharedProgramMemory(pair.core, pair.side, experimentalBacking)).not.toThrow();
   expect(() => verifySharedProgramMemory(pair.core, pair.side, { ...BUN_MEMORY_GROUP_POLICY, maximumPages: 32769 })).toThrow("source memory import's limits");
   expect(() => verifySharedProgramMemory(pair.core, pair.side, { ...BUN_MEMORY_GROUP_POLICY, maximumPages: 16383 })).toThrow("member allowance");

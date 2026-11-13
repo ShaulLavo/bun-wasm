@@ -44,7 +44,7 @@ test("the group address space has the same bounded reader and never falls below 
 test("browser backing keeps its default with unchanged member allowance and stack", () => {
   // src/engine-kind.ts ships in the package and cannot read the repository at run time.
   const policy: { readonly maximumPages: number; readonly memberPages: number } = BUN_MEMORY_GROUP_POLICY;
-  expect(policy.maximumPages).toBe(32768);
+  expect(policy.maximumPages).toBe(20480);
   expect(policy.maximumPages).toBeLessThanOrEqual(sharedGroupMaxPages());
   expect(policy.maximumPages).toBeGreaterThanOrEqual(policy.memberPages);
   expect(policy.memberPages).toBe(sharedGroupMemberPages());
