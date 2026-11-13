@@ -218,3 +218,12 @@ test("bound calls run in the WASI C loop through their own call entry, after the
   expect(step("stack.setCurrentStackPointer(boundStackPointer);")).toBeGreaterThan(step("entry = firstCallToJSFunction("));
   expect(step("if (throwScope.exception()) [[unlikely]]")).toBeGreaterThan(step("stack.setCurrentStackPointer(boundStackPointer);"));
 });
+
+test("WASI Proxy captures stay in native stack slots through lookup and the trap call", () => {
+  const proxy = patch.split("diff --git a/Source/JavaScriptCore/runtime/ProxyObject.cpp")[1]!.split("diff --git")[0]!;
+  expect(proxy).toContain("JSObject* volatile handler = uncheckedDowncast<JSObject>(handlerValue)");
+  expect(proxy).toContain("JSObject* volatile handlerRoot = handler;");
+  expect(proxy).toContain("JSObject* volatile trapRoot = getHandler;");
+  expect(proxy).toContain("ensureStillAliveHere(handlerRoot);");
+  expect(proxy).toContain("ensureStillAliveHere(trapRoot);");
+});

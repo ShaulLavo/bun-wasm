@@ -1361,7 +1361,7 @@ diff --git a/Source/JavaScriptCore/runtime/ProxyObject.cpp b/Source/JavaScriptCo
  #include "ProxyObject.h"
 
  #include "GetterSetter.h"
-@@ -152,44 +153,24 @@ void ProxyObject::clearHandlerTrapsOffsetsCache()
+@@ -152,44 +153,29 @@ void ProxyObject::clearHandlerTrapsOffsetsCache()
 
  static const ASCIILiteral s_proxyAlreadyRevokedErrorMessage { "Proxy has already been revoked. No more operations are allowed to be performed on it"_s };
 
@@ -1416,10 +1416,22 @@ diff --git a/Source/JavaScriptCore/runtime/ProxyObject.cpp b/Source/JavaScriptCo
 +{
 +    VM& vm = globalObject->vm();
 +    auto scope = DECLARE_THROW_SCOPE(vm);
++#if OS(WASI)
++    // JSValue encoding can hide these pointers in unspilled 64-bit Wasm locals.
++    JSObject* volatile handlerRoot = handler;
++    JSObject* volatile trapRoot = getHandler;
++#endif
      auto arguments = WTF::toArray<EncodedJSValue>({
          JSValue::encode(target),
          JSValue::encode(identifierToSafePublicJSValue(vm, Identifier::fromUid(vm, propertyName.uid()))),
-@@ -206,6 +187,62 @@ static JSValue performProxyGet(JSGlobalObject* globalObject, ProxyObject* proxyO
+@@ -197,2 +183,6 @@ static JSValue performProxyGet(JSGlobalObject* globalObject, ProxyObject* proxyObject, JSValue receiver, PropertyName propertyName)
+     JSValue trapResult = call(globalObject, getHandler, callData, handler, ArgList { arguments.data(), arguments.size() });
++#if OS(WASI)
++    ensureStillAliveHere(handlerRoot);
++    ensureStillAliveHere(trapRoot);
++#endif
+     RETURN_IF_EXCEPTION(scope, { });
+@@ -206,6 +196,62 @@ static JSValue performProxyGet(JSGlobalObject* globalObject, ProxyObject* proxyO
      return trapResult;
  }
 
@@ -1443,7 +1455,7 @@ diff --git a/Source/JavaScriptCore/runtime/ProxyObject.cpp b/Source/JavaScriptCo
 +        JSValue handlerValue = current->handler();
 +        if (handlerValue.isNull())
 +            return throwTypeError(globalObject, scope, s_proxyAlreadyRevokedErrorMessage);
-+        JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
++        JSObject* volatile handler = uncheckedDowncast<JSObject>(handlerValue);
 +        CallData callData;
 +        JSObject* getHandler = current->getHandlerTrap(globalObject, handler, callData, vm.propertyNames->get, ProxyObject::HandlerTrap::Get);
 +        RETURN_IF_EXCEPTION(scope, { });

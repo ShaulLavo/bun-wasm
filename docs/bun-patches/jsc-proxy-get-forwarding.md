@@ -16,7 +16,7 @@ A non-Proxy target uses `PropertySlot(receiver, Get)`, `getPropertySlot` and `sl
 
 The function's existing entry reservation and soft guard remain. Each forward to another Proxy runs `WASM_RESERVE_STACK(512)` before `vm.isSafeToRecurseSoft()`. The reservation has function lifetime and accumulates on the shadow stack. The function epilogue restores it on success and on every guest exception return. The guard still throws the existing stack-overflow `RangeError`. No budget, reserve, parser setting or host deadline changes.
 
-The loop allocates no heap continuation records. Target links keep each current Proxy reachable from the caller-rooted chain. Handler and trap pointers remain native values across nested lookup and call operations, covered by the same pointer-spilling finalization as the recursive code. The fixture revokes Proxies during handler lookup and keeps a fresh trap alive across an explicit collection to exercise that lifetime requirement.
+The loop allocates no heap continuation records. Target links keep each current Proxy reachable from the caller-rooted chain. On WASI, the captured handler occupies a volatile native stack slot across handler lookup. The trap helper keeps volatile handler and fresh-trap slots until the call returns. Encoding a pointer as a 64-bit `JSValue` can otherwise leave it in a Wasm local that `--spill-pointers` does not copy. These slots use linear memory and remain visible to the conservative collector across key conversion and the call, including exception returns. No heap roots or continuation records are allocated. The fixture's collection inside the JavaScript getter covers revocation semantics; it does not establish these native lifetimes.
 
 ## Tests
 
