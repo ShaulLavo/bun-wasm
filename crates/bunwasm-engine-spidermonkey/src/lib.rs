@@ -45,6 +45,9 @@ pub extern "C" fn spidermonkey_run(session: u32) -> i32 {
     #[cfg(bun_wasm_shared_group)]
     vm::record_stack_origin(&frame);
     let code = driver::run::<vm::SpiderMonkey>(session);
+    let mut polls = 0;
+    let mut entries = 0;
+    unsafe { bunwasm_spidermonkey::bsm_tier_counts(&mut polls, &mut entries) };
     vm::trace_run();
     code
 }

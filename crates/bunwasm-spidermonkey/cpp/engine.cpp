@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -558,6 +559,14 @@ extern "C" void bunsm_pbl_entry() { ++pblEntries; }
 extern "C" void bsm_tier_counts(uint32_t* polls, uint64_t* entries) {
   *polls = checks;
   *entries = pblEntries;
+  for (const auto& entry : modules) {
+    if (entry.first.find("stack-overflow") == std::string::npos) continue;
+    const auto info = JS::GetModuleEvaluationInfo(entry.second->get());
+    const char* states[] = {"Unevaluated", "Pending", "Fulfilled", "Failed"};
+    fprintf(stderr, "unit2 module=%s state=%s bodyEntered=%s overRecursed=%s\n",
+            entry.first.c_str(), states[static_cast<unsigned>(info.state)],
+            info.bodyEntered ? "true" : "false", info.overRecursed ? "true" : "false");
+  }
 }
 extern "C" void bunsm_poll_interrupt(JSContext* cx, uint8_t) {
   if (terminating || !interruptible || ++checks % 10000 != 0 || !bunsm_host_interrupt()) return;
