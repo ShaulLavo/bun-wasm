@@ -1,0 +1,3 @@
+Error caught ordinary
+RangeError too much recursion
+ok 42
