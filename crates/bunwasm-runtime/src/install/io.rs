@@ -369,7 +369,14 @@ impl Download {
     }
 
     fn finish(self, registry: &Registry) -> Result<Vec<u8>> {
-        let bytes = response(self.handle, &self.url, registry)?;
+        let result = response(self.handle, &self.url, registry);
+        if let Err(error) = &result {
+            super::trace::event(
+                "http-failure",
+                || json!({"handle": self.handle, "url": registry.redact(&self.url), "error": registry.redact(error)}),
+            );
+        }
+        let bytes = result?;
         if cacheable(&bytes, self.tarball, registry) && fs::create_dir_all(cache_dir()).is_ok() {
             let cache = cache_dir().join(format!("{:x}", Sha256::digest(self.url.as_bytes())));
             let _ = write(&cache, &bytes);
@@ -380,6 +387,7 @@ impl Download {
 
 impl Drop for Download {
     fn drop(&mut self) {
+        super::trace::event("http-close", || json!({"handle": self.handle}));
         host::close(self.handle);
     }
 }
