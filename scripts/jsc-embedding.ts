@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { artifactIdentity, verifyGuestBuildReceipt, verifyGuestCompanions } from "./guest-build-receipt";
 import { nodeHost, parserReserveControls } from "./jsc-parser-reserve";
 import { parseCheck } from "./test-checks";
+import { proxyGetRoots } from "./jsc-proxy-get-roots.ts";
 
 const root = resolve(import.meta.dir, "..");
 const fixtures = ["tests/fixtures/astro-http2-response", "tests/fixtures/shared-array-buffer", "tests/fixtures/strings-above-512mib", "tests/fixtures/parser-literal-overflow", "tests/jsc-embedding/growable-memory"];
@@ -181,6 +182,13 @@ function runHandshake([executable, ...args]: string[], scratch: string): void {
 
 if (import.meta.main) {
   const [command, artifactName, snapshot] = process.argv.slice(2);
+  if (command === "proxy-roots" && artifactName) {
+    for (const path of process.argv.slice(3)) {
+      const bytes = await Bun.file(path).bytes();
+      console.log(JSON.stringify({ path, sha256: hash(bytes), ...proxyGetRoots(bytes) }));
+    }
+    process.exit(0);
+  }
   // Development only: the gate's fixture runs on any pair. It checks no receipt, so it says
   // nothing about which source or prebuild the pair came from.
   if (command === "fixtures" && artifactName) {

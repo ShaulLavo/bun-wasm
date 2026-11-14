@@ -91,12 +91,3 @@ export function proxyGetRoots(bytes: Uint8Array) {
   const boundaries = [lookup[0]!].concat(conversions, [invocation]).map(call => ({ ...call, byteOffset: code[call.index]!.at }));
   return { function: fn.name, functionIndex: fn.index, frameBytes, handlerLookup, handler, freshTrap, boundaries };
 }
-
-if (import.meta.main) {
-  const [command, ...paths] = process.argv.slice(2);
-  assert(command === "check" && paths.length > 0, "Usage: jsc-proxy-get-roots.ts check SIDE...");
-  for (const path of paths) {
-    const bytes = await Bun.file(path).bytes();
-    console.log(JSON.stringify({ path, sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"), ...proxyGetRoots(bytes) }));
-  }
-}
