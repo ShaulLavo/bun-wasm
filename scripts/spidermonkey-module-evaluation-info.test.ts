@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -42,7 +42,6 @@ test("native module evaluation query preserves state and error classification on
       "-L", join(sysroot, "lib/wasm32-wasip1/noeh"), "-lc++", "-lc++abi",
       "-lwasi-emulated-signal", "-lwasi-emulated-getpid", "-lwasi-emulated-process-clocks",
       "-Wl,-z,stack-size=8388608", "-Wl,--gc-sections", "-o", output]), { env, stdio: "pipe" });
-    copyFileSync(output, "/work/tmp/bun-wasm-body-entry-4c26db90/debug-query.wasm");
     for (const tier of ["interp", "pbl"]) {
       const result = spawnSync("timeout", ["--kill-after=5s", "60s", "wasmtime", "run", "-W", "max-wasm-stack=16777216", output, tier],
         { env, encoding: "utf8" });

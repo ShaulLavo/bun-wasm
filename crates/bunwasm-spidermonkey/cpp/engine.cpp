@@ -738,6 +738,11 @@ extern "C" bsm_handle bsm_new_array(size_t length) {
   return hold_object(JS::NewArrayObject(context, length));
 }
 extern "C" bool bsm_get(bsm_handle handle, const char* key, size_t length, bsm_handle* out) {
+  if (std::string_view(key, length) == "handleUncaught" || std::string_view(key, length) == "handleRejection") {
+    uint32_t polls;
+    uint64_t entries;
+    bsm_tier_counts(&polls, &entries);
+  }
   JSAutoRealm realm(context, global->get());
   JS::RootedValue input(context, value(handle));
   JS::RootedObject obj(context, JS::ToObject(context, input));

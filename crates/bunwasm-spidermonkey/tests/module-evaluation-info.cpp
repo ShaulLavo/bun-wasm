@@ -1,8 +1,19 @@
-#include "../cpp/shim.cpp"
-
 #include "jsfriendapi.h"
+#include "js/Context.h"
 #include "js/Modules.h"
 #include "js/Promise.h"
+
+static JSContext* contextWithJobs(uint32_t maxBytes) {
+  JSContext* cx = JS_NewContext(maxBytes);
+  if (!cx || !js::UseInternalJobQueues(cx)) abort();
+  return cx;
+}
+
+// Internal queues must be installed before the standalone setup initializes
+// self-hosting. Keep its tier and quota setup unchanged.
+#define JS_NewContext contextWithJobs
+#include "../cpp/shim.cpp"
+#undef JS_NewContext
 
 extern "C" const uint8_t __stack_low, __stack_high;
 extern "C" bool bunsm_host_interrupt() { return false; }
@@ -106,7 +117,6 @@ int main(int argc, char** argv) {
   bsm_config config{reinterpret_cast<uintptr_t>(&__stack_low), reinterpret_cast<uintptr_t>(&__stack_high),
                     512 * 1024 * 1024, static_cast<uint8_t>(pbl), 1};
   bsm_init(&config);
-  require(js::UseInternalJobQueues(context), "control job queue");
   {
     JSAutoRealm realm(context, *global);
     successful();
