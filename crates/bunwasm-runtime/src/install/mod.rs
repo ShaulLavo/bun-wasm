@@ -5,6 +5,7 @@ mod migration;
 mod overrides;
 mod pending;
 mod resolve;
+mod trace;
 mod version;
 
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
@@ -81,6 +82,7 @@ fn execute(
         return version::run(args.into_iter().skip(1), parser);
     }
     let start = Instant::now();
+    trace::event("entry", || json!({"command": command}));
     let mut opts = options(args)?;
     let member = local::root(parser)?;
     if command == "ci" {
@@ -185,7 +187,12 @@ fn execute(
         {
             local.meta = manifest.clone();
         }
+        trace::event("resolve-start", || json!({}));
         resolver.resolve(project_manifest, opts.production)?;
+        trace::event(
+            "resolve-end",
+            || json!({"packages": resolver.packages.len()}),
+        );
         if command != "remove" && command != "update" {
             finalize_additions(&mut manifest, &opts, &resolver, member.as_deref())?;
         }
@@ -215,8 +222,10 @@ fn execute(
             0
         } else {
             let count = install_packages(&mut resolver)?;
+            trace::event("link-start", || json!({}));
             prune(&locked, &resolver)?;
             link_bins(&resolver)?;
+            trace::event("link-end", || json!({}));
             count
         };
         if manifest != old_manifest {
@@ -242,6 +251,7 @@ fn execute(
                 member.as_deref(),
             );
         }
+        trace::event("complete", || json!({"installed": installed}));
         Ok(())
     })();
     result.map_err(|error| redactor.redact(&error))
@@ -490,6 +500,10 @@ fn install_package(
     registry: &io::Registry,
     downloads: &mut io::Downloads,
 ) -> Result<()> {
+    trace::event(
+        "package-start",
+        || json!({"name": package.name, "version": package.version, "key": package.key()}),
+    );
     if let Some(local) = &package.local {
         forget_installed_source(&package.path())?;
         return local::link(&local.path, &package.path());
@@ -500,6 +514,10 @@ fn install_package(
         refresh && !package.explicit_tarball,
         registry,
     )?;
+    trace::event(
+        "integrity-start",
+        || json!({"name": package.name, "bytes": bytes.len()}),
+    );
     io::integrity(&bytes, &package.integrity)?;
     let path = package.path();
     let staging = path.with_file_name(format!(
@@ -510,6 +528,10 @@ fn install_package(
         fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
     }
     fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    trace::event(
+        "extract-start",
+        || json!({"name": package.name, "version": package.version}),
+    );
     let result = io::extract(&bytes, &staging)
         .and_then(|_| validate_package(&staging, package))
         .and_then(|()| {
@@ -523,6 +545,10 @@ fn install_package(
     if result.is_err() {
         let _ = fs::remove_dir_all(staging);
     }
+    trace::event(
+        "package-end",
+        || json!({"name": package.name, "ok": result.is_ok()}),
+    );
     result
 }
 

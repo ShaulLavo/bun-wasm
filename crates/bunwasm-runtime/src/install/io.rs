@@ -421,6 +421,10 @@ fn start_request(
     }
     let meta = json!({"method":"GET", "url":url, "headers":headers, "redirect":"follow", "credentialPolicy":"package"});
     let handle = host::fetch(meta.to_string().as_bytes(), &[]);
+    super::trace::event(
+        "http-start",
+        || json!({"handle": handle, "url": registry.redact(url), "tarball": tarball}),
+    );
     if handle < 0 {
         return Err(network_error(handle, registry));
     }
@@ -443,6 +447,10 @@ fn response(handle: i32, url: &str, registry: &Registry) -> Result<Vec<u8>> {
     };
     let head: Value = serde_json::from_slice(&head).map_err(|e| e.to_string())?;
     let status = head["status"].as_u64().unwrap_or(0);
+    super::trace::event(
+        "http-head",
+        || json!({"handle": handle, "url": registry.redact(url), "status": status}),
+    );
     if !(200..300).contains(&status) {
         return Err(format!("GET {url} - {status}"));
     }
@@ -450,7 +458,13 @@ fn response(handle: i32, url: &str, registry: &Registry) -> Result<Vec<u8>> {
     pending.progressed(Instant::now());
     loop {
         match host::read(handle, 64 * 1024) {
-            Ok(bytes) if bytes.is_empty() => return Ok(out),
+            Ok(bytes) if bytes.is_empty() => {
+                super::trace::event(
+                    "http-end",
+                    || json!({"handle": handle, "url": registry.redact(url), "bytes": out.len()}),
+                );
+                return Ok(out);
+            }
             Ok(bytes) => append_progress(&mut out, &mut pending, &bytes),
             Err(host::AGAIN) => wait(&mut pending, url)?,
             Err(_) => return Err(network_error(handle, registry)),

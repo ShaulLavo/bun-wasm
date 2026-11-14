@@ -695,6 +695,10 @@ impl Resolver {
             Err(error) => return Err(error),
         };
         let key = package.key();
+        super::trace::event(
+            "graph-package",
+            || serde_json::json!({"key": key, "name": package.name, "version": package.version, "tarball": self.registry.redact(&package.tarball), "integrity": package.integrity, "dependencies": dependencies(&package.meta, false, false)}),
+        );
         self.packages.insert(key.clone(), package);
         self.pending.push_back(key);
         Ok(())
