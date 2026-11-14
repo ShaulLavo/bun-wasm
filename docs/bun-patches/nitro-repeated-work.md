@@ -49,8 +49,12 @@ adapter. No dependency source tree is assumed immutable.
 ## Integration and checks
 
 There is deliberately no declaration or call in `modules.rs`. The parent
-single writer owns any loader integration and runtime acceptance. This file
-does not claim active behavior in a produced guest.
+single writer's allocation controls rejected this candidate for activation.
+The 51-to-1 mkdir reduction adds 50 full stat records through the existing
+filesystem API. The native existing-directory control increases requested
+allocation bytes from 816 to 84,666; the real host wrappers also add 200 Date
+objects. A net benefit has not been established. This file does not claim
+active behavior in a produced guest.
 
 Run `bun scripts/generate-nitro-repeated-work.ts --check` to verify the generated
 factory. `scripts/nitro-repeated-work.test.ts` compiles the actual Rust adapter,
