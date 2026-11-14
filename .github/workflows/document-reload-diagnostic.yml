@@ -1,0 +1,60 @@
+name: Document reload diagnostic
+
+on:
+  push:
+    branches: [diagnostics/document-reload-20261114]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  actual-case:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e1129d04a9e3afb522213b492c5a254228dd4418
+          path: tested
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Prepare isolated observer dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/reload-deps" "$RUNNER_TEMP/reload-evidence" "$RUNNER_TEMP/reload-tmp"
+          echo '{"private":true,"dependencies":{"playwright":"1.64.1"}}' > "$RUNNER_TEMP/reload-deps/package.json"
+          cd "$RUNNER_TEMP/reload-deps"
+          bun install
+          bunx --no-install playwright install --with-deps chromium webkit
+      - name: Exercise the actual case once in each engine
+        env:
+          RELOAD_OUTPUT: ${{ runner.temp }}/reload-evidence
+          RELOAD_EVENTS: ${{ runner.temp }}/reload-evidence/hosted.jsonl
+          RELOAD_PLAYWRIGHT: ${{ runner.temp }}/reload-deps/node_modules/playwright
+          TMPDIR: ${{ runner.temp }}/reload-tmp
+        run: |
+          source tested/env.sh
+          cp .internal/diagnostics/document-reload/diagnostics.ts "$RELOAD_OUTPUT/diagnostics.ts"
+          bun .internal/diagnostics/document-reload/generate.ts "$GITHUB_WORKSPACE/tested"
+          git -C tested rev-parse HEAD > "$RELOAD_OUTPUT/tested-head.txt"
+          ps -eo pid,ppid,args > "$RELOAD_OUTPUT/processes-before.txt"
+          trap 'ps -eo pid,ppid,args > "$RELOAD_OUTPUT/processes-after.txt"; rm -rf "$TMPDIR" "$RUNNER_TEMP/reload-deps"' EXIT
+          setpriv --inh-caps=-all --ambient-caps=-all timeout --kill-after=10s 45s bun test "$RELOAD_OUTPUT/actual-case.test.ts" 2>&1 | tee "$RELOAD_OUTPUT/hosted.log"
+      - name: Remove owned temporary data
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/reload-deps" "$RUNNER_TEMP/reload-tmp"
+          mkdir -p "$RUNNER_TEMP/reload-evidence"
+          test ! -e "$RUNNER_TEMP/reload-deps"
+          test ! -e "$RUNNER_TEMP/reload-tmp"
+          ps -eo pid,ppid,args > "$RUNNER_TEMP/reload-evidence/processes-final.txt"
+          echo 'Owned dependency and profile directories removed.' > "$RUNNER_TEMP/reload-evidence/cleanup.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: document-reload-actual-case
+          path: ${{ runner.temp }}/reload-evidence
+          if-no-files-found: error
+          retention-days: 7
