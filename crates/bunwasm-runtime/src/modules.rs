@@ -15,6 +15,8 @@ mod magic_string_encoded;
 mod next_swc;
 #[path = "oxc_memory.rs"]
 mod oxc_memory;
+#[path = "rolldown_errors.rs"]
+mod rolldown_errors;
 #[path = "rolldown_memory.rs"]
 mod rolldown_memory;
 
@@ -504,6 +506,7 @@ impl State {
         let adapted = next_swc::adapt(raw, path);
         let adapted = oxc_memory::adapt(&adapted, path);
         let adapted = rolldown_memory::adapt(&adapted, path);
+        let adapted = rolldown_errors::adapt(&adapted, path);
         let adapted = esbuild_packet::adapt(&adapted, path);
         let adapted = magic_string_encoded::adapt(&adapted, path);
         self.transpiler
