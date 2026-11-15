@@ -35,8 +35,8 @@ cyclic buffer garbage. It observes automatic reclamation, checks surviving
 values, and bounds extra linear memory above the live-root footprint. The
 allowance is two 10% live-set growth windows rounded to allocation chunks for
 generational turnover, plus one chunk for allocator rounding and conservative
-stack retention. For this workload that is five chunks, with 25% slack above
-observed candidate growth. The untuned policy also automatically reclaims;
+stack retention. For this workload that is five chunks, with one chunk of slack
+beyond the two rounded growth windows. The untuned policy also automatically reclaims;
 the test distinguishes growth and headroom.
 
 Linear memory cannot shrink. Extra-memory snapshots alone miss pending garbage,
