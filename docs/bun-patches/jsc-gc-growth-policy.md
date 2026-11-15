@@ -32,7 +32,13 @@ native WebKit retention or Safari process loss.
 `tests/fixtures/jsc-automatic-gc-headroom`, owned by its native JSC manifest,
 keeps 128 MiB of live buffers and an object graph while discarding 1.5 GiB of
 cyclic buffer garbage. It observes automatic reclamation, checks surviving
-values, and allows at most five discarded chunks of extra linear memory above
-the live-root footprint. Linear memory cannot shrink. Extra-memory snapshots
-alone miss pending garbage, so they are diagnostic rather than the headroom
-assertion. The test calls no GC and asserts no execution time.
+values, and bounds extra linear memory above the live-root footprint. The
+allowance is two 10% live-set growth windows rounded to allocation chunks for
+generational turnover, plus one chunk for allocator rounding and conservative
+stack retention. For this workload that is five chunks, with 25% slack above
+observed candidate growth. The untuned policy also automatically reclaims;
+the test distinguishes growth and headroom.
+
+Linear memory cannot shrink. Extra-memory snapshots alone miss pending garbage,
+so they are diagnostic rather than the headroom assertion. The test calls no GC
+and asserts no execution time.
