@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { approvalFailure, approveAssignedJob, eligibleQueuedJob, type GitHubApi, type Session } from "./policy.ts";
+import { apiFailure, approvalFailure, approveAssignedJob, eligibleQueuedJob, type GitHubApi, type Session } from "./policy.ts";
 
 function fixture() {
   const session: Session = { runnerId: 303 };
@@ -12,7 +12,12 @@ function fixture() {
   const otherRun = { ...run, id: 505, run_attempt: 1, head_sha: "b".repeat(40), pull_requests: [{ number: 606 }] };
   const pr = { state: "open", head: { repo, sha: job.head_sha }, base: { repo } };
   const otherPr = { ...pr, head: { repo, sha: otherRun.head_sha } };
-  const ref = { object: { sha: job.head_sha } };
+  const ref = { ref: "refs/heads/main", object: { type: "commit", sha: job.head_sha } };
+  const comparison = {
+    url: `https://api.github.com/repos/ShaulLavo/bun-wasm/compare/${job.head_sha}...${"b".repeat(40)}`,
+    base_commit: { sha: job.head_sha }, merge_base_commit: { sha: job.head_sha },
+    status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1, commits: [],
+  };
   const calls: string[] = [];
   const api: GitHubApi = async path => {
     calls.push(path);
@@ -28,9 +33,17 @@ function fixture() {
     if (path.endsWith("/pulls/404")) return structuredClone(pr);
     if (path.endsWith("/pulls/606")) return structuredClone(otherPr);
     if (path.endsWith("/git/ref/heads/main")) return structuredClone(ref);
+    if (path === `${comparison.url.replace("https://api.github.com", "")}?page=2&per_page=1`) return structuredClone(comparison);
     throw new Error("Unexpected API lookup");
   };
-  return { session, hint, candidate, job, jobs, run, otherRun, pr, otherPr, ref, api, calls };
+  return { session, hint, candidate, job, jobs, run, otherRun, pr, otherPr, ref, comparison, api, calls };
+}
+
+function mainFixture() {
+  const f = fixture();
+  f.run.event = "push";
+  f.run.head_branch = "main";
+  return f;
 }
 
 test("two eligible queued jobs do not reserve assignment order", async () => {
@@ -118,13 +131,21 @@ test.each(["fork", "manual", "non-main", "stale", "cancelled"])("preallocation s
   await expect(eligibleQueuedJob(f.api, f.candidate.id)).rejects.toThrow();
 });
 
-test("current main push must still match server main ref", async () => {
-  const f = fixture();
-  f.run.event = "push";
-  f.run.head_branch = "main";
+test("current main push uses the captured server ref without a comparison", async () => {
+  const f = mainFixture();
+  await eligibleQueuedJob(f.api, f.candidate.id);
   await approveAssignedJob(f.api, f.session, f.hint);
+  expect(f.calls.filter(path => path.endsWith("/git/ref/heads/main"))).toHaveLength(3);
+  expect(f.calls.some(path => path.includes("/compare/"))).toBe(false);
+});
+
+test("main advance before admission still admits and releases an ancestor run", async () => {
+  const f = mainFixture();
   f.ref.object.sha = "b".repeat(40);
-  expect(await approveAssignedJob(f.api, f.session, f.hint).then(() => null, approvalFailure)).toEqual({ reason: "stale-main", stage: "initial-facts" });
+  const admission = await eligibleQueuedJob(f.api, f.candidate.id);
+  expect(await approveAssignedJob(f.api, f.session, f.hint)).toEqual({ ...admission, jobId: f.job.id, runnerId: f.session.runnerId });
+  const path = `/repos/ShaulLavo/bun-wasm/compare/${f.run.head_sha}...${f.ref.object.sha}?page=2&per_page=1`;
+  expect(f.calls.filter(call => call.includes("/compare/"))).toEqual([path, path, path]);
 });
 
 test.each([
@@ -186,16 +207,118 @@ test.each(["runner", "cancel", "attempt", "head", "trust", "inventory", "replace
   expect(failure).toEqual({ reason: reasons[changed], stage });
 });
 
-test("fresh release recheck rejects main ref movement", async () => {
-  const f = fixture();
-  f.run.event = "push";
-  f.run.head_branch = "main";
+test.each(["current", "ancestor"])("fresh release recheck proves main ancestry after %s ref movement", async initial => {
+  const f = mainFixture();
+  if (initial === "ancestor") f.ref.object.sha = "b".repeat(40);
   let refs = 0;
   const api: GitHubApi = async path => {
-    if (path.endsWith("/git/ref/heads/main") && ++refs === 2) f.ref.object.sha = "b".repeat(40);
+    if (path.endsWith("/git/ref/heads/main") && ++refs === 2) {
+      f.ref.object.sha = "c".repeat(40);
+      f.comparison.url = `https://api.github.com/repos/ShaulLavo/bun-wasm/compare/${f.run.head_sha}...${f.ref.object.sha}`;
+      f.comparison.ahead_by = f.comparison.total_commits = 2;
+    }
     return f.api(path);
   };
-  await expect(approveAssignedJob(api, f.session, f.hint)).rejects.toThrow();
+  expect((await approveAssignedJob(api, f.session, f.hint)).headSha).toBe(f.run.head_sha);
+  const heads = initial === "ancestor" ? ["b", "c"] : ["c"];
+  expect(f.calls.filter(path => path.includes("/compare/"))).toEqual(heads.map(sha => `/repos/ShaulLavo/bun-wasm/compare/${f.run.head_sha}...${sha.repeat(40)}?page=2&per_page=1`));
+});
+
+for (const phase of ["queued", "initial", "fresh"] as const) {
+  test.each([
+    "behind", "diverged", "identical", "unknown-status", "foreign-url", "reversed-url", "wrong-target", "wrong-base", "unrelated-history",
+    "missing-base", "missing-merge-base", "missing-ahead", "string-ahead", "zero-ahead", "negative-ahead", "fractional-ahead", "unsafe-ahead",
+    "nonzero-behind", "missing-behind", "string-behind", "wrong-total", "missing-total", "string-total", "null", "array", "empty",
+  ] as const)(`${phase} rejects invalid main ancestry proof: %s`, async changed => {
+    const f = mainFixture();
+    f.ref.object.sha = "b".repeat(40);
+    let comparisons = 0;
+    const api: GitHubApi = async path => {
+      if (!path.includes("/compare/") || ++comparisons !== (phase === "fresh" ? 2 : 1)) return f.api(path);
+      if (changed === "null") return null;
+      if (changed === "array") return [];
+      if (changed === "empty") return {};
+      if (changed === "behind" || changed === "diverged" || changed === "identical") f.comparison.status = changed;
+      if (changed === "unknown-status") f.comparison.status = "unknown";
+      if (changed === "foreign-url") f.comparison.url = f.comparison.url.replace("ShaulLavo", "fork");
+      if (changed === "reversed-url") f.comparison.url = `https://api.github.com/repos/ShaulLavo/bun-wasm/compare/${f.ref.object.sha}...${f.run.head_sha}`;
+      if (changed === "wrong-target") f.comparison.url = f.comparison.url.replace("b".repeat(40), "c".repeat(40));
+      if (changed === "wrong-base") f.comparison.base_commit.sha = "c".repeat(40);
+      if (changed === "unrelated-history") f.comparison.merge_base_commit.sha = "c".repeat(40);
+      if (changed === "missing-base") Object.assign(f.comparison, { base_commit: undefined });
+      if (changed === "missing-merge-base") Object.assign(f.comparison, { merge_base_commit: undefined });
+      if (changed === "missing-ahead") Object.assign(f.comparison, { ahead_by: undefined });
+      if (changed === "string-ahead") Object.assign(f.comparison, { ahead_by: "1" });
+      if (changed === "zero-ahead") f.comparison.ahead_by = 0;
+      if (changed === "negative-ahead") f.comparison.ahead_by = -1;
+      if (changed === "fractional-ahead") f.comparison.ahead_by = 1.5;
+      if (changed === "unsafe-ahead") f.comparison.ahead_by = Number.MAX_SAFE_INTEGER + 1;
+      if (changed === "nonzero-behind") f.comparison.behind_by = 1;
+      if (changed === "missing-behind") Object.assign(f.comparison, { behind_by: undefined });
+      if (changed === "string-behind") Object.assign(f.comparison, { behind_by: "0" });
+      if (changed === "wrong-total") f.comparison.total_commits = 2;
+      if (changed === "missing-total") Object.assign(f.comparison, { total_commits: undefined });
+      if (changed === "string-total") Object.assign(f.comparison, { total_commits: "1" });
+      return structuredClone(f.comparison);
+    };
+    const approval = phase === "queued" ? eligibleQueuedJob(api, f.candidate.id) : approveAssignedJob(api, f.session, f.hint);
+    await expect(approval).rejects.toThrow();
+    expect(comparisons).toBe(phase === "fresh" ? 2 : 1);
+  });
+
+  test.each(["ref", "type", "sha", "missing-sha", "missing-object"])(`${phase} rejects malformed main ref: %s`, async changed => {
+    const f = mainFixture();
+    let refs = 0;
+    const api: GitHubApi = async path => {
+      if (!path.endsWith("/git/ref/heads/main") || ++refs !== (phase === "fresh" ? 2 : 1)) return f.api(path);
+      if (changed === "ref") f.ref.ref = "refs/heads/other";
+      if (changed === "type") f.ref.object.type = "tag";
+      if (changed === "sha") f.ref.object.sha = "main";
+      if (changed === "missing-sha") Object.assign(f.ref.object, { sha: undefined });
+      if (changed === "missing-object") Object.assign(f.ref, { object: undefined });
+      return f.api(path);
+    };
+    await expect(phase === "queued" ? eligibleQueuedJob(api, f.candidate.id) : approveAssignedJob(api, f.session, f.hint)).rejects.toThrow();
+  });
+
+  test.each(["main-ref", "main-compare"] as const)(`${phase} fails closed on %s API uncertainty`, async operation => {
+    const f = mainFixture();
+    f.ref.object.sha = "b".repeat(40);
+    let reads = 0;
+    const api: GitHubApi = async path => {
+      const selected = operation === "main-ref" ? path.endsWith("/git/ref/heads/main") : path.includes("/compare/");
+      if (selected && ++reads === (phase === "fresh" ? 2 : 1)) throw apiFailure("api-request-failed");
+      return f.api(path);
+    };
+    const approval = phase === "queued" ? eligibleQueuedJob(api, f.candidate.id) : approveAssignedJob(api, f.session, f.hint);
+    expect(await approval.then(() => null, approvalFailure)).toEqual({ reason: "api-request-failed", stage: `${phase}-${operation}-api` });
+  });
+}
+
+test.each(["runner", "cancel", "conclusion", "attempt", "head", "fork", "repository", "manual", "non-main", "pool"] as const)("fresh main ancestry cannot hide changed %s", async changed => {
+  const f = mainFixture();
+  f.ref.object.sha = "b".repeat(40);
+  let jobs = 0;
+  const api: GitHubApi = async path => {
+    if (!path.endsWith("/actions/jobs/102") || ++jobs !== 2) return f.api(path);
+    if (changed === "runner") f.job.runner_id = 999;
+    if (changed === "cancel") f.run.status = "completed";
+    if (changed === "conclusion") Object.assign(f.run, { conclusion: "cancelled" });
+    if (changed === "attempt") f.job.run_attempt = ++f.run.run_attempt;
+    if (changed === "head") f.job.head_sha = f.run.head_sha = f.comparison.base_commit.sha = f.comparison.merge_base_commit.sha = "c".repeat(40);
+    if (changed === "head") f.comparison.url = `https://api.github.com/repos/ShaulLavo/bun-wasm/compare/${f.run.head_sha}...${f.ref.object.sha}`;
+    if (changed === "fork") f.run.head_repository = { full_name: "fork/bun-wasm" };
+    if (changed === "repository") f.run.repository = { full_name: "other/repo" };
+    if (changed === "manual") f.run.event = "workflow_dispatch";
+    if (changed === "non-main") f.run.head_branch = "feature";
+    if (changed === "pool") f.job.labels = ["bun-wasm"];
+    return f.api(path);
+  };
+  const reasons: Record<typeof changed, ReturnType<typeof approvalFailure>["reason"]> = {
+    runner: "unbound-assignment", cancel: "stale-job-run", conclusion: "stale-job-run", attempt: "unbound-assignment", head: "changed-head",
+    fork: "untrusted-run-repository", repository: "untrusted-run-repository", manual: "ineligible-event", "non-main": "ineligible-event", pool: "wrong-pool",
+  };
+  expect(await approveAssignedJob(api, f.session, f.hint).then(() => null, approvalFailure)).toEqual({ reason: reasons[changed], stage: changed === "head" ? "fresh-head" : "fresh-facts" });
 });
 
 test("lookup is bounded and API uncertainty rejects", async () => {

@@ -12,7 +12,7 @@ const denialMessages = {
   "invalid-identity": "Invalid GitHub API identity",
   "untrusted-run-repository": "Run repository is not trusted",
   "invalid-run-head": "Invalid run head",
-  "stale-main": "Main push is stale",
+  "stale-main": "Main push is not in current main history",
   "ineligible-event": "Run event is not eligible",
   "untrusted-or-stale-pr": "PR source is not current and trusted",
   "stale-job-run": "Job/run binding is stale",
@@ -32,7 +32,7 @@ const denialMessages = {
 } as const;
 type DenialReason = keyof typeof denialMessages;
 type Phase = "queued" | "initial" | "fresh";
-type Stage = "policy" | `${Phase}-${"inventory" | "facts" | "inventory-api" | "job-api" | "run-api" | "pr-api" | "main-ref-api"}` | "fresh-assignment" | "fresh-head";
+type Stage = "policy" | `${Phase}-${"inventory" | "facts" | "inventory-api" | "job-api" | "run-api" | "pr-api" | "main-ref-api" | "main-compare-api"}` | "fresh-assignment" | "fresh-head";
 class PolicyError extends Error {
   readonly #reason: DenialReason;
   readonly #stage: Stage;
@@ -86,13 +86,23 @@ function positive(value: unknown): number {
   return value;
 }
 
+async function mainHistory(api: GitHubApi, headSha: string, phase: Phase): Promise<void> {
+  const ref = record(await readApi(api, `${endpoint}/git/ref/heads/main`, `${phase}-main-ref-api`));
+  const object = record(ref.object);
+  const mainSha = object.sha;
+  if (ref.ref !== "refs/heads/main" || object.type !== "commit" || typeof mainSha !== "string" || !/^[a-f0-9]{40}$/.test(mainSha)) throw new PolicyError("stale-main");
+  if (mainSha === headSha) return;
+  const path = `${endpoint}/compare/${headSha}...${mainSha}`;
+  const comparison = record(await readApi(api, `${path}?page=2&per_page=1`, `${phase}-main-compare-api`));
+  if (comparison.url !== `https://api.github.com${path}` || record(comparison.base_commit).sha !== headSha || record(comparison.merge_base_commit).sha !== headSha) throw new PolicyError("stale-main");
+  if (comparison.status !== "ahead" || comparison.behind_by !== 0 || typeof comparison.ahead_by !== "number" || !Number.isSafeInteger(comparison.ahead_by) || comparison.ahead_by <= 0 || comparison.total_commits !== comparison.ahead_by) throw new PolicyError("stale-main");
+}
+
 async function trustedRun(api: GitHubApi, run: Record<string, unknown>, phase: Phase): Promise<void> {
   if (record(run.repository).full_name !== repository || record(run.head_repository).full_name !== repository) throw new PolicyError("untrusted-run-repository");
   if (typeof run.head_sha !== "string" || !/^[a-f0-9]{40}$/.test(run.head_sha)) throw new PolicyError("invalid-run-head");
   if (run.event === "push" && run.head_branch === "main") {
-    const ref = record(await readApi(api, `${endpoint}/git/ref/heads/main`, `${phase}-main-ref-api`));
-    if (record(ref.object).sha !== run.head_sha) throw new PolicyError("stale-main");
-    return;
+    return mainHistory(api, run.head_sha, phase);
   }
   if (run.event !== "pull_request" || !Array.isArray(run.pull_requests) || run.pull_requests.length !== 1) throw new PolicyError("ineligible-event");
   const number = positive(record(run.pull_requests[0]).number);

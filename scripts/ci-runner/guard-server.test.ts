@@ -116,15 +116,22 @@ test.each(["api-unavailable", "api-request-failed", "api-invalid-response"] as c
   for (const [index, stage] of stages.entries()) await checkApiFailure(index + 1, stage, apiFailure(reason), reason);
   await checkApiFailure(4, "initial-main-ref-api", apiFailure(reason), reason, true);
   await checkApiFailure(8, "fresh-main-ref-api", apiFailure(reason), reason, true);
+  await checkApiFailure(5, "initial-main-compare-api", apiFailure(reason), reason, "advanced");
+  await checkApiFailure(10, "fresh-main-compare-api", apiFailure(reason), reason, "advanced");
 });
 
-async function checkApiFailure(failingCall: number, stage: string, error: unknown, reason: string, main = false) {
+async function checkApiFailure(failingCall: number, stage: string, error: unknown, reason: string, main: boolean | "advanced" = false) {
   const f = authority();
   if (main) Object.assign(f.run, { event: "push", head_branch: "main" });
+  const mainSha = main === "advanced" ? "c".repeat(40) : f.headSha;
   let calls = 0;
   const api: GitHubApi = async path => {
     if (++calls === failingCall) throw error;
-    if (main && path.endsWith("/git/ref/heads/main")) return { object: { sha: f.headSha } };
+    if (main && path.endsWith("/git/ref/heads/main")) return { ref: "refs/heads/main", object: { type: "commit", sha: mainSha } };
+    if (main && path === `/repos/ShaulLavo/bun-wasm/compare/${f.headSha}...${mainSha}?page=2&per_page=1`) return {
+      url: `https://api.github.com/repos/ShaulLavo/bun-wasm/compare/${f.headSha}...${mainSha}`,
+      base_commit: { sha: f.headSha }, merge_base_commit: { sha: f.headSha }, status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1,
+    };
     return f.api(path);
   };
   await withGuard(api, async ({ guard, post, stopped, stopCount }) => {

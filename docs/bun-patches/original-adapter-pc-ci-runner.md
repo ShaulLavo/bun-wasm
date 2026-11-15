@@ -32,6 +32,19 @@ inventory before release. A different eligible job or trusted run can therefore
 use the VM. Incomplete, ambiguous, stale or untrusted API facts stop it. Result
 receipts retain the approved public job, run, attempt, head and runner identity.
 
+Main push runs remain eligible as main advances. Each queued or assignment phase
+captures the server's `refs/heads/main` commit. An equal run head needs no further
+proof. Otherwise GitHub's REST `compare/{run_sha}...{main_sha}?page=2&per_page=1`
+must return the exact repository and full-SHA comparison URL, the run SHA as both
+base and merge base, `ahead` status, zero commits behind, and matching positive
+safe-integer ahead and total counts. Page two retains this global metadata even
+when its commit list is empty, and excludes the first page's changed-file patches.
+The fresh phase captures main and proves ancestry again before release. Missing,
+inconsistent or failed proof stops admission; PRs still require their current head.
+This is an original policy adapter to GitHub's
+[compare-two-commits REST contract](https://docs.github.com/en/rest/commits/commits#compare-two-commits),
+checked against actual API responses on November 15, 2026. No upstream code is copied.
+
 Rejected guard receipts also retain a fixed policy or API failure code and the
 initial or fresh verification stage, including the failed API operation. These
 come from private typed errors, never API bodies, error messages, paths or hook
