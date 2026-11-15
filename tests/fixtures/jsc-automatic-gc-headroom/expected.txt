@@ -1,0 +1,2 @@
+automatic collection reclaimed cyclic buffers
+live buffers and objects survived
