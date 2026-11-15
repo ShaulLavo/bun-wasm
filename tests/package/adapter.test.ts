@@ -13,6 +13,7 @@ import { createFilesystemConnection, FilesystemError } from "waffle/fs/protocol"
 import { installBunAdapters as installReal, BunWasmExecutableConflictError } from "../../src/bun-adapter.js";
 import type { BunAdapterOptions } from "../../src/index.js";
 import { runtimeSharedObjectRoute } from "../../web/src/shared-objects/runtime.js";
+import { packageService } from "../../src/package-continuation-installation.js";
 import { PACKAGE_ADAPTER, PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.js";
 const workerUrl = "https://example.test/worker.js";
 const notificationWorkerUrl = "https://example.test/notification-worker.js";
@@ -25,6 +26,7 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 function fixture() {
   const adapters = new Map<string, GuestLauncher>();
+  const hostAdapters = new Set<string>();
   const programs = new Map<string, ProgramDefinition>();
   const files = new Map<string, Uint8Array>();
   const directories = new Set(["/"]);
@@ -38,6 +40,11 @@ function fixture() {
   const runtime = {
     network: () => networkOwner.network(),
     registerAdapter: (name: string, value: GuestLauncher) => register("adapter", adapters, name, value),
+    registerHostAdapter: (name: string, value: GuestLauncher) => {
+      const unregister = register("adapter", adapters, name, value);
+      hostAdapters.add(name);
+      return () => { unregister(); hostAdapters.delete(name); };
+    },
     registerProgram: (name: string, value: ProgramDefinition) => register("program", programs, name, value),
     filesystem: {
       directoryHandle: socketDirectoryFixture,
@@ -72,13 +79,14 @@ function fixture() {
       },
     },
   } as unknown as Runtime;
-  return { runtime, adapters, programs, files, directories, removed };
+  return { runtime, adapters, hostAdapters, programs, files, directories, removed };
 }
 
 test("install provisions /bin/bun and owns registrations without reserving a Runtime root", async () => {
   const f = fixture();
   const install = await installBunAdapters(f.runtime);
   expect(Array.from(f.adapters.keys())).toEqual([PACKAGE_ADAPTER, "bun:quickjs", "bun:jsc", "bun:browser"]);
+  expect(Array.from(f.hostAdapters)).toEqual([PACKAGE_ADAPTER]);
   expect(Array.from(f.programs.keys())).toEqual([PACKAGE_CONTINUATION, "/bin/bun", "/bin/node", "/bin/nodejs"]);
   expect(f.programs.get("/bin/bun")?.adapter).toBe("bun:browser");
   expect(f.directories.has("/bin")).toBe(true);
@@ -111,6 +119,7 @@ test("failed registration rolls back only this installation", async () => {
   f.programs.set("/bin/bun", existing);
   await expect(installBunAdapters(f.runtime)).rejects.toThrow("Already registered: /bin/bun");
   expect(f.adapters.size).toBe(0);
+  expect(f.hostAdapters.size).toBe(0);
   expect(f.programs.get("/bin/bun")).toBe(existing);
   expect(f.files.size).toBe(0);
   f.programs.delete("/bin/bun");
@@ -365,4 +374,46 @@ test("SpiderMonkey installation requires explicit matching guest bytes and regis
     if (typeof program?.module !== "function") throw new Error("Expected lazy SpiderMonkey registration");
     await expect(program.module()).rejects.toThrow("Selected spidermonkey core declares single");
   } finally { wrong.dispose(); }
+});
+
+test("continuation target leases survive another consumer's disposal and failed installation", async () => {
+  const f = fixture();
+  const page = packageService(f.runtime);
+  page.commit();
+  const target = f.programs.get(PACKAGE_CONTINUATION);
+  const installed = await installBunAdapters(f.runtime);
+  installed.dispose();
+  expect(f.programs.get(PACKAGE_CONTINUATION)).toBe(target);
+  f.programs.set("/bin/bun", { adapter: "another", module, cooperative: true });
+  await expect(installBunAdapters(f.runtime)).rejects.toThrow("Already registered");
+  expect(f.programs.get(PACKAGE_CONTINUATION)).toBe(target);
+  page.dispose(); page.dispose();
+  expect(f.programs.has(PACKAGE_CONTINUATION)).toBe(false);
+  expect(f.adapters.has(PACKAGE_ADAPTER)).toBe(true);
+});
+
+test("an uncommitted consumer's rollback cannot remove another pending target lease", () => {
+  const f = fixture();
+  const first = packageService(f.runtime);
+  const second = packageService(f.runtime);
+  first.rollback();
+  expect(f.programs.has(PACKAGE_CONTINUATION)).toBe(true);
+  expect(f.adapters.has(PACKAGE_ADAPTER)).toBe(true);
+  second.rollback();
+  expect(f.programs.size).toBe(0);
+  expect(f.adapters.size).toBe(0);
+});
+
+test("repeated rollback cannot forget a newer registration owner", () => {
+  const f = fixture();
+  const failed = packageService(f.runtime);
+  failed.rollback();
+  const next = packageService(f.runtime);
+  failed.rollback();
+  const another = packageService(f.runtime);
+  next.rollback();
+  expect(f.programs.has(PACKAGE_CONTINUATION)).toBe(true);
+  another.rollback();
+  expect(f.programs.size).toBe(0);
+  expect(f.adapters.size).toBe(0);
 });

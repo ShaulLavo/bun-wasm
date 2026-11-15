@@ -1,8 +1,11 @@
 # Package continuation prototype
 
-Status: Approved guest-trigger implementation after independent host, binding and root
-reviews. Implemented, with installed-guest acceptance blocked at the explicit boundaries
-below. The parent owns fresh independent review, hosted CI, merge and later native acceptance.
+Status: Approved source re-land preparation on the PR 792 restoration head. Consumer
+registration and CLI import corrections are included. Fresh independent review, maintained
+guest artifacts, exact consumer runtime acceptance, hosted CI and landing remain pending.
+The earlier qualification notes below are historical, not acceptance of the corrected
+source. Current preparation evidence is in
+`/work/reports/goals/safari-memory/reland-792-fresh/RESULT.md`.
 
 The private target and binding are installed by the bounded handoff unit below. The guest
 now prepares the plan and calls the native before any lifecycle mutation or announcement.

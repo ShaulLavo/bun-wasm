@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { createRuntime, type GuestLauncher, type ProgramDefinition, type RuntimeProcessContext } from "waffle";
+import { createRuntime, type ProgramDefinition, type RuntimeProcessContext } from "waffle";
+import type { HostLauncher } from "waffle/runtime";
 import { DescriptorTable, type Stream } from "waffle/core/descriptors";
 import { createProgramShell } from "./fixtures/program-shell.js";
 import { createRuntimeTerminalCodec } from "waffle/browser/runtime-terminals";
@@ -7,6 +8,8 @@ import { createWorkerPipeCodec } from "waffle/proc/worker-pipes";
 import { installBunAdapters } from "../../src/bun-adapter.js";
 import { PACKAGE_ADAPTER, PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.js";
 import { guest } from "../../scripts/fixtures/shared-objects/executor-guest.js";
+import { registerPlaygroundBun } from "../../web/src/playground/program-profile.js";
+import { SubprocessBroker } from "../../web/src/subprocess-broker.js";
 import type { Request } from "./fixtures/package-handoff-worker.js";
 
 const module = guest(0, [
@@ -47,14 +50,17 @@ function successor(context: RuntimeProcessContext): Successor {
     root: root ? { fd: root.child, rights: context.descriptors.get(root.child)!.rightsBase } : undefined };
 }
 
-async function using(mode: string, run: (f: Fixture) => Promise<void>, held = false) {
+type Registration = "package" | "playground" | "broker";
+type Installation = { dispose(): void };
+
+async function using(mode: string, run: (f: Fixture) => Promise<void>, held = false, registration: Registration = "package") {
   const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL(import.meta.resolve("waffle/browser/fs-worker")) } });
   const tables: DescriptorTable[] = [];
   const remove: Array<() => void> = [];
-  const installations: Awaited<ReturnType<typeof installBunAdapters>>[] = [];
+  const installations: Installation[] = [];
   const gate = Promise.withResolvers<void>();
   try {
-    const f = await setup({ runtime, tables, remove, mode, held, gate, installations });
+    const f = await setup({ runtime, tables, remove, mode, held, gate, installations, registration });
     await run(f);
   } finally {
     gate.resolve();
@@ -145,7 +151,7 @@ test("committed startup failure never returns to the old caller", async () => us
   expect(f.observations.some(value => !!value && typeof value === "object" && "type" in value && value.type === "handoff-returned")).toBe(false);
 }), 30_000);
 
-for (const mode of ["root", "group", "thread", "filesystem", "cancelled"]) {
+for (const mode of ["root", "preview1", "filesystem", "cancelled"]) {
   test(`private binding checks ${mode} before invalid pointers`, async () => using(mode, async f => {
     const result = await (await f.start()).exit;
     expect(result.kind).toBe(mode === "cancelled" ? "signaled" : "exited");
@@ -156,16 +162,17 @@ for (const mode of ["root", "group", "thread", "filesystem", "cancelled"]) {
   }), 30_000);
 }
 
-async function setup({ runtime, tables, remove, mode, held, gate, installations }: {
+async function setup({ runtime, tables, remove, mode, held, gate, installations, registration }: {
   runtime: ReturnType<typeof createRuntime>;
   tables: DescriptorTable[];
   remove: Array<() => void>;
   mode: string;
   held: boolean;
   gate: ReturnType<typeof Promise.withResolvers<void>>;
-  installations: Awaited<ReturnType<typeof installBunAdapters>>[];
+  installations: Installation[];
+  registration: Registration;
 }) {
-  let installed: Awaited<ReturnType<typeof installBunAdapters>>;
+  let installed: Installation;
 
   const admitting = Promise.withResolvers<void>();
   const successors: Successor[] = [];
@@ -174,8 +181,8 @@ async function setup({ runtime, tables, remove, mode, held, gate, installations 
   const reports: unknown[] = [];
   const startupFailure = new Error("owned startup failure");
   const owner = { ...runtime,
-    registerAdapter(name: string, launch: GuestLauncher) {
-      return runtime.registerAdapter(name, observingLauncher(name, launch, { successors, reports, startupFailure, mode }));
+    registerHostAdapter(name: string, launch: HostLauncher) {
+      return runtime.registerHostAdapter(name, observingLauncher(name, launch, { successors, reports, startupFailure, mode }));
     },
     registerProgram(name: string, definition: ProgramDefinition) {
       if (name !== PACKAGE_CONTINUATION || !held || !("module" in definition) || !definition.module) return runtime.registerProgram(name, definition);
@@ -187,7 +194,7 @@ async function setup({ runtime, tables, remove, mode, held, gate, installations 
       } });
     },
   };
-  installed = await installBunAdapters(owner, { module: empty, workerUrl, notificationWorkerUrl });
+  installed = await registerConsumer(owner, registration);
   installations.push(installed);
   remove.push(runtime.registerAdapter("caller", (context, service) => service.launchWorker<Request>(context, {
     workerUrl, request: { module: context.module, engine: "quickjs", slots: "off", net: null, trace: false, mode, args: context.request.argv, env: context.request.env },
@@ -196,8 +203,12 @@ async function setup({ runtime, tables, remove, mode, held, gate, installations 
   remove.push(runtime.registerProgram("/caller", { module, adapter: "caller", cooperative: true }));
   remove.push(runtime.registerAdapter("shell", context => {
     children.push(context);
-    expect(context.request.argv).toEqual(["/bin/bash", "-c", "prepared 'already quoted'"]);
-    expect(context.request.env).toEqual({ PATH: "/bin", ACTUAL: "after resolve", EMPTY: "", npm_execpath: "/actual/bun", npm_lifecycle_event: "build", npm_lifecycle_script: "original $UNCHANGED" });
+    const phase = context.request.env.npm_lifecycle_event;
+    if (!phase) throw new Error("Missing lifecycle phase");
+    const command = mode === "lifecycle" && phase !== "build" ? phase : "prepared 'already quoted'";
+    const original = mode === "lifecycle" && phase !== "build" ? phase : "original $UNCHANGED";
+    expect(context.request.argv).toEqual(["/bin/bash", "-c", command]);
+    expect(context.request.env).toEqual({ PATH: "/bin", ACTUAL: "after resolve", EMPTY: "", npm_execpath: "/actual/bun", npm_lifecycle_event: mode === "lifecycle" ? phase : "build", npm_lifecycle_script: original });
     expect(context.descriptors.inheritable()).toEqual([0, 1, 2]);
     const continuing = successors.at(-1);
     const high = continuing?.context.descriptors.get(1_000_003);
@@ -216,12 +227,12 @@ async function setup({ runtime, tables, remove, mode, held, gate, installations 
   createRuntimeTerminalCodec({ descriptors: tables[0], fallback: createWorkerPipeCodec() });
   return { runtime, shell, successors, children, observations, reports, startupFailure, admitting: admitting.promise, release: gate.resolve,
     uninstall() { installed?.dispose(); },
-    async reinstall() { installed = await installBunAdapters(owner, { module: empty, workerUrl, notificationWorkerUrl }); installations.push(installed); },
+    async reinstall() { installed = await registerConsumer(owner, registration); installations.push(installed); },
     async start() { return shell.spawn("/caller", ["caller"], { PATH: "/before" }, [0, 1, 2].map(fd => ({ parent: fd, child: fd })).concat(mode === "reserved-root" ? [{ parent: 0, child: 3 }] : [])); },
   };
 }
 
-function observingLauncher(name: string, launch: GuestLauncher, observation: Pick<Fixture, "successors" | "reports" | "startupFailure"> & { mode: string }): GuestLauncher {
+function observingLauncher(name: string, launch: HostLauncher, observation: Pick<Fixture, "successors" | "reports" | "startupFailure"> & { mode: string }): HostLauncher {
   return (context, service) => {
     if (name === PACKAGE_ADAPTER) observation.successors.push(successor(context));
     const selected = name === PACKAGE_ADAPTER ? { ...context,
@@ -232,4 +243,42 @@ function observingLauncher(name: string, launch: GuestLauncher, observation: Pic
       ? { ...service, async ready() { throw observation.startupFailure; } } : service;
     return launch(selected, selectedService);
   };
+}
+
+async function registerConsumer(runtime: ReturnType<typeof createRuntime>, registration: Registration): Promise<Installation> {
+  if (registration === "package") return installBunAdapters(runtime, { module: empty, workerUrl, notificationWorkerUrl });
+  if (registration === "playground") return registerPlaygroundBun({ runtime, engine: "browser", module: empty, profile: "split", launcher() { throw new Error("Caller uses the executor fixture"); } });
+  const broker = new SubprocessBroker(workerUrl, runtime);
+  try { await broker.ready(); return broker; }
+  catch (error) { broker.dispose(); throw error; }
+}
+
+for (const registration of ["playground", "broker"] as const) {
+  test(`actual ${registration} registration admits the executor's pre/main/post handoff`, async () => using("lifecycle", async f => {
+    expect(await f.shell.access(PACKAGE_CONTINUATION)).toBe(0);
+    expect((await (await f.start()).exit).code).toBe(0);
+    expect(f.successors).toHaveLength(1);
+    expect(f.successors[0]?.context.generation).toBe(2);
+    expect(f.children.map(child => child.request.env.npm_lifecycle_event)).toEqual(["prebuild", "build", "postbuild"]);
+    expect(f.observations.some(value => !!value && typeof value === "object" && "type" in value && value.type === "handoff-returned")).toBe(false);
+  }, false, registration), 30_000);
+}
+
+for (const registration of ["playground", "broker"] as const) {
+  test(`${registration} marker conflict rolls back registrations and permits a fresh install`, async () => {
+    const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL(import.meta.resolve("waffle/browser/fs-worker")) } });
+    try {
+      await runtime.filesystem.mkdirp("/.bun-wasm");
+      await runtime.filesystem.writeFile(PACKAGE_CONTINUATION, "foreign marker");
+      const failure = await registerConsumer(runtime, registration).then(() => undefined, error => error);
+      if (!(failure instanceof Error)) throw new Error("Expected a marker conflict");
+      expect(failure.message).toContain("different filesystem entry");
+      expect(await runtime.filesystem.readFile(PACKAGE_CONTINUATION)).toEqual(new TextEncoder().encode("foreign marker"));
+      const remove = runtime.registerAdapter(PACKAGE_ADAPTER, () => { throw new Error("unused rollback probe"); });
+      remove();
+      await runtime.filesystem.remove(PACKAGE_CONTINUATION);
+      const installed = await registerConsumer(runtime, registration);
+      installed.dispose();
+    } finally { await runtime.dispose(); }
+  }, 30_000);
 }

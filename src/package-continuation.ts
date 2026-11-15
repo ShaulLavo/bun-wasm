@@ -1,4 +1,5 @@
-import type { GuestLauncher, Runtime, RuntimeSupervisor } from "waffle";
+import type { Runtime, RuntimeSupervisor } from "waffle";
+import type { HostLauncher, HostProcessService } from "waffle/runtime";
 import type { ProcessContext, ProcessExit } from "waffle/proc/types";
 import { ProcessError } from "waffle/proc/types";
 import { startFailureErrno } from "./package-start-diagnostic.js";
@@ -11,7 +12,7 @@ import { announcement, scriptDiagnostic, startupDiagnostic } from "./package-con
 import { PackageChildren } from "./package-continuation-children.js";
 import { parsePackagePlan, type PackagePhase, type PackagePlan } from "./package-continuation-plan.js";
 
-type Service = Parameters<GuestLauncher>[1];
+type Service = HostProcessService;
 type ChildResult = { readonly exit: ProcessExit; readonly diagnostic: string; readonly status: number };
 class Revoked extends Error {}
 
@@ -204,11 +205,11 @@ function publish(context: ProcessContext, result: ProcessExit): void {
 }
 
 /** Host-only prototype. No registration, guest trigger, continuation Worker or Wasm allocation. */
-export function packageContinuation(runtime: Pick<Runtime, "filesystem">): GuestLauncher {
+export function packageContinuation(runtime: Pick<Runtime, "filesystem">): HostLauncher {
   return (context, service) => launchContinuation(runtime, context, service);
 }
 
-function launchContinuation(runtime: Pick<Runtime, "filesystem">, context: Parameters<GuestLauncher>[0], service: Service) {
+function launchContinuation(runtime: Pick<Runtime, "filesystem">, context: Parameters<HostLauncher>[0], service: Service) {
     const owner = new LocalWork();
     const unregister = context.registerRevocation(owner.revoke);
     let io: ContinuationIO | undefined;
@@ -216,7 +217,10 @@ function launchContinuation(runtime: Pick<Runtime, "filesystem">, context: Param
     let settlement: Promise<void> | undefined;
     let reported: { readonly error: unknown } | undefined;
     let entered = false;
-    const settle = () => settlement ??= io?.settle() ?? Promise.resolve();
+    const settle = () => settlement ??= (async () => {
+      try { await io?.settle(); }
+      finally { children?.dispose(); }
+    })();
     const work = Promise.resolve().then(async () => {
       const plan = parsePackagePlan(JSON.parse(context.request.argv[1] ?? "null"));
       const supervisor = await owner.wait(service.ready());
@@ -228,7 +232,7 @@ function launchContinuation(runtime: Pick<Runtime, "filesystem">, context: Param
       io = new ContinuationIO(context.descriptors, filesystem, owner.abort.signal);
       const transport = service.transportFor(context.pid);
       if (!transport) throw new Error("Continuation transport disappeared");
-      children = new PackageChildren(filesystem, service, context, transport, identity);
+      children = new PackageChildren(filesystem, service, context, transport, identity, () => owner.check());
       service.registerController(context.pid, { filesystem: identity });
       if (!context.started()) return;
       entered = true;
