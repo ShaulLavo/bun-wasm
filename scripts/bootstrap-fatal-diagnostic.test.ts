@@ -71,6 +71,21 @@ test("an aggregate with Error members retains the existing child diagnostic", ()
   expect(f.output.join("")).toContain("error: original-child-cause");
 });
 
+test("a binding error's aggregate cause retains the original allocation stack", () => {
+  const f = fixture();
+  const error: Error = runInContext(`(() => {
+    const allocation = new RangeError("original-memory-allocation");
+    allocation.stack = "Memory@/home/user/binding.wasi.cjs:626:44";
+    return new Error("Cannot load binding", {
+      cause: new AggregateError([allocation], "Native binding load failed"),
+    });
+  })()`, f.context);
+  f.runtime.printError(error);
+  const output = f.output.join("");
+  expect(output).toContain("original-memory-allocation");
+  expect(output).toContain("at Memory (/home/user/binding.wasi.cjs:626:44)");
+});
+
 test("an actual Bun.build rejection retains the native build cause through fatal rendering", async () => {
   const f = fixture();
   f.context.URL = URL;

@@ -6,6 +6,8 @@ Translate Rust and C++ formatting into JavaScript, retaining the estimated-line-
 
 An aggregate with no Error members prints its own message and mapped stack. Empty aggregates and aggregates containing Bun.build's plain BuildMessage records previously formatted as an empty string, leaving only the Bun version in fatal startup output. Aggregates with Error members retain their existing child formatting. The source fatal-handler check covers uncaught and unhandled rejection output before exit cleanup; the Browser import-rejection check also runs actual failed builds through package scripts and the terminal.
 
+An aggregate used as another error's cause also prints its original Error members. Cause traversal previously printed only the aggregate wrapper, hiding a binding loader's original allocation stack. The source fatal-handler regression checks the real formatter with that nested cause before and after this correction.
+
 
 ## Classification
 

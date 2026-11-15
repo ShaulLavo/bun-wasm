@@ -1700,7 +1700,7 @@
         if (f.depth > f.errorChainMaxDepth()) {
           f.write("[Error ...]");
         } else {
-          printErrorInstance(f, err);
+          printErrorLike(f, err);
         }
       } finally {
         f.depth = prevDepth;
