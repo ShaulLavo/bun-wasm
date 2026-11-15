@@ -86,6 +86,50 @@ test("a binding error's aggregate cause retains the original allocation stack", 
   expect(output).toContain("at Memory (/home/user/binding.wasi.cjs:626:44)");
 });
 
+test("an aggregate cause retains its own cause and nested Error members", () => {
+  const f = fixture();
+  const error: Error = runInContext(`new Error("outer", {
+    cause: new AggregateError([new AggregateError([new Error("nested-leaf")], "inner")], "aggregate", {
+      cause: new Error("aggregate-own-cause"),
+    }),
+  })`, f.context);
+  f.runtime.printError(error);
+  const output = f.output.join("");
+  expect(output).toContain("nested-leaf");
+  expect(output).toContain("aggregate-own-cause");
+});
+
+for (const cycle of ["self", "outer"]) {
+  test(`aggregate Error members preserve cycle protection: ${cycle}`, () => {
+    const f = fixture();
+    const error: Error = runInContext(`(() => {
+      const member = new Error("unique-cycle-member");
+      const aggregate = new AggregateError([member], "aggregate");
+      const outer = new Error("unique-cycle-outer", { cause: aggregate });
+      member.cause = ${cycle === "self" ? "member" : "outer"};
+      return outer;
+    })()`, f.context);
+    f.runtime.printError(error);
+    const output = f.output.join("");
+    expect(output.match(/unique-cycle-member/g)).toHaveLength(1);
+    expect(output.match(/unique-cycle-outer/g)).toHaveLength(1);
+    expect(output).toContain("[Circular]");
+  });
+}
+
+test("deeply nested aggregate members remain bounded", () => {
+  const f = fixture();
+  const error: Error = runInContext(`(() => {
+    let error = new Error("deepest-leaf");
+    for (let index = 0; index < 1000; index++) error = new AggregateError([error], "layer");
+    return error;
+  })()`, f.context);
+  expect(() => f.runtime.printError(error)).not.toThrow();
+  const output = f.output.join("");
+  expect(output).toContain("AggregateError: layer");
+  expect(output).not.toContain("deepest-leaf");
+});
+
 test("an actual Bun.build rejection retains the native build cause through fatal rendering", async () => {
   const f = fixture();
   f.context.URL = URL;

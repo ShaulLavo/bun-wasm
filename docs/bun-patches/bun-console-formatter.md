@@ -8,6 +8,10 @@ An aggregate with no Error members prints its own message and mapped stack. Empt
 
 An aggregate used as another error's cause also prints its original Error members. Cause traversal previously printed only the aggregate wrapper, hiding a binding loader's original allocation stack. The source fatal-handler regression checks the real formatter with that nested cause before and after this correction.
 
+Aggregate members share the cause traversal's cycle guard, and the aggregate's
+own cause remains visible. Nested member flattening is bounded separately from
+cause depth so nested leaves print without allowing an unbounded aggregate chain.
+
 
 ## Classification
 

@@ -1548,9 +1548,19 @@
       printErrorInstance(f, value);
       return;
     }
-    if (f.depth + 1 > f.errorChainMaxDepth()) printErrorInstance(f, value);
-    for (const member of errors) {
-      if (isErrorInstance(member)) printErrorInstance(f, member);
+    const aggregateDepth = f.aggregateErrorDepth || 0;
+    if (f.depth + 1 > f.errorChainMaxDepth() || aggregateDepth >= f.errorChainMaxDepth()) {
+      printErrorInstance(f, value);
+      return;
+    }
+    f.aggregateErrorDepth = aggregateDepth + 1;
+    try {
+      printAppendedErrors(f, errors.filter(isErrorInstance), false);
+      const causes = [];
+      appendOwnCause(value, causes);
+      printAppendedErrors(f, causes);
+    } finally {
+      f.aggregateErrorDepth = aggregateDepth;
     }
   }
 
@@ -1685,23 +1695,27 @@
     }
   }
 
+  function printBoundedError(f, err) {
+    if (f.depth > f.errorChainMaxDepth()) {
+      f.write("[Error ...]");
+      return;
+    }
+    printErrorLike(f, err);
+  }
+
   // The cause / errors chain, guarded against cycles via the visited set.
-  function printAppendedErrors(f, toAppend) {
+  function printAppendedErrors(f, toAppend, separate = true) {
     for (const err of toAppend) {
       if (f.visited.has(err)) {
-        f.write("\n[Circular]");
+        f.write(separate ? "\n[Circular]" : "[Circular]");
         continue;
       }
       f.visited.add(err);
-      f.write("\n");
+      if (separate) f.write("\n");
       const prevDepth = f.depth;
-      f.depth += 1;
+      if (separate) f.depth += 1;
       try {
-        if (f.depth > f.errorChainMaxDepth()) {
-          f.write("[Error ...]");
-        } else {
-          printErrorLike(f, err);
-        }
+        printBoundedError(f, err);
       } finally {
         f.depth = prevDepth;
         f.visited.delete(err);
