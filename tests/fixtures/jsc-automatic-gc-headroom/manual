@@ -1,0 +1,1 @@
+The guest JSC growth policy bounds transient garbage; native Bun uses a different desktop policy.

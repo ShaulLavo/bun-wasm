@@ -317,6 +317,12 @@ JSGlobalContextRef bunjsc_create_context()
         // The guest's memory maximum (crates/bunwasm-cli/max-memory.txt, passed by build.rs);
         // WASI physical-page sysconf is unsupported and wraps into a larger, incorrect RAM estimate.
         JSC::Options::forceRAMSize() = BUN_WASM_MAX_MEMORY;
+        // Leave headroom for the core and native allocations sharing this guest's memory.
+        JSC::Options::smallHeapGrowthFactor() = 1.10;
+        JSC::Options::mediumHeapGrowthFactor() = 1.10;
+        JSC::Options::largeHeapGrowthFactor() = 1.10;
+        JSC::Options::miniVMHeapGrowthFactor() = 1.10;
+        JSC::Options::heapGrowthMaxIncrease() = 0.10;
         JSC::Options::useSharedArrayBuffer() = true;
         JSC::Options::numberOfGCMarkers() = 1;
         JSC::Options::useWarmUpMarkedBlocks() = false;
