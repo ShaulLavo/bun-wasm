@@ -1,3 +1,4 @@
+import { expandedCiWorkflow } from "./fixtures/ci-jsc-workflow";
 import { afterAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -54,7 +55,7 @@ test.each(["quickjs", "jsc", "browser"])("singular %s retains its BUN_WASM overr
     .toEqual([{ engine, wasm: "/custom.wasm" }]);
 });
 
-const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+const workflow = expandedCiWorkflow();
 
 function workflowStep(name: string): string {
   const step = workflow.split(`      - name: ${name}\n`)[1];
