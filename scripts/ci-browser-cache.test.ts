@@ -107,6 +107,7 @@ test("only main seeds the shared archive cache, before browser downloads or test
   expect(allowed("workflow_dispatch", "refs/heads/main", "false")).toBe(false);
   expect(record(saving?.with).path).toBe(record(steps[restore]?.with).path);
   expect(record(saving?.with).key).toBe("${{ steps.browser-cache.outputs.cache-primary-key }}");
+  expect(record(steps[setup]?.env).CI_BROWSER_SEED_POOL).toBe("${{ " + condition + " }}");
   expect(JSON.stringify(steps)).not.toContain("continue-on-error");
   expect(JSON.stringify(steps)).not.toContain("playwright install ");
 });
@@ -119,6 +120,7 @@ function dependencyFixture(directory: string): void {
   writeFileSync(join(directory, "ubuntu.sources"), "Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: resolute resolute-updates resolute-backports resolute-security\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n");
   writeFileSync(join(directory, "node_modules/playwright/cli.js"), `
     const browsers = process.argv.slice(4);
+    require("node:fs").appendFileSync(process.env.APT_CALLS + ".inspections", JSON.stringify(browsers) + "\\n");
     if (process.env.INSTALLED_BROWSER && browsers.length === 1 && browsers[0] === process.env.INSTALLED_BROWSER) {
       process.stdout.write("All system dependencies are installed.\\n");
       process.exit(0);
@@ -134,10 +136,10 @@ function dependencyFixture(directory: string): void {
   `, { mode: 0o755 });
 }
 
-function setupDependencies(directory: string, browsers: string[], failUpdate = false, installed = "") {
+function setupDependencies(directory: string, browsers: string[], failUpdate = false, installed = "", seedPool = "true") {
   return spawnSync(process.execPath, [join(directory, "scripts/ci-browser-deps.ts")].concat(browsers), {
     encoding: "utf8", env: { ...process.env, PATH: directory + ":" + process.env.PATH,
-      GITHUB_ACTIONS: "true", RUNNER_TEMP: directory, APT_CALLS: join(directory, "apt-calls"), FAIL_UPDATE: failUpdate ? "1" : "0", INSTALLED_BROWSER: installed },
+      GITHUB_ACTIONS: "true", RUNNER_TEMP: directory, APT_CALLS: join(directory, "apt-calls"), FAIL_UPDATE: failUpdate ? "1" : "0", INSTALLED_BROWSER: installed, CI_BROWSER_SEED_POOL: seedPool },
   });
 }
 
@@ -178,7 +180,7 @@ test("an unrelated failing third-party feed cannot block Ubuntu browser dependen
     dependencyFixture(directory);
     const result = spawnSync(process.execPath, [join(directory, "scripts/ci-browser-deps.ts"), "webkit"], {
       encoding: "utf8", env: { ...process.env, PATH: directory + ":" + process.env.PATH,
-        GITHUB_ACTIONS: "true", RUNNER_TEMP: directory, APT_CALLS: join(directory, "apt-calls"), FAIL_THIRD_PARTY: "1" },
+        GITHUB_ACTIONS: "true", RUNNER_TEMP: directory, APT_CALLS: join(directory, "apt-calls"), FAIL_THIRD_PARTY: "1", CI_BROWSER_SEED_POOL: "true" },
     });
     expect(result.status, result.stderr).toBe(0);
   });
@@ -221,5 +223,73 @@ test("a preinstalled browser still fills the complete pool without installing ot
     expect(calls).toHaveLength(2);
     expect(calls[1]).toContain("--print-uris");
     expect(calls[1]).toContain("libwebkit");
+  });
+});
+
+for (const browsers of [["chromium", "firefox"], ["webkit"], ["chromium", "firefox", "webkit"]]) {
+  test(`${browsers.join("+")} without cache-write qualification plans only its required closure`, () => {
+    fixture(directory => {
+      dependencyFixture(directory);
+      const result = setupDependencies(directory, browsers, false, "", "false");
+      expect(result.status, result.stderr).toBe(0);
+      const inspections = readFileSync(join(directory, "apt-calls.inspections"), "utf8").trim().split("\n");
+      expect(inspections.map(line => JSON.parse(line))).toEqual([browsers]);
+      const calls = readFileSync(join(directory, "apt-calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(calls).toHaveLength(3);
+      expect(calls[0]).toContain("--error-on=any");
+      const plan = calls[1];
+      if (!Array.isArray(plan)) throw Error("Expected apt plan argv");
+      expect(plan.slice(-6 - browsers.length, -6)).toEqual(browsers.map(browser => "lib" + browser));
+      expect(plan).toContain("Acquire::ForceHash=SHA256");
+      expect(calls[2]).toContain("APT::Keep-Downloaded-Packages=true");
+    });
+  });
+}
+
+test("a complete browser request inspects dependencies once while still seeding the full pool", () => {
+  fixture(directory => {
+    dependencyFixture(directory);
+    const browsers = ["chromium", "firefox", "webkit"];
+    const result = setupDependencies(directory, browsers);
+    expect(result.status, result.stderr).toBe(0);
+    const inspections = readFileSync(join(directory, "apt-calls.inspections"), "utf8").trim().split("\n");
+    expect(inspections.map(line => JSON.parse(line))).toEqual([browsers]);
+  });
+});
+
+test("a preinstalled consumer neither discovers other browsers nor plans unrelated downloads", () => {
+  fixture(directory => {
+    dependencyFixture(directory);
+    const result = setupDependencies(directory, ["chromium"], false, "chromium", "false");
+    expect(result.status, result.stderr).toBe(0);
+    const calls = readFileSync(join(directory, "apt-calls"), "utf8").trim().split("\n");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("--error-on=any");
+    expect(readFileSync(join(directory, "apt-calls.inspections"), "utf8").trim()).toBe('["chromium"]');
+  });
+});
+
+test("direct callers without a cache publisher prepare only their selected browser", () => {
+  fixture(directory => {
+    dependencyFixture(directory);
+    const result = spawnSync(process.execPath, [join(directory, "scripts/ci-browser-deps.ts"), "chromium"], {
+      encoding: "utf8", env: { ...process.env, PATH: directory + ":" + process.env.PATH,
+        GITHUB_ACTIONS: "true", RUNNER_TEMP: directory, APT_CALLS: join(directory, "apt-calls"), CI_BROWSER_SEED_POOL: undefined },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const inspections = readFileSync(join(directory, "apt-calls.inspections"), "utf8").trim().split("\n");
+    expect(inspections.map(line => JSON.parse(line))).toEqual([["chromium"]]);
+    const calls = readFileSync(join(directory, "apt-calls"), "utf8").trim().split("\n");
+    expect(calls).toHaveLength(3);
+    expect(calls[1]).not.toContain("libwebkit");
+  });
+});
+
+for (const qualification of ["", "yes"]) test(`invalid cache-write qualification ${JSON.stringify(qualification)} fails before apt`, () => {
+  fixture(directory => {
+    dependencyFixture(directory);
+    const result = setupDependencies(directory, ["webkit"], false, "", qualification);
+    expect(result.status).not.toBe(0);
+    expect(readdirSync(directory)).not.toContain("apt-calls");
   });
 });

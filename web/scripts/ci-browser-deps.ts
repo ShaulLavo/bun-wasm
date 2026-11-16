@@ -111,12 +111,16 @@ async function main(): Promise<void> {
   }
   const temporary = process.env.RUNNER_TEMP;
   if (process.env.GITHUB_ACTIONS !== "true" || !temporary) throw new Error("System setup is restricted to GitHub Actions");
+  const seedPool = process.env.CI_BROWSER_SEED_POOL ?? "false";
+  if (seedPool !== "true" && seedPool !== "false") throw new Error("CI_BROWSER_SEED_POOL must name the action's cache-write qualification");
   if (!(await readFile(ubuntuSources, "utf8")).trim()) throw new Error(`Empty Ubuntu apt sources: ${ubuntuSources}`);
   const directory = join(temporary, "browser-apt");
   await mkdir(directory, { recursive: true });
   apt(["update", "--error-on=any"]);
   const packages = dependencyPackages(browsers);
-  const pool = dependencyPackages(["chromium", "firefox", "webkit"]);
+  const allBrowsers = ["chromium", "firefox", "webkit"];
+  const complete = allBrowsers.every(browser => browsers.includes(browser));
+  const pool = seedPool === "true" && !complete ? dependencyPackages(allBrowsers) : packages;
   if (!pool.length) {
     await pruneArchives([], directory);
     return;

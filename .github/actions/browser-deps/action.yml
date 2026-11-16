@@ -45,6 +45,7 @@ runs:
       working-directory: ${{ github.workspace }}/web
       env:
         CI_BROWSERS: ${{ inputs.browsers }}
+        CI_BROWSER_SEED_POOL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.browser-cache.outputs.cache-hit != 'true' }}
       run: |
         read -r -a browsers <<< "$CI_BROWSERS"
         bun scripts/ci-browser-deps.ts "${browsers[@]}"
