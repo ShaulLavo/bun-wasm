@@ -37,6 +37,15 @@ target.removeEventListener("value", object);
 same(listenerCount(target, "value"), 0, "empty count");
 console.log("identity, capture, duplicates, receiver and fresh snapshots");
 
+let handleReads = 0;
+const dynamic = { get handleEvent() { handleReads++; return function (this: unknown) { same(this, dynamic, "dynamic object receiver"); }; } };
+target.addEventListener("object", dynamic);
+same(handleReads, 0, "handleEvent is not read during registration");
+target.dispatchEvent(new Event("object"));
+same(handleReads, 1, "handleEvent is read once per delivery");
+target.removeEventListener("object", dynamic);
+console.log("listener object getter is resolved once at delivery");
+
 const reentrant = new EventTarget();
 const calls: string[] = [];
 const removed = () => calls.push("removed");
@@ -121,6 +130,19 @@ for (const value of [Object.create(AbortSignal.prototype), new Proxy(new AbortCo
   throwsTypeError(() => Reflect.apply(addAbortListener, undefined, [value, () => {}]));
 }
 console.log("genuine subclasses and forged or proxied brands");
+
+let duckListener: (() => void) | undefined;
+let duckRemoved = 0;
+const duck = {
+  aborted: false,
+  addEventListener(_type: string, callback: () => void) { duckListener = callback; },
+  removeEventListener(_type: string, callback: () => void) { same(callback, duckListener, "duck listener identity"); duckRemoved++; },
+};
+const duckHandle = Reflect.apply(addAbortListener, undefined, [duck, () => {}]);
+check(typeof duckListener === "function", "duck registration");
+duckHandle[Symbol.dispose]();
+same(duckRemoved, 1, "duck disposal");
+console.log("public duck signals retain ordinary registration and disposal");
 
 const conversion: string[] = [];
 const name = { toString() { conversion.push("type"); return "value"; } };
