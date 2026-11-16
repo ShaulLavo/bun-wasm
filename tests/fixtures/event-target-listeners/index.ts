@@ -157,3 +157,200 @@ Reflect.apply(getEventListeners, undefined, [cancellable, name]);
 same(conversion.join(","), "type", "snapshot conversion order");
 throwsTypeError(() => getEventListeners(cancellable, Symbol("value")));
 console.log("Bun event-name conversion and option getter order");
+
+const attributeSignal = new AbortController().signal;
+same(Object.hasOwn(attributeSignal, "onabort"), false, "attribute has no initial own property");
+const attributeDescriptor = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "onabort");
+check(attributeDescriptor?.enumerable && attributeDescriptor.configurable, "attribute descriptor");
+same(attributeSignal.onabort, null, "default attribute");
+const attributeOrder: string[] = [];
+const beforeAttribute = () => attributeOrder.push("before");
+const firstAttribute = () => attributeOrder.push("first");
+const replacedAttribute = () => attributeOrder.push("replacement");
+const afterAttribute = () => attributeOrder.push("after");
+attributeSignal.addEventListener("abort", beforeAttribute);
+attributeSignal.onabort = firstAttribute;
+attributeSignal.addEventListener("abort", afterAttribute);
+const oldAttributeSnapshot = getEventListeners(attributeSignal, "abort");
+attributeSignal.onabort = replacedAttribute;
+same(oldAttributeSnapshot[1], firstAttribute, "old snapshot retains value");
+same(getEventListeners(attributeSignal, "abort")[1], replacedAttribute, "live attribute replacement");
+attributeSignal.dispatchEvent(new Event("abort"));
+same(attributeOrder.join(","), "before,replacement,after", "replacement retains order");
+attributeOrder.length = 0;
+attributeSignal.onabort = null;
+attributeSignal.onabort = firstAttribute;
+attributeSignal.dispatchEvent(new Event("abort"));
+same(attributeOrder.join(","), "before,after,first", "reactivation appends");
+console.log("onabort descriptor, ordered replacement, clear and snapshot values");
+
+const mixedSignal = new AbortController().signal;
+let mixedCalls = 0;
+const mixed = () => { mixedCalls++; };
+mixedSignal.onabort = mixed;
+mixedSignal.addEventListener("abort", mixed, { once: true });
+mixedSignal.addEventListener("abort", mixed);
+mixedSignal.addEventListener("abort", mixed, true);
+same(listenerCount(mixedSignal, "abort"), 3, "attribute and capture domains");
+mixedSignal.dispatchEvent(new Event("abort"));
+same(mixedCalls, 3, "mixed domains delivered");
+same(listenerCount(mixedSignal, "abort"), 2, "normal once preserves attribute");
+mixedSignal.removeEventListener("abort", mixed);
+same(listenerCount(mixedSignal, "abort"), 2, "public remove ignores lone attribute");
+mixedSignal.onabort = null;
+same(listenerCount(mixedSignal, "abort"), 1, "attribute clear preserves capture registration");
+mixedSignal.removeEventListener("abort", mixed, true);
+same(listenerCount(mixedSignal, "abort"), 0, "independent capture removal");
+console.log("attribute and ordinary duplicate, capture and once domains");
+
+const inertSignal = new AbortController().signal;
+let inertReads = 0;
+const inert = { get handleEvent() { inertReads++; throw new Error("inert getter"); } };
+Reflect.set(inertSignal, "onabort", inert);
+same(inertSignal.onabort, inert, "original inert object");
+same(getEventListeners(inertSignal, "abort")[0], inert, "inert snapshot");
+same(listenerCount(inertSignal, "abort"), 1, "inert slot counts");
+inertSignal.dispatchEvent(new Event("abort"));
+same(inertReads, 0, "attribute never reads handleEvent");
+for (const primitive of [undefined, null, false, true, 0, 1n, "value", Symbol("attribute")]) {
+  Reflect.set(inertSignal, "onabort", inert);
+  Reflect.set(inertSignal, "onabort", primitive);
+  same(inertSignal.onabort, null, "primitive clears attribute");
+  same(listenerCount(inertSignal, "abort"), 0, "clear removes visible slot");
+}
+console.log("inert attribute objects are visible without handleEvent access and primitives clear");
+
+const liveAttribute = new AbortController().signal;
+const liveOrder: string[] = [];
+let changeAttribute = () => { liveAttribute.onabort = () => liveOrder.push("replacement"); };
+liveAttribute.addEventListener("abort", () => changeAttribute());
+liveAttribute.onabort = () => liveOrder.push("old");
+liveAttribute.dispatchEvent(new Event("abort"));
+same(liveOrder.join(","), "replacement", "replacement before turn is live");
+liveOrder.length = 0;
+changeAttribute = () => { liveAttribute.onabort = null; liveAttribute.onabort = () => liveOrder.push("new"); };
+liveAttribute.dispatchEvent(new Event("abort"));
+same(liveOrder.length, 0, "clear and re-add cannot revive snapshot slot");
+changeAttribute = () => {};
+liveAttribute.dispatchEvent(new Event("abort"));
+same(liveOrder.join(","), "new", "new attribute starts on later dispatch");
+console.log("live attribute replacement and removed-slot dispatch rules");
+
+const shadowedSignal = new AbortController().signal;
+let shadowCalls = 0, shadowReads = 0;
+shadowedSignal.onabort = function (event) {
+  same(this, shadowedSignal, "attribute receiver");
+  same(arguments.length, 1, "attribute argument count");
+  same(event.type, "abort", "attribute event");
+  shadowCalls++;
+};
+Object.defineProperty(shadowedSignal.onabort, "call", { get() { throw new Error("call getter"); } });
+Object.defineProperty(shadowedSignal.onabort, "apply", { get() { throw new Error("apply getter"); } });
+Object.defineProperty(shadowedSignal, "onabort", { configurable: true, get() { shadowReads++; throw new Error("shadow getter"); } });
+same(listenerCount(shadowedSignal, "abort"), 1, "private attribute count ignores shadow");
+same(getEventListeners(shadowedSignal, "abort").length, 1, "private snapshot ignores shadow");
+shadowedSignal.dispatchEvent(new Event("abort"));
+same(shadowCalls, 1, "attribute delivered once");
+same(shadowReads, 0, "shadow getter not observed");
+console.log("private attribute dispatch ignores own shadows and callback call or apply properties");
+
+for (const protectedFirst of [false, true]) {
+  const source = new AbortController();
+  const callback = () => {};
+  source.signal.addEventListener("abort", event => event.stopImmediatePropagation());
+  if (protectedFirst) addAbortListener(source.signal, callback);
+  else source.signal.addEventListener("abort", callback);
+  addAbortListener(source.signal, callback);
+  source.signal.addEventListener("abort", callback);
+  same(listenerCount(source.signal, "abort"), 2, "protected duplicate identity");
+  source.abort();
+  same(listenerCount(source.signal, "abort"), protectedFirst ? 1 : 2, "public first is not promoted");
+}
+console.log("ordinary-first and protected-first duplicate options remain independent");
+
+const removalSource = new AbortController();
+const removalCallback = () => {};
+const removalHandle = addAbortListener(removalSource.signal, removalCallback);
+let removalGets = 0, removalCalls = 0;
+const removalFailure = new Error("public remover");
+Object.defineProperty(removalSource.signal, "removeEventListener", {
+  configurable: true,
+  get() {
+    removalGets++;
+    return function (type: string, callback: unknown) {
+      same(this, removalSource.signal, "public remover receiver");
+      same(arguments.length, 2, "public remover arguments");
+      same(type, "abort", "public remover type");
+      same(callback, removalCallback, "public remover original callback");
+      removalCalls++;
+    };
+  },
+});
+removalHandle[Symbol.dispose](); removalHandle[Symbol.dispose]();
+same(removalGets, 2, "fresh remover lookup each disposal");
+same(removalCalls, 2, "repeated public disposal");
+same(listenerCount(removalSource.signal, "abort"), 1, "no-op remover intentionally keeps listener");
+Object.defineProperty(removalSource.signal, "removeEventListener", { get() { throw removalFailure; } });
+for (let index = 0; index < 2; index++) {
+  let observed: unknown;
+  try { removalHandle[Symbol.dispose](); } catch (error) { observed = error; }
+  same(observed, removalFailure, "remover exception identity");
+}
+same(listenerCount(removalSource.signal, "abort"), 1, "throwing remover intentionally keeps listener");
+Reflect.apply(EventTarget.prototype.removeEventListener, removalSource.signal, ["abort", removalCallback]);
+console.log("public disposal repeats current two-argument removal and preserves no-op or thrown behavior");
+
+const hiddenSource = new AbortController();
+const hiddenTarget = new EventTarget();
+const hiddenCallback = () => {};
+let publicHookCalls = 0;
+const publicHookFailure = new Error("public hook");
+for (const method of ["addEventListener", "removeEventListener"]) {
+  Object.defineProperty(hiddenSource.signal, method, { get() { publicHookCalls++; throw publicHookFailure; } });
+}
+hiddenTarget.addEventListener("value", hiddenCallback, { signal: hiddenSource.signal });
+same(listenerCount(hiddenSource.signal, "abort"), 0, "bound-listener algorithm is hidden");
+hiddenTarget.removeEventListener("value", hiddenCallback);
+hiddenTarget.addEventListener("value", hiddenCallback, { signal: hiddenSource.signal });
+const combined = AbortSignal.any([hiddenSource.signal]);
+same(getEventListeners(hiddenSource.signal, "abort").length, 0, "composition algorithm is hidden");
+hiddenSource.abort(reason);
+same(listenerCount(hiddenTarget, "value"), 0, "hidden cancellation removed entry");
+same(combined.aborted, true, "hidden composition aborted");
+same(combined.reason, reason, "composition reason identity");
+same(publicHookCalls, 0, "automatic algorithms never use public source methods");
+const laterAborted = AbortSignal.any([new AbortController().signal, AbortSignal.abort(reason)]);
+same(laterAborted.reason, reason, "later pre-aborted input");
+console.log("hidden cancellation and composition bypass public methods and preserve reason");
+
+const passiveTarget = new EventTarget();
+const owningSignal = new AbortController(), duplicateSignal = new AbortController();
+const cancel = (event: Event) => event.preventDefault();
+const savedOptions = { passive: true, once: false, capture: false, signal: owningSignal.signal };
+passiveTarget.addEventListener("cancel", cancel, savedOptions);
+passiveTarget.addEventListener("cancel", cancel, { passive: false, once: true, signal: duplicateSignal.signal });
+savedOptions.capture = true;
+duplicateSignal.abort();
+const passiveEvent = new Event("cancel", { cancelable: true });
+same(passiveTarget.dispatchEvent(passiveEvent), true, "first duplicate passive option retained");
+same(passiveEvent.defaultPrevented, false, "passive callback cannot cancel");
+same(listenerCount(passiveTarget, "cancel"), 1, "first duplicate once option retained");
+owningSignal.abort();
+same(listenerCount(passiveTarget, "cancel"), 0, "original signal and normalized capture retained");
+console.log("passive, once, signal and capture options stay owned by first registration");
+
+const activeTarget = new EventTarget();
+const activeEvent = new Event("active");
+let activeCalls = 0;
+activeTarget.addEventListener("active", () => {
+  activeCalls++;
+  let activeError: unknown;
+  try { activeTarget.dispatchEvent(activeEvent); } catch (error) { activeError = error; }
+  check(activeError instanceof Error && Reflect.get(activeError, "code") === "ERR_EVENT_RECURSION", "active-event dispatch rejection");
+});
+activeTarget.dispatchEvent(activeEvent);
+activeTarget.dispatchEvent(activeEvent);
+same(activeCalls, 2, "dispatch state resets");
+same(activeEvent.currentTarget, null, "currentTarget resets");
+same(activeEvent.eventPhase, 0, "event phase resets");
+console.log("active-event rejection and repeated-dispatch state reset");

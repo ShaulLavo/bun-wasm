@@ -5,7 +5,7 @@ import { createContext, runInContext } from "node:vm";
 const directory = new URL("../crates/bunwasm-runtime/src/js/", import.meta.url);
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 
-export function eventTargetSource(globals: Record<string, unknown> = {}) {
+export function eventTargetSource(globals: Record<string, unknown> = {}, overrides: object = {}, emitted?: string) {
   const lines: string[] = [];
   const ticks: (() => void)[] = [];
   const internal = {
@@ -14,7 +14,7 @@ export function eventTargetSource(globals: Record<string, unknown> = {}) {
     web: { Event, EventTarget, AbortController, AbortSignal },
     require(name: string): unknown {
       if (name === "text_decoder") return TextDecoder;
-      if (name === "web_brand") return () => {};
+      if (name === "web_brand") return runInContext(transpiler.transformSync(`globalThis.brandFactory = ${readFileSync(new URL("web_brand.ts", directory), "utf8")}`), context)();
       if (name === "inspect") return { nodeInspect: inspect };
       return {};
     },
@@ -23,7 +23,9 @@ export function eventTargetSource(globals: Record<string, unknown> = {}) {
     console: { log: (...values: unknown[]) => lines.push(values.map(String).join(" ")) }, ...globals });
   runInContext(readFileSync(new URL("web.js", directory), "utf8"), context)(internal);
   Object.assign(context, internal.web);
-  runInContext(transpiler.transformSync(`globalThis.events = (${readFileSync(new URL("events.ts", directory), "utf8").trim().replace(/;$/, "")})(internal);`), context);
-  const events = runInContext("events", context);
+  Object.assign(internal, overrides);
+  const factory = emitted ?? transpiler.transformSync(`globalThis.eventsFactory = ${readFileSync(new URL("events.ts", directory), "utf8")}`);
+  const events = runInContext(factory, context)(internal);
+  Object.assign(context, { events });
   return { context, lines, ticks, events, web: internal.web };
 }
