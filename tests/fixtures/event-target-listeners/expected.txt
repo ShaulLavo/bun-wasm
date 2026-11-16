@@ -1,0 +1,9 @@
+identity, capture, duplicates, receiver and fresh snapshots
+live removal, late registration and reentrant once
+protected abort order, public stop and idempotent disposal
+suppressed signal rejects once and cleans both emitter listeners
+successful waits release abort hooks and pre-aborted hooks are queued
+registration signals cancel despite stopped abort and reject pre-aborted adds
+removed and fired registrations release signal hooks
+genuine subclasses and forged or proxied brands
+Bun event-name conversion and option getter order

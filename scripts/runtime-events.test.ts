@@ -2,7 +2,8 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { runInNewContext } from "node:vm";
+import { runInContext, runInNewContext } from "node:vm";
+import { eventTargetSource } from "./event-target-source";
 import ts from "typescript-api";
 
 const root = resolve(import.meta.dir, "..");
@@ -274,10 +275,8 @@ for (const [label, body] of invalid) {
 }
 
 function intrinsicControl(body: string): Promise<unknown> {
-  const factory = emitted.trim().replace(/;$/, "");
-  return runInNewContext(`const E = (${factory})({}); (async () => { ${body} })()`, {
-    AbortController, queueMicrotask,
-  });
+  const { context } = eventTargetSource();
+  return runInContext(`const E = events; (async () => { ${body} })()`, context);
 }
 
 test("error monitor preserves concat and does not consume the mutable array iterator", async () => {
@@ -460,9 +459,9 @@ for (const mode of ["native", "fallback"]) {
       (description?: string) => Symbol(description),
       { for: Symbol.for, asyncIterator: Symbol.asyncIterator },
     );
-    const EventEmitter = runInNewContext(emitted, { Symbol: symbol, queueMicrotask })({});
+    const { events: EventEmitter, web } = eventTargetSource({ Symbol: symbol });
     const key = mode === "native" ? Symbol.dispose : Symbol.for("Symbol.dispose");
-    const controller = new AbortController();
+    const controller = new web.AbortController();
     let count = 0;
     const handle = EventEmitter.addAbortListener(controller.signal, () => { count++; });
     expect(Reflect.ownKeys(handle)).toEqual([key]);
