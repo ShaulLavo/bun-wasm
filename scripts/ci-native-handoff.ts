@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { nativeTargetRoots, type NativeHandoffRoot } from "./ci-native-handoff-paths";
 
@@ -126,6 +126,13 @@ async function hash(path: string): Promise<string> {
 function shell(script: string, ...args: string[]): void {
   execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script, "native-handoff"].concat(args), { stdio: "inherit" });
 }
+function archiveShell(script: string, ...args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script, "native-handoff"].concat(args), { stdio: "inherit" });
+    child.once("error", reject);
+    child.once("close", (code, signal) => code === 0 ? resolve() : reject(new Error(`Native archive pack failed: exit ${code}, signal ${signal}`)));
+  });
+}
 function output(values: Record<string, string>): void {
   appendFileSync(required("GITHUB_OUTPUT"), Object.entries(values).map(([name, value]) => `${name}=${value}\n`).join(""));
 }
@@ -155,25 +162,42 @@ async function pack(state: Context, bundle: string): Promise<void> {
   try { await packArchives(state, bundle, scratch); }
   finally { rmSync(scratch, { recursive: true, force: true }); }
 }
-async function packArchives(state: Context, bundle: string, scratch: string): Promise<void> {
+async function packArchive(state: Context, item: ReturnType<typeof layout>[number], bundle: string, scratch: string) {
   const repositories: GitDirectory[] = [];
-  const archives: Record<string, string> = {};
+  const start = performance.now();
+  const roots = presentRoots(item.directory, item.roots);
+  const sources = item.name === "sources.tar.zst";
+  const extraDirectory = sources ? stageBunGit(state, scratch) : item.directory;
+  const paths = inventory(item.directory, roots, item.name, repositories, sources ? "vendor/bun/.git" : "");
+  const extraPaths = sources ? inventory(extraDirectory, ["vendor/bun/.git"], item.name, repositories) : [];
+  const list = join(scratch, `${item.name}.files`);
+  const extraList = join(scratch, `${item.name}.extra-files`);
+  writeFileSync(list, paths.join("\0") + "\0");
+  writeFileSync(extraList, extraPaths.length ? extraPaths.join("\0") + "\0" : "");
+  await archiveShell('tar --posix --no-recursion --null -C "$1" -T "$2" -C "$4" -T "$5" -cpf - | zstd -T2 -6 --long=27 -o "$3"', item.directory, list, join(bundle, item.name), extraDirectory, extraList);
+  const digest = await hash(join(bundle, item.name));
+  console.log(JSON.stringify({ archive: item.name, roots, bytes: statSync(join(bundle, item.name)).size, packMs: Math.round(performance.now() - start) }));
+  return { name: item.name, digest, repositories };
+}
+async function packArchives(state: Context, bundle: string, scratch: string): Promise<void> {
   mkdirSync(join(state.cargo, "git"), { recursive: true });
-  for (const item of layout(state)) {
-    const start = performance.now();
-    const roots = presentRoots(item.directory, item.roots);
-    const sources = item.name === "sources.tar.zst";
-    const extraDirectory = sources ? stageBunGit(state, scratch) : item.directory;
-    const paths = inventory(item.directory, roots, item.name, repositories, sources ? "vendor/bun/.git" : "");
-    const extraPaths = sources ? inventory(extraDirectory, ["vendor/bun/.git"], item.name, repositories) : [];
-    const list = join(scratch, "files");
-    const extraList = join(scratch, "extra-files");
-    writeFileSync(list, paths.join("\0") + "\0");
-    writeFileSync(extraList, extraPaths.length ? extraPaths.join("\0") + "\0" : "");
-    shell('tar --posix --no-recursion --null -C "$1" -T "$2" -C "$4" -T "$5" -cpf - | zstd -T2 -6 --long=27 -o "$3"', item.directory, list, join(bundle, item.name), extraDirectory, extraList);
-    archives[item.name] = await hash(join(bundle, item.name));
-    console.log(JSON.stringify({ archive: item.name, roots, bytes: statSync(join(bundle, item.name)).size, packMs: Math.round(performance.now() - start) }));
-  }
+  const [target, ...rest] = layout(state);
+  if (!target) throw new Error("Missing native target archive");
+  // Two compressors at most. Drain both lanes before pack() removes shared scratch.
+  const settled = await Promise.allSettled([
+    packArchive(state, target, bundle, scratch).then(archive => [archive]),
+    (async () => {
+      const archives = [];
+      for (const item of rest) archives.push(await packArchive(state, item, bundle, scratch));
+      return archives;
+    })(),
+  ]);
+  const packed = settled.flatMap(result => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
+  const archives = Object.fromEntries(packed.map(archive => [archive.name, archive.digest]));
+  const repositories = packed.flatMap(archive => archive.repositories);
   const bun = { head: git(join(state.workspace, "vendor/bun"), "rev-parse", "HEAD"), tree: git(join(state.workspace, "vendor/bun"), "rev-parse", "HEAD^{tree}") };
   const manifest = { schema: 1, identity: state.identity, archives, repositories, bun };
   writeFileSync(join(bundle, "manifest.json"), JSON.stringify(manifest));

@@ -478,6 +478,69 @@ for (const tool of ["tar", "zstd"]) test(`real package cannot advertise a checkp
   });
 });
 
+function observedCompressor(root: string, failure?: "target" | "cargo"): { bin: string; events: string } {
+  const bin = join(root, "observe-bin"), events = join(root, "pack-events");
+  mkdirSync(bin);
+  mkdirSync(events);
+  const compressor = Bun.which("zstd");
+  if (!compressor) throw new Error("Missing zstd");
+  writeFileSync(join(bin, "zstd"), `#!/bin/bash
+set -euo pipefail
+events=${JSON.stringify(events)}
+name=$(basename "${"${!#}"}")
+mkdir "$events/$name.started"
+mkdir "$events/$name.live"
+trap 'rmdir "$events/$name.live"' EXIT
+test "$(find "$events" -maxdepth 1 -name '*.live' | wc -l)" -le 2
+wait_for() { timeout 5 bash -c 'while [[ ! -e "$1" ]]; do sleep 0.01; done' wait "$1"; }
+case "$name" in
+  target.tar.zst)
+    wait_for "$events/cargo.tar.zst.started"
+    ${failure === "target" ? 'mkdir "$events/target.failed"; exit 43' : ":"}
+    ${failure === "cargo" ? 'wait_for "$events/cargo.failed"; sleep 0.2' : ":"}
+    ;;
+  cargo.tar.zst)
+    wait_for "$events/target.tar.zst.started"
+    ${failure === "cargo" ? 'mkdir "$events/cargo.failed"; exit 43' : ":"}
+    ${failure === "target" ? 'wait_for "$events/target.failed"; sleep 0.2' : ":"}
+    ;;
+  sources.tar.zst) test -e "$events/cargo.tar.zst.done" ;;
+  *) exit 44 ;;
+esac
+test -d "${join(root, "temp")}"/native-quality-pack-*
+${JSON.stringify(compressor)} "$@"
+mkdir "$events/$name.done"
+`, { mode: 0o755 });
+  return { bin, events };
+}
+
+test("real packing overlaps target with Cargo, keeps sources after Cargo, and preserves manifest order", () => {
+  fixture((root, env, invoke) => {
+    const { bin, events } = observedCompressor(root);
+    const packed = invoke("native-quality", packName, { PATH: `${bin}:${process.env.PATH}` });
+    expect(packed.status, packed.stderr).toBe(0);
+    expect(readdirSync(events).sort()).toEqual(["cargo.tar.zst.done", "cargo.tar.zst.started", "sources.tar.zst.done", "sources.tar.zst.started", "target.tar.zst.done", "target.tar.zst.started"]);
+    const manifest = record(JSON.parse(readFileSync(join(root, "temp/native-quality-artifact/manifest.json"), "utf8")));
+    expect(Object.keys(record(manifest.archives))).toEqual(["target.tar.zst", "cargo.tar.zst", "sources.tar.zst"]);
+    expect(readdirSync(join(root, "temp")).filter(path => path.startsWith("native-quality-pack-"))).toEqual([]);
+    expect(readFileSync(env.GITHUB_OUTPUT!, "utf8")).toContain("manifest-sha256=");
+  });
+});
+
+test.each(["target", "cargo"] as const)("failed %s packing drains its active sibling before deleting scratch or returning", failure => {
+  fixture((root, env, invoke) => {
+    const { bin, events } = observedCompressor(root, failure);
+    const packed = invoke("native-quality", packName, { PATH: `${bin}:${process.env.PATH}` });
+    expect(packed.status).not.toBe(0);
+    const sibling = failure === "target" ? "cargo" : "target";
+    expect(existsSync(join(events, `${sibling}.tar.zst.done`)), packed.stderr).toBe(true);
+    expect(readdirSync(events).filter(path => path.endsWith(".live"))).toEqual([]);
+    expect(existsSync(env.GITHUB_OUTPUT!)).toBe(false);
+    expect(existsSync(join(root, "temp/native-quality-artifact/manifest.json"))).toBe(false);
+    expect(readdirSync(join(root, "temp")).filter(path => path.startsWith("native-quality-pack-"))).toEqual([]);
+  });
+});
+
 test("cache handoff preserves exact, prefix and missing restore results without restoring again", () => {
   for (const hit of ["true", "false", ""]) for (const matched of ["", "saved-exact", "saved-prefix"]) checkCacheBridge(hit, matched);
 });
