@@ -1,1 +1,1 @@
-Golden output is the guest test runner's report. Matcher rejection identity is intentionally preserved.
+Expected assertions use native Bun's matcher rejection wrapper. Directly thrown matcher errors remain owned by their original invocation.

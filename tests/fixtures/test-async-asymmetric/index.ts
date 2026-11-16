@@ -24,6 +24,11 @@ expect.extend({
   },
   syncValue(value, expected) { return { pass: Object.is(value, expected) }; },
   rejectedValue() { return Promise.reject(original); },
+  thrownValue() { throw original; },
+  timerValue() {
+    events.push("matcher");
+    return new Promise(resolve => setTimeout(() => { events.push("timer"); resolve({ pass: true }); }, 0));
+  },
   thenableValue() {
     return { pass: true, get then() { throw new Error("plain thenable adopted"); } };
   },
@@ -41,6 +46,22 @@ const cases: [string, () => unknown][] = [
     await expect(0).not.toEqual(asymmetric("asyncValue", 1));
     await expect(0).toEqual(inverted("asyncValue", 1));
     await expect(1).not.toEqual(inverted("asyncValue", 1));
+  }],
+  ["async after-call order", () => {
+    events.length = 0;
+    events.push("before");
+    const result = expect(1).toEqual(asymmetric("asyncValue", 1));
+    events.push("after");
+    expect(result).toBeUndefined();
+    expect(events).toEqual(["before", "start 1", "end 1", "after"]);
+  }],
+  ["timer after-call order", () => {
+    events.length = 0;
+    events.push("before");
+    const result = expect(1).toEqual(asymmetric("timerValue"));
+    events.push("after");
+    expect(result).toBeUndefined();
+    expect(events).toEqual(["before", "matcher", "timer", "after"]);
   }],
   ["nested order and single getter reads", async () => {
     events.length = 0;
@@ -82,9 +103,14 @@ const cases: [string, () => unknown][] = [
     await expect({ value: 1 }).toHaveProperty("value", asymmetric("asyncValue", 1));
     await expect(Promise.resolve({ value: 1 })).resolves.toEqual({ value: asymmetric("asyncValue", 1) });
   }],
-  ["original rejection and cleanup", async () => {
+  ["rejection wrapping and cleanup", async () => {
     let caught: unknown;
     try { await expect({ value: 1 }).toEqual({ value: asymmetric("rejectedValue") }); } catch (error) { caught = error; }
+    if (!(caught instanceof Error)) throw new Error("missing matcher rejection wrapper");
+    expect(caught).not.toBe(original);
+    expect(caught.message).toBe("Matcher `rejectedValue` returned a promise that rejected");
+    expect("cause" in caught).toBe(false);
+    try { expect(1).toEqual(asymmetric("thrownValue")); } catch (error) { caught = error; }
     expect(caught).toBe(original);
     await expect({ value: 1 }).toEqual({ value: asymmetric("asyncValue", 1) });
   }],

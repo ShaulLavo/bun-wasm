@@ -29,5 +29,6 @@ test("tracks promise modifier assertions", async () => {
   expect(completed).toBe(2);
   let caught: unknown;
   try { await expect({ value: 1 }).toEqual({ value: matcher("rejected") }); } catch (error) { caught = error; }
-  expect(caught).toBe(reason);
+  if (!(caught instanceof Error)) throw new Error("missing matcher rejection wrapper");
+  expect(caught.message).toBe("Matcher `rejected` returned a promise that rejected");
 });
