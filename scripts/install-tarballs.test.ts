@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installFixture, installFixtureTargets, type InstallFixtureTarget } from "./install-fixture-command";
+import { installFixture, installFixtureTargets, installFixtureTestTimeout, type InstallFixtureTarget } from "./install-fixture-command";
 import { packageFixture } from "../tests/install/registry.mjs";
 
 function install(target: InstallFixtureTarget, directory: string, registry: string, args: string[] = [], expected = 0) {
@@ -133,7 +133,7 @@ async function installLockfileOnlySource(target: InstallFixtureTarget) {
 }
 
 for (const target of installFixtureTargets()) {
-  test(`remote tarball overrides install manifest dependencies and retain locked integrity (${target.engine})`, () => remoteOverrides(target), 120000);
-  test(`switching URL to registry installs registry files at the same version (${target.engine})`, () => restoreRegistrySource(target), 120000);
-  test(`lockfile-only URL changes cannot mark old installed files current (${target.engine})`, () => installLockfileOnlySource(target), 120000);
+  test(`remote tarball overrides install manifest dependencies and retain locked integrity (${target.engine})`, () => remoteOverrides(target), installFixtureTestTimeout(3));
+  test(`switching URL to registry installs registry files at the same version (${target.engine})`, () => restoreRegistrySource(target), installFixtureTestTimeout(2));
+  test(`lockfile-only URL changes cannot mark old installed files current (${target.engine})`, () => installLockfileOnlySource(target), installFixtureTestTimeout(4));
 }

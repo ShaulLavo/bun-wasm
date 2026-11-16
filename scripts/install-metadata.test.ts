@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installFixture as install } from "./install-fixture-command";
+import { installFixture as install, installFixtureTestTimeout } from "./install-fixture-command";
 
 import { assertClosed, fixture } from "./install-download-fixture";
 import { demandFixture } from "./install-demand-fixture";
@@ -44,7 +44,7 @@ for (const transitive of [false, true]) {
       await registry.close();
       rmSync(directory, { recursive: true, force: true });
     }
-  }, 60000);
+  }, installFixtureTestTimeout(4));
 }
 
 test("metadata errors close other outstanding requests and local edges do not fetch", async () => {
@@ -65,7 +65,7 @@ test("metadata errors close other outstanding requests and local edges do not fe
     await registry.close();
     rmSync(scratch, { recursive: true, force: true });
   }
-}, 60000);
+}, installFixtureTestTimeout(2));
 
 
 test("tarball downloads overlap and warm installs request nothing", async () => {
@@ -88,7 +88,7 @@ test("tarball downloads overlap and warm installs request nothing", async () => 
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
   }
-}, 60000);
+}, installFixtureTestTimeout(2));
 
 
 for (const stage of ["metadata", "tarball"] as const) {
@@ -106,7 +106,7 @@ for (const stage of ["metadata", "tarball"] as const) {
       await registry.close();
       rmSync(directory, { recursive: true, force: true });
     }
-  }, 60000);
+  }, installFixtureTestTimeout(2));
 }
 
 
@@ -134,7 +134,7 @@ test("metadata lookahead spans already resolved parents with narrow child lists"
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
   }
-}, 60000);
+}, installFixtureTestTimeout(1));
 
 function lockRows(directory: string): Map<string, unknown> {
   const lock = Bun.JSONC.parse(readFileSync(join(directory, "bun.lock"), "utf8"));
@@ -162,4 +162,4 @@ test("unpredicted alias demand reserves the eighth handle and queued requests st
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
   }
-}, 30000);
+}, installFixtureTestTimeout(1));
