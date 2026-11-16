@@ -1,0 +1,1 @@
+The runtime preserves original matcher rejection identity and synchronous assertion returns. Native Bun blocks while draining asynchronous matcher results and wraps their rejection.

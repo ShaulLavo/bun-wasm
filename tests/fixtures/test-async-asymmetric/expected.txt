@@ -1,0 +1,10 @@
+PASS synchronous returns
+PASS direct and negated settlement
+PASS nested order and single getter reads
+PASS short circuit
+PASS missing keys and sparse arrays
+PASS maps sets and cycles
+PASS containing and property callers
+PASS original rejection and cleanup
+PASS plain thenables and intrinsic reactions
+PASS reentrant comparisons
