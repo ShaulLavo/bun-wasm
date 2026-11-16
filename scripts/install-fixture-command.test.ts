@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { needsJsc, needsRust } from "./ci-changes";
 import { checkCommand, selectChecks } from "./test-checks";
 import { installFixture, installFixtureHangMs, installFixtureTargets, installFixtureTestTimeout } from "./install-fixture-command";
+import { runSubreaperProbe } from "./test-subreaper-command";
 
 test("runtime tarball checks select each existing engine artifact once", () => {
   expect(installFixtureTargets({ BUN_WASM: "/wrong-single-core.wasm" }, "/fixture")).toEqual([
@@ -200,5 +201,13 @@ setInterval(() => {}, 1000);
       const pid = Number(readFileSync(join(directory, "descendant"), "utf8"));
       expect(() => process.kill(pid, 0)).toThrow("ESRCH");
     });
+  }, 30_000);
+}
+
+for (const mode of ["setup", "validation", "pending-setup", "drain-exit", "drain-deadline", "drain-ownership"]) {
+  test.skipIf(process.platform !== "linux")(`installer owns direct child close when lifecycle ${mode} fails`, () => {
+    const result = runSubreaperProbe([join(import.meta.dir, "fixtures/install-fixture-cleanup-control.ts"), mode], 20_000);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`${mode}: child close observed before fixture removal; no child survives; unrelated peer safe`);
   }, 30_000);
 }

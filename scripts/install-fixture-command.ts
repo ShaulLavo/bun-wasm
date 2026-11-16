@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
@@ -26,9 +26,37 @@ export function installFixtureTargets(environment: NodeJS.ProcessEnv = process.e
   }));
 }
 
+function killInstallerChild(child: ChildProcess): void {
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+}
+
+type InstallerOwnership = { pid: number | undefined; identity: import("./process-owner.mts").ProcessIdentity | undefined };
+
+async function fallbackInstallerGroup(child: ChildProcess, ownership: InstallerOwnership): Promise<void> {
+  if (child.pid !== ownership.pid) throw new Error("Installer fallback refused a changed child PID");
+  if (process.platform === "linux" && child.pid !== undefined) {
+    const { linuxProcess } = await import("./process-owner.mts");
+    const current = linuxProcess(child.pid);
+    if (current && (current.birth !== ownership.identity?.birth || current.parent !== process.pid || current.group !== child.pid)) throw new Error("Installer fallback refused an unverified process group");
+  }
+  const { stopProcessGroup } = await import("../web/tests/next-framework-process");
+  await stopProcessGroup(child, 0);
+}
+
+async function drainInstaller(child: ChildProcess, ownership: InstallerOwnership | undefined, errors: unknown[], stop: typeof import("./consumer-process-groups").stopConsumerGroup): Promise<void> {
+  // A setup rejection has not authorized signaling the process group.
+  if (!ownership) return;
+  try { await stop(child, 250); }
+  catch (error) {
+    errors.push(error);
+    await fallbackInstallerGroup(child, ownership);
+  }
+}
+
 export async function installFixture(directory: string, base: string, args: string[] = [], expected = 0, archives = false, environment: string[] = [], target?: InstallFixtureTarget, hangMs = installFixtureHangMs) {
   const { stopConsumerGroup, withConsumerGroups } = await import("./consumer-process-groups");
   const { enableSubreaper } = await import("./linux-subreaper.mts");
+  const { linuxProcess } = await import("./process-owner.mts");
   await enableSubreaper();
   const engine = target?.engine ?? process.env.INSTALL_ENGINE ?? "quickjs";
   const wasm = target?.wasm ?? resolve(process.env.BUN_WASM ?? join(root, "dist", engine === "quickjs" ? "bun.wasm" : `bun-${engine}.wasm`));
@@ -46,27 +74,41 @@ export async function installFixture(directory: string, base: string, args: stri
     child.once("error", error => { spawnError = error; accept(); });
     child.once("exit", () => accept());
   });
-  let cleanupError: unknown;
-  await withConsumerGroups([child], async () => {
-    let drain: Promise<void> | undefined;
-    const stop = () => {
-      drain ??= stopConsumerGroup(child, 250);
-      void drain.catch(() => {});
-      return drain;
-    };
-    const timeout = setTimeout(() => { timedOut = true; void stop(); }, hangMs);
-    try { await exited; }
-    finally {
-      clearTimeout(timeout);
-      await stop();
-      await closed;
-    }
-  }).catch(error => { cleanupError = error; });
-  const diagnostic = `installer engine=${engine} wasm=${wasm} phase=${engine === "browser" ? "browser-host-or-guest" : "native-load-compile-or-guest"} args=${JSON.stringify(args)} status=${child.exitCode} signal=${child.signalCode} deadline=${timedOut} elapsedMs=${(performance.now() - start).toFixed(1)}\n${spawnError?.message ?? ""}\n${output}${cleanupError ? `\nteardown: ${String(cleanupError)}` : ""}`;
+  const cleanupErrors: unknown[] = [];
+  let ownership: InstallerOwnership | undefined;
+  let stopping = false;
+  let drain: Promise<void> | undefined;
+  const stop = () => {
+    stopping = true;
+    drain ??= drainInstaller(child, ownership, cleanupErrors, stopConsumerGroup)
+      .catch(error => { cleanupErrors.push(error); })
+      .finally(() => killInstallerChild(child))
+      .catch(error => { cleanupErrors.push(error); });
+    return drain;
+  };
+  let expire = () => {};
+  const deadline = new Promise<void>(accept => { expire = accept; });
+  const timeout = setTimeout(() => { timedOut = true; expire(); }, hangMs);
+  const run = async () => {
+    if (stopping) return;
+    ownership = { pid: child.pid, identity: process.platform === "linux" && child.pid !== undefined ? linuxProcess(child.pid) : undefined };
+    try { await Promise.race([exited, deadline]); }
+    finally { await stop(); }
+  };
+  const group = Promise.resolve().then(() => withConsumerGroups([child], run))
+    .catch(error => { cleanupErrors.push(error); });
+  try { await Promise.race([group, deadline]); }
+  finally {
+    clearTimeout(timeout);
+    try { await stop(); }
+    finally { await closed; }
+    if (ownership) await group;
+  }
+  const diagnostic = `installer engine=${engine} wasm=${wasm} phase=${engine === "browser" ? "browser-host-or-guest" : "native-load-compile-or-guest"} args=${JSON.stringify(args)} status=${child.exitCode} signal=${child.signalCode} deadline=${timedOut} elapsedMs=${(performance.now() - start).toFixed(1)}\n${spawnError?.message ?? ""}\n${output}${cleanupErrors.map(error => `\nteardown: ${String(error)}`).join("")}`;
   assert.equal(timedOut, false, diagnostic);
   assert.equal(spawnError, undefined, diagnostic);
   assert.equal(child.signalCode, null, diagnostic);
   assert.equal(child.exitCode, expected, diagnostic);
-  assert.equal(cleanupError, undefined, diagnostic);
+  assert.equal(cleanupErrors.length, 0, diagnostic);
   return output;
 }
