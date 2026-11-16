@@ -31,6 +31,10 @@ test("async asymmetric comparisons through the actual util and expect factories"
   const source = readFileSync(new URL("index.ts", fixture), "utf8").replace(/^import[^\n]+\n/, "");
   const run = expression(`(async (expect, Bun, console) => {${source}\n})`);
   const lines: string[] = [];
-  await run(exports.expect, { deepEquals: util.bunDeepEquals }, { log: (line: string) => lines.push(line) });
+  try {
+    await run(exports.expect, { deepEquals: util.bunDeepEquals }, { log: (line: string) => lines.push(line) });
+  } catch (cause) {
+    throw new Error(lines.join("\n"), { cause });
+  }
   expect(lines.join("\n") + "\n").toBe(readFileSync(new URL("expected.txt", fixture), "utf8"));
 });
