@@ -4,7 +4,7 @@ declare namespace BunWasm {
     new(value: number | ArrayBufferLike, byteOffset?: number, length?: number): Uint8Array;
   }
   interface BufferCharCodes {
-    apply(receiver: null, codes: ArrayLike<number>): string;
+    apply(receiver: null, codes: Uint8Array | Uint16Array): string;
   }
   interface BufferInternal {
     require(name: "inspect"): { nodeInspect(value: unknown, options: { depth: number }): string };
@@ -14,8 +14,7 @@ declare namespace BunWasm {
     buffer?: unknown;
     type?: unknown;
     data?: unknown;
-    valueOf?: () => unknown;
-    [Symbol.toPrimitive]?: (hint: string) => unknown;
+    [Symbol.toPrimitive]?: unknown;
   }
   type BufferTypedArray = Uint8Array | Int8Array | Uint8ClampedArray | Uint16Array | Int16Array |
     Uint32Array | Int32Array | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
@@ -31,12 +30,12 @@ declare namespace BunWasm {
     equals(otherBuffer: unknown): boolean;
     compare(target: unknown, targetStart?: unknown, targetEnd?: unknown, sourceStart?: unknown, sourceEnd?: unknown): number;
     copy(target: unknown, targetStart?: number, sourceStart?: number, sourceEnd?: number): number;
-    slice(start?: number, end?: number): Uint8Array;
-    subarray(start?: number, end?: number): Uint8Array;
+    slice(start?: unknown, end?: unknown): Uint8Array;
+    subarray(start?: unknown, end?: unknown): Uint8Array;
     fill(value: unknown, offset?: unknown, end?: unknown, encoding?: unknown): Uint8Array;
-    indexOf(value: unknown, byteOffset?: number | string, encoding?: unknown): number;
-    lastIndexOf(value: unknown, byteOffset?: number | string, encoding?: unknown): number;
-    includes(value: unknown, byteOffset?: number | string, encoding?: unknown): boolean;
+    indexOf(value: unknown, byteOffset?: unknown, encoding?: unknown): number;
+    lastIndexOf(value: unknown, byteOffset?: unknown, encoding?: unknown): number;
+    includes(value: unknown, byteOffset?: unknown, encoding?: unknown): boolean;
     swap16(): Uint8Array;
     swap32(): Uint8Array;
     swap64(): Uint8Array;

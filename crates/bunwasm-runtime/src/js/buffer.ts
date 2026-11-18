@@ -475,17 +475,17 @@
     return new FastBuffer(ab, offset, len);
   }
 
-  function fromArrayLike(obj: ArrayLike<number>) {
-    if (obj.length <= 0) return new FastBuffer(0);
-    const buf = new FastBuffer(obj.length);
-    buf.set(obj, 0);
+  function fromArrayLike(obj: BunWasm.BufferObject) {
+    if ((obj.length as number) <= 0) return new FastBuffer(0);
+    const buf = new (FastBuffer as new(value: unknown) => FastBuffer)(obj.length);
+    (buf.set as (source: unknown, offset: number) => void)(obj, 0);
     return buf;
   }
 
   function fromObject(obj: BunWasm.BufferObject) {
     if (obj.length !== undefined || isAnyArrayBuffer(obj.buffer)) {
       if (typeof obj.length !== "number") return new FastBuffer(0);
-      return fromArrayLike(obj as ArrayLike<number>);
+      return fromArrayLike(obj);
     }
     if (obj.type === "Buffer" && Array.isArray(obj.data)) return fromArrayLike(obj.data);
     return undefined;
@@ -506,7 +506,7 @@
     const fromObj = fromObject(value);
     if (fromObj) return fromObj;
     if (typeof (value as BunWasm.BufferObject)[Symbol.toPrimitive] === "function") {
-      const primitive = (value as Required<Pick<BunWasm.BufferObject, typeof Symbol.toPrimitive>>)[Symbol.toPrimitive]("string");
+      const primitive = ((value as BunWasm.BufferObject)[Symbol.toPrimitive] as (hint: string) => unknown)("string");
       if (typeof primitive === "string") return fromString(primitive, encodingOrOffset);
     }
     throw invalidArgType(kFromMessage, kFromTypes, value);
@@ -627,19 +627,19 @@
     }
   }
 
-  function adjustOffset(offset: number, length: number) {
-    offset = Math.trunc(offset);
-    if (offset === 0 || offset !== offset) return 0;
-    if (offset < 0) {
-      offset += length;
-      return offset > 0 ? offset : 0;
+  function adjustOffset(offset: unknown, length: number) {
+    let normalizedOffset = (Math.trunc as (value: unknown) => number)(offset);
+    if (normalizedOffset === 0 || normalizedOffset !== normalizedOffset) return 0;
+    if (normalizedOffset < 0) {
+      normalizedOffset += length;
+      return normalizedOffset > 0 ? normalizedOffset : 0;
     }
-    return offset < length ? offset : length;
+    return normalizedOffset < length ? normalizedOffset : length;
   }
 
-  function sliceShared(buf: Uint8Array, start: number | undefined, end: number | undefined) {
+  function sliceShared(buf: Uint8Array, start: unknown, end: unknown) {
     const len = buf.length;
-    const s = adjustOffset(start as number, len);
+    const s = adjustOffset(start, len);
     const e = end !== undefined ? adjustOffset(end, len) : len;
     return new FastBuffer(buf.buffer, buf.byteOffset + s, e > s ? e - s : 0);
   }
@@ -743,27 +743,27 @@
 
   function fillImpl(buf: Uint8Array, value: unknown, offset: unknown, end: unknown, encoding: unknown) {
     let enc = encoding;
-    let start = offset as number | string | undefined;
-    let stop = end as number | undefined;
+    let start = offset;
+    let stop = end;
     if (typeof offset === "string") {
       enc = offset;
       start = 0;
       stop = buf.length;
     }
-    start = start === undefined ? 0 : rangeArg(start, "offset", 0, kMaxLength, " &&");
-    stop = stop === undefined ? buf.length : rangeArg(stop, "end", buf.length, buf.length, " &&");
-    if (stop <= start) return buf;
+    const validatedStart = start === undefined ? 0 : rangeArg(start, "offset", 0, kMaxLength, " &&");
+    const validatedStop = stop === undefined ? buf.length : rangeArg(stop, "end", buf.length, buf.length, " &&");
+    if (validatedStop <= validatedStart) return buf;
     const bytes = encodeFillValue(value, enc);
     if (bytes === undefined) {
-      Uint8Array.prototype.fill.call(buf, (typeof value === "boolean" ? Number(value) : value as number) & 255, start, stop);
+      Uint8Array.prototype.fill.call(buf, (typeof value === "boolean" ? Number(value) : value as number) & 255, validatedStart, validatedStop);
       return buf;
     }
     if (bytes.length === 1) {
-      Uint8Array.prototype.fill.call(buf, bytes[0], start, stop);
+      Uint8Array.prototype.fill.call(buf, bytes[0], validatedStart, validatedStop);
       return buf;
     }
-    for (let pos = start; pos < stop; pos += bytes.length) {
-      const take = Math.min(bytes.length, stop - pos);
+    for (let pos = validatedStart; pos < validatedStop; pos += bytes.length) {
+      const take = Math.min(bytes.length, validatedStop - pos);
       buf.set(take === bytes.length ? bytes : bytes.subarray(0, take), pos);
     }
     return buf;
@@ -807,7 +807,7 @@
     return -1;
   }
 
-  function bidirectionalIndexOf(buf: Uint8Array, val: unknown, byteOffset: number | string | undefined, encoding: unknown, forward: boolean) {
+  function bidirectionalIndexOf(buf: Uint8Array, val: unknown, byteOffset: unknown, encoding: unknown, forward: boolean) {
     let enc = encoding;
     let offset = byteOffset;
     if (typeof offset === "string") {
@@ -818,16 +818,16 @@
     } else if ((offset as number) < -0x80000000) {
       offset = -0x80000000;
     }
-    offset = +(offset as number);
-    if (offset !== offset) offset = forward ? 0 : buf.length;
-    offset = Math.trunc(offset) || 0;
+    let numericOffset = +(offset as number);
+    if (numericOffset !== numericOffset) numericOffset = forward ? 0 : buf.length;
+    numericOffset = Math.trunc(numericOffset) || 0;
 
-    if (typeof val === "number") return searchBytes(buf, [val >>> 0 & 255], offset, forward);
+    if (typeof val === "number") return searchBytes(buf, [val >>> 0 & 255], numericOffset, forward);
     if (typeof val === "string") {
       const normalized = enc === undefined ? "utf8" : getEncoding(enc);
-      return searchBytes(buf, stringToBytes(val, normalized), offset, forward);
+      return searchBytes(buf, stringToBytes(val, normalized), numericOffset, forward);
     }
-    if (isUint8Array(val)) return searchBytes(buf, val, offset, forward);
+    if (isUint8Array(val)) return searchBytes(buf, val, numericOffset, forward);
     throw invalidArgType("value", ["number", "string", "Buffer", "Uint8Array"], val);
   }
 
@@ -1258,13 +1258,13 @@
 
   function atobExport(data?: unknown) {
     if (arguments.length === 0) throw invalidArgType("input", "string", undefined);
-    if (globalAtob) return globalAtob(data as string);
+    if (globalAtob) return (globalAtob as (data: unknown) => string)(data);
     return latin1Slice(base64ToBytes(String(data)));
   }
 
   function btoaExport(data?: unknown) {
     if (arguments.length === 0) throw invalidArgType("input", "string", undefined);
-    if (globalBtoa) return globalBtoa(data as string);
+    if (globalBtoa) return (globalBtoa as (data: unknown) => string)(data);
     return base64Slice(latin1ToBytes(String(data)), false);
   }
 
