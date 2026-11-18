@@ -1,0 +1,11 @@
+{
+  "upstreamRepository": "https://github.com/oven-sh/bun",
+  "upstreamCommit": "9510e74152073d850a18758ca41114d8f214ffa6",
+  "upstreamPath": "packages/bun-usockets/root_certs.der",
+  "sha256": "9c211f519356eff61365ff890856135b1b8ee298775b144ce6089782ae603f90",
+  "bytes": 129635,
+  "certificates": 121,
+  "license": "Mozilla NSS certificate data; see Bun's bundled root certificate provenance",
+  "provenance": "Copied byte-for-byte from the pinned Bun source blob; no generator or mutable checkout was used.",
+  "importedAt": "2026-11-01"
+}
