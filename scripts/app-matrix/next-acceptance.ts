@@ -22,6 +22,8 @@ import { acceptanceBudget, acceptanceTimeouts, timeoutOptions } from "./next-acc
 import { routeCases, runRouteCase, overlappingRequests } from "./next-acceptance-cases";
 import { fixtureSources, stageFixture } from "./next-acceptance-fixture";
 import { applyBrowserErrorPhaseObserver } from "./next-acceptance-observer";
+import { assertPreviewPageOrigin } from "./next-acceptance-admission";
+import { verifyTaggedPhaseCoverage } from "./next-acceptance-phase-coverage";
 import { registryReceipt } from "./next-acceptance-registry";
 import { verifyAcceptanceAssets } from "./next-acceptance-assets";
 import { emptyMemory, memoryGate, parseMemory, resultTable, type AcceptanceEngine, type MemorySample, type Outcome, type PhaseResult } from "./next-acceptance-model";
@@ -235,31 +237,6 @@ async function stopServer(page: Page, mode: string) {
   writeFileSync(join(output, `${mode}.log`), await terminalText(page));
 }
 
-function observerRecords(terminal: string, probe: string) {
-  return terminal.split("\n").flatMap(line => {
-    const prefix = "[guest-error-phase] ";
-    if (!line.startsWith(prefix)) return [];
-    try {
-      const value: unknown = JSON.parse(line.slice(prefix.length));
-      if (!value || typeof value !== "object") return [];
-      const record = value as Record<string, unknown>;
-      if (record.probe !== probe || typeof record.stage !== "string") return [];
-      return [record];
-    } catch {
-      return [];
-    }
-  });
-}
-
-function requirePhaseRecords(terminal: string, probe: string, expected: readonly { stage: string; field?: string; value?: string }[]) {
-  const records = observerRecords(terminal, probe);
-  for (const requirement of expected) {
-    const record = records.find(item => item.stage === requirement.stage && (!requirement.field || item[requirement.field] === requirement.value));
-    assert.ok(record, `Observer evidence ${probe}/${requirement.stage}${requirement.field ? ` ${requirement.field}=${requirement.value}` : ""}; records: ${records.map(item => String(item.stage)).join(",") || "none"}`);
-  }
-  return records;
-}
-
 function requireServingObserver(responseBody: string): void {
   const observed: unknown = JSON.parse(responseBody);
   assert.ok(observed && typeof observed === "object" && "observer" in observed, "Context route must acknowledge the Browser phase observer");
@@ -296,31 +273,8 @@ function requireServingObserver(responseBody: string): void {
   }
 }
 
-function verifyTaggedPhases(terminal: string, probe: string, requireCompile: boolean) {
-  const names = ["handle-request-dev", "handle-request-base", "find-page-components-dev", "find-page-components-parent", "render-components", "send-render-result"];
-  if (requireCompile) names.push("ensure-page");
-  const records = requirePhaseRecords(terminal, probe, [{ stage: "request-event" }, { stage: "request" }, { stage: "end:return" }]);
-  const ids = new Set(records.map(item => item.requestId));
-  assert.equal(ids.size, 1, `Each ${probe} phase must belong to one request object`);
-  assert.equal(typeof records[0]?.requestId, "number", `Missing request identity ${probe}`);
-  assert.ok(records.every(item => item.correlation === "request-object-async-context"), `Missing exact identity ${probe}`);
-  for (const name of names) verifyInterval(records, name, probe);
-  return records;
-}
-
-function verifyInterval(records: Record<string, unknown>[], name: string, probe: string) {
-  const entries = records.filter(item => item.stage === `${name}:entry`);
-  assert.ok(entries.length, `Missing ${probe}/${name}:entry`);
-  for (const entry of entries) {
-    const returned = records.find(item => item.stage === `${name}:return` && item.callId === entry.callId);
-    const resolved = records.find(item => item.stage === `${name}:resolve` && item.callId === entry.callId);
-    assert.ok(returned && resolved, `Missing same-call successful interval ${probe}/${name}`);
-    assert.ok(Number(resolved.at) >= Number(entry.at), `Invalid interval ${probe}/${name}`);
-  }
-}
-
 async function runPhaseObservationControl(page: Page, base: string, timeout: number, owner: Page, output: string) {
-  const acknowledgement = await requestProbe(page, { url: new URL("api/context", base).href, deadline: Date.now() + timeout });
+  const acknowledgement = await requestProbe(page, { url: new URL("api/context", base).href, deadline: Date.now() + timeout, headers: { "x-bun-writer-probe": "phase-handler-context" } });
   writeFileSync(join(output, "serving-observer.json"), acknowledgement.body);
   requireServingObserver(acknowledgement.body);
   const dynamic = await requestProbe(page, { url: new URL("dynamic", base).href, deadline: Date.now() + timeout, headers: { "x-bun-writer-probe": "phase-normal-dynamic" } });
@@ -339,9 +293,10 @@ async function runPhaseObservationControl(page: Page, base: string, timeout: num
   for (const [index, response] of responses.entries()) verifyOverlapBody(response.body, probes[index] ?? "");
   const terminal = await terminalText(owner);
   writeFileSync(join(output, "phase-control.log"), terminal);
-  verifyTaggedPhases(terminal, "phase-normal-dynamic", false);
-  verifyTaggedPhases(terminal, "phase-normal-missing", true);
-  const [first, second] = probes.map(probe => verifyTaggedPhases(terminal, probe, false));
+  verifyTaggedPhaseCoverage(terminal, "phase-handler-context", "api/context");
+  verifyTaggedPhaseCoverage(terminal, "phase-normal-dynamic", "dynamic");
+  verifyTaggedPhaseCoverage(terminal, "phase-normal-missing", "missing-acceptance", true);
+  const [first, second] = probes.map(probe => verifyTaggedPhaseCoverage(terminal, probe, "dynamic"));
   assert.ok(first && second);
   assert.notEqual(first[0]?.requestId, second[0]?.requestId, "Overlapping same-URL requests need distinct object identities");
   const start = (records: Record<string, unknown>[]) => Number(records.find(item => item.stage === "request")?.at);
@@ -357,9 +312,8 @@ function verifyOverlapBody(body: string, probe: string) {
 
 async function serverCases(owner: Page, page: Page, base: string, mode: "start" | "dev", source: GuestSource, traffic: Awaited<ReturnType<typeof observeNativeProductTraffic>>) {
   const httpReady = await phase(`${mode}:http-ready`, async () => {
-    const probe = await page.context().newPage();
-    try { await waitForPreviewReady(probe, base, Date.now() + timeout, 1000); }
-    finally { await probe.close(); }
+    await waitForPreviewReady(page, base, Date.now() + timeout, 1000);
+    assertPreviewPageOrigin(page.url(), base);
   }, mode);
   if (phaseObservation) {
     if (mode !== "dev" || !httpReady) return;

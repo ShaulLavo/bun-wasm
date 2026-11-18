@@ -5,13 +5,14 @@ import { recorderErrorHeader } from "../../scripts/app-matrix/registry.mjs";
 import { advisoryResponseLimit, registryIdentity } from "../../scripts/app-matrix/registry-identity";
 
 const shared = "/work/cache/bun-wasm-app-matrix";
-type Entry = { status: number; type: string; sha256: string };
-function index(directory: string): Record<string, Entry> {
+export type RegistryEntry = { status: number; type: string; sha256: string };
+export type VerifiedRegistryInventory = { entries: number; bytes: number };
+function index(directory: string): Record<string, RegistryEntry> {
   const filename = join(directory, "index.json");
   if (!existsSync(filename)) return {};
   const data: unknown = JSON.parse(readFileSync(filename, "utf8"));
   if (!data || typeof data !== "object") throw new Error("Invalid registry index");
-  const entries: Record<string, Entry> = {};
+  const entries: Record<string, RegistryEntry> = {};
   for (const [path, entry] of Object.entries(data)) {
     if (!entry || typeof entry !== "object" || !("sha256" in entry) || typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256)) throw new Error(`Invalid registry entry ${path}`);
     if (!("status" in entry) || typeof entry.status !== "number" || !("type" in entry) || typeof entry.type !== "string") throw new Error(`Invalid registry entry ${path}`);
@@ -21,10 +22,27 @@ function index(directory: string): Record<string, Entry> {
 }
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
+export function verifyRegistryInventory(directory: string, entries: Readonly<Record<string, RegistryEntry>>, label: string): VerifiedRegistryInventory {
+  let bytes = 0;
+  for (const [key, entry] of Object.entries(entries)) {
+    if (!Number.isSafeInteger(entry.status) || entry.status < 100 || entry.status > 599) throw new Error(`Invalid replay status ${label}:${key}`);
+    if (!entry.type.trim()) throw new Error(`Invalid replay content type ${label}:${key}`);
+    const filename = join(directory, "objects", entry.sha256);
+    if (!existsSync(filename)) throw new Error(`Missing replay object ${label}:${key} ${entry.sha256}`);
+    const object = readFileSync(filename);
+    if (sha256(object) !== entry.sha256) throw new Error(`Replay digest mismatch ${label}:${key}`);
+    bytes += object.byteLength;
+  }
+  return { entries: Object.keys(entries).length, bytes };
+}
+
 export function nextRegistry(directory: string, port: number, overlay?: string) {
   const borrowed = index(shared);
   const supplemental = index(directory);
   const advisories = overlay ? index(overlay) : {};
+  verifyRegistryInventory(shared, borrowed, "shared");
+  verifyRegistryInventory(directory, supplemental, "supplemental");
+  if (overlay) verifyRegistryInventory(overlay, advisories, "overlay");
   const requests: string[] = [];
   const misses: string[] = [];
   const server = Bun.serve({
@@ -65,7 +83,7 @@ async function prepare(directory: string, lockfile: string) {
   process.stdout.write(`Supplemented ${Object.keys(added).length} locked tarballs; borrowed registry unchanged\n`);
 }
 
-async function stageRow(row: unknown, directory: string, existing: Record<string, Entry>, added: Record<string, Entry>) {
+async function stageRow(row: unknown, directory: string, existing: Record<string, RegistryEntry>, added: Record<string, RegistryEntry>) {
   if (!Array.isArray(row) || typeof row[0] !== "string") throw new Error("Invalid lock row");
   const specifier = row[0];
   const split = specifier.lastIndexOf("@");
