@@ -1,0 +1,11 @@
+constants,createServer,createSecureServer,getDefaultSettings,getPackedSettings,getUnpackedSettings,performServerHandshake,sensitiveHeaders,Http2ServerRequest,Http2ServerResponse,connect,ClientHttp2Session
+true true
+false 240 :status 8
+000200000000000500004e20000900000001
+{"headerTableSize":1,"maxHeaderListSize":7,"maxHeaderSize":7}
+{"headerTableSize":4096,"enablePush":true,"maxConcurrentStreams":4294967295,"initialWindowSize":65535,"maxFrameSize":16384,"maxHeaderListSize":65535,"maxHeaderSize":65535,"enableConnectProtocol":false} 0 Symbol(nodejs.http2.sensitiveHeaders)
+range RangeError ERR_HTTP2_INVALID_SETTING_VALUE Invalid value for setting "maxFrameSize": 1
+type TypeError ERR_HTTP2_INVALID_SETTING_VALUE Invalid value for setting "enablePush": 1
+view TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer or TypedArray. Received an instance of DataView
+length RangeError ERR_HTTP2_INVALID_PACKED_SETTINGS_LENGTH Packed settings length must be a multiple of six
+validate RangeError ERR_HTTP2_INVALID_SETTING_VALUE Invalid value for setting "maxFrameSize": 1

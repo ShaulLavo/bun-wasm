@@ -38,6 +38,7 @@ Each row has one class. A file with independent changes has separate rows.
 | [`scripts/transpile-runtime.ts`, runtime TypeScript](#runtime-typescript) | Host feature | Original build adapter and guest types; preserve runtime factory loading. |
 | [Compression and archive adapters](#compression-and-archive-adapters) | Host feature | Original Web stream driver, Bun function wrappers, archive reader and native handle registry. |
 | [`src/js/zlib.ts`, Node zlib streams](#compression-and-archive-adapters) | Port | Node's `lib/zlib.js` stream, flush, limit and validation logic over the native handle. |
+| [`src/js/http2.ts`, Node HTTP/2 module shape](#node-http2-module-shape) | Port | Bun's public `node:http2` constants table and settings helpers; sessions, servers and the compat classes refuse construction. |
 | [`src/compression.rs`, native codec contexts](#compression-and-archive-adapters) | Port | Bun's native zlib, Brotli and Zstd handle calls and its Web stream coder steps. |
 | [`third_party/brotli/`](#compression-and-archive-adapters) | Port | Google Brotli 1.2.0 C source at Bun's pinned revision, built by `build.rs`. |
 | [`third_party/zlib-ng/`](#compression-and-archive-adapters) | Port | zlib-ng 2.3.3 portable C source, Bun's pinned zlib, built by `build.rs`. |
@@ -88,6 +89,7 @@ Each row has one class. A file with independent changes has separate rows.
 | [`third_party/rquickjs-sys/quickjs/quickjs.c`, call locations](#quickjs) | Host feature | Match JSC's call-site stack columns. |
 | [`third_party/rquickjs-sys/quickjs/quickjs.c`, inspection helpers](#quickjs) | Host feature | Inspect keys and iterator entries without consuming them. |
 | [`third_party/rquickjs-sys/quickjs/quickjs.c`, async context](#quickjs) | Host feature | Capture and restore async context in promise reactions. |
+| [`third_party/rquickjs-sys/quickjs/quickjs.c`, cyclic re-export linking](#quickjs) | Upstream bug | Follow a re-exported import through unlinked modules without mistaking its own lookup for a cycle. |
 | [`third_party/rquickjs-sys/build.rs`](#quickjs) | Host feature | Rebuild when the locally patched C sources or binding header change. |
 | [`third_party/rquickjs-sys/quickjs/quickjs.c`, WASI stack checks](#wasm-stack-guards) | Port | Restore the stack checks on WASI and reserve shadow stack for host frames, so recursion throws before the host wasm stack runs out. |
 | [`third_party/rquickjs-sys/quickjs/libregexp.c`, WASI stack reservation](#wasm-stack-guards) | Port | Reserve shadow stack per regexp group nesting level, so the parser's stack check trips before the host wasm stack runs out. |
@@ -1061,7 +1063,7 @@ The vendored package omits upstream tests and Cargo's `.cargo_vcs_info.json`. Ot
 
 ### QuickJS
 
-`third_party/rquickjs-sys` is rquickjs-sys **0.13.0**, with its bundled QuickJS-ng. Every change below has class **Host feature**.
+`third_party/rquickjs-sys` is rquickjs-sys **0.13.0**, with its bundled QuickJS-ng. Every change in the table has class **Host feature**.
 
 | File and area | Change | What breaks without it |
 | --- | --- | --- |
@@ -1070,6 +1072,17 @@ The vendored package omits upstream tests and Cargo's `.cargo_vcs_info.json`. Ot
 | `quickjs/quickjs.c`, `JS_bunwasm_IteratorEntries` | Snapshot remaining Map/Set iterator entries without advancing the iterator. | Console inspection either lacks the entries or consumes the user's iterator. |
 | `quickjs/quickjs.c`, async context | Store and trace a context value, capture it in promise reactions, restore it for jobs, and expose get/set functions. | QuickJS `AsyncLocalStorage` loses its store across promise and await boundaries. The original engine has no obligation to implement Node's API. |
 | `build.rs` | Add rerun tracking for `quickjs` and `quickjs.bind.h`. | Local C changes can leave Cargo using a stale engine until another input invalidates it. This hook supports our fork. |
+
+`quickjs/quickjs.c`, `js_get_local_export_var_ref1`, has class **Upstream bug**. While an
+import cycle links, a module's re-export of an imported binding has no variable slot yet, so
+QuickJS-ng follows the import alias. The walk passed its own resolve state to
+`js_resolve_export1`, which records the target module and name; the walk's next step found
+that entry and reported `circular import` for any binding re-exported under its own name.
+Astro 5.14.1's `runtime/server/index.js` links this way. The walk now records its own
+`(module, local name)` pairs and each export lookup gets a fresh state, so a real re-export
+cycle still fails. Node and Bun link the same graph, and the JSC guest already did.
+`tests/fixtures/esm-reexport-cycle` covers both. The ready-to-file report is entry 38 in the
+owner's upstream list.
 
 No existing binding source or C header is modified. Our Rust engine declares the added functions. The vendored tree keeps Linux x86_64 and wasm32-wasip1 bindings and the C files needed by the library, dropping other targets, shell programs, tests, build tooling, and package metadata. It adds the license copy. These packaging choices do not change retained upstream implementations. Every other retained source file matches the published crate.
 
@@ -2764,6 +2777,24 @@ workers. `web/tests/browser-web-workers.ts` runs the same fixture in Chromium an
 WebKit on every engine. Cross-guest shared memory remains unsupported by the
 existing transport. Object URLs are local to their creating guest and their
 contents are captured when constructing a worker.
+
+## Node HTTP/2 module shape
+
+Class **Port**. `crates/bunwasm-runtime/src/js/http2.ts` replaces the three-function
+`node:http2` stub. Its `constants` object copies the 240-entry table in Bun's
+`src/js/node/http2.ts` at `9510e74152073d850a18758ca41114d8f214ffa6` unchanged.
+`getPackedSettings`, `getUnpackedSettings`, `getDefaultSettings` and their validation are
+translated from the same file, with the same defaults, ranges, error codes and messages.
+The export list matches native Bun 1.4.2, including `ClientHttp2Session`.
+
+Bun's sessions, servers and compat request/response objects run over its native HTTP/2 frame
+parser, which the guest does not have. `createServer`, `createSecureServer`, `connect` and
+`performServerHandshake` throw `ERR_NOT_SUPPORTED_IN_WASM`, as before. `Http2ServerRequest`
+extends `stream.Readable`, `Http2ServerResponse` extends `Stream` and `ClientHttp2Session`
+extends `EventEmitter`; their constructors throw the same error. They exist so module-level
+imports and `instanceof` checks work: Astro 5.14.1 imports `Http2ServerResponse` in its node
+adapter and dev middleware only to test responses with `instanceof`.
+`tests/fixtures/node-http2-exports` compares the shape, constants and helpers with native Bun.
 
 ## Foreign lockfile migration
 

@@ -31036,7 +31036,13 @@ static JSVarRef *js_get_local_export_var_ref1(JSContext *ctx, JSModuleDef *m,
     if (var_ref)
         return var_ref;
     /* the slot is a re-exported import whose source is not linked yet: follow
-       the import alias, guarding against re-export cycles like js_resolve_export1 */
+       the import alias. bun-wasm: `s` holds only the (module, local name) pairs
+       this walk has followed; each export lookup has its own state, so a module
+       re-exporting an import under the same name is not mistaken for a cycle. */
+    if (find_resolve_entry(s, m, me->local_name) >= 0)
+        return NULL;
+    if (add_resolve_entry(ctx, s, m, me->local_name) < 0)
+        return NULL;
     for(i = 0; i < m->import_entries_count; i++) {
         JSImportEntry *mi = &m->import_entries[i];
         JSModuleDef *m1, *res_m;
@@ -31044,12 +31050,8 @@ static JSVarRef *js_get_local_export_var_ref1(JSContext *ctx, JSModuleDef *m,
 
         if (mi->var_idx != me->u.local.var_idx)
             continue;
-        if (find_resolve_entry(s, m, mi->import_name) >= 0)
-            return NULL;
-        if (add_resolve_entry(ctx, s, m, mi->import_name) < 0)
-            return NULL;
         m1 = m->req_module_entries[mi->req_module_idx].module;
-        if (js_resolve_export1(ctx, &res_m, &res_me, m1, mi->import_name, s) ==
+        if (js_resolve_export(ctx, &res_m, &res_me, m1, mi->import_name) ==
                 JS_RESOLVE_RES_FOUND &&
             res_me->local_name != JS_ATOM__star_)
             return js_get_local_export_var_ref1(ctx, res_m, res_me, s);
