@@ -1,0 +1,54 @@
+{
+  "date": "2026-11-02",
+  "input": "/next/-/next-16.4.3.tgz",
+  "sha256": "d37409b7530c4873cd14c0619a7b8734777fd0dc2cae627bb592e5a82f74f8f4",
+  "refusal": {
+    "exit": 77,
+    "error": "Possible credential in compressed input; nothing uploaded.",
+    "captureSha256": "8835f1286d2ff49a1f978bd868034711b8e9bbce79b2bbede232c3d471d66f97",
+    "replayIdentity": "d2374d6dc8ffcd7fa41b3c296e42b69a34794a0aaa443c4c5ecaf07a5507ff4",
+    "upload": false,
+    "commandExecuted": false,
+    "commandStatus": "never ran"
+  },
+  "diagnosis": {
+    "immediateCause": "shared first-party machine-fleet Boat input scanner",
+    "trigger": "benign credential-shaped text in public Next archive content",
+    "bunWasmSource": false,
+    "dependencyCause": false,
+    "upstreamArchiveFalsePositive": true,
+    "callerBoundaryMismatch": true,
+    "correctRoute": "--public-npm-replay / provenance: npm-replay"
+  },
+  "evidence": [
+    "/work/reports/wave-20261031/engines/hermes-non-next-matrix/boat/control/replay-scan-hit.log",
+    "/work/reports/wave-20261031/engines/hermes-non-next-matrix/boat/control/input-capture-failure.json",
+    "/work/reports/wave-20261031/bun/browser-error-phase-boat/capture.log",
+    "/home/shaul/.agents/skills/machine-fleet/scripts/boat-inputs.ts",
+    "/home/shaul/.agents/skills/machine-fleet/scripts/boat-public-npm.ts",
+    "/home/shaul/.agents/skills/machine-fleet/scripts/boat-job.ts",
+    "/home/shaul/.agents/skills/machine-fleet/references/hosts.md"
+  ],
+  "constraintsObserved": {
+    "refusedObjectBodyRead": false,
+    "scannerRerun": false,
+    "download": false,
+    "upload": false,
+    "repackaging": false,
+    "substitution": false,
+    "bypass": false,
+    "policyWeakening": false,
+    "nextExecution": false,
+    "browserExecution": false,
+    "guestExecution": false,
+    "nativeExecution": false,
+    "serviceExecution": false,
+    "producerExecution": false
+  },
+  "sourceCheckout": {
+    "repository": "bun-wasm",
+    "commit": "dac56d021c2a1eb342612f2bd3621ac95fda5264",
+    "sourceChanged": false,
+    "reportArtifactsOnly": true
+  }
+}

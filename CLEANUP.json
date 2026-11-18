@@ -1,0 +1,35 @@
+{
+  "date": "2026-11-02",
+  "observedAt": "2026-11-02T03:19:12+02:00",
+  "status": "verified",
+  "scope": "source-only scanner diagnosis",
+  "taskCreatedResources": {
+    "processes": [],
+    "services": [],
+    "containers": [],
+    "mounts": [],
+    "routes": [],
+    "checkouts": [],
+    "downloads": [],
+    "remoteWorkers": [],
+    "remoteStaging": [],
+    "scratchDirectories": []
+  },
+  "hostChecks": {
+    "activeTaskProcessMatches": 0,
+    "taskLocalScratchCandidates": 0,
+    "workTmpTaskNameCandidates": 0,
+    "gitDiffCheck": "pass",
+    "refusedObjectTouched": false,
+    "scannerRun": false,
+    "applicationExecution": false
+  },
+  "retained": [
+    "RESULT.md",
+    "SCANNER-DIAGNOSIS.md",
+    "INPUT-IDENTITY.json",
+    "CLEANUP.json"
+  ],
+  "preexistingResourcesPreserved": true,
+  "cleanupNote": "No task-created runtime, remote, staging, archive, or temporary resource existed. Only the four report artifacts are retained in this checkout."
+}
