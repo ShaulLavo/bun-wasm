@@ -125,9 +125,9 @@ function fixture() {
     req.end();
     return req;
   }
-  function server() {
+  function server(method = "GET") {
     const connection = new (net.nodeNet().Connection)(8);
-    const response = new http.ServerResponse(connection, { method: "GET", httpVersion: "1.1" }, false, () => {});
+    const response = new http.ServerResponse(connection, { method, httpVersion: "1.1" }, false, () => {});
     response.sendDate = false;
     return { connection, response };
   }
@@ -376,5 +376,89 @@ for (const terminal of ["complete", "destroy"] as const) {
       expect(timeouts).toBe(0);
       expect(state.timers.size).toBe(0);
     } finally { req.destroy(); await state.pump(); }
+  });
+}
+
+function committedHeader(response: ServerResponse): unknown {
+  return Reflect.get(response, "_header");
+}
+
+function prepareImplicitHeaders(response: ServerResponse): void {
+  const implicitHeader = Reflect.get(response, "_implicitHeader");
+  expect(typeof implicitHeader).toBe("function");
+  implicitHeader.call(response);
+}
+
+function observeHeaders(response: ServerResponse): () => number {
+  const writeHead = response.writeHead;
+  let calls = 0;
+  response.writeHead = function (status: number) {
+    calls++;
+    this.setHeader("X-Before-Headers", "observed");
+    return writeHead.call(this, status);
+  };
+  return () => calls;
+}
+
+test("ServerResponse implicit headers commit through writeHead without sending bytes", async () => {
+  const state = fixture();
+  const { connection, response } = state.server();
+  const calls = observeHeaders(response);
+  try {
+    expect(committedHeader(response)).toBeFalsy();
+    response.statusCode = 201;
+    response.statusMessage = "Created";
+    prepareImplicitHeaders(response);
+    expect(response.headersSent).toBe(true);
+    expect(committedHeader(response)).toContain("HTTP/1.1 201 Created\r\n");
+    expect(committedHeader(response)).toContain("X-Before-Headers: observed\r\n");
+    expect(state.writes).toEqual([]);
+    expect(() => response.setHeader("X-Late", "no")).toThrow();
+    response.end("body");
+    await state.pump();
+    const wire = Buffer.concat(state.writes).toString();
+    expect(wire.match(/HTTP\/1.1/g)).toHaveLength(1);
+    expect(wire).toContain("4\r\nbody\r\n0\r\n\r\n");
+    expect(calls()).toBe(1);
+  } finally { connection.destroy(); state.flush(); }
+});
+
+for (const mode of ["end", "write", "flush", "explicit"] as const) {
+  test(`ServerResponse ${mode} calls the header hook once and preserves framing`, async () => {
+    const state = fixture();
+    const { connection, response } = state.server();
+    const calls = observeHeaders(response);
+    try {
+      if (mode === "write") response.write("first");
+      if (mode === "flush") response.flushHeaders();
+      if (mode === "explicit") response.writeHead(200);
+      response.end("last");
+      await state.pump();
+      const wire = Buffer.concat(state.writes).toString();
+      expect(calls()).toBe(1);
+      expect(wire.match(/HTTP\/1.1/g)).toHaveLength(1);
+      expect(wire).toContain("X-Before-Headers: observed\r\n");
+      expect(committedHeader(response)).toBe(wire.slice(0, wire.indexOf("\r\n\r\n") + 4));
+      if (mode === "end") expect(wire).toContain("Content-Length: 4\r\n");
+      else expect(wire).toContain("Transfer-Encoding: chunked\r\n");
+      if (mode === "write") expect(wire).toContain("5\r\nfirst\r\n4\r\nlast\r\n");
+    } finally { connection.destroy(); state.flush(); }
+  });
+}
+
+for (const status of [200, 204, 304]) {
+  test(`ServerResponse implicit HEAD ${status} commits headers without a body`, async () => {
+    const state = fixture();
+    const { connection, response } = state.server("HEAD");
+    try {
+      response.statusCode = status;
+      prepareImplicitHeaders(response);
+      response.end("not on the wire");
+      await state.pump();
+      const wire = Buffer.concat(state.writes).toString();
+      expect(wire.endsWith("\r\n\r\n")).toBe(true);
+      expect(wire).not.toContain("not on the wire");
+      expect(wire).not.toContain("Transfer-Encoding");
+    } finally { connection.destroy(); state.flush(); }
   });
 }
