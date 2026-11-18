@@ -14,11 +14,36 @@
     return String(value);
   }
 
-  function promise(value: unknown): Promise<unknown> | undefined {
+  type Pending = { promise: Promise<void>; fulfilled(): void; rejected(error: unknown): void; cancel(): void; token: object };
+  const abandoned = new FinalizationRegistry<(error: unknown) => void>(reject => {
+    reject(new Error("HTMLRewriter handler promise will never settle"));
+  });
+
+  function pendingObserver(): Pending {
+    const token = {};
+    // These reactions must not share a closure with the observed promise.
+    let fulfilled = () => {};
+    let rejected = (_error: unknown) => {};
+    const waiting = new Promise<void>((resolve, reject) => {
+      fulfilled = () => { abandoned.unregister(token); resolve(); };
+      rejected = error => { abandoned.unregister(token); reject(error); };
+    });
+    return { promise: waiting, fulfilled, rejected, cancel: fulfilled, token };
+  }
+
+  function assimilate(value: object, then: Function): Promise<unknown> {
+    return new Promise((resolve, reject) => Reflect.apply(then, value, [resolve, reject]));
+  }
+
+  function promise(value: unknown): Pending | undefined {
     if ((typeof value !== "object" || value === null) && typeof value !== "function") return;
     const then = Reflect.get(value, "then");
     if (typeof then !== "function") return;
-    return new Promise<void>((resolve, reject) => Reflect.apply(then, value, [() => resolve(undefined), reject]));
+    const observed = internal.isPromise(value) ? value : assimilate(value, then);
+    const pending = pendingObserver();
+    abandoned.register(observed, pending.rejected, pending.token);
+    internal.promiseThen(observed, pending.fulfilled, pending.rejected);
+    return pending;
   }
 
   class Token {
@@ -86,6 +111,7 @@
     readonly id: number;
     closed = false;
     active: Token | undefined;
+    #pending: Pending | undefined;
     readonly #endTags = new Map<number, Registration>();
     #nextEndTag: number;
     readonly registrations: Registration[];
@@ -99,6 +125,8 @@
     close() {
       if (this.closed) return;
       this.closed = true;
+      this.#pending?.cancel();
+      this.#pending = undefined;
       if (this.active) this.active.detach();
       this.active = undefined;
       this.registrations.length = 0;
@@ -145,7 +173,7 @@
       output.push(step.output);
       while (step.event) {
         const pending = this.invoke(step.event);
-        if (pending) { pending.catch(() => {}); throw new TypeError("HTMLRewriter.transform() cannot synchronously return a body when a handler returns a Promise. Use a Response input."); }
+        if (pending) { pending.cancel(); throw new TypeError("HTMLRewriter.transform() cannot synchronously return a body when a handler returns a Promise. Use a Response input."); }
         step = this.resume();
         output.push(step.output);
       }
@@ -154,7 +182,11 @@
       if (step.output.length) controller.enqueue(step.output);
       while (step.event && !this.closed) {
         const pending = this.invoke(step.event);
-        if (pending) await pending;
+        if (pending) {
+          this.#pending = pending;
+          await pending.promise;
+          this.#pending = undefined;
+        }
         if (this.closed) return;
         step = this.resume();
         if (step.output.length) controller.enqueue(step.output);
