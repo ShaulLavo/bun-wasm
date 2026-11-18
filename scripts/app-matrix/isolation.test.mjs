@@ -35,6 +35,7 @@ function fixture() {
     mkdirSync(join(directory, "web/tests"), { recursive: true });
     cpSync(join(root, "web/tests/playground.mjs"), join(directory, "web/tests/playground.mjs"), { recursive: true });
     cpSync(join(root, "web/tests/foreground.ts"), join(directory, "web/tests/foreground.ts"));
+    cpSync(join(root, "web/tests/stop-shell.ts"), join(directory, "web/tests/stop-shell.ts"));
     mkdirSync(join(directory, "owned-scratch"));
     // The runner records its own checkout revision before executing any stages.
     for (const args of [
