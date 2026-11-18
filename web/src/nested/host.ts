@@ -251,6 +251,8 @@ export class NestedHost {
   private entries: Entries | undefined;
   private memory: WebAssembly.Memory | undefined;
   private coreFailed = false;
+  private maxInvocations = 0;
+  private lowestPointer = Infinity;
   private instantiationAttempts = 0;
   private failedInstantiations = 0;
   private readonly modules: CompiledModule[] = [];
@@ -317,7 +319,7 @@ export class NestedHost {
    */
   private memberExit(error: unknown): unknown {
     if (!this.coreFailed || this.invocations.length > 0 || !isTrap(error)) return error;
-    this.diagnostic(`reentered core failed: ${error.message}\n`);
+    this.diagnostic(`reentered core failed at maximum depth ${this.maxInvocations}, lowest pointer ${this.lowestPointer}: ${error.message}\n`);
     return new WasiExit(134);
   }
 
@@ -527,6 +529,8 @@ export class NestedHost {
   private enter(invocation: number, run: () => Reply): Reply {
     if (invocation === 0 || this.invocations.length >= MAX_DEPTH) throw new Error("invalid nested invocation");
     this.invocations.push(invocation);
+    this.maxInvocations = Math.max(this.maxInvocations, this.invocations.length);
+    this.lowestPointer = Math.min(this.lowestPointer, Number(Reflect.get(globalThis, "correctionStack")?.value));
     try { return run(); }
     finally { this.invocations.pop(); }
   }

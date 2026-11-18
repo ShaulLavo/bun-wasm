@@ -19,6 +19,7 @@ WebAssembly.Instance = new Proxy(NativeInstance, {
     const current = imports?.env?.__stack_pointer;
     if (bottom instanceof WebAssembly.Global && top instanceof WebAssembly.Global) {
       pointer = current;
+      Reflect.set(globalThis, "correctionStack", current);
       low = Number(bottom.value) >>> 0;
       high = Number(top.value) >>> 0;
     }
