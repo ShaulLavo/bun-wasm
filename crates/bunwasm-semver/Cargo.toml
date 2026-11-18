@@ -14,3 +14,6 @@ bstr = "1"
 # Used by the pinned SemverObject.rs included with #[path].
 [package.metadata.cargo-machete]
 ignored = ["bun_core", "bun_semver", "bstr"]
+
+[dev-dependencies]
+bunwasm-glue = { path = "../bunwasm-glue" }
