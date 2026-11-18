@@ -7,7 +7,7 @@ const root = resolve(import.meta.dir, "..");
 const launcher = process.env.BUN_WASM_LAUNCHER ?? `${process.env.CARGO_TARGET_DIR ?? "/work/tmp/bun-wasm-target"}/release/bun-wasm`;
 const wasm = process.env.BUN_WASM_JSON_FAST_WASM ?? join(root, "dist/bun-jsc.wasm");
 type RecordLine = Record<string, string | number | boolean | null>;
-type Run = { records: RecordLine[]; dispatches: RecordLine[]; stdout: string };
+type Run = { records: RecordLine[]; dispatches: RecordLine[]; memory: RecordLine[]; stdout: string };
 const common = String.raw`
 import assert from "node:assert/strict";
 function chain(n, array = false, leaf = 0) {
@@ -57,7 +57,8 @@ function run(control: string, source: string, env: Record<string, string> = {}):
     const records = parseLines(stderr, "bunwasm-json-fast ");
     const dispatches = parseLines(stderr, "bunwasm-json-fast-dispatch ");
     assert.ok(records.length > 0, "the compiled engine must report real fast attempts");
-    return { records, dispatches, stdout: result.stdout.toString() };
+    const memory = parseLines(stderr, "bunwasm-json-fast-memory ");
+    return { records, dispatches, memory, stdout: result.stdout.toString() };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -136,3 +137,124 @@ assert.equal(fast, general);
 recovery();
 `);
 }, 600_000);
+
+const stressSource = String.raw`
+function stolen(entries) {
+  const object = {}, twin = {};
+  for (const [key, value] of entries) { object[key] = value; twin[key] = value; }
+  twin.steal = 1;
+  return object;
+}
+function stress(levels, leaves) {
+  let child = 0;
+  for (let i = 0; i < levels; i++) {
+    const entries = [];
+    for (let j = 0; j < leaves; j++) {
+      if (j === Math.floor(leaves / 2)) entries.push(["child" + i, child]);
+      entries.push(["leaf" + i + "_" + j, stolen([["key" + i + "_" + j, j]])]);
+    }
+    child = stolen(entries);
+  }
+  return child;
+}
+function sharedStructures() {
+  const siblings = [];
+  for (let i = 0; i < 2000; i++) siblings.push(stolen([["value", i]]));
+  return siblings;
+}
+`;
+
+function total(records: readonly RecordLine[], field: string): number {
+  return records.reduce((sum, record) => sum + Number(record[field]), 0);
+}
+
+const collectionGraphs = [
+  { name: "deep", graph: "stress(1000, 19)", minimum: 20000, registered: true },
+  { name: "shallow", graph: "stress(4, 2000)", minimum: 8000, registered: false },
+  { name: "shared", graph: "sharedStructures()", minimum: 4, registered: false },
+];
+for (const graph of collectionGraphs) {
+  for (const every of [1, 7]) {
+    test(`real collection every ${every} opens preserves ${graph.name} continuations`, () => {
+      const result = run(`collect-at-open:${every}`, stressSource + `
+const graph = ${graph.graph};
+Bun.gc(true);
+assert.equal(JSON.stringify(graph), JSON.stringify(graph, (_k, v) => v));
+recovery();
+`);
+      const records = result.records.filter(record => record.maxFrames !== 200);
+      expect(records.some(record => record.outcome === "success")).toBe(true);
+      expect(total(records, "materializations")).toBeGreaterThanOrEqual(graph.minimum);
+      for (const field of ["forcedCollectionsAtA", "forcedCollectionsAtB", "collectionsWithLiveFrames", "clearedLiveTables", "resumesOfClearedTableFrames"]) expect(total(records, field)).toBeGreaterThan(0);
+      expect(total(records, "collectionSkippedDeferred")).toBe(0);
+      if (graph.name === "deep") expect(records.some(record => record.rootsEverRegistered === true)).toBe(true);
+      if (graph.name === "shallow") {
+        expect(records.every(record => record.rootCapacityAtExit === 16 && record.rootsEverRegistered === false)).toBe(true);
+      }
+    }, 600_000);
+  }
+  test(`slow-allocation pressure preserves ${graph.name} results`, () => {
+    run("record", stressSource + `const graph = ${graph.graph}; assert.equal(JSON.stringify(graph), JSON.stringify(graph, (_k, v) => v)); recovery();`, { JSC_slowPathAllocsBetweenGCs: "1" });
+  }, 600_000);
+}
+
+const pressureSource = (ballast: boolean) => stressSource + String.raw`
+const graph = stress(1000, 19);
+const compact = chain(4095);
+function sample() { process.memoryUsage(); }
+Bun.gc(true);
+sample();
+const ballast = ${ballast} ? new Uint8Array(Math.floor(1073741824 * 0.7)) : undefined;
+if (ballast) ballast.fill(1);
+Bun.gc(true);
+sample();
+function comparePair() {
+  assert.equal(JSON.stringify(graph), JSON.stringify(graph, (_k, v) => v));
+  assert.equal(JSON.stringify(compact), JSON.stringify(compact, (_k, v) => v));
+}
+for (let batch = 0; batch < 2; batch++) {
+  for (let i = 0; i < 50; i++) { comparePair(); sample(); }
+  Bun.gc(true);
+  sample();
+}
+assert.equal(ballast ? ballast[ballast.length - 1] : 1, 1);
+console.log("pressure passed");
+`;
+
+for (const control of ["record", "collect-at-open:7"]) {
+  test(`50 plus 50 repeated passes recover independently under ${control}`, () => {
+    const plain = run(control, pressureSource(false));
+    const ballasted = run(control, pressureSource(true));
+    const allowance = (field: string) => {
+      const before = plain.memory[1];
+      assert.ok(before, "existing telemetry refresh must be sampled");
+      return 256 * 1024 + Number(before[field]) * 0.1;
+    };
+    for (const result of [plain, ballasted]) verifyRecovery(result, control, allowance);
+  }, 1_200_000);
+}
+
+function verifyRecovery(result: Run, control: string, allowance: (field: string) => number) {
+  expect(result.stdout).toContain("pressure passed");
+  const before = result.memory[1];
+  const first = result.memory[52];
+  const second = result.memory[103];
+  assert.ok(before && first && second, "two baselines, 100 per-run peaks and two post-GC samples");
+  expect(result.memory).toHaveLength(104);
+  for (const field of ["heapUsed", "live"]) {
+    expect(Number(first[field]) - Number(before[field])).toBeLessThanOrEqual(allowance(field));
+    expect(Number(second[field]) - Number(before[field])).toBeLessThanOrEqual(allowance(field));
+  }
+  expect(Number(second.capacity) - Number(first.capacity)).toBeLessThanOrEqual(256 * 1024);
+  const stress = result.records.filter(record => record.outcome === "success" && Number(record.maxFrames) < 4095 && Number(record.maxFrames) > 200);
+  expect(stress).toHaveLength(100);
+  if (control === "record") {
+    expect(Number(stress[0]?.materializations)).toBeGreaterThanOrEqual(20000);
+    expect(Number(stress[50]?.materializations)).toBeGreaterThanOrEqual(20000);
+    return;
+  }
+  for (const record of stress) {
+    expect(Number(record.materializations)).toBeGreaterThan(0);
+    expect(Number(record.collectionsWithLiveFrames)).toBeGreaterThan(0);
+  }
+}
