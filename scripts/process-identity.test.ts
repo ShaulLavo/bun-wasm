@@ -50,3 +50,12 @@ test("two engine factories given one process identity report the same pair", () 
   expect([first.pid, first.ppid]).toEqual([second.pid, second.ppid]);
   expect(first.pid).toBe(72);
 });
+
+test("public identity snapshots the admitted pair rather than retaining mutable host data", () => {
+  const pair: [number, number] = [72, 71];
+  const child = create(pair);
+  pair[0] = 999;
+  pair[1] = 888;
+  expect([child.guest.pid, child.guest.ppid]).toEqual([72, 71]);
+  expect(child.reads()).toBe(1);
+});
