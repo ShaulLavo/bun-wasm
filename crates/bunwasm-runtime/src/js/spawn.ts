@@ -52,6 +52,7 @@
     _worker?: unknown;
     _ipc?: boolean;
     _ipcTarget?: BunWasm.NodeEmitter;
+    _fork?: boolean;
     [key: string]: unknown;
   }
   interface SpawnMeta {
@@ -989,6 +990,7 @@
       ref() { if (this._child) this._child.ref(); return this; }
       unref() { if (this._child) this._child.unref(); return this; }
       send(message: unknown, handle?: unknown, options?: unknown, callback?: unknown) {
+        if (this._ipcUnsupported) throw unsupported("Child process IPC");
         if (!this.channel) throw Object.assign(new Error("Channel is closed"), { code: "ERR_IPC_CHANNEL_CLOSED" });
         return this.channel.send(message, handle, options, callback);
       }
@@ -1006,6 +1008,7 @@
     function reportExit(child: Loose, code: number) {
       child.signalCode = child._child.signalCode;
       child.exitCode = child.signalCode === null ? code : null;
+      if (child._fork) child._ipcUnsupported = true;
       child.emit("exit", child.exitCode, child.signalCode);
       // Web stream completion schedules Node stream end callbacks as immediates.
       // Give those callbacks a turn before close, including unread output pipes.
@@ -1043,6 +1046,7 @@
       const argv = nodeArgv(command, args, options);
       child.spawnfile = String(command);
       child.spawnargs = argv;
+      child._fork = options._fork;
       try { child._child = spawn(argv, Object.assign({}, options, { _onSpawn: () => child.emit("spawn"), _ipcTarget: child })); } catch (error) {
         return failedNodeChild(child, nodeSpawnError(error, command, args, false), options);
       }
@@ -1151,7 +1155,7 @@
       const mode = options.stdio || (options.silent ? "pipe" : "inherit");
       const stdio = Array.isArray(mode) ? mode : [mode, mode, mode, "ipc"];
       if (!stdio.includes("ipc")) throw Object.assign(new Error("Fork requires an IPC channel"), { code: "ERR_CHILD_PROCESS_IPC_REQUIRED" });
-      const config = Object.assign({}, options, { stdio });
+      const config = Object.assign({}, options, { stdio, _fork: true });
       return nodeSpawn(options.execPath || (process as unknown as BunWasm.GuestProcess).execPath, execArgs.concat([String(modulePath)], args), config);
     }
 

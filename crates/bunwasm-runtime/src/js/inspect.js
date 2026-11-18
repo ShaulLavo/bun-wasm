@@ -1388,6 +1388,7 @@
     if (typeof stack !== "string") return [];
     const frames = [];
     for (const raw of stack.split("\n")) {
+      if (native.engine === "spidermonkey" && /^at __bunwasm_cjs__ \(/.test(raw.trim())) continue;
       const frame = parseFrameLine(raw.trim());
       if (frame) frames.push(frame);
     }
@@ -1430,8 +1431,21 @@
     if (!pos || pos[1].startsWith("bun-wasm:")) return null;
     // The runtime prints module/script top-level frames bare (no name), like
     // JSC; a remaining "<anonymous>" is an anonymous function and stays.
-    const cleanName = name === "<eval>" ? "" : name;
-    return { name: cleanName, file: pos[1], line: Number(pos[2]), column: Number(pos[3]) };
+    const cleanName = name === "<eval>" || name === "__bunwasm_cjs__" ? "" : name;
+    const lineNo = Number(pos[2]);
+    const column = spiderMonkeyErrorColumn(pos[1], lineNo, Number(pos[3]));
+    return { name: cleanName, file: pos[1], line: lineNo, column };
+  }
+
+  function spiderMonkeyErrorColumn(file, line, column) {
+    if (native.engine !== "spidermonkey" || typeof internal.getSourceLine !== "function") return column;
+    let text;
+    try {
+      text = internal.getSourceLine(file, line);
+    } catch {
+      return column;
+    }
+    return typeof text === "string" && text.slice(column - 1, column + 3) === "new " ? column + 4 : column;
   }
 
   function digitCount(n) {

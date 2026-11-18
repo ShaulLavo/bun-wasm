@@ -18,6 +18,8 @@ is published, completion drains its finite buffered input through EOF without th
 fairness limit, then closes endpoints once. Terminal events follow those frames.
 Child message/disconnect listeners and queued writes hold the event loop alive;
 without those listeners the channel alone does not hold the child open.
+After a forked child has exited, its terminal `send()` call follows the existing
+Wasm unsupported-operation contract and throws `ERR_NOT_SUPPORTED_IN_WASM`.
 
 Only JSON serialization is supported. Advanced serialization, handle transfer,
 synchronous IPC and placing IPC in stdin/stdout/stderr are explicitly unsupported.

@@ -89,3 +89,19 @@ test("formatting retains the original application exception and parsed frames", 
   expect(error.message).toBe("original application failure");
   expect(error.stack).toBe(retainedStack);
 });
+
+test("SpiderMonkey maps constructor columns and hides the CommonJS wrapper frame", () => {
+  const lines = new Map([
+    ["/index.js:5", '  throw new Error("async failure");'],
+    ["/index.js:7", "fail();"],
+  ]);
+  const formatted = inspector("spidermonkey", {
+    getSourceLine: (file: string, line: number) => lines.get(`${file}:${line}`),
+  }).formatError(Object.assign(new Error("async failure"), {
+    stack: "Error: async failure\n    at fail (/index.js:5:9)\n    at __bunwasm_cjs__ (/index.js:7:1)",
+  }));
+  expect(formatted).toContain('5 |   throw new Error("async failure");');
+  expect(formatted).toContain("                ^");
+  expect(formatted).toContain("at fail (/index.js:5:13)");
+  expect(formatted).not.toContain("__bunwasm_cjs__");
+});

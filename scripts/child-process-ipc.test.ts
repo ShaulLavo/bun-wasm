@@ -174,6 +174,14 @@ test("closed send reports callback or error asynchronously, never both", async (
   expect(fake.open()).toBe(0);
 });
 
+test("fork reports unsupported IPC after its child has exited", async () => {
+  const { fake, pump, child } = setup();
+  fake.exit(fake.children.get(child.pid)!, 0);
+  await pump();
+  expect(() => child.send("late")).toThrowError(/ERR_NOT_SUPPORTED_IN_WASM|not supported in bun-wasm/);
+  expect(fake.open()).toBe(0);
+});
+
 test("serialization rejects advanced mode, handles and invalid JSON before writing", async () => {
   const { fake, pump, child, record, descriptors, module } = setup();
   expect(() => module.nodeChildProcess().fork("child.ts", [], { serialization: "advanced" })).toThrow(/Advanced/);
