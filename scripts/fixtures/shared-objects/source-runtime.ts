@@ -23,6 +23,7 @@ interface PortsRuntime {
 const native = {
   base64Encode: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"),
   base64Decode: (value: string) => new Uint8Array(Buffer.from(value, "base64")),
+  utf8Decode: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
   transferArrayBuffers: (buffers: ArrayBuffer[]) => structuredClone(undefined, { transfer: buffers }),
 };
 function factory(name: string, overlay?: (source: string) => string) {

@@ -19,23 +19,32 @@ export function createSharedObjects(owner: string, port: SharedPort): SharedObje
   let closed: DOMException | null = null;
   let nextId = 0;
   const mailbox = createSharedMailbox();
+  const outbox = createSharedMailbox();
   let mailboxPublication: SharedPublication | undefined;
   let routesReady = false;
   let routesEnabled = false;
   function ensureRoutes() {
     if (routesReady) return;
     mailboxPublication = begin();
-    const reference = mailboxPublication.reference(mailbox.buffer);
+    const inbound = mailboxPublication.reference(mailbox.buffer);
+    const outbound = mailboxPublication.reference(outbox.buffer);
     mailboxPublication.publish();
-    port.postMessage({ kind: "mailbox", reference });
+    port.postMessage({ kind: "mailbox", inbound, outbound });
     routesReady = true;
   }
   function sendRoute(command: unknown) {
     if (closed || !routesEnabled) return false;
     active();
     ensureRoutes();
-    port.postMessage({ kind: "route", command: sharedRouteCommand(command) });
+    const bytes = new TextEncoder().encode(JSON.stringify(sharedRouteCommand(command)));
+    if (!outbox.write(bytes)) return false;
+    try { port.postMessage({ kind: "route-ready" }); }
+    catch (error) { close(sharedError("Shared route notification failed")); throw error; }
     return true;
+  }
+  function credit() {
+    if (closed || !routesEnabled) return;
+    port.postMessage({ kind: "route-credit" });
   }
   function active() { if (closed) throw closed; }
   function present(reference: SharedReference) {
@@ -96,7 +105,7 @@ export function createSharedObjects(owner: string, port: SharedPort): SharedObje
     port.removeEventListener("message", onMessage);
     port.removeEventListener("messageerror", onError);
     try { port.postMessage({ kind: "close" }); } catch { /* The peer may already be gone. */ }
-    port.close(); mailbox.close();
+    port.close(); mailbox.close(); outbox.close();
     for (const waiter of waiters) waiter.ready();
   }
   function onError() { close(sharedError("Shared-object transport failed")); }
@@ -182,7 +191,7 @@ export function createSharedObjects(owner: string, port: SharedPort): SharedObje
   port.addEventListener("message", onMessage);
   port.addEventListener("messageerror", onError);
   port.start();
-  return { mailbox, routes: { owner, get enabled() { return routesEnabled; }, enable() { routesEnabled = true; }, send: sendRoute }, begin, read, wait, close, inspect: () => ({ buffers: buffers.size, pending: pending.size, staged: publications.size, closed: closed !== null }) };
+  return { mailbox, routes: { owner, get enabled() { return routesEnabled; }, enable() { routesEnabled = true; }, send: sendRoute, credit }, begin, read, wait, close, inspect: () => ({ buffers: buffers.size, pending: pending.size, staged: publications.size, closed: closed !== null }) };
 }
 
 export function exportSharedObjects(owner: string, host: BunSharedNativeHost) {

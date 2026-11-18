@@ -25,5 +25,21 @@ export function bindSharedObjectHost(service: SharedObjects, host: SharedHostLif
     if (state.phase !== "done") { state.phase = "pending"; host.pending(1); }
     return () => { try { cancel(); } finally { finish(false); } };
   }
-  return { begin, read, wait };
+  const routes = service.routes;
+  if (!routes) return { begin, read, wait, mailbox: service.mailbox };
+  active();
+  routes.enable();
+  return {
+    begin,
+    read,
+    wait,
+    mailbox: service.mailbox,
+    routes: {
+      owner: routes.owner,
+      get enabled() { return routes.enabled; },
+      enable() { active(); routes.enable(); host.wake(); },
+      send(command) { active(); const accepted = routes.send(command); if (accepted) host.wake(); return accepted; },
+      credit() { active(); routes.credit(); host.wake(); },
+    },
+  };
 }

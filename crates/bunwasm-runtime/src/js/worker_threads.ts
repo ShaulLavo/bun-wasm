@@ -28,7 +28,6 @@
   const route = config?.route || [];
   const threadId = route.reduce((parent, counter) => (parent + counter) * (parent + counter + 1) / 2 + counter + 1, 0);
   const envGroup = config?.envGroup || "root";
-  const mailboxDecoder = new TextDecoder();
   const routeKey = (path: Route) => JSON.stringify(path);
   const sameRoute = (first: Route, second: Route) => routeKey(first) === routeKey(second);
   const hasPrefix = (path: Route, prefix: Route) => prefix.every((part, index) => path[index] === part);
@@ -98,7 +97,7 @@
   function root(body: Record<string, unknown>) {
     const routes = internal.sharedObjects?.routes;
     if (routes?.enabled && (body.kind === "bind" || body.kind === "moving" || body.kind === "port-data" || body.kind === "port-close" || body.kind === "closed")) {
-      routes.send(body);
+      if (!routes.send(body)) throw cloneError("Shared route mailbox is full");
       if (body.kind === "bind" || body.kind === "moving" || body.kind === "closed") rootCommand(body);
       return;
     }
@@ -210,7 +209,11 @@
   function pump() {
     let progress = false;
     const mailbox = internal.sharedObjects?.mailbox;
-    if (mailbox) progress = Boolean(mailbox.drain(bytes => rootCommand(record(JSON.parse(mailboxDecoder.decode(bytes))))));
+    if (mailbox) {
+      const drained = mailbox.drain(bytes => rootCommand(record(JSON.parse(native.utf8Decode(bytes)))));
+      if (drained && internal.sharedObjects?.routes?.enabled) internal.sharedObjects.routes.credit();
+      progress = Boolean(drained);
+    }
     progress = parentChannel?.pump(incoming) || progress;
     for (const child of Array.from(children.values())) progress = child.pump() || progress;
     return progress;
