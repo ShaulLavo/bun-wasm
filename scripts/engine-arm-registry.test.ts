@@ -9,6 +9,7 @@ import { assertBalancedRounds, childEnvironment, labelsForHost, loadArmRegistry,
 import { executionOutcome, nativeLauncherAdapter, nativeRegistryBuilds, parseCompilePhase, summarize } from "./bench-engines.ts";
 import { parseMatrixReport, reduceArmCensus, registerArmCensus, registrySizes } from "./engine-comparison.ts";
 import { censusChild, runChromiumSchedule } from "./app-matrix/engine-arms.ts";
+import { censusProvenance, selectCensusArm } from "./app-matrix/census-request.ts";
 
 const source = { sourceCommit: "a".repeat(40), sourceTree: "b".repeat(40) };
 
@@ -190,6 +191,16 @@ test("app registration and reducer keep all five arms and all blocked or absent 
   expect(() => reduceArmCensus([{ ...report, provenance: { ...provenance, sourceCommit: "c".repeat(40) } }], apps, "playground", registry)).toThrow("mixed-source");
   expect(() => reduceArmCensus([report, report], apps, "playground", registry)).toThrow("duplicate");
   expect(reduceArmCensus([], apps, "native", registry)).toHaveLength(4);
+}));
+
+test("typed census selectors preserve labels while keeping engine kinds authoritative", () => withFixture(registry => {
+  const plan = { schemaVersion: 2, kind: "experimental-app-census", host: "playground", armRegistry: registry,
+    children: registry.chromiumArms.map(arm => censusChild(arm, "chromium", {})) };
+  const selection = selectCensusArm(plan, "spidermonkey-pbl");
+  expect(selection.child.label).toBe("spidermonkey-pbl");
+  expect(selection.child.engine).toBe("spidermonkey");
+  expect(censusProvenance(selection).armLabel).toBe("spidermonkey-pbl");
+  expect(() => selectCensusArm({ ...plan, children: plan.children.map(child => child.label === "spidermonkey-pbl" ? { ...child, engine: "jsc" } : child) }, "spidermonkey-pbl")).toThrow("engine differs");
 }));
 
 test("Chromium schedule exercises all five arms in fresh, closed contexts and retains failures", () => withFixture(async registry => {

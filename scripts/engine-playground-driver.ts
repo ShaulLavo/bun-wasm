@@ -8,6 +8,13 @@ import type { ChromiumContext, ChromiumDriver, censusChild } from "./app-matrix/
 import { sha256 } from "./engine-arm-registry.ts";
 import { compileDuration, compileRequest, type CompileRequest } from "./engine-compile-observation.ts";
 
+declare global {
+  var __bunwasmCompileObserver: {
+    begin(request: CompileRequest): void;
+    end(request: CompileRequest): Record<string, unknown> | null;
+  } | undefined;
+}
+
 type Child = ReturnType<typeof censusChild>;
 export interface PlaygroundWorkload {
   readonly name: string;
@@ -24,6 +31,14 @@ export interface HostCompileObserver {
   begin(page: Page, request: CompileRequest): Promise<void>;
   end(page: Page, request: CompileRequest): Promise<unknown>;
 }
+
+/** Page bridge for the optional direct WebAssembly compiler-span emitter. */
+export const playgroundCompileObserver: HostCompileObserver = {
+  begin: (page, request) => page.evaluate(value => {
+    globalThis.__bunwasmCompileObserver?.begin(value);
+  }, request),
+  end: (page, request) => page.evaluate(value => globalThis.__bunwasmCompileObserver?.end(value) ?? null, request),
+};
 interface DriverOptions {
   readonly browser: Pick<Browser, "newContext">;
   readonly url: string;

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { closeOwnedBrowser } from "./app-matrix/cleanup.ts";
 import { ChromiumScheduleError, runChromiumSchedule, type ChromiumDriver, type ChromiumSample } from "./app-matrix/engine-arms.ts";
 import { sha256, type ArmRegistry } from "./engine-arm-registry.ts";
-import { playgroundChromiumDriver, playgroundFixtures, type PlaygroundWorkload } from "./engine-playground-driver.ts";
+import { playgroundChromiumDriver, playgroundCompileObserver, playgroundFixtures, type PlaygroundWorkload } from "./engine-playground-driver.ts";
 import { reduceChromiumSamples } from "./engine-comparison.ts";
 
 export async function chromiumMeasurements(registry: ArmRegistry, workloads: readonly string[], driver: ChromiumDriver,
@@ -74,7 +74,7 @@ export async function runChromiumBenchmark(registry: ArmRegistry, url: string, o
     server = await (launching = chromium.launchServer({ headless: true, timeout: 5_000 }));
     controller.signal.throwIfAborted();
     const browser = await chromium.connect(server.wsEndpoint());
-    const driver = playgroundChromiumDriver({ browser, url, workloads, controls: { ready, run, writeFile: writeGuestFile }, timeoutMs: 180_000, cleanupTimeoutMs: 5_000 });
+    const driver = playgroundChromiumDriver({ browser, url, workloads, controls: { ready, run, writeFile: writeGuestFile }, timeoutMs: 180_000, cleanupTimeoutMs: 5_000, compileObserver: playgroundCompileObserver });
     const outcome = await (campaign = chromiumMeasurements(registry, names, driver, persist, controller.signal));
     report = { ...report, samples: outcome.samples, cleanupError: [report.cleanupError, outcome.cleanupError].filter(Boolean).join("\n") || null };
   } catch (error) {
