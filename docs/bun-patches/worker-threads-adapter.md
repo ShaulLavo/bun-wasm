@@ -51,9 +51,11 @@ Its descriptor table bridges pipe/terminal fd calls alongside Node WASI's filesy
 `node-host.ts` runs the root guest in a worker as well as its children, keeping that
 supervisor responsive while guest code makes synchronous process calls. The existing
 `node-host.mjs` is only a TypeScript-entry shim. CLI fetch uses the networking import
-dispatcher; signal handling uses `runtime_proc.signal`, sharing the process wake signal. The slot installer
-loads Waffle's exported memory helper, whose source and generated Node modules are
-fingerprinted with every local host module by the upstream-suite resume gate.
+dispatcher and publishes response heads immediately, with one acknowledged body packet
+of at most 64 KiB per handle; signal handling uses `runtime_proc.signal`, sharing the
+process wake signal. The slot installer loads Waffle's exported memory helper, whose
+source and generated Node modules are fingerprinted with every local host module by the
+upstream-suite resume gate.
 
 The original atomic-transfer native checks the complete buffer list before
 detachment. QuickJS uses its public detach operation plus the inspection helper
