@@ -1,0 +1,3 @@
+connections created: 0
+server socket reused: true client socket reused: true reusedSocket: true
+createConnection without an agent: 1
