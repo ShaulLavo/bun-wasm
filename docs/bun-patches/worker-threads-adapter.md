@@ -40,7 +40,17 @@ run through the builtin loader with the hooks currently available.
 
 `web/scripts/node-process.ts` is an original adapter that installs Waffle's `ProcessABI`
 under the `runtime_proc` namespace for browser-native, embedded QuickJS and JSC guests.
-Its descriptor table bridges pipe/terminal fd calls alongside Node WASI's filesystem fds;
+The descriptor namespace and mixed file/pipe polling now come from the explicit Node-only
+`waffle/proc/node-wasi` export, through `installNodeWasiDescriptors` and
+`nodeWasiDescriptor`. The original 210-line implementation was moved from
+`web/scripts/node-process.ts:188-397` at bun-wasm revision
+`c16ff39435cc33465b999ea06c1ee9d20b952354` into Waffle's `proc/node-wasi.ts` at
+revision `718689095c33698184ade1cadb5b262d1ca2c6c2`. This is an original adapter move,
+not copied Bun or Node implementation code. Waffle owns guest/native fd translation,
+preopens, descriptor operations and mixed WASI polling. Bun retains `createNodeProcess`,
+worker-control relocation, signal guards, native stdio, engine/network wiring and the
+actual `node-host.ts` caller. The caller change is tested with a disposable candidate
+link; the checked-in Waffle dependency pin is not advanced by this change.
 `node-spawn.ts` owns the shared supervisor and worker/pipe brokers. The TypeScript
 `node-host.ts` runs the root guest in a worker as well as its children, keeping that
 supervisor responsive while guest code makes synchronous process calls. The existing
@@ -74,6 +84,6 @@ promise continuations between messages. BroadcastChannel receive returns
 
 | Patch or source | Class | Change |
 | --- | --- | --- |
-| [Worker threads adapters](#worker-threads-adapter) | Host feature | Original TypeScript worker, clone, port-routing, coded constructors, browser module loading and stream adapters over separate host guest instances, with dynamically bound control pipes and typed wait outcomes. |
+| [Worker threads adapters](#worker-threads-adapter) | Host feature | Original TypeScript worker, clone, port-routing, coded constructors, browser module loading and stream adapters over separate host guest instances, with dynamically bound control pipes, typed wait outcomes and Node WASI descriptor routing delegated to Waffle's opt-in Node export. |
 
 [Ledger scope and pinned revisions](scope.md).
