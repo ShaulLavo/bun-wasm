@@ -1,0 +1,5 @@
+{
+  "owner": "cmake",
+  "path": "scripts/tls-probe.test.ts",
+  "localRuntime": true
+}
