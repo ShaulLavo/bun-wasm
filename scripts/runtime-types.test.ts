@@ -35,6 +35,8 @@ const invalid: [string, string][] = [
   ["builtin index text", 'native.bunBuiltinSource("module");'],
   ["builtin hook object", 'native.bunBuiltinHookName({});'],
   ["stack frame text", 'declare const internal: BunWasm.Internal; internal.formatCallSite("not a frame");'],
+  ["non-numeric stack line", 'native.sourceNewOffset("/index.cjs", "1", 1);'],
+  ["non-numeric stack column", 'native.sourceNewOffset("/index.cjs", 1, "1");'],
   ["stack target primitive", 'Error.captureStackTrace(7);'],
   ["runtime type error", 'const value: number = "wrong";'],
 ];
@@ -45,6 +47,12 @@ for (const [label, source] of invalid) {
     expect(result.stdout.toString()).toContain("error TS");
   });
 }
+
+test("accepts the numeric stack source-origin contract", () => {
+  const result = check('const offset: number = native.sourceNewOffset("/index.cjs", 1, 1);\nconst fractional: number = native.sourceNewOffset("/index.cjs", 1, 1.5);');
+  expect(result.stdout.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+});
 
 test("accepts native byte-sink encoding and concatenation contracts", () => {
   expect(check('native.utf8Encode("text");\ndeclare const internal: BunWasm.Internal;\ninternal.concatBytes([new Uint8Array(2)]);').exitCode).toBe(0);

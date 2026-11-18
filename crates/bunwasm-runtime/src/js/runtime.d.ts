@@ -251,6 +251,7 @@ declare namespace BunWasm {
     isPromise(value: unknown): boolean;
     isProxy(value: unknown): boolean;
     isError(value: unknown): boolean;
+    sourceNewOffset(file: string, line: number, column: number): number;
   }
   interface Internal {
     bunBuiltinGlobals: Record<string, unknown> & {
