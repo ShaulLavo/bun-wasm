@@ -21,6 +21,7 @@ import { runAcceptancePhase } from "./next-acceptance-phase";
 import { acceptanceBudget, acceptanceTimeouts, timeoutOptions } from "./next-acceptance-options";
 import { routeCases, runRouteCase, overlappingRequests } from "./next-acceptance-cases";
 import { fixtureSources, stageFixture } from "./next-acceptance-fixture";
+import { applyBrowserServingObserver } from "./next-acceptance-observer";
 import { registryReceipt } from "./next-acceptance-registry";
 import { verifyAcceptanceAssets } from "./next-acceptance-assets";
 import { emptyMemory, memoryGate, parseMemory, resultTable, type AcceptanceEngine, type MemorySample, type Outcome, type PhaseResult } from "./next-acceptance-model";
@@ -58,6 +59,7 @@ const maxGrowth = numeric("max-growth-mib", 0, 4096);
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const sources = fixtureSources(fixture);
 const staged = stageFixture(sources);
+if (engine === "browser") applyBrowserServingObserver(staged.files);
 const rows: PhaseResult[] = [];
 const samples: MemorySample[] = [];
 const external: string[] = [];
@@ -231,6 +233,35 @@ async function stopServer(page: Page, mode: string) {
   writeFileSync(join(output, `${mode}.log`), await terminalText(page));
 }
 
+function requireObserverStages(terminal: string, probe: string, stages: readonly string[]) {
+  const records = terminal.split("\n").flatMap(line => {
+    const prefix = "[guest-http] ";
+    if (!line.startsWith(prefix)) return [];
+    try {
+      const value: unknown = JSON.parse(line.slice(prefix.length));
+      if (!value || typeof value !== "object" || !("probe" in value) || !("stage" in value)) return [];
+      if (value.probe !== probe || typeof value.stage !== "string") return [];
+      return [value.stage];
+    } catch {
+      return [];
+    }
+  });
+  for (const stage of stages) assert.ok(records.includes(stage), `Observer evidence ${probe}/${stage}; records: ${records.join(",") || "none"}`);
+}
+
+function requireServingObserver(responseBody: string): void {
+  const observed: unknown = JSON.parse(responseBody);
+  assert.ok(observed && typeof observed === "object" && "observer" in observed, "Context route must acknowledge the Browser serving observer");
+  const observer = (observed as Record<string, unknown>).observer;
+  assert.ok(observer && typeof observer === "object", "Observer acknowledgement must be an object");
+  const observerRecord = observer as Record<string, unknown>;
+  assert.equal(observerRecord.servingContext, true, "Observer must run in the Next serving worker");
+  assert.equal(observerRecord.registered, true, "Observer register() must run");
+  assert.ok(observerRecord.registration && typeof observerRecord.registration === "object", "Observer acknowledgement must include registration");
+  const registration = observerRecord.registration as Record<string, unknown>;
+  assert.equal(registration.nextWorker, true, "Observer registration must identify the Next worker");
+}
+
 async function serverCases(owner: Page, page: Page, base: string, mode: "start" | "dev", source: GuestSource, traffic: Awaited<ReturnType<typeof observeNativeProductTraffic>>) {
   await phase(`${mode}:http-ready`, async () => {
     const probe = await page.context().newPage();
@@ -247,6 +278,17 @@ async function serverCases(owner: Page, page: Page, base: string, mode: "start" 
     for (let index = 0; index < cycles; index++) await cycle(owner, page, base, source, traffic, index);
     assert.ok(completedCycles >= 30, `${completedCycles}/30 cycles; smoke run cannot pass`);
   }, "dev:process", Math.max(1, cycles) * (timeout * 3 + idle + 5000));
+  const observerControlPassed = await phase("dev:http-observer-control", async () => {
+    const acknowledgement = await requestProbe(page, { url: new URL("api/context", base).href, deadline: Date.now() + timeout });
+    requireServingObserver(acknowledgement.body);
+    const response = await requestProbe(page, { url: new URL("dynamic", base).href, deadline: Date.now() + timeout,
+      headers: { "x-bun-writer-probe": "normal-control-1" } });
+    assert.ok(response.body.includes("server-original"));
+    const terminal = await terminalText(owner);
+    writeFileSync(join(output, "observer-control.log"), terminal);
+    requireObserverStages(terminal, "normal-control-1", ["request-event", "request", "end:return"]);
+  }, "dev:warm");
+  if (!observerControlPassed) return;
   await phase("dev:compile-recovery", () => compileErrorRecovery(page, base, source, timeout), "dev:warm");
   await phase("dev:application-recovery", () => runRouteCase("application-error", page, base, timeout), "dev:warm");
   await phase("dev:overlap-after-errors", () => overlappingRequests(page, base, "after-errors", timeout), "dev:compile-recovery");
