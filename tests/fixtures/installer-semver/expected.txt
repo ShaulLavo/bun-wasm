@@ -1,0 +1,5 @@
+invalid versions leave the manifest unchanged
+version changes update only the manifest version
+unmatched ranges distinguish existing packages
+lockfile-only resolves ranges and overrides without installing packages
+frozen and scoped overrides keep their boundaries

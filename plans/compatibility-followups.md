@@ -551,7 +551,29 @@ evidence after reproduction, review and merge.
 
 ## Wasmtime memfd sealing startup failure during the API gate
 
-Status: Approved. Reproduce before changing the launcher or Wasmtime.
+Status: Done, 2026-10-23. Not reproduced in 50 bounded repeats; the launcher and Wasmtime
+are unchanged and no retry was added.
+
+The unchanged fixture ran 40 times on the PC with main's JSC guest (`5fa3a24f`), the same
+launcher build and the default warm Wasmtime cache, while the PC's 32 GiB zram swap was
+full and a disk swapfile held 7-9 GiB. All 40 passed. Ten more warm runs on `upcloud-2`
+passed. The cache-off and `BUN_WASM_MEMORY_INIT_COW=0` controls could not run inside the
+2 GiB light slot: every run was OOM-killed (exit 137), and cache-off runs on `upcloud-2`
+exceeded the fixture's 60-second deadline while compiling. Neither control is needed
+without a recurrence.
+
+The error comes from Linux, not the guest. Wasmtime 39.0.2 writes each module's initial
+memory image to a memfd in `MemoryImageSource::from_data`
+(`runtime/vm/sys/unix/vm.rs`) and seals it with `F_SEAL_WRITE`. The kernel returns EBUSY
+when any page of the file still has an extra reference after its bounded wait.
+`seal_probe.py` shows this on the PC's kernel 7.2.8: a fresh memfd seals at once, and one
+page held by an unread pipe makes the seal fail with EBUSY after about 160 ms. Reclaim
+writing those fresh pages to swap under the PC's memory pressure is the likely holder; that
+cause is not proved. If it recurs, loading the guest through a file-backed precompiled
+module (`Module::deserialize_file`) avoids the memfd and its seal. Evidence:
+`/work/reports/wave-20261022/bun-wasm/compat-batch2/memfd/` (repeat script, summaries,
+probe and its output) and `../baseline-r2-gate.log` for the remote runs.
+
 
 The HTMLRewriter/X509Certificate lane observed one launcher startup failure in the
 full JSC fixture gate on 2026-10-17. `net-route-leading-slash` printed no guest output
@@ -806,7 +828,12 @@ The coordinator owns the evidence until this follow-up is reproduced.
 
 ## Browser immutable promise limitations
 
-Status: Approved. Ordinary and configurable constructor/species cases are implemented in PR #59. Remaining immutable cases need a host-engine capability if they become required.
+Status: Done as documented limitations, 2026-10-23. Ordinary and configurable
+constructor/species cases are implemented in PR #59. The remaining immutable cases need a
+host-engine capability; no application needs them and no browser exposes one, so there is
+no implementable work. Reopen this section when either changes. On main `d48dc3d2`,
+`test-promise-intrinsics` passes on QuickJS, JSC and browser with the same browser-only
+TODOs described below.
 
 `web/src/promise-reactions.ts` temporarily installs an own safe constructor descriptor, calls the captured native reaction operation, then restores the original descriptor in `finally`. Its private data-only species object avoids patched global species getters. This introduces no wrapper promise or additional reaction job. Ordinary frozen promises use the native method when descriptor inspection proves the inherited constructor/species safe. Writable non-configurable constructors and configurable constructors on non-extensible promises are supported.
 

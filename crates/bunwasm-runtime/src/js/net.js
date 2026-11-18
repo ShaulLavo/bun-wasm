@@ -1411,7 +1411,10 @@
         const limit = options.maxHeaderSize || internal.builtin("node:http").maxHeaderSize;
         if (!Number.isInteger(limit) || limit < 0) throw new RangeError("Invalid maxHeaderSize");
         const secure = protocol === "https:" || options.protocol === "https:";
-        if (secure && !options.createConnection) {
+        // As in Node, an explicit agent connects through its own method and ignores createConnection.
+        this.agent = options.agent === false ? null : options.agent || (options.createConnection ? null : globalAgent);
+        const createConnection = this.agent ? null : options.createConnection;
+        if (secure && !createConnection) {
           const error = new Error("TLS sockets are not supported in bun-wasm HTTP upgrades");
           error.code = "ERR_TLS_NOT_SUPPORTED";
           this.destroy(error);
@@ -1421,10 +1424,9 @@
         const defaultPort = secure ? 443 : 80;
         const host = options.hostname || options.host || "localhost";
         const targetPort = options.port || defaultPort;
-        this.agent = options.agent === false || options.createConnection ? null : options.agent || globalAgent;
         const key = this.agent?.getName(Object.assign({}, options, { host, port: targetPort }));
         const reused = this.agent?._pool.take(key);
-        const socket = reused || (options.createConnection ? options.createConnection(Object.assign({}, options, { host, port: targetPort })) : net.connect({ host, port: targetPort }));
+        const socket = reused || (createConnection ? createConnection(Object.assign({}, options, { host, port: targetPort })) : net.connect({ host, port: targetPort }));
         this.reusedSocket = Boolean(reused);
         if (this.agent && !reused) this.agent._pool.track(key, socket);
         this.socket = this.connection = socket;

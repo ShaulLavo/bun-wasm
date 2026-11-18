@@ -2,7 +2,9 @@
 mod io;
 mod local;
 mod migration;
+mod overrides;
 mod resolve;
+mod version;
 
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
@@ -75,6 +77,9 @@ fn execute(
     registry_override: Option<io::Registry>,
 ) -> Result<()> {
     let start = Instant::now();
+    if command == "pm" && args.first().is_some_and(|arg| arg == "version") {
+        return version::run(&args[1..], parser);
+    }
     let mut opts = options(args)?;
     let member = local::root(parser)?;
     if command == "ci" {
@@ -178,6 +183,7 @@ fn execute(
         {
             local.meta = manifest.clone();
         }
+        resolver.overrides = overrides::Overrides::parse(project_manifest);
         resolver.resolve(project_manifest, opts.production)?;
         if command != "remove" && command != "update" {
             finalize_additions(&mut manifest, &opts, &resolver, member.as_deref())?;
@@ -560,10 +566,12 @@ fn lockfile(manifest: &Value, resolver: &Resolver) -> Result<String> {
         };
         packages.insert(key.clone(), row);
     }
-    write_lock(
-        &json!({"configVersion": resolver.locked["configVersion"].as_u64().unwrap_or(1), "workspaces": workspaces, "packages": packages}),
-        &resolver.registry,
-    )
+    let mut lock = json!({"configVersion": resolver.locked["configVersion"].as_u64().unwrap_or(1), "workspaces": workspaces});
+    if let Some(overrides) = resolver.overrides.lock_value() {
+        lock["overrides"] = overrides;
+    }
+    lock["packages"] = packages.into();
+    write_lock(&lock, &resolver.registry)
 }
 
 fn write_lock(lock: &Value, registry: &io::Registry) -> Result<String> {
@@ -584,14 +592,20 @@ fn write_lock(lock: &Value, registry: &io::Registry) -> Result<String> {
             out.push_str(",\n");
         }
     }
+    out.push_str("  },\n");
+    if let Some(overrides) = lock["overrides"].as_object() {
+        out.push_str("  \"overrides\": ");
+        pretty(&Value::Object(overrides.clone()), 1, &mut out);
+        out.push_str(",\n");
+    }
     if lock["packages"]
         .as_object()
         .is_none_or(|packages| packages.is_empty())
     {
-        out.push_str("  },\n  \"packages\": {}\n}\n");
+        out.push_str("  \"packages\": {}\n}\n");
         return Ok(out);
     }
-    out.push_str("  },\n  \"packages\": {\n");
+    out.push_str("  \"packages\": {\n");
     if let Some(packages) = lock["packages"].as_object() {
         write_package_rows(packages, &mut out);
     }
@@ -748,7 +762,7 @@ fn pm(opts: &Options, parser: &dyn Transpiler) -> Result<()> {
         );
     }
     if opts.names.first().map(String::as_str) != Some("ls") {
-        return Err("Only bun pm ls is supported in bun-wasm".into());
+        return Err("Only bun pm ls, migrate and version are supported in bun-wasm".into());
     }
     let manifest = manifest("install", parser)?;
     let deps = resolve::dependencies(&manifest, false, true);

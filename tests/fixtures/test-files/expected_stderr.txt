@@ -11,7 +11,7 @@ sub/b.spec.ts:
 sub/deep/c_test.mjs:
 (pass) deep
 
-sub/deep/d_spec.cjs:
+sub/deep/cjs/d_spec.cjs:
 (pass) cjs
 
  5 pass

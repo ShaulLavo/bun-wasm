@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::{
     io::{self, Result},
     local::Local,
+    overrides::Overrides,
 };
 
 #[derive(Clone)]
@@ -168,6 +169,7 @@ pub struct Resolver {
     pub workspaces: BTreeMap<String, Local>,
     production: bool,
     pub member_update: Option<MemberUpdate>,
+    pub overrides: Overrides,
 }
 
 impl Resolver {
@@ -183,6 +185,7 @@ impl Resolver {
             workspaces: BTreeMap::new(),
             production: false,
             member_update: None,
+            overrides: Overrides::default(),
         }
     }
 
@@ -193,6 +196,7 @@ impl Resolver {
             self.add(&name, "workspace:*", vec![name.clone()], false)?;
         }
         for (name, (range, optional, _)) in dependencies(manifest, production, true) {
+            let range = self.overridden(&name, range);
             self.add(&name, &range, vec![name.clone()], optional)?;
         }
         while let Some(key) = self.pending.pop_front() {
@@ -311,6 +315,7 @@ impl Resolver {
             } else {
                 range
             };
+            let range = self.overridden(&name, range);
             let Some(target) = self.target(parent, &name, &range, optional || parent.optional)?
             else {
                 continue;
@@ -322,6 +327,16 @@ impl Resolver {
             self.add(&name, &target, chain, optional || parent.optional)?;
         }
         Ok(())
+    }
+
+    /// Workspace members are never overridden.
+    fn overridden(&self, name: &str, declared: String) -> String {
+        if self.workspaces.contains_key(name) {
+            return declared;
+        }
+        self.overrides
+            .apply(name, &declared)
+            .map_or(declared, str::to_owned)
     }
 
     fn target(
@@ -509,9 +524,7 @@ impl Resolver {
             .keys()
             .filter(|v| matches(v, range))
             .max_by(|a, b| order(a, b))
-            .ok_or_else(|| {
-                format!("No version matching \"{range}\" found for specifier \"{name}\"")
-            })?;
+            .ok_or_else(|| missing_version(name, range))?;
         let replacement = platform_package(name, version);
         if replacement != name {
             let version = version.clone();
@@ -682,6 +695,19 @@ fn locked_version<'a>(row: &'a Value, name: &str) -> Option<&'a str> {
     (resolved_name == platform_package(name, version)).then_some(version)
 }
 
+/// Registry metadata was found, so Bun says the package exists.
+fn missing_version(name: &str, range: &str) -> String {
+    if is_tag(range) && !is_range(range) {
+        return format!("Package \"{name}\" with tag \"{range}\" not found, but package exists");
+    }
+    format!("No version matching \"{range}\" found for specifier \"{name}\" (but package exists)")
+}
+
+fn is_range(range: &str) -> bool {
+    let bytes = range.as_bytes();
+    query::parse(bytes, SlicedString::init(bytes, bytes)).is_ok_and(|group| !group.has_skipped())
+}
+
 fn is_tag(range: &str) -> bool {
     range
         .as_bytes()
@@ -817,3 +843,20 @@ pub fn lock_info(meta: &Value) -> Value {
 #[cfg(test)]
 #[path = "platform_tests.rs"]
 mod platform_tests;
+
+#[cfg(test)]
+#[test]
+fn missing_versions_say_the_package_exists() {
+    assert_eq!(
+        missing_version("foo", "^99999999999999999999"),
+        "No version matching \"^99999999999999999999\" found for specifier \"foo\" (but package exists)"
+    );
+    assert_eq!(
+        missing_version("foo", "beta"),
+        "Package \"foo\" with tag \"beta\" not found, but package exists"
+    );
+    assert_eq!(
+        missing_version("foo", "x"),
+        "No version matching \"x\" found for specifier \"foo\" (but package exists)"
+    );
+}

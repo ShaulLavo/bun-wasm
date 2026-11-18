@@ -32,12 +32,15 @@ Each row has one class. A file with independent changes has separate rows.
 | [`third_party/licenses/lol-html-LICENSE`](#htmlrewriter) | Port | Retain the vendored parser's BSD license for wasm distribution. |
 | [Third-party interrupt instrumentation](#third-party-interrupt-instrumentation) | Host feature | Original TypeScript binary rewriter, content-addressed loader and rescued browser fixtures; module-internal countdowns avoid per-entry host calls. |
 | [Portable installer and package command adapters](#portable-installer-and-package-commands) | Host feature | Original filesystem, lockfile and command adapters over Bun's matcher, parsers and semver. |
+| [`crates/bunwasm-runtime/src/install/version.rs`, `bun pm version`](#package-version-and-overrides) | Port | Bun's version increment, validation and manifest indentation rules over the portable installer, which has no git or lifecycle scripts. |
+| [`crates/bunwasm-runtime/src/install/overrides.rs`, overrides and resolutions](#package-version-and-overrides) | Port | Bun's plain and ranged override selectors, `$name` values and lockfile rows; parent-scoped rules are reported and skipped. |
 | [Foreign lockfile migration](#foreign-lockfile-migration) | Host feature | Original format and credential-boundary adapters preserve selected records, workspace locations, optional edges and credential-free sources. |
 | [Migration archive fixtures](#migration-archive-fixtures) | Host feature | Unchanged abbrev archives verify the real npm workspace fixture and extraction against its recorded checksums. |
 | [`crates/bunwasm-jsc/cpp/helpers.cpp`, finalizer dispatch](#jsc-finalizer-dispatch) | Host feature | Original adapter for full collection and deferred cleanup in the wasm event loop. |
 | [`scripts/transpile-runtime.ts`, runtime TypeScript](#runtime-typescript) | Host feature | Original build adapter and guest types; preserve runtime factory loading. |
 | [Compression and archive adapters](#compression-and-archive-adapters) | Host feature | Original Web stream driver, Bun function wrappers, archive reader and native handle registry. |
 | [`src/js/zlib.ts`, Node zlib streams](#compression-and-archive-adapters) | Port | Node's `lib/zlib.js` stream, flush, limit and validation logic over the native handle. |
+| [`src/js/http2.ts`, Node HTTP/2 module shape](#node-http2-module-shape) | Port | Bun's public `node:http2` constants table and settings helpers; sessions, servers and the compat classes refuse construction. |
 | [`src/compression.rs`, native codec contexts](#compression-and-archive-adapters) | Port | Bun's native zlib, Brotli and Zstd handle calls and its Web stream coder steps. |
 | [`third_party/brotli/`](#compression-and-archive-adapters) | Port | Google Brotli 1.2.0 C source at Bun's pinned revision, built by `build.rs`. |
 | [`third_party/zlib-ng/`](#compression-and-archive-adapters) | Port | zlib-ng 2.3.3 portable C source, Bun's pinned zlib, built by `build.rs`. |
@@ -88,6 +91,7 @@ Each row has one class. A file with independent changes has separate rows.
 | [`third_party/rquickjs-sys/quickjs/quickjs.c`, call locations](#quickjs) | Host feature | Match JSC's call-site stack columns. |
 | [`third_party/rquickjs-sys/quickjs/quickjs.c`, inspection helpers](#quickjs) | Host feature | Inspect keys and iterator entries without consuming them. |
 | [`third_party/rquickjs-sys/quickjs/quickjs.c`, async context](#quickjs) | Host feature | Capture and restore async context in promise reactions. |
+| [`third_party/rquickjs-sys/quickjs/quickjs.c`, cyclic re-export linking](#quickjs) | Upstream bug | Follow a re-exported import through unlinked modules without mistaking its own lookup for a cycle. |
 | [`third_party/rquickjs-sys/build.rs`](#quickjs) | Host feature | Rebuild when the locally patched C sources or binding header change. |
 | [`third_party/rquickjs-sys/quickjs/quickjs.c`, WASI stack checks](#wasm-stack-guards) | Port | Restore the stack checks on WASI and reserve shadow stack for host frames, so recursion throws before the host wasm stack runs out. |
 | [`third_party/rquickjs-sys/quickjs/libregexp.c`, WASI stack reservation](#wasm-stack-guards) | Port | Reserve shadow stack per regexp group nesting level, so the parser's stack check trips before the host wasm stack runs out. |
@@ -1060,7 +1064,7 @@ The vendored package omits upstream tests and Cargo's `.cargo_vcs_info.json`. Ot
 
 ### QuickJS
 
-`third_party/rquickjs-sys` is rquickjs-sys **0.13.0**, with its bundled QuickJS-ng. Every change below has class **Host feature**.
+`third_party/rquickjs-sys` is rquickjs-sys **0.13.0**, with its bundled QuickJS-ng. Every change in the table has class **Host feature**.
 
 | File and area | Change | What breaks without it |
 | --- | --- | --- |
@@ -1069,6 +1073,17 @@ The vendored package omits upstream tests and Cargo's `.cargo_vcs_info.json`. Ot
 | `quickjs/quickjs.c`, `JS_bunwasm_IteratorEntries` | Snapshot remaining Map/Set iterator entries without advancing the iterator. | Console inspection either lacks the entries or consumes the user's iterator. |
 | `quickjs/quickjs.c`, async context | Store and trace a context value, capture it in promise reactions, restore it for jobs, and expose get/set functions. | QuickJS `AsyncLocalStorage` loses its store across promise and await boundaries. The original engine has no obligation to implement Node's API. |
 | `build.rs` | Add rerun tracking for `quickjs` and `quickjs.bind.h`. | Local C changes can leave Cargo using a stale engine until another input invalidates it. This hook supports our fork. |
+
+`quickjs/quickjs.c`, `js_get_local_export_var_ref1`, has class **Upstream bug**. While an
+import cycle links, a module's re-export of an imported binding has no variable slot yet, so
+QuickJS-ng follows the import alias. The walk passed its own resolve state to
+`js_resolve_export1`, which records the target module and name; the walk's next step found
+that entry and reported `circular import` for any binding re-exported under its own name.
+Astro 5.14.1's `runtime/server/index.js` links this way. The walk now records its own
+`(module, local name)` pairs and each export lookup gets a fresh state, so a real re-export
+cycle still fails. Node and Bun link the same graph, and the JSC guest already did.
+`tests/fixtures/esm-reexport-cycle` covers both. The ready-to-file report is entry 38 in the
+owner's upstream list.
 
 No existing binding source or C header is modified. Our Rust engine declares the added functions. The vendored tree keeps Linux x86_64 and wasm32-wasip1 bindings and the C files needed by the library, dropping other targets, shell programs, tests, build tooling, and package metadata. It adds the license copy. These packaging choices do not change retained upstream implementations. Every other retained source file matches the published crate.
 
@@ -2753,6 +2768,59 @@ workers. `web/tests/browser-web-workers.ts` runs the same fixture in Chromium an
 WebKit on every engine. Cross-guest shared memory remains unsupported by the
 existing transport. Object URLs are local to their creating guest and their
 contents are captured when constructing a worker.
+
+## Node HTTP/2 module shape
+
+Class **Port**. `crates/bunwasm-runtime/src/js/http2.ts` replaces the three-function
+`node:http2` stub. Its `constants` object copies the 240-entry table in Bun's
+`src/js/node/http2.ts` at `9510e74152073d850a18758ca41114d8f214ffa6` unchanged.
+`getPackedSettings`, `getUnpackedSettings`, `getDefaultSettings` and their validation are
+translated from the same file, with the same defaults, ranges, error codes and messages.
+The export list matches native Bun 1.4.2, including `ClientHttp2Session`.
+
+Bun's sessions, servers and compat request/response objects run over its native HTTP/2 frame
+parser, which the guest does not have. `createServer`, `createSecureServer`, `connect` and
+`performServerHandshake` throw `ERR_NOT_SUPPORTED_IN_WASM`, as before. `Http2ServerRequest`
+extends `stream.Readable`, `Http2ServerResponse` extends `Stream` and `ClientHttp2Session`
+extends `EventEmitter`; their constructors throw the same error. They exist so module-level
+imports and `instanceof` checks work: Astro 5.14.1 imports `Http2ServerResponse` in its node
+adapter and dev middleware only to test responses with `instanceof`.
+`tests/fixtures/node-http2-exports` compares the shape, constants and helpers with native Bun.
+
+## Package version and overrides
+
+Class **Port** for both adapted files. They translate parts of Bun's package manager at
+`9510e74152073d850a18758ca41114d8f214ffa6` into the portable installer, because Bun's own
+package manager depends on its native event loop, processes and binary lockfile.
+
+`crates/bunwasm-runtime/src/install/version.rs` adapts `src/runtime/cli/pm_version_command.rs`:
+the increment table, the `prerelease` identifier rules, node-semver's safe-integer bound through
+the unchanged `src/semver/` parser, the same-version check, `--preid`, `--allow-same-version`,
+`--dry-run` and the exact error and note text. `indentation` translates
+`src/parsers/json.rs::guess_indentation`, so a rewritten manifest keeps its first indentation
+and its final newline or lack of one. Local changes: the guest has no git executable and the
+installer runs no lifecycle scripts. A `.git` directory with tagging enabled, or `from-git`,
+reports Bun's missing-git error. Declared `preversion`, `version` or `postversion` scripts are
+refused before the manifest changes unless `--ignore-scripts` or `--dry-run` is passed. Both
+checks run before any write, where Bun would write `package.json` first and fail later.
+
+`crates/bunwasm-runtime/src/install/overrides.rs` adapts `src/install/lockfile/OverrideMap.rs`
+and `src/install/lockfile/override_selector.rs`. It reads the root `overrides`, then
+`resolutions`, keeping the `overrides` rule where both name one selector. Plain keys,
+`name@range` keys, `npm:` range prefixes, `**/` path prefixes, nested `"."` entries, `$name`
+values and Bun's warning text follow upstream. A ranged rule applies when its range
+intersects the declared range through `Group::intersects`, so a selector holding a number above
+`u64::MAX` never applies. Ranged rules win over plain ones, ties going to the range text that
+sorts first. Neither applies to `npm:` aliases or workspace members. `bun.lock` gains Bun's
+`overrides` object, with ranged rules as `{ ".": spec }` groups. Local changes: rules scoped
+to a parent (`parent>child`, `parent/child`, nested child keys) and alias selectors print a
+bun-wasm warning and are skipped, and the writer keeps lockfile version 2 instead of Bun's
+version 3 stamp for ranged rules, which Bun's reader accepts at every version.
+
+The missing-version errors in `resolve.rs` now carry Bun's `(but package exists)` suffix and
+its missing dist-tag wording from `src/install/PackageManager/PackageManagerEnqueue.rs`.
+`tests/fixtures/installer-semver/` covers these against an in-process registry. Its
+expectation is hand-written because native Bun 1.4.2 predates the pinned u64 range fixes.
 
 ## Foreign lockfile migration
 
