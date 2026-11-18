@@ -1,0 +1,1 @@
+Native Bun 1.4.4 still accepts numeric comparator parts after a wildcard; this fixture follows node-semver 7.8.5.
