@@ -3,29 +3,45 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlin
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hash } from "./guest-source-manifest.ts";
-import { hermesConsumerReceipt, launcherReceipt, producerArtifactPaths, producerEngines, producerScopes, producerSelection, requireClosureFiles, verifyHermesLibrary, verifyLauncher, verifyWorkerProof, workerProofLabels } from "./producer-closure.ts";
+import { hermesConsumerReceipt, launcherReceipt, producerArtifactPaths, producerEngines, producerScopes, producerSelection, producerSingleGuestPaths, requireClosureFiles, verifyHermesLibrary, verifyLauncher, verifyWorkerProof, workerProofLabels } from "./producer-closure.ts";
 
-test("one registry includes all three split engines and only QuickJS for shared-group", () => {
-  expect(producerEngines("split")).toEqual(["quickjs", "jsc", "hermes"]);
-  expect(producerScopes("split")).toEqual(["core", "quickjs", "jsc", "hermes"]);
+test("normal split registry pairs QuickJS and JSC, with Browser as the single guest", () => {
+  expect(producerEngines("split")).toEqual(["quickjs", "jsc"]);
+  expect(producerScopes("split")).toEqual(["core", "quickjs", "jsc"]);
+  expect(producerSingleGuestPaths("split")).toEqual([
+    "dist/bun-browser.wasm", "dist/bun-browser.wasm.build.json",
+    "dist/source-cache-browser/bun-browser.wasm", "dist/source-cache-browser/bun-browser.wasm.build.json", "dist/source-cache-browser/source.txt",
+    "dist/bun-tools.wasm", "dist/bun-tools.wasm.build.json",
+  ]);
   expect(producerSelection("split")).toEqual({ features: ["engine-split", "bun-transpiler", "bun-build"] });
   expect(producerScopes("shared-group")).toEqual(["core", "quickjs"]);
   expect(producerSelection("shared-group").profile).toBe("shared-group");
 });
 
-test("closure manifests cannot omit Hermes original/composed receipts, smoke or launcher", () => {
+test("normal closure keeps every remaining receipt, Browser profile and blocking gate", () => {
   const paths = producerArtifactPaths("split");
-  expect(paths).toContain("hermes/engine.wasm.engine.json");
-  expect(paths).toContain("dist/bun-hermes.wasm.build.json");
-  expect(paths).toContain("dist/hermes-engine.wasm.engine.json");
-  expect(paths).toContain("hermes-smoke.log");
+  expect(paths).toEqual(expect.arrayContaining([
+    "quickjs/engine.wasm.engine.json", "dist/bun.wasm.build.json", "quickjs-smoke.log",
+    "jsc/engine.wasm.engine.json", "dist/bun-jsc.wasm.build.json", "dist/bun-jsc.wasm.embedding.json", "jsc-smoke.log",
+    "dist/bun-browser.wasm", "dist/bun-browser.wasm.build.json", "dist/source-cache-browser/bun-browser.wasm.build.json",
+    "dist/bun-tools.wasm", "dist/bun-tools.wasm.build.json", "launcher/bun-wasm.launcher.json",
+    "hook-controls.log", "hook-smoke.json", "dist/bash-web-guests.json",
+  ]));
+  expect(paths.some(path => path.split("/").some(part => part.includes("hermes")))).toBe(false);
   expect(() => requireClosureFiles("split", paths.map(path => ({ path })))).not.toThrow();
-  for (const omitted of ["hermes/engine.wasm.engine.json", "dist/bun-hermes.wasm.build.json", "launcher/bun-wasm.launcher.json"]) {
+  for (const omitted of ["jsc/engine.wasm.engine.json", "dist/bun-jsc.wasm.embedding.json", "dist/bun-browser.wasm.build.json", "launcher/bun-wasm.launcher.json", "hook-smoke.json"]) {
     expect(() => requireClosureFiles("split", paths.filter(path => path !== omitted).map(path => ({ path })))).toThrow(omitted);
   }
   const shared = producerArtifactPaths("shared-group");
   expect(shared).toContain("worker-proof.log");
   expect(shared.some(path => /jsc|hermes|web\//.test(path))).toBe(false);
+});
+
+test("a stale Hermes-inclusive manifest is rejected before closure admission", () => {
+  const paths = producerArtifactPaths("split");
+  expect(() => requireClosureFiles("split", paths.concat([
+    "inputs/hermes-vm.json", "hermes/engine.wasm.engine.json", "dist/bun-hermes.wasm", "web/bun-hermes.wasm.gz",
+  ]).map(path => ({ path })))).toThrow("Hermes-inclusive producer closure is withdrawn");
 });
 
 test("launcher identity rejects changed bytes, stale source and nonexecutables", () => {

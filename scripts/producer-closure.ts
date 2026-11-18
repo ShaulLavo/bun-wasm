@@ -13,8 +13,13 @@ interface LauncherReceipt {
   readonly artifact: { readonly sha256: string; readonly bytes: number };
 }
 const producerFeatures = ["engine-split", "bun-transpiler", "bun-build"];
-const splitEngines: readonly PairedEngine[] = ["quickjs", "jsc", "hermes"];
+const splitEngines: readonly PairedEngine[] = ["quickjs", "jsc"];
 const groupEngines: readonly PairedEngine[] = ["quickjs"];
+const splitSingleGuestPaths = [
+  "dist/bun-browser.wasm", "dist/bun-browser.wasm.build.json",
+  "dist/source-cache-browser/bun-browser.wasm", "dist/source-cache-browser/bun-browser.wasm.build.json", "dist/source-cache-browser/source.txt",
+  "dist/bun-tools.wasm", "dist/bun-tools.wasm.build.json",
+] as const;
 export function producerEngines(profile: ProgramProfile): readonly PairedEngine[] {
   return profile === "split" ? splitEngines : groupEngines;
 }
@@ -25,17 +30,22 @@ export function producerScopes(profile: ProgramProfile): readonly ("core" | Pair
 export function producerSelection(profile: ProgramProfile) {
   return profile === "split" ? { features: producerFeatures } : { features: producerFeatures, profile };
 }
+export function producerSingleGuestPaths(profile: ProgramProfile): readonly string[] {
+  return profile === "split" ? splitSingleGuestPaths : [];
+}
 export function producerArtifactPaths(profile: ProgramProfile): string[] {
   const engines = producerEngines(profile);
   const paths = ["inputs/programs.json", "core/bun-core.wasm", "core/bun-core.wasm.core.json", "launcher/bun-wasm", "launcher/bun-wasm.launcher.json"];
   return paths.concat(engines.flatMap(engine => {
     const names = programProfile(engine);
     return [`${engine}/engine.wasm`, `${engine}/engine.wasm.engine.json`, `dist/${names.core}`, `dist/${names.core}.build.json`, `dist/${names.side}`, `dist/${names.side}.engine.json`, `${engine}-smoke.log`].concat(profile === "split" ? [`${engine}-node-smoke.log`] : []);
-  }), profile === "split" ? ["dist/bun-jsc.wasm.embedding.json", "inputs/hermes-vm.json", "dist/bash-web-shell.wasm", "dist/bash-web-env.wasm", "dist/bash-web-guests.json", "web/index.html", "web/engine-builds.json", "hook-controls.log", "hook-smoke.json"] : ["core/cxx-runtime-members.json", "worker-proof.log"]);
+  }), profile === "split" ? producerSingleGuestPaths(profile).concat(["dist/bun-jsc.wasm.embedding.json", "dist/bash-web-shell.wasm", "dist/bash-web-env.wasm", "dist/bash-web-guests.json", "web/index.html", "web/engine-builds.json", "hook-controls.log", "hook-smoke.json"]) : ["core/cxx-runtime-members.json", "worker-proof.log"]);
 }
 export function requireClosureFiles(profile: ProgramProfile, files: readonly { readonly path: string }[]): void {
   const paths = new Set(files.map(file => file.path));
   if (paths.size !== files.length) throw new Error("Repeated producer manifest path");
+  const withdrawn = files.filter(file => file.path.split("/").some(part => part.includes("hermes")));
+  if (withdrawn.length) throw new Error(`Hermes-inclusive producer closure is withdrawn: ${withdrawn.map(file => file.path).join(", ")}`);
   for (const path of producerArtifactPaths(profile)) if (!paths.has(path)) throw new Error(`Missing producer manifest artifact: ${path}`);
 }
 export const workerProofLabels = ["worker-to-main wake", "worker plain store visible in main", "main-to-worker wake", "worker read main's store and answered", "buffer posted on the port aliases", "timed-out", "not-equal", "alias worker exit", "blocked worker started", "terminate cancels a blocked futex wait", "20 sequential members settled", "main still owns the buffer"];

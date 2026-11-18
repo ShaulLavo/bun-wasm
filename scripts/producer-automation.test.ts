@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { quickjsPair, sharedQuickjsPair } from "../tests/package/quickjs-plan-fixture.ts";
 import { ENGINE_SECTION } from "../src/engine-kind.ts";
 import { hash } from "./guest-source-manifest.ts";
-import { hermesConsumerReceipt, workerProofLabels } from "./producer-closure.ts";
+import { producerSingleGuestPaths, workerProofLabels } from "./producer-closure.ts";
 
 const repository = join(import.meta.dir, "..");
 const source = `import {execFileSync} from "node:child_process";
@@ -40,14 +40,14 @@ function fixture(run: (root: string, output: string, invoke: (command: string, p
     put("scripts/guest-source-manifest.ts", source); put("scripts/guest-core-receipt.ts", coreReceipt); put("scripts/guest-build-receipt.ts", guestReceipt); put("scripts/stub-recipe.ts", recipe);
     const strip = (core: Uint8Array) => Buffer.from(core.subarray(0, core.length - 3 - ENGINE_SECTION.length - "quickjs".length)).toString("base64");
     const group = sharedQuickjsPair();
-    put("assets.json", JSON.stringify({ split: { core: strip(quickjsPair().core), ...Object.fromEntries(["quickjs", "jsc", "hermes"].map(kind => [kind, Buffer.from(quickjsPair(kind === "jsc" ? "jsc" : kind === "hermes" ? "hermes" : "quickjs").side).toString("base64")])) }, "shared-group": { core: strip(group.core), quickjs: Buffer.from(group.side).toString("base64") } }));
-    for (const kind of ["core", "quickjs", "jsc", "hermes"]) put(`scripts/build-${kind === "core" ? "bun-core" : `engine-${kind}`}.sh`, `#!/bin/sh\nexec "$BUN_EXE" "${root}/scripts/stub-recipe.ts" ${kind}\n`, 0o700);
+    put("assets.json", JSON.stringify({ split: { core: strip(quickjsPair().core), ...Object.fromEntries(["quickjs", "jsc"].map(kind => [kind, Buffer.from(quickjsPair(kind === "jsc" ? "jsc" : "quickjs").side).toString("base64")])) }, "shared-group": { core: strip(group.core), quickjs: Buffer.from(group.side).toString("base64") } }));
+    for (const kind of ["core", "quickjs", "jsc"]) put(`scripts/build-${kind === "core" ? "bun-core" : `engine-${kind}`}.sh`, `#!/bin/sh\nexec "$BUN_EXE" "${root}/scripts/stub-recipe.ts" ${kind}\n`, 0o700);
     put("scripts/jsc-embedding.ts", 'import {writeFileSync} from "node:fs";if(process.argv[2]==="inputs")console.log("fixture");else writeFileSync(process.argv[3]+".embedding.json","synthetic");');
     put("scripts/bash-web-guests.ts", 'export const pinnedBashWeb=()=>({});export const verifiedGuests=()=>true;');
     put("scripts/engine-memory-hook.test.ts", 'import {test} from "bun:test";test("synthetic boundary",()=>{});'); put("web/tests/bun-executor.test.ts", 'import {test} from "bun:test";test("synthetic boundary",()=>{});');
     put("web/scripts/node-host.ts", 'console.log("paired-smoke 42");');
     put("scripts/verify-engine-memory-browser.ts", 'import {writeFileSync} from "node:fs";if(process.env.FAIL_GATE)throw Error("synthetic downstream gate failed");writeFileSync(process.argv[2]+"/hook-smoke.json","synthetic, no browser");');
-    put("web/build.ts", 'import {readFileSync,writeFileSync,mkdirSync} from "node:fs";import {dirname} from "node:path";const dir=dirname(process.env.BUN_WASM);const names=["bun.wasm","quickjs.wasm","bun-jsc.wasm","jsc-engine.wasm","bun-hermes.wasm","hermes-engine.wasm"];mkdirSync("web/dist",{recursive:true});writeFileSync("web/dist/index.html","synthetic");writeFileSync("web/dist/engine-builds.json",JSON.stringify(Object.fromEntries(names.map(name=>[name,new Bun.CryptoHasher("sha256").update(readFileSync(dir+"/"+name)).digest("hex")]))));');
+    put("web/build.ts", 'import {readFileSync,writeFileSync,mkdirSync} from "node:fs";import {dirname} from "node:path";const dir=dirname(process.env.BUN_WASM);const names=["bun.wasm","quickjs.wasm","bun-jsc.wasm","jsc-engine.wasm","bun-browser.wasm","bun-tools.wasm"];mkdirSync("web/dist",{recursive:true});writeFileSync("web/dist/index.html","synthetic");writeFileSync("web/dist/engine-builds.json",JSON.stringify(Object.fromEntries(names.map(name=>[name,new Bun.CryptoHasher("sha256").update(readFileSync(dir+"/"+name)).digest("hex")]))));');
     const pass = workerProofLabels.map(label => `PASS ${label}`).join("\n");
     put("scripts/native-cargo.sh", `#!/bin/sh\nprintf 'launcher\\n' >> "$FIXTURE_LOG"\nmkdir -p "$CARGO_TARGET_DIR/release"\ncp "${root}/scripts/launcher-fixture.sh" "$CARGO_TARGET_DIR/release/bun-wasm"\n`, 0o700);
     put("scripts/launcher-fixture.sh", `#!/bin/sh\ncase "$*" in *worker-alias.ts*) cat <<'PROOF'\n${pass}\nPROOF\n;; *) echo 'paired-smoke 42';; esac\n`, 0o700);
@@ -55,25 +55,20 @@ function fixture(run: (root: string, output: string, invoke: (command: string, p
     put(".gitignore", "dist/\nweb/dist/\n");
     execFileSync("git", ["init", "-q"], { cwd: root }); execFileSync("git", ["add", "."], { cwd: root });
     execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "synthetic source"], { cwd: root });
-    const native = join(scratch, "native"); mkdirSync(join(native, "wasi/lib"), { recursive: true }); writeFileSync(join(native, "wasi/lib/libhermesvm_bunwasm.a"), "archive fixture");
-    const dependencies = ["shim.cpp", "memory-telemetry.h"].map(name => join(root, "crates/bunwasm-hermes/cpp", name));
-    writeFileSync(join(native, "wasi/shim-dependencies.txt"), `shim.cpp.o: #deps 2, deps mtime 1 (VALID)\n${dependencies.map(path => `    ${path}`).join("\n")}\n\n`);
-    const nativeReceipt = join(scratch, "vm.json"); writeFileSync(nativeReceipt, JSON.stringify({ sha256: hash("archive fixture"), bytes: 15, ...hermesConsumerReceipt(root, native) }));
     const shell = join(scratch, "shell"); mkdirSync(shell); for (const name of ["bash-web-shell.wasm", "bash-web-env.wasm", "bash-web-guests.json"]) writeFileSync(join(shell, name), "synthetic");
+    for (const path of producerSingleGuestPaths("split")) { const file = join(output, path); mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, `synthetic guest ${path}`); }
     const log = join(scratch, "commands.log");
-    const invoke = (command: string, profile = "split", overrides: Record<string, string> = {}) => Bun.spawnSync([process.execPath, join(root, "scripts/engine-producer.ts"), command, profile], { cwd: root, env: { ...process.env, BUN_EXE: process.execPath, BUN_WASM_ENGINE_ROOT: output, BUN_WASM_SYSROOT: "/fixture", BUN_WASM_SHARED_SYSROOT: "/fixture", HERMES_BUILD_DIR: native, HERMES_VM_RECEIPT: nativeReceipt, BASH_WEB_GUESTS_DIR: shell, FIXTURE_LOG: log, ...overrides } });
+    const invoke = (command: string, profile = "split", overrides: Record<string, string> = {}) => Bun.spawnSync([process.execPath, join(root, "scripts/engine-producer.ts"), command, profile], { cwd: root, env: { ...process.env, BUN_EXE: process.execPath, BUN_WASM_ENGINE_ROOT: output, BUN_WASM_SYSROOT: "/fixture", BUN_WASM_SHARED_SYSROOT: "/fixture", BASH_WEB_GUESTS_DIR: shell, FIXTURE_LOG: log, ...overrides } });
     run(root, output, invoke);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
-test("canonical split producer routes one core then three sides and records tested launcher, originals and complete closure", () => {
+test("canonical split producer routes one core then two sides and records complete Browser closure", () => {
   fixture((_root, output, invoke) => {
     const built = invoke("build"); expect(built.exitCode, built.stderr?.toString()).toBe(0);
     const manifest = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
-    expect(manifest.engines).toEqual(["quickjs", "jsc", "hermes"]);
-    expect(manifest.inputOrigins.map((input: {scope: string}) => input.scope)).toEqual(["core", "quickjs", "jsc", "hermes"]);
-    const original = readFileSync(join(output, "hermes/engine.wasm.engine.json"), "utf8");
-    expect(readFileSync(join(output, "dist/hermes-engine.wasm.engine.json"), "utf8")).toBe(original);
+    expect(manifest.engines).toEqual(["quickjs", "jsc"]);
+    expect(manifest.inputOrigins.map((input: {scope: string}) => input.scope)).toEqual(["core", "quickjs", "jsc"]);
     expect(manifest.launcher.artifact.sha256).toBe(hash(readFileSync(join(output, "launcher/bun-wasm"))));
     expect(invoke("verify").exitCode).toBe(0);
     expect(invoke("build").exitCode).toBe(0);
@@ -83,11 +78,11 @@ test("canonical split producer routes one core then three sides and records test
     const state = readFileSync(join(output, "state.json"), "utf8");
     const path = join(output, "manifest.json");
     const originalManifest = readFileSync(path, "utf8");
-    manifest.files = manifest.files.filter((file: {path: string}) => file.path !== "dist/hermes-engine.wasm.engine.json");
+    manifest.files = manifest.files.filter((file: {path: string}) => file.path !== "dist/jsc-engine.wasm.engine.json");
     writeFileSync(path, JSON.stringify(manifest));
     expect(invoke("verify").exitCode).not.toBe(0);
     writeFileSync(path, originalManifest);
-    writeFileSync(join(output, "dist/hermes-engine.wasm"), "corrupt");
+    writeFileSync(join(output, "dist/jsc-engine.wasm"), "corrupt");
     expect(invoke("verify").exitCode).not.toBe(0);
     expect(readFileSync(join(output, "state.json"), "utf8")).toBe(state);
   });
