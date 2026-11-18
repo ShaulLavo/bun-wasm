@@ -34,8 +34,13 @@ crate-type = ["staticlib"]
 name = "unicode-special-case"
 required-features = ["unicode-generator"]
 
+[[example]]
+name = "engine-semantics"
+required-features = ["controls"]
+
 [features]
 standalone = []
+controls = []
 unicode-controls = []
 unicode-generator = []
 

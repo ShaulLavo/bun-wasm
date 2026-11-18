@@ -673,6 +673,16 @@ impl Engine for Jsc {
         self.import_module(name)
     }
 
+    fn require_module(&self, name: &str) -> Result<JsVal, JsVal> {
+        let promise = self.import_module(name)?;
+        let mut exc = ptr::null();
+        // SAFETY: valid context and value; the helper runs no JavaScript.
+        unsafe { bunjsc_promise_mark_handled(ctx(), promise.raw(), &mut exc) };
+        checked(exc, promise.raw())?;
+        REJECTIONS.with(|r| r.borrow_mut().retain(|(p, _)| !self.same_value(p, &promise)));
+        Ok(promise)
+    }
+
     fn run_jobs(&self) -> bool {
         // SAFETY: valid context.
         unsafe { bunjsc_drain_microtasks(ctx()) }

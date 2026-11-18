@@ -456,6 +456,19 @@ impl Engine for QuickJs {
             .map_err(|e| self.caught(e))
     }
 
+    fn require_module(&self, name: &str) -> Result<V, V> {
+        let promise = self.import_module(name)?;
+        // SAFETY: the context and value belong to this engine. Marking calls no JS.
+        unsafe {
+            if !qjs::JS_IsPromise(promise.as_raw()) {
+                return Err(self.error_value(&NativeError::type_error("not a promise")));
+            }
+            qjs::JS_PromiseMarkAsHandled(self.ctx().as_raw().as_ptr(), promise.as_raw());
+        }
+        self.0.rejections.borrow_mut().retain(|(p, _)| *p != promise);
+        Ok(promise)
+    }
+
     fn eval_module(&self, name: &str, source: &str) -> Result<V, V> {
         let module = self
             .declare(name, source.to_owned())

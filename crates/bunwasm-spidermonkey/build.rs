@@ -53,6 +53,13 @@ fn main() {
         sysroot.join("lib/wasm32-wasip1/noeh")
     };
     let mut shim = cc::Build::new();
+    if env::var_os("CARGO_FEATURE_CONTROLS").is_some() {
+        shim.define("BUNSM_CONTROLS", "1");
+        shim.file("tests/engine-semantics.cpp");
+        println!("cargo:rerun-if-changed=tests/engine-semantics.cpp");
+        println!("cargo:rerun-if-changed=tests/promise-ownership.h");
+        println!("cargo:rerun-if-changed=cpp/controls.h");
+    }
     if shared_group {
         shim.define("BUN_WASM_SHARED_GROUP", "1");
     }
@@ -80,7 +87,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=spidermonkey_g2");
     println!("cargo:rustc-link-lib=static=c++");
     println!("cargo:rustc-link-lib=static=c++abi");
-    for lib in if standalone {
+    for lib in if standalone || env::var_os("CARGO_FEATURE_CONTROLS").is_some() {
         [
             "wasi-emulated-signal",
             "wasi-emulated-getpid",

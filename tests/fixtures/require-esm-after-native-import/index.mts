@@ -1,0 +1,10 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+globalThis.order = [];
+globalThis.dRuns = 0;
+const pending = import("./p.mjs");
+require("./r.mjs");
+await pending;
+console.log("order", globalThis.order.join(","));
+console.log("d runs", globalThis.dRuns);
+console.log("same", await import("./d.mjs") === require("./d.mjs"));

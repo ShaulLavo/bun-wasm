@@ -21,6 +21,13 @@ declare namespace BunWasm {
     gt(): string;
   };
   type RecordSessionBindings = {
+    /** Engine-private result capabilities, captured before user code runs. */
+    owned?: {
+      create<T>(): Promise<T>;
+      forward<T, R>(source: Promise<T>, fulfilled: (value: T) => R, target: Promise<R>): void;
+      resolve<T>(target: Promise<T>, value: T): void;
+      reject(target: Promise<unknown>, error: unknown): void;
+    };
     resolve(specifier: string, referrer: string): string;
     resolveImport?(specifier: string, referrer: string, mode: BunWasm.ImportMode): string;
     load(name: string): { record: ModuleRecord } | { namespace: unknown; default: unknown };

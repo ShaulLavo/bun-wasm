@@ -1,0 +1,6 @@
+1 | const reason = new Error("inspected rejection");
+                       ^
+error: inspected rejection
+      at /index.ts:1:20
+
+Bun vVERSION (PLATFORM)

@@ -1,4 +1,5 @@
 #include "../cpp/engine.h"
+#include "../cpp/controls.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -13,13 +14,16 @@ namespace {
 std::unordered_map<std::string, std::string> sources;
 std::vector<bsm_handle> rejected;
 std::vector<uint32_t> finalized;
+std::vector<bsm_handle> uncaught;
+struct RejectionEvent { bsm_handle promise; bsm_handle reason; bool handled; };
+std::vector<RejectionEvent> rejectionEvents;
 unsigned interruptCalls = 0;
 unsigned interruptAt = 0;
 
 void check(bool ok, const char* label) {
   if (ok) return;
   fprintf(stderr, "FAIL %s\n", label);
-  abort();
+  exit(1);
 }
 
 class Value {
@@ -108,6 +112,8 @@ void modules() {
   jobs();
   check(bsm_promise_state(broken.handle) == 2, "missing dependency rejects asynchronously");
 }
+
+#include "promise-ownership.h"
 
 void contexts() {
   Value a(bsm_number_value(11));
@@ -268,7 +274,8 @@ extern "C" bool bunsm_host_load(const char* name, size_t size, char** out, size_
 extern "C" void bunsm_host_free(char* text) { free(text); }
 extern "C" bool bunsm_host_init_meta(const char*, size_t, bsm_handle, bsm_handle*) { return true; }
 extern "C" bool bunsm_host_interrupt() { return interruptAt && ++interruptCalls >= interruptAt; }
-extern "C" void bunsm_host_rejection(bsm_handle promise, bsm_handle, bool handled) {
+extern "C" void bunsm_host_rejection(bsm_handle promise, bsm_handle reason, bool handled) {
+  rejectionEvents.push_back({bsm_dup(promise), bsm_dup(reason), handled});
   if (!handled) { rejected.push_back(bsm_dup(promise)); return; }
   for (auto it = rejected.begin(); it != rejected.end(); ++it) {
     if (!bsm_same_value(*it, promise)) continue;
@@ -277,13 +284,13 @@ extern "C" void bunsm_host_rejection(bsm_handle promise, bsm_handle, bool handle
     return;
   }
 }
-extern "C" void bunsm_host_uncaught(bsm_handle) { check(false, "unexpected uncaught exception"); }
+extern "C" void bunsm_host_uncaught(bsm_handle error) { uncaught.push_back(bsm_dup(error)); }
 extern "C" [[noreturn]] void bunsm_host_fatal(const char* text, size_t length) {
   fprintf(stderr, "fatal %.*s\n", static_cast<int>(length), text);
-  abort();
+  _Exit(134);
 }
 
-int main() {
+extern "C" int bsm_test_main() {
   const char* tier = getenv("BUN_WASM_SPIDERMONKEY_TIER");
   bsm_config config{reinterpret_cast<uintptr_t>(&__stack_low), reinterpret_cast<uintptr_t>(&__stack_high), 512 * 1024 * 1024,
       static_cast<uint8_t>(tier && !strcmp(tier, "pbl")), 1};
@@ -295,6 +302,7 @@ int main() {
     modules();
     for (auto promise : rejected) bsm_release(promise);
     rejected.clear();
+    ownership_controls();
     contexts();
     rejections();
     promise_reactions();
@@ -319,4 +327,5 @@ int main() {
   }
   bsm_shutdown();
   puts("SpiderMonkey Engine semantics passed");
+  return 0;
 }

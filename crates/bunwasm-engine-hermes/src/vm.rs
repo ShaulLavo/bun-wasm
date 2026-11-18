@@ -72,7 +72,11 @@ unsafe extern "C" {
 
 /// Built-ins captured at startup, before user code can replace them.
 struct Intrinsics {
-    promise: HVal,
+    tracker_install: HVal,
+    owned_create: HVal,
+    owned_forward: HVal,
+    owned_resolve: HVal,
+    owned_reject: HVal,
     object_keys: HVal,
     define_property: HVal,
     reflect_own_keys: HVal,
@@ -480,11 +484,8 @@ fn promise_core(v: &HVal) -> Option<HVal> {
 
 fn track_rejection(_: &Hermes, args: &[HVal]) -> Result<HVal, HVal> {
     let promise = args.first().cloned().unwrap_or_else(undefined);
-    let handled = get(&promise, "_x").ok().map(|x| to_val(&x));
-    if handled == Some(Val::Num(0.0)) {
-        let reason = args.get(1).cloned().unwrap_or_else(undefined);
-        REJECTIONS.with(|r| r.borrow_mut().push((promise, reason)));
-    }
+    let reason = args.get(1).cloned().unwrap_or_else(undefined);
+    REJECTIONS.with(|r| r.borrow_mut().push((promise, reason)));
     Ok(undefined())
 }
 
@@ -526,7 +527,11 @@ fn capture_intrinsics() -> Intrinsics {
         then_internal: take_hook(&promise, &delete, "_T"),
         context_get: take_hook(&promise, &delete, "_G"),
         context_set: take_hook(&promise, &delete, "_S"),
-        promise,
+        tracker_install: take_hook(&promise, &delete, "_I"),
+        owned_create: take_hook(&promise, &delete, "_O"),
+        owned_forward: take_hook(&promise, &delete, "_F"),
+        owned_resolve: take_hook(&promise, &delete, "_R"),
+        owned_reject: take_hook(&promise, &delete, "_J"),
     }
 }
 
@@ -615,6 +620,16 @@ fn record_loader(e: &Hermes) -> Result<HVal, HVal> {
     let source = module_host().record_loader_source(e)?;
     let factory = e.eval_script(&source, "bun-wasm:esm_loader", 1)?;
     let native = e.new_object();
+    let owned = e.new_object();
+    for (name, hook) in [
+        ("create", intrinsic(|i| &i.owned_create)),
+        ("forward", intrinsic(|i| &i.owned_forward)),
+        ("resolve", intrinsic(|i| &i.owned_resolve)),
+        ("reject", intrinsic(|i| &i.owned_reject)),
+    ] {
+        e.set(&owned, name, hook)?;
+    }
+    e.set(&native, "owned", owned)?;
     for (name, callback) in [
         (
             "resolve",
@@ -665,10 +680,10 @@ impl Engine for Hermes {
         INTRINSICS.with(|i| {
             assert!(i.set(capture_intrinsics()).is_ok(), "one Hermes engine");
         });
-        let promise = intrinsic(|i| &i.promise);
+        let install = intrinsic(|i| &i.tracker_install);
         let rejection = Hermes.new_function("trackRejection", Rc::new(track_rejection));
         let handler = Hermes.new_function("trackHandler", Rc::new(track_handler));
-        assert!(set(&promise, "_C", &rejection).is_ok() && set(&promise, "_B", &handler).is_ok());
+        assert!(call(&install, &undefined(), &[rejection, handler]).is_ok());
         let loader = record_loader(&Hermes).unwrap_or_else(|error| {
             let message = get(&error, "message")
                 .map(|v| to_string(&v))
@@ -794,6 +809,10 @@ impl Engine for Hermes {
 
     fn import_module(&self, specifier: &str) -> Result<HVal, HVal> {
         call_loader("importModule", &[string(specifier), string("")])
+    }
+
+    fn require_module(&self, name: &str) -> Result<HVal, HVal> {
+        call_loader("requireModule", &[string(name), string("")])
     }
 
     fn eval_module(&self, name: &str, _source: &str) -> Result<HVal, HVal> {

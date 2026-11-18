@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "controls.h"
 
 #include <cmath>
 #include <cstring>
@@ -48,6 +49,9 @@ JSContext* context = nullptr;
 JS::PersistentRootedObject* global = nullptr;
 JS::PersistentRootedValue* asyncContext = nullptr;
 JS::PersistentRootedValue* objectKeys = nullptr;
+JS::PersistentRootedValue* originalThen = nullptr;
+JS::PersistentRootedId* thenId = nullptr;
+JS::PersistentRootedId* constructorId = nullptr;
 JS::PersistentRootedValue* errorConstructors[4] = {};
 std::vector<Slot*> slots;
 std::vector<uint32_t> freeSlots;
@@ -66,6 +70,47 @@ uint64_t pblEntries = 0;
 void require(bool ok, const char* message) {
   if (!ok) fatal(message);
 }
+
+#if defined(BUNSM_CONTROLS)
+struct Controls {
+  std::string faultSite;
+  std::string faultKind;
+  unsigned faultNth = 0;
+  unsigned faultCalls = 0;
+  bool log = false;
+  std::string point;
+  std::string observed;
+  void (*observer)() = nullptr;
+  JS::PersistentRootedObject* promises[4] = {};
+  JS::PersistentRootedObject* heap = nullptr;
+  JS::AutoDisableGenerationalGC* noNursery = nullptr;
+} controls;
+
+bool control_fault(const char* site) {
+  if (controls.log) fprintf(stderr, "fault-site %s\n", site);
+  if (controls.faultSite != site || ++controls.faultCalls != controls.faultNth) return false;
+  if (controls.faultKind == "oom") JS_ReportOutOfMemory(context);
+  if (controls.faultKind == "terminate") terminating = true;
+  return true;
+}
+
+void control_save(unsigned index, JS::HandleObject promise) {
+  if (!controls.promises[index]) controls.promises[index] = new JS::PersistentRootedObject(context);
+  controls.promises[index]->set(promise);
+}
+
+void control_point(const char* point) {
+  controls.observed = point;
+  if (controls.point == point && controls.observer) controls.observer();
+}
+#define BUNSM_FAULT(site) control_fault(site)
+#define BUNSM_SAVE(index, promise) control_save(index, promise)
+#define BUNSM_POINT(point) control_point(point)
+#else
+#define BUNSM_FAULT(site) false
+#define BUNSM_SAVE(index, promise) ((void)0)
+#define BUNSM_POINT(point) ((void)0)
+#endif
 
 const JS::Value& value(bsm_handle handle) {
   require(handle && handle <= slots.size() && slots[handle - 1], "invalid SpiderMonkey handle");
@@ -243,6 +288,7 @@ class Queue final : public JS::JobQueue {
  public:
   bool getHostDefinedData(JSContext* cx, JS::MutableHandleObject incumbent,
                           JS::MutableHandleObject optional) const override {
+    if (BUNSM_FAULT("host-data")) return false;
     incumbent.set(global->get());
     JS::RootedObject frame(cx, JS_NewObject(cx, &frameClass));
     if (!frame) return false;
@@ -350,6 +396,7 @@ bool finish_module_load(JSContext* cx, JS::HandleValue referrer, JS::HandleObjec
 
 bool module_load(JSContext* cx, JS::HandleValue referrer, JS::HandleObject request,
                  JS::HandleValue, JS::HandleValue payload, uint32_t, JS::ColumnNumberOneOrigin) {
+  if (BUNSM_FAULT("module-load")) return false;
   JS::RootedString specifier(cx, JS::GetModuleRequestSpecifier(cx, request));
   if (!specifier) return false;
   JS::RootedValue specifierValue(cx, JS::StringValue(specifier));
@@ -382,13 +429,6 @@ JSObject* module_handler(JS::HandleObject target, JSNative callback, const char*
   JS::RootedObject handler(context, JS_GetFunctionObject(function));
   js::SetFunctionNativeReserved(handler, 0, JS::ObjectValue(*target));
   return handler;
-}
-
-bool module_fulfilled(JSContext* cx, unsigned argc, JS::Value* vp) {
-  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
-  JS::RootedObject promise(cx, &js::GetFunctionNativeReserved(&args.callee(), 0).toObject());
-  args.rval().setUndefined();
-  return JS::ResolvePromise(cx, promise, JS::UndefinedHandleValue);
 }
 
 bool module_rejected(JSContext* cx, unsigned argc, JS::Value* vp) {
@@ -432,25 +472,35 @@ bool finish_module_load(JSContext* cx, JS::HandleValue referrer, JS::HandleObjec
   return JS::AddPromiseReactions(cx, loading, fulfilled, rejected);
 }
 
-bool reject_module_failure(JSContext* cx, JS::HandleObject promise) {
-  if (!JS_IsExceptionPending(cx)) return false;
-  JS::RootedValue exception(cx);
-  if (!JS_GetPendingException(cx, &exception)) return false;
-  JS_ClearPendingException(cx);
-  return JS::RejectPromise(cx, promise, exception);
+void ensure_handled(JS::HandleObject promise) {
+  require(JS::SetAnyPromiseIsHandled(context, promise), "internal promise could not be marked handled");
+}
+
+bool seal(JS::HandleObject promise) {
+  constexpr unsigned attrs = JSPROP_READONLY | JSPROP_PERMANENT;
+  return JS_DefinePropertyById(context, promise, *thenId, *originalThen, attrs) &&
+         JS_DefinePropertyById(context, promise, *constructorId, JS::UndefinedHandleValue, attrs);
+}
+
+JSObject* forward_internal(JS::HandleObject source) {
+  JS::RootedObject forward(context, JS::CallOriginalPromiseThen(context, source, nullptr, nullptr));
+  if (!forward) return nullptr;
+  ensure_handled(forward);
+  return !BUNSM_FAULT("seal-forward") && seal(forward) ? forward.get() : nullptr;
 }
 
 bool module_evaluate_handler(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
   JS::RootedObject module(cx, &js::GetFunctionNativeReserved(&args.callee(), 0).toObject());
-  JS::RootedObject promise(cx, &js::GetFunctionNativeReserved(&args.callee(), 1).toObject());
-  args.rval().setUndefined();
   JS::RootedValue evaluation(cx);
-  if (!JS::ModuleLink(cx, module) || !JS::ModuleEvaluate(cx, module, &evaluation)) return reject_module_failure(cx, promise);
+  if (!JS::ModuleLink(cx, module) || !JS::ModuleEvaluate(cx, module, &evaluation)) return false;
   JS::RootedObject evaluated(cx, &evaluation.toObject());
-  JS::RootedObject fulfilled(cx, module_handler(promise, module_fulfilled, "moduleFulfilled"));
-  JS::RootedObject rejected(cx, module_handler(promise, module_rejected, "moduleRejected"));
-  if (!fulfilled || !rejected || !JS::AddPromiseReactions(cx, evaluated, fulfilled, rejected)) return reject_module_failure(cx, promise);
+  ensure_handled(evaluated);
+  BUNSM_POINT("module-after-evaluate");
+  JS::RootedObject forward(cx, forward_internal(evaluated));
+  if (!forward) return false;
+  args.rval().setObject(*forward);
+  BUNSM_POINT("module-evaluate-returned");
   return true;
 }
 
@@ -463,18 +513,66 @@ bool namespace_handler(JSContext* cx, unsigned argc, JS::Value* vp) {
   return true;
 }
 
+bool require_namespace(JSContext* cx, unsigned argc, JS::Value* vp) {
+  if (BUNSM_FAULT("namespace")) return false;
+  if (!namespace_handler(cx, argc, vp)) return false;
+  BUNSM_POINT("require-namespace-returned");
+  return true;
+}
+
 bool evaluate_module(JS::HandleObject module, bsm_handle* out) {
   JS::RootedValue hostDefined(context, JS::ObjectValue(*module));
   JS::RootedObject loading(context);
   if (!JS::LoadRequestedModules(context, module, hostDefined, &loading)) return failure(out);
-  JS::RootedObject evaluation(context, JS::NewPromiseObject(context, nullptr));
-  if (!evaluation) return failure(out);
+  ensure_handled(loading);
   JS::RootedObject handler(context, module_handler(module, module_evaluate_handler, "moduleEvaluate"));
-  JS::RootedObject rejected(context, module_handler(evaluation, module_rejected, "moduleLoadRejected"));
-  if (!handler || !rejected) return failure(out);
-  js::SetFunctionNativeReserved(handler, 1, JS::ObjectValue(*evaluation));
-  if (!JS::AddPromiseReactions(context, loading, handler, rejected)) return failure(out);
+  if (!handler) return failure(out);
+  JS::RootedObject evaluation(context, JS::CallOriginalPromiseThen(context, loading, handler, nullptr));
+  if (!evaluation) return failure(out);
   *out = hold_object(evaluation);
+  return true;
+}
+
+bool require_loaded(JSContext* cx, unsigned argc, JS::Value* vp) {
+  BUNSM_POINT("require-loaded-entered");
+  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+  JS::RootedObject module(cx, &js::GetFunctionNativeReserved(&args.callee(), 0).toObject());
+  if (!JS::ModuleLink(cx, module)) return false;
+  JS::RootedValue evaluation(cx);
+  BUNSM_POINT("require-before-evaluate");
+  if (!JS::ModuleEvaluate(cx, module, &evaluation)) return false;
+  JS::RootedObject evaluated(cx, &evaluation.toObject());
+  ensure_handled(evaluated);
+  BUNSM_SAVE(2, evaluated);
+  BUNSM_POINT("require-after-evaluate");
+  if (BUNSM_FAULT("require-after-evaluate")) return false;
+  switch (JS::GetPromiseState(evaluated)) {
+    case JS::PromiseState::Rejected: {
+      JS::RootedValue reason(cx, JS::GetPromiseResult(evaluated));
+      JS_SetPendingException(cx, reason, JS::ExceptionStackBehavior::DoNotCapture);
+      return false;
+    }
+    case JS::PromiseState::Fulfilled: {
+      if (BUNSM_FAULT("namespace")) return false;
+      JS::RootedObject ns(cx, JS::GetModuleNamespace(cx, module));
+      if (!ns) return false;
+      args.rval().setObject(*ns);
+      BUNSM_POINT("require-loaded-returned");
+      return true;
+    }
+    case JS::PromiseState::Pending:
+      break;
+  }
+  if (BUNSM_FAULT("namespace-handler")) return false;
+  JS::RootedObject handler(cx, module_handler(module, require_namespace, "requireNamespace"));
+  if (!handler) return false;
+  JS::RootedObject derived(cx, JS::CallOriginalPromiseThen(cx, evaluated, handler, nullptr));
+  if (!derived) return false;
+  ensure_handled(derived);
+  BUNSM_SAVE(3, derived);
+  if (BUNSM_FAULT("seal-derived") || !seal(derived)) return false;
+  args.rval().setObject(*derived);
+  BUNSM_POINT("require-loaded-returned");
   return true;
 }
 
@@ -588,6 +686,18 @@ extern "C" void bsm_init(const bsm_config* config) {
   global = new JS::PersistentRootedObject(context, object);
   JSAutoRealm realm(context, object);
   require(JS::InitRealmStandardClasses(context), "standard classes failed");
+  JS::RootedObject promisePrototype(context, JS::GetPromisePrototype(context));
+  JS::RootedValue then(context);
+  JS::RootedId thenKey(context);
+  JS::RootedId constructorKey(context);
+  require(promisePrototype && JS_GetProperty(context, promisePrototype, "then", &then), "Promise.then missing");
+  JS::RootedString thenAtom(context, JS_AtomizeAndPinString(context, "then"));
+  JS::RootedString constructorAtom(context, JS_AtomizeAndPinString(context, "constructor"));
+  require(thenAtom && constructorAtom && JS_StringToId(context, thenAtom, &thenKey) &&
+          JS_StringToId(context, constructorAtom, &constructorKey), "promise keys missing");
+  originalThen = new JS::PersistentRootedValue(context, then);
+  thenId = new JS::PersistentRootedId(context, thenKey);
+  constructorId = new JS::PersistentRootedId(context, constructorKey);
   // Keep async allocation ancestry distinguishable from live frames for the runtime formatter.
   js::SetStackFormat(context, js::StackFormat::SpiderMonkey);
   require(install_error_frames(context, object), "saved-frame reader installation failed");
@@ -616,6 +726,10 @@ extern "C" void bsm_init(const bsm_config* config) {
 }
 
 extern "C" void bsm_shutdown(void) {
+#if defined(BUNSM_CONTROLS)
+  bsm_control_release_heap();
+  bsm_control_clear();
+#endif
   for (auto& entry : modules) delete entry.second;
   modules.clear();
   delete externalBuffers;
@@ -624,6 +738,9 @@ extern "C" void bsm_shutdown(void) {
   slots.clear();
   freeSlots.clear();
   delete objectKeys;
+  delete originalThen;
+  delete thenId;
+  delete constructorId;
   delete asyncContext;
   delete global;
   JS_DestroyContext(context);
@@ -841,6 +958,27 @@ extern "C" bool bsm_import(const char* specifier, size_t length, bsm_handle* out
   JS::RootedObject module(context, load_module(name));
   return module ? namespace_promise(module, out) : failure(out);
 }
+extern "C" bool bsm_require(const char* specifier, size_t length, bsm_handle* out) {
+  JSAutoRealm realm(context, global->get());
+  std::string name;
+  if (!resolve(specifier, length, "", &name)) return failure(out);
+  JS::RootedObject module(context, load_module(name));
+  if (!module) return failure(out);
+  JS::RootedObject loading(context);
+  if (BUNSM_FAULT("load-requested") ||
+      !JS::LoadRequestedModules(context, module, JS::UndefinedHandleValue, &loading)) return failure(out);
+  ensure_handled(loading);
+  BUNSM_SAVE(0, loading);
+  if (BUNSM_FAULT("require-handler")) return failure(out);
+  JS::RootedObject handler(context, module_handler(module, require_loaded, "requireLoaded"));
+  if (!handler) return failure(out);
+  JS::RootedObject bridge(context, JS::CallOriginalPromiseThen(context, loading, handler, nullptr));
+  if (!bridge) return failure(out);
+  ensure_handled(bridge);
+  BUNSM_SAVE(1, bridge);
+  *out = hold_object(bridge);
+  return true;
+}
 extern "C" bool bsm_drain_jobs(bsm_handle* out) {
   JSAutoRealm realm(context, global->get());
   bool ran = JS::HasRegularMicroTasks(context);
@@ -851,6 +989,90 @@ extern "C" bool bsm_drain_jobs(bsm_handle* out) {
   return ran;
 }
 extern "C" bool bsm_terminated() { return terminating; }
+#if defined(BUNSM_CONTROLS)
+extern "C" void bsm_control_fault(const char* site, unsigned nth, const char* kind) {
+  controls.faultSite = site;
+  controls.faultKind = kind;
+  controls.faultCalls = 0;
+  controls.faultNth = nth;
+}
+extern "C" void bsm_control_fault_log(bool enabled) { controls.log = enabled; }
+extern "C" void bsm_control_observe(const char* point, void (*callback)()) {
+  controls.point = point;
+  controls.observer = callback;
+}
+extern "C" void bsm_control_clear() {
+  for (auto*& root : controls.promises) { delete root; root = nullptr; }
+  bsm_control_fault("", 0, "");
+  controls.point.clear();
+  controls.observed.clear();
+  controls.observer = nullptr;
+}
+extern "C" void bsm_control_require_promises(bsm_handle* loading, bsm_handle* bridge,
+                                             bsm_handle* evaluation, bsm_handle* derived) {
+  bsm_handle* out[] = {loading, bridge, evaluation, derived};
+  for (unsigned i = 0; i < 4; ++i) {
+    auto* root = controls.promises[i];
+    *out[i] = root && root->get() ? hold_object(root->get()) : 0;
+  }
+}
+extern "C" void bsm_control_mark_handled(bsm_handle handle) {
+  JSAutoRealm realm(context, global->get());
+  JS::RootedObject promise(context, object(handle));
+  ensure_handled(promise);
+}
+extern "C" bool bsm_control_module_linked(const char* name) {
+  auto found = modules.find(name);
+  if (found == modules.end()) return false;
+  JS::RootedObject module(context, found->second->get());
+  return JS::ModuleIsLinked(module);
+}
+extern "C" bool bsm_control_run_one_job(bool* ok, bsm_handle* error) {
+  JSAutoRealm realm(context, global->get());
+  *error = 0;
+  *ok = true;
+  if (terminating || JS_IsExceptionPending(context)) return false;
+  JS::Rooted<mozilla::Maybe<JS::MicroTask>> task(context, JS::DequeueNextRegularMicroTask(context));
+  if (task.isNothing()) return false;
+  *ok = run_task(task);
+  if (!*ok) failure(error);
+  return true;
+}
+extern "C" bool bsm_control_run_until(const char* point, bsm_handle* error) {
+  controls.observed.clear();
+  bool ok = true;
+  while (bsm_control_run_one_job(&ok, error)) {
+    if (!ok) return false;
+    if (controls.observed == point) return true;
+  }
+  return false;
+}
+bool heap_function(JSContext*, unsigned, JS::Value*) { return true; }
+extern "C" void bsm_control_fill_heap() {
+  JSAutoRealm realm(context, global->get());
+  require(!controls.heap, "heap fill already active");
+  controls.noNursery = new JS::AutoDisableGenerationalGC(context);
+  controls.heap = new JS::PersistentRootedObject(context);
+  JS_GC(context);
+  for (;;) {
+    JS::RootedFunction function(context, js::NewFunctionWithReserved(context, heap_function, 0, 0, "heapCell"));
+    if (!function) break;
+    JS::RootedObject object(context, JS_GetFunctionObject(function));
+    js::SetFunctionNativeReserved(object, 0, controls.heap->get() ? JS::ObjectValue(*controls.heap->get()) : JS::NullValue());
+    controls.heap->set(object);
+  }
+  require(JS_IsExceptionPending(context), "heap fill must report OOM");
+  JS_ClearPendingException(context);
+}
+extern "C" void bsm_control_release_heap() {
+  if (!controls.heap) return;
+  delete controls.heap;
+  controls.heap = nullptr;
+  delete controls.noNursery;
+  controls.noNursery = nullptr;
+  JS_GC(context);
+}
+#endif
 extern "C" int bsm_promise_state(bsm_handle handle) {
   JSAutoRealm realm(context, global->get());
   JS::RootedObject obj(context, object(handle));

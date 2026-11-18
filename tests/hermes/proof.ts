@@ -75,14 +75,14 @@ function virtualEval(): void {
   if (!nodeOnly) record("pair/virtual-eval", guest(["-e", source]), expected);
 }
 function nativeFixtures(): void {
-  const names = ["cjs-interop", "commonjs-builtin-resolution", "esm-async-dependency-reimport", "package-resolution", "timer-promises", "timer-promises-pending-close", "timer-promises-unref", "wasm-memory-growth"];
+  const names = ["cjs-interop", "commonjs-builtin-resolution", "esm-async-dependency-reimport", "package-resolution", "timer-promises", "timer-promises-pending-close", "timer-promises-unref", "wasm-memory-growth", "require-esm-caught-failure", "require-esm-failure-cache", "require-esm-after-lowered-import"];
   const discovered = new Set(selectChecks("native"));
   for (const name of names) {
     const path = `tests/fixtures/${name}`;
     if (!discovered.has(path)) throw new Error(`Not a discovered native check: ${path}`);
     const directory = join(scratch, name);
     cpSync(join(root, path), directory, { recursive: true });
-    const entry = ["index.ts", "index.js", "index.mjs"].find(file => existsSync(join(directory, file)));
+    const entry = ["index.ts", "index.js", "index.mjs", "index.cts", "index.mts"].find(file => existsSync(join(directory, file)));
     if (!entry) throw new Error(`Missing fixture entry: ${path}`);
     const expected = { status: 0, signal: null, stdout: readFileSync(join(directory, "expected.txt"), "utf8"), stderr: "" };
     record(`discovered/${name}`, guest(["run", `/${entry}`], ["--dir", `${directory}::/`, "--env", "PWD=/", "--env", "HOME=/"], directory), expected);

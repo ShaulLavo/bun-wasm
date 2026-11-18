@@ -229,6 +229,10 @@ pass=0
 fail=0
 failed=()
 for name in "${names[@]}"; do
+  if [[ $engine == browser && -f "$root/tests/fixtures/$name/skip-browser" ]]; then
+    printf 'SKIP %s (separate browser require and import instances)\n' "$name"
+    continue
+  fi
   if [[ $engine == spidermonkey ]]; then
     if [[ ! "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
       printf 'FAIL %s (unsafe fixture name)\n' "$name"
