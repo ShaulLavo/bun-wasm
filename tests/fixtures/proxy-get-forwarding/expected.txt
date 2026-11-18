@@ -1,0 +1,10 @@
+receivers and middle trap
+handler lookup order and exceptions
+repeated reads invalidate handler caches
+per-target revocation
+revocation, fresh traps and nested GC
+trap-level target invariants
+symbols, indices and callable targets
+nested native getter and trap reentry
+200000-deep caught RangeError and recovery
+continued
