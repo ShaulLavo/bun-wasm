@@ -59,3 +59,15 @@ test("WebSocket rejects unsupported TLS options before native connection or head
   expect(() => new Socket("ws://127.0.0.1/", options)).toThrow("WebSocket proxy and TLS options are not supported by this networking host");
   expect(() => new Socket("ws://127.0.0.1/", { proxy: "fixture" })).toThrow("WebSocket proxy and TLS options are not supported by this networking host");
 });
+
+ test("WebSocket has no assertion, non-null or any escape", () => {
+  const path = join(root, "crates/bunwasm-runtime/src/js/websocket.ts");
+  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const escapes: string[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node) || node.kind === ts.SyntaxKind.AnyKeyword) escapes.push(node.getText(source));
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  expect(escapes).toEqual([]);
+});
