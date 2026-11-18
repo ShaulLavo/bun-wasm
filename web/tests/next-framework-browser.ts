@@ -205,12 +205,21 @@ async function stopGuest(page: Page) {
 async function browserHotUpdate(preview: Page, page: Page, base: string) {
   const source = readFileSync(join(fixture, "app/page.tsx"), "utf8");
   await observePreviewSockets(preview);
+  const diagnostics: string[] = [];
+  preview.on("console", message => diagnostics.push(`console.${message.type()}: ${message.text()}`));
+  preview.on("request", request => diagnostics.push(`request ${request.method()} ${request.url()}`));
+  preview.on("response", response => diagnostics.push(`response ${response.status()} ${response.url()}`));
   try {
     await preview.goto(base);
     await preview.getByRole("heading", { name: "Five frameworks, one Next app", exact: true }).waitFor();
     const beforeUpdate = (await previewSocketEvents(preview)).length;
+    diagnostics.push(`--- edit after ${beforeUpdate} socket events`);
     await writeFile(page, `${appRoot}/app/page.tsx`, source.replace("Five frameworks, one Next app", "Guest hot update"));
-    await preview.getByRole("heading", { name: "Guest hot update", exact: true }).waitFor({ timeout: 30000 });
+    try { await preview.getByRole("heading", { name: "Guest hot update", exact: true }).waitFor({ timeout: 30000 }); }
+    finally {
+      const sockets = await previewSocketEvents(preview).catch(String);
+      writeFileSync(join(reports, "browser-hmr-diagnostics.json"), JSON.stringify({ diagnostics, sockets }, null, 2));
+    }
     const events = await previewSocketEvents(preview);
     const sockets = events.filter(event => event.url.includes("/_next/webpack-hmr"));
     const updates = events.slice(beforeUpdate).filter(event => event.url.includes("/_next/webpack-hmr"));
