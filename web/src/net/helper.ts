@@ -1,13 +1,13 @@
 // Bun's network policy adapter. Generic I/O and ring handling belong to the runtime;
 // only Bun's installer download cache is selected here.
-import { NetHelper as RuntimeNetHelper, type NetNamespace, type NetHelperHooks } from "waffle/browser/net/helper";
+import { NetHelper as RuntimeNetHelper, type NetNamespace, type NetConnect, type NetHelperHooks } from "waffle/browser/net/helper";
 import { installFetch } from "./install-cache.js";
 
-export type { ConnectionSink, NetFetch, NetHelperHooks, PreviewConnection, PreviewSink } from "waffle/browser/net/helper";
+export type { ConnectionSink, NetConnect, NetFetch, NetHelperHooks, PreviewConnection, PreviewSink } from "waffle/browser/net/helper";
 
 export class NetHelper extends RuntimeNetHelper {
-  constructor(sab: SharedArrayBuffer, namespace: NetNamespace, hooks: NetHelperHooks = {}) {
-    super(sab, installFetch, hooks, namespace);
+  constructor(sab: SharedArrayBuffer, namespace: NetNamespace, hooks: NetHelperHooks = {}, connect?: NetConnect) {
+    super(sab, installFetch, hooks, namespace, undefined, undefined, undefined, connect);
   }
 }
 
@@ -18,6 +18,7 @@ import type { NetRequest } from "waffle/browser/net/protocol";
 
 export interface BunNetworkOptions {
   readonly fetch?: NetFetch;
+  readonly connect?: NetConnect;
   readonly pathScope?: Parameters<RuntimeNetwork["createHelper"]>[0]["pathScope"];
   listening?(port: number, helper: RuntimeNetworkHelper): void;
   stopped?(port: number, helper: RuntimeNetworkHelper): void;
@@ -27,7 +28,7 @@ export function createBunNetworkHelper(network: RuntimeNetwork, ring: SharedArra
   const fetch = options.fetch ?? installFetch;
   const listening = options.listening;
   const stopped = options.stopped;
-  const helper = network.createHelper({ ring, fetch, pathScope: options.pathScope, hooks: {
+  const helper = network.createHelper({ ring, fetch, connect: options.connect, pathScope: options.pathScope, hooks: {
     listening: port => listening?.(port, helper),
     stopped: port => stopped?.(port, helper),
   } });

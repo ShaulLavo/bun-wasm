@@ -22,12 +22,14 @@ function linkPlan(files: PairedProgramFiles<Uint8Array>, group: boolean): LinkPl
     core: {
       id: "bun-core", source: files.core, cooperative: true,
       checkpoint: { module: "runtime_proc", name: "signal" },
-      initialize: group ? SHARED_GROUP_CORE_INITIALIZE.slice() : ["__wasm_call_ctors"],
+      initializeMemory: group ? SHARED_GROUP_CORE_INITIALIZE.slice(0, -1) : [],
+      initialize: ["__wasm_call_ctors"],
     },
     libraries: [{
       id: files.kind, source: files.side, cooperative: true,
       checkpoint: { module: "env", name: "core_checkpoint" },
-      initialize: programProfile(files.kind).initialize.slice(),
+      initializeMemory: programProfile(files.kind).initialize.slice(0, 2),
+      initialize: programProfile(files.kind).initialize.slice(2),
     }],
     reserve: "bun_core_alloc",
   };

@@ -36,6 +36,10 @@ export class NetHost {
     this.memory = memoryViews(memory);
   }
 
+  dispose(): void {
+    this.host.dispose();
+  }
+
   /** Translate Bun's integer/pointer ABI into ordinary strings, bytes and handles. */
   slots(): SlotImpls {
     const slots: SlotImpls = {

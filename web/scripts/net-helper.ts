@@ -2,27 +2,33 @@
 // does real fetches with Bun's fetch, and serves each guest listener on an isolated real local port (the
 // browser uses a service worker for that). The wasm runs on the main thread, blocked, so this has
 // to be another thread.
-import { NetHelper } from "../src/net/helper";
+import { NetHelper, type NetConnect } from "../src/net/helper";
 import { NetNamespace } from "waffle/browser/net/helper";
 import { createCliPreview } from "./cli-preview";
 import type { NetRequest } from "../src/net/protocol";
 
 declare const self: Worker;
 
-type Init = { type: "init"; ring: SharedArrayBuffer };
+type RelayInit = { endpoint: string; token: string; origin: string };
+type Init = { type: "init"; ring: SharedArrayBuffer; relay?: RelayInit } | { type: "dispose" };
 
 let helper: NetHelper | null = null;
 let initialization: Promise<void> | undefined;
 let namespace: NetNamespace | undefined;
 let stopped = false;
+let relay: { connect: NetConnect; close(): Promise<void> } | undefined;
 const servers = new Map<number, ReturnType<typeof Bun.serve>>();
-process.once("exit", dispose);
+process.once("exit", () => { void dispose(); });
 
 self.onmessage = (event: MessageEvent<Init | NetRequest>) => {
   const msg = event.data;
   if (msg.type === "init") {
     if (initialization) throw new Error("Network helper is already initialized");
-    initialization = initialize(msg.ring).catch(reportWorkerError);
+    initialization = initialize(msg.ring, msg.relay).catch(reportWorkerError);
+    return;
+  }
+  if (msg.type === "dispose") {
+    void dispose().then(() => self.postMessage({ type: "disposed" })).catch(reportWorkerError);
     return;
   }
   if (helper) helper.handle(msg);
@@ -33,19 +39,39 @@ function reportWorkerError(error: unknown): void {
   queueMicrotask(() => { throw error; });
 }
 
-async function initialize(ring: SharedArrayBuffer): Promise<void> {
+async function initialize(ring: SharedArrayBuffer, relayInit?: RelayInit): Promise<void> {
   namespace = await NetNamespace.create(() => {
     if (stopped) throw new Error("Network helper is stopped");
   });
   if (stopped) return namespace.dispose();
-  helper = new NetHelper(ring, namespace, { listening: serve, stopped: unserve });
+  if (relayInit) {
+    const [{ createRelayConnect }, { createNodeWebSocket }] = await Promise.all([
+      import("waffle-relay"), import("waffle-relay/node"),
+    ]);
+    const client = createRelayConnect({
+      endpoint: relayInit.endpoint,
+      getToken: () => relayInit.token,
+      carriers: ["websocket"],
+      webSocket: createNodeWebSocket(relayInit.origin),
+    });
+    relay = client;
+  }
+  helper = new NetHelper(ring, namespace, { listening: serve, stopped: unserve }, relay?.connect);
 }
 
-function dispose(): void {
+async function dispose(): Promise<void> {
   if (stopped) return;
   stopped = true;
-  try { helper?.dispose(); }
-  finally { namespace?.dispose(); }
+  try {
+    helper?.dispose();
+  } finally {
+    try {
+      namespace?.dispose();
+    } finally {
+      await relay?.close();
+      relay = undefined;
+    }
+  }
 }
 
 function serve(port: number): void {
