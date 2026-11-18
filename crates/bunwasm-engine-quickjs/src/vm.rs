@@ -83,6 +83,8 @@ pub extern "C" fn quickjs_memory_telemetry_refresh() -> *const QuickJsMemoryTele
 }
 
 unsafe extern "C" {
+    fn JS_bunwasm_GcTriggerBefore(rt: *mut qjs::JSRuntime);
+    fn JS_bunwasm_GcTriggerAfterEmit(rt: *mut qjs::JSRuntime);
     fn JS_bunwasm_MemoryTelemetry(rt: *mut qjs::JSRuntime) -> *const QuickJsMemoryTelemetry;
     fn JS_bunwasm_RefreshMemoryTelemetry(rt: *mut qjs::JSRuntime) -> *const QuickJsMemoryTelemetry;
     fn JS_bunwasm_GetAllocationFailure(
@@ -532,7 +534,11 @@ impl Engine for QuickJs {
     }
 
     fn gc(&self) {
+        // SAFETY: the runtime is live; snapshots do not allocate or enter JS.
+        unsafe { JS_bunwasm_GcTriggerBefore(self.0.runtime_raw) };
         self.ctx().run_gc();
+        // SAFETY: capture follows the existing collection, before bounded output.
+        unsafe { JS_bunwasm_GcTriggerAfterEmit(self.0.runtime_raw) };
     }
 
     fn memory_usage(&self) -> Val {
