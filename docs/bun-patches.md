@@ -20,7 +20,7 @@ Each row has one class. A file with independent changes has separate rows.
 | [Bun public transpiler adapter](#public-transpiler-adapter) | Port | Adapt the real Rust parse/print and scan paths to the engine-independent native boundary. |
 | [Generated `bun:wrap` helpers](#bun-wrap-helpers) | Host feature | Load Bun's unmodified runtime helpers through the builtin registry. |
 | [Partial strict comparison](#partial-strict-comparison) | Port | Translate Bun's native partial-comparison rules to TypeScript for all engines. |
-| [Small public runtime adapters](#small-public-runtime-adapters) | Host feature | Original matcher, native and browser promise reaction, version, web-brand and resolver-diagnostic adapters. |
+| [Small public runtime adapters](#small-public-runtime-adapters) | Host feature | Original matcher with saved timer capture, native and browser promise reaction, version, web-brand and resolver-diagnostic adapters. |
 | [YAML boxed coercion](#yaml-boxed-coercion) | Host feature | Original wrapper conversion preserves user coercion errors and indentation semantics. |
 | [Test fake-clock adapter](#test-fake-clock) | Host feature | Original TypeScript scheduler and Date adapter shared by all engines. |
 | [`jsc/webkit-wasi.patch`, C-loop host interruption](#engine-interruption) | Host feature | Poll the process host at saved interpreter trap points; preserve native uncatchable termination. |
@@ -2221,7 +2221,12 @@ from `src/js/internal/assert/assertion_error.ts` at the same revision.
 Class **Host feature**. `src/js/test_matchers.ts`, `web_brand.ts` and
 `resolve_message.ts` are original bun-wasm implementations of public contracts.
 The test adapter handles returned promises and tracks assertions through test
-completion. An async `toThrow` returns a thenable; the runner waits for
+completion. Lazy matcher initialization captures `bootstrap.js`'s saved
+`internal.timers.setTimeout`, not the mutable global. This preserves its existing
+real/fake-clock routing when callers replace `globalThis.setTimeout`. The behavior
+reference is Bun's `test/js/bun/test/test-timers.test.ts` at
+`9510e74152073d850a18758ca41114d8f214ffa6`; no upstream implementation is copied.
+An async `toThrow` returns a thenable; the runner waits for
 unawaited checks before completing the invocation. Returned values use the
 existing native promise brand and the engine reaction hook. QuickJS calls its
 embedding `JS_PromiseThen` API. `crates/bunwasm-jsc/cpp/helpers.cpp` calls

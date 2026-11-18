@@ -1,4 +1,5 @@
 (function (internal: {
+  timers: Pick<BunWasm.Internal["realTimers"], "setTimeout">;
   isPromise(value: unknown): boolean;
   promiseState(value: Promise<unknown>): string;
   promiseThen<T, U>(value: Promise<T>, fulfilled: (value: T) => U, rejected?: (error: unknown) => U): Promise<U>;
@@ -8,7 +9,7 @@
   type Failure = { params?: string; body: string; raw?: boolean } | null;
 
   const promiseThen = internal.promiseThen;
-  const schedule = setTimeout.bind(globalThis);
+  const schedule = internal.timers.setTimeout;
 
   function isPromise<T>(value: T | Promise<T>): value is Promise<T> {
     return internal.isPromise(value);
