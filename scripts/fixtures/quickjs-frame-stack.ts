@@ -6,6 +6,69 @@ declare function collectGarbage(): void;
 declare function callWith(fn: unknown, receiver: unknown, ...args: unknown[]): unknown;
 declare function otherRealm(source: string): unknown;
 
+report("getter own and prototype receiver", () => {
+  const own = { tag: "own", get value() { return this.tag; } };
+  const inherited = Object.create(own);
+  inherited.tag = "inherited";
+  return [own.value, inherited.value].join();
+});
+report("getter method keeps receiver", () => {
+  const object = { tag: "receiver", get method() { return function (this: { tag: string }) { return this.tag; }; } };
+  return object.method();
+});
+report("getter super receivers", () => {
+  class Parent { get value() { return this.constructor.name; } static get value() { return this.name; } }
+  class Child extends Parent { override get value() { return super.value; } static override get value() { return super.value; } }
+  const home = { __proto__: { get value() { return this.tag; } }, tag: "home", read() { return super.value; } };
+  return [new Child().value, Child.value, home.read(), home.read.call({ tag: "borrowed" })].join();
+});
+report("getter replaces and deletes itself during collection", () => {
+  const object = { get value(): string { Object.defineProperty(this, "value", { value: "replaced", configurable: true }); collectGarbage(); return "selected"; } };
+  const first = object.value;
+  const deleting = { get value(): string { delete this.value; collectGarbage(); return "deleted"; } };
+  return [first, object.value, deleting.value, deleting.value].join();
+});
+report("getter setter only and formal padding", () => {
+  const object = Object.defineProperties({}, {
+    setter: { set(_value: unknown) {} },
+    value: { get: function (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown, f: unknown) { return [a, b, c, d, e, f, arguments.length, new.target].join(); } },
+  });
+  return [object.setter, object.value].join(" | ");
+});
+report("getter throw preserves finally and identity", () => {
+  const log: string[] = [];
+  const token = {};
+  const object = { get value(): never { try { throw token; } finally { log.push("getter"); } } };
+  try { try { void object.value; } finally { log.push("caller"); } } catch (error) { log.push(String(error === token)); }
+  return log.join();
+});
+report("getter computed super key coerced once", () => {
+  const log: string[] = [];
+  const key = { toString() { log.push("key"); return "value"; } };
+  const home = { __proto__: { get value() { log.push("getter"); return this.tag; } }, tag: "home", read() { return super[key]; } };
+  return [home.read(), log.join()].join(" | ");
+});
+report("getter key coercion throw precedes lookup", () => {
+  const home = { __proto__: { get value() { throw new Error("lookup"); } }, read() { return super[{ toString() { throw new Error("key"); } }]; } };
+  return home.read();
+});
+report("getter foreign class error realm", () => {
+  const Foreign = otherRealm("(class GetterConstructor {})");
+  const foreignType = otherRealm("TypeError.prototype");
+  const object = Object.defineProperty({}, "value", { get: Foreign });
+  try { return object.value; } catch (error) { return [error instanceof TypeError, Object.getPrototypeOf(error) === foreignType].join(); }
+});
+report("getter nested native entry and coroutine", () => {
+  const object = { get value() { collectGarbage(); return [3].map(n => n + 1)[0]; } };
+  function* read() { yield object.value; return object.value; }
+  const iterator = read();
+  return [object.value, iterator.next().value, iterator.next().value, object.value].join();
+});
+report("getter trace has no native accessor frame", () => {
+  const object = { get value() { return String(new Error("getter").stack).split("\n").slice(0, 3).map(line => line.trim()).join(" < "); } };
+  return object.value;
+});
+
 function report(label: string, action: () => unknown): void {
   let result: string;
   try { result = String(action()); } catch (error) { result = `threw ${(error as Error).name}: ${(error as Error).message}`; }

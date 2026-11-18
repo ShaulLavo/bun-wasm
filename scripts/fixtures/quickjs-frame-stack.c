@@ -1076,6 +1076,57 @@ static void inline_calls(JSRuntime *rt, JSContext *ctx)
     check(set_limit(rt, 2 * 1024 * 1024) == 0, "the frame limit is restored after the inline checks");
 }
 
+static void ordinary_getters(JSRuntime *rt, JSContext *ctx)
+{
+    static const char *const deep[] = {
+        "(function () { var n = 4096, o = { get value() { return n-- ? 1 + o.value : 0; } }; return o.value; })()",
+        "(function () { var n = 4096, o = Object.create({ get value() { return n-- ? 1 + o.value : 0; } }); return o.value; })()",
+        "(function () { var n = 4096, o = { get value() { return n-- ? o.method() : function () { return 4096; }; }, method() { return o.value; } }; return o.value(); })()",
+        "(function () { var n = 4096; class A { get value() { return n-- ? 1 + this.value : 0; } } class B extends A { get value() { return super.value; } } return new B().value; })()",
+        "(function () { var n = 4096, o = {}; Object.defineProperty(o, 'value', { get: function (a,b,c,d,e,f) { return n-- ? 1 + o.value : arguments.length; } }); return o.value; })()",
+    };
+    static const char unbounded[] = "(function () { var o = { get value() { return 1 + o.value; } }; return o.value; })()";
+    Interrupt state = { 0, 2 };
+    size_t live, committed, index;
+    long total, request, denied = 0;
+
+    check(trim_to(rt, 4 * 1024 * 1024), "storage is trimmed before ordinary getters");
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, 32 * 1024);
+    for (index = 0; index < sizeof(deep) / sizeof(deep[0]); index++)
+        check(outcome(ctx, deep[index], 4096) == DONE, "own, inherited, method, super and padded getters complete 4096 levels at 32 KiB");
+    JS_SetMaxStackSize(rt, AMPLE_STACK);
+    usage(rt, &live, &committed);
+    check(live == 0 && held_agrees(rt), "normal getter returns release every frame");
+    check(outcome(ctx, unbounded, 0) == REFUSED, "unbounded getters are refused with RangeError");
+    usage(rt, &live, &committed);
+    check(live == 0 && committed <= segment_charge, "refused getters retain only permitted spare storage");
+
+    check(trim_to(rt, 4 * 1024 * 1024), "getter fault counting starts without a spare");
+    memory.frame_requests = 0;
+    check(outcome(ctx, deep[4], 4096) == DONE, "padded getters complete before fault injection");
+    total = memory.frame_requests;
+    for (request = 1; request <= total; request++) {
+        check(trim_to(rt, 4 * 1024 * 1024), "storage is trimmed before a getter segment denial");
+        memory.frame_requests = 0;
+        memory.fail_at = request;
+        denied += outcome(ctx, deep[4], 4096) == NO_MEMORY;
+        memory.fail_at = -1;
+        usage(rt, &live, &committed);
+        check(live == 0 && held_agrees(rt), "denied getter segments release every frame and owned function");
+        check(outcome(ctx, SHALLOW, 42) == DONE, "ordinary calls recover after every getter segment denial");
+    }
+    check(total > 1 && denied == total, "every getter segment denial propagates its allocation exception");
+    JS_SetInterruptHandler(rt, interrupt, &state);
+    check(outcome(ctx, unbounded, 0) == INTERRUPTED, "interrupts unwind a deep ordinary getter chain");
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    check(state.calls == 2, "getter entries poll until termination is requested");
+    usage(rt, &live, &committed);
+    check(live == 0 && held_agrees(rt), "interrupted getters release every owned frame");
+    check(outcome(ctx, deep[0], 4096) == DONE, "getters recover after interruption");
+    check(trim_to(rt, 2 * 1024 * 1024), "storage is restored after getter checks");
+}
+
 static void continuation_calls(JSRuntime *rt, JSContext *ctx)
 {
     static const char *const deep[] = {
@@ -1530,6 +1581,7 @@ static void contract_on(const Profile *chosen)
     chunk_faults(rt, ctx);
     native_guard(rt, ctx);
     inline_calls(rt, ctx);
+    ordinary_getters(rt, ctx);
     continuation_calls(rt, ctx);
     refusal_formatting(rt, ctx);
     if (chosen->byte_exact)
