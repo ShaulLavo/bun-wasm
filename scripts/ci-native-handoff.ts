@@ -7,8 +7,25 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 const archiveNames = ["target.tar.zst", "cargo.tar.zst", "sources.tar.zst"] as const;
 const transferNames = ["target.tar.zst", "cargo.tar.zst", "sources.tar.zst", "manifest.json"] as const;
 type ArchiveName = typeof archiveNames[number];
+type ConsumerName = "rust";
+type HandoffRoot = { readonly archive: ArchiveName; readonly consumer: ConsumerName; readonly path: string };
 type GitDirectory = { archive: ArchiveName; path: string; bare: boolean };
 type Context = ReturnType<typeof context>;
+
+// These roots are the closure observed by the clean Rust consumer. The producer's
+// complete target tree is deliberately excluded: debug outputs and unrelated build
+// lanes never cross this boundary. Keep each root named so a new consumer must prove
+// its need in the manifest and tests before it can enlarge the handoff.
+const handoffRoots = [
+  { archive: "target.tar.zst", consumer: "rust", path: ".ci-input-times.json" },
+  { archive: "target.tar.zst", consumer: "rust", path: "release" },
+  { archive: "target.tar.zst", consumer: "rust", path: "wasm32-wasip1/release" },
+  { archive: "cargo.tar.zst", consumer: "rust", path: "registry" },
+  { archive: "cargo.tar.zst", consumer: "rust", path: "git" },
+  { archive: "cargo.tar.zst", consumer: "rust", path: "bin/cargo-machete" },
+  { archive: "sources.tar.zst", consumer: "rust", path: "vendor/bun" },
+  { archive: "sources.tar.zst", consumer: "rust", path: "vendor/boringssl" },
+] as const satisfies readonly HandoffRoot[];
 
 function required(name: string): string {
   const value = process.env[name];
@@ -42,11 +59,11 @@ function context() {
   };
 }
 function layout(state: Context) {
-  return [
-    { name: archiveNames[0], directory: state.target, roots: ["."] },
-    { name: archiveNames[1], directory: state.cargo, roots: ["registry", "git", "bin/cargo-machete"] },
-    { name: archiveNames[2], directory: state.workspace, roots: ["vendor/bun", "vendor/boringssl"] },
-  ];
+  return archiveNames.map(name => {
+    const directory = name === "target.tar.zst" ? state.target : name === "cargo.tar.zst" ? state.cargo : state.workspace;
+    const roots = handoffRoots.filter(root => root.archive === name).map(root => root.path);
+    return { name, directory, roots };
+  });
 }
 function safeRelative(path: string): string {
   if (!path || isAbsolute(path) || path.split("/").includes("..") || /[\r\n\0]/.test(path)) throw new Error(`Unsafe archive path: ${path}`);
@@ -102,6 +119,11 @@ function inventory(directory: string, roots: string[], archive: ArchiveName, rep
   for (const root of roots) visit(root);
   return paths;
 }
+
+function allowlisted(path: string, archive: ArchiveName): boolean {
+  const safe = safeRelative(path).replace(/\/$/, "");
+  return handoffRoots.some(root => root.archive === archive && (safe === root.path || safe.startsWith(`${root.path}/`)));
+}
 async function hash(path: string): Promise<string> {
   const digest = createHash("sha256");
   for await (const chunk of createReadStream(path)) digest.update(chunk);
@@ -112,6 +134,34 @@ function shell(script: string, ...args: string[]): void {
 }
 function commandOutput(command: string, args: string[]): string {
   return execFileSync(command, args, { encoding: "utf8" }).trim();
+}
+async function validateTransferPaths(transfer: string, archive: ArchiveName): Promise<void> {
+  const child = spawn("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", 'tar --posix -xOf "$1" "$2" | zstd -dc | tar --posix -tf -', "native-handoff", transfer, archive], { stdio: ["ignore", "pipe", "pipe"] });
+  let pending = "";
+  let error: Error | undefined;
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", chunk => {
+    if (error) return;
+    pending += chunk;
+    const lines = pending.split("\n");
+    pending = lines.pop() ?? "";
+    for (const path of lines) {
+      if (!path || allowlisted(path, archive)) continue;
+      error = new Error(`Native archive path is not allowlisted: ${archive}`);
+      child.kill("SIGTERM");
+      return;
+    }
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", chunk => { stderr += chunk; });
+  const status = await new Promise<number>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", code => resolve(code ?? 1));
+  });
+  if (pending && !allowlisted(pending, archive)) error = new Error(`Native archive path is not allowlisted: ${archive}`);
+  if (error) throw error;
+  if (status !== 0) throw new Error(`Unable to inspect ${archive} paths: ${stderr.trim()}`);
 }
 async function transferMember(transfer: string, name: string, consume: (stream: AsyncIterable<Buffer>) => Promise<void>): Promise<void> {
   const child = spawn("tar", ["--posix", "-xOf", transfer, name], { stdio: ["ignore", "pipe", "pipe"] });
@@ -166,7 +216,7 @@ async function packArchives(state: Context, bundle: string, scratch: string): Pr
     console.log(JSON.stringify({ archive: item.name, bytes: statSync(join(bundle, item.name)).size, packMs: Math.round(performance.now() - start) }));
   }
   const bun = { head: git(join(state.workspace, "vendor/bun"), "rev-parse", "HEAD"), tree: git(join(state.workspace, "vendor/bun"), "rev-parse", "HEAD^{tree}") };
-  const manifest = { schema: 1, identity: state.identity, archives, repositories, bun };
+  const manifest = { schema: 2, identity: state.identity, allowlist: handoffRoots, archives, repositories, bun };
   const path = join(bundle, "manifest.json");
   writeFileSync(path, JSON.stringify(manifest));
   return path;
@@ -201,10 +251,14 @@ async function inspect(state: Context, transfer: string) {
   const manifestBytes = transferBytes(transfer, "manifest.json");
   if (createHash("sha256").update(manifestBytes).digest("hex") !== process.env.NATIVE_QUALITY_MANIFEST_SHA256) throw new Error("Native manifest digest mismatch");
   const manifest = object(JSON.parse(manifestBytes.toString("utf8")));
-  if (manifest.schema !== 1 || JSON.stringify(manifest.identity) !== JSON.stringify(state.identity)) throw new Error("Foreign native handoff identity");
+  if (manifest.schema !== 2 || JSON.stringify(manifest.identity) !== JSON.stringify(state.identity)) throw new Error("Foreign native handoff identity");
+  if (JSON.stringify(manifest.allowlist) !== JSON.stringify(handoffRoots)) throw new Error("Native handoff allowlist mismatch");
   const archives = object(manifest.archives);
   if (JSON.stringify(Object.keys(archives)) !== JSON.stringify(archiveNames)) throw new Error("Native archive whitelist mismatch");
-  for (const name of archiveNames) if (archives[name] !== await hashTransferMember(transfer, name)) throw new Error(`Native archive digest mismatch: ${name}`);
+  for (const name of archiveNames) {
+    if (archives[name] !== await hashTransferMember(transfer, name)) throw new Error(`Native archive digest mismatch: ${name}`);
+    await validateTransferPaths(transfer, name);
+  }
   if (!Array.isArray(manifest.repositories)) throw new Error("Missing Git metadata inventory");
   const repositories = manifest.repositories.map(parseGit);
   preflightDestinations(state);

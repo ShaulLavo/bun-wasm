@@ -142,7 +142,7 @@ function runFixture(root: string, run: Parameters<typeof fixture>[0]): void {
   const workspace = join(root, "repo"), temp = join(root, "temp"), cargo = join(temp, "cargo");
   repository(workspace);
   repository(join(workspace, "vendor/bun"));
-  for (const path of ["target/deps", "vendor/boringssl", "scripts"]) mkdirSync(join(workspace, path), { recursive: true });
+  for (const path of ["target/release/deps", "target/wasm32-wasip1/release", "vendor/boringssl", "scripts"]) mkdirSync(join(workspace, path), { recursive: true });
   for (const path of ["registry/cache", "git/db/public/objects", "bin"]) mkdirSync(join(cargo, path), { recursive: true });
   git(join(cargo, "git/db/public"), "init", "--bare", "-q");
   repository(join(cargo, "git/checkouts/public/abc"));
@@ -156,11 +156,13 @@ function runFixture(root: string, run: Parameters<typeof fixture>[0]): void {
     .replace(/^BUN_COMMIT=[a-f0-9]{40}$/m, `BUN_COMMIT=${bunHead}`)
     .replace('  echo "vendor/bun source verified at', '  printf verified > "$RUNNER_TEMP/source-verified"\n  echo "vendor/bun source verified at');
   writeFileSync(join(workspace, "scripts/sync-bun.sh"), verifier);
-  writeFileSync(join(workspace, "target/deps/native"), "compiled fixture bytes\n", { mode: 0o751 });
-  utimesSync(join(workspace, "target/deps/native"), 1234567890.125, 1234567890.125);
-  symlinkSync("native", join(workspace, "target/deps/link"));
-  chmodSync(join(workspace, "target/deps"), 0o750);
-  utimesSync(join(workspace, "target/deps"), 1234567890.125, 1234567890.125);
+  writeFileSync(join(workspace, "target/release/deps/native"), "compiled fixture bytes\n", { mode: 0o751 });
+  utimesSync(join(workspace, "target/release/deps/native"), 1234567890.125, 1234567890.125);
+  symlinkSync("native", join(workspace, "target/release/deps/link"));
+  chmodSync(join(workspace, "target/release/deps"), 0o750);
+  utimesSync(join(workspace, "target/release/deps"), 1234567890.125, 1234567890.125);
+  writeFileSync(join(workspace, "target/.ci-input-times.json"), "fixture timestamps\n");
+  writeFileSync(join(workspace, "target/unlisted-debug-output"), "must not be handed off\n");
   writeFileSync(join(workspace, "vendor/boringssl/header.h"), "public fixture\n");
   writeFileSync(join(cargo, "registry/cache/public"), "public crate\n");
   writeFileSync(join(cargo, "bin/cargo-machete"), "fixture binary\n", { mode: 0o755 });
@@ -202,14 +204,15 @@ test("real workflow scripts preserve bytes, file modes, symlinks, mtimes and ups
       timeout: 10000,
     });
     expect(imported.status, imported.stderr).toBe(0);
-    const path = join(root, "repo/target/deps/native");
+    const path = join(root, "repo/target/release/deps/native");
     expect(readFileSync(path, "utf8")).toBe("compiled fixture bytes\n");
     expect(statSync(path).mode & 0o777).toBe(0o751);
     expect(statSync(path).mtimeMs).toBe(1234567890125);
-    expect(statSync(join(root, "repo/target/deps")).mode & 0o777).toBe(0o750);
-    expect(statSync(join(root, "repo/target/deps")).mtimeMs).toBe(1234567890125);
-    expect(lstatSync(join(root, "repo/target/deps/link")).isSymbolicLink()).toBe(true);
-    expect(readlinkSync(join(root, "repo/target/deps/link"))).toBe("native");
+    expect(statSync(join(root, "repo/target/release/deps")).mode & 0o777).toBe(0o750);
+    expect(statSync(join(root, "repo/target/release/deps")).mtimeMs).toBe(1234567890125);
+    expect(lstatSync(join(root, "repo/target/release/deps/link")).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(join(root, "repo/target/release/deps/link"))).toBe("native");
+    expect(existsSync(join(root, "repo/target/unlisted-debug-output"))).toBe(false);
     expect(git(join(root, "repo/vendor/bun"), "rev-parse", "HEAD")).toBe(expectedHead);
     expect(git(join(root, "repo/vendor/bun"), "config", "--local", "--list")).not.toContain("extraheader");
     expect(git(join(root, "temp/cargo/git/db/public"), "rev-parse", "--is-bare-repository")).toBe("true");
@@ -316,7 +319,7 @@ function corruptNativeArchive(path: string, root: string): void {
   try {
     const tar = execFileSync("zstd", ["-dc", path]);
     execFileSync("tar", ["--posix", "-xf", "-", "-C", archive], { input: tar });
-    writeFileSync(join(archive, "deps/native"), "modified fixture bytes\n");
+    writeFileSync(join(archive, "release/deps/native"), "modified fixture bytes\n");
     const updated = execFileSync("tar", ["--posix", "-C", archive, "-cf", "-", "."]);
     execFileSync("zstd", ["-f", "-o", path], { input: updated, stdio: ["pipe", "ignore", "ignore"] });
   } finally {
