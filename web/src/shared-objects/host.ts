@@ -30,6 +30,7 @@ export function bindSharedObjectHost(service: SharedObjects, host: SharedHostLif
   active();
   routes.enable();
   const mailbox = service.mailbox;
+  mailbox?.watch(() => { if (host.active()) host.wake(); });
   return {
     begin,
     read,

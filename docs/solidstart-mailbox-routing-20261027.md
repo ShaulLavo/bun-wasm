@@ -14,6 +14,8 @@ The retained mailbox code supplied the unsigned cursor arithmetic, terminal malf
 
 `createBunExecutor.setup()` already exports the private service when the runtime explicitly supplies `sharedObjects`. `EngineHost.valueNatives()` already calls `bindSharedObjectHost()`, and bootstrap takes `native.sharedObjects` into the worker factory. The wrapper now carries the mailbox and route methods and enables that installed capability. A bare service keeps routes disabled. An uninstalled worker keeps its existing channel path.
 
+The renewed idle-receiver adapter uses the existing mailbox subscription to wake an active installed host. Its native fixture runs the cached synchronous call without a receiver polling loop. This is an original Bun host binding and test adapter, with no new upstream patch. Outbox acceptance still describes durable transport ownership, separately from destination visibility before a user atomic notification.
+
 Active port IDs include the service owner. The broker tracks endpoint versions and ownership. A restored binding that arrives before its moving record waits in a bounded registration map. Incoming mailbox packets enter the worker's direct delivery function. They use the existing native `utf8Decode` ABI, without constructing a guest `TextDecoder`.
 
 ## Transfer transaction
