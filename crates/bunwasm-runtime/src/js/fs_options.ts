@@ -2,8 +2,12 @@
   return function createFsOptions(native: {
     stat(path: string, link: boolean): { mode: number };
     readdir(path: string): [string, string][];
-    mkdir(path: string, recursive: boolean): unknown;
+    mkdir(path: string, recursive: boolean, mode?: number, umask?: number): unknown;
     copyFile(from: string, to: string, mode: number): void;
+    readlink?(path: string): string;
+    symlink?(target: string, path: string): void;
+    unlink?(path: string): void;
+    chmod?(path: string, mode: number): void;
   }, absolute: (path: string) => string, inspect: (value: unknown) => string = String) {
     const stringFlags: Record<string, number> = {
       r: 0, "r+": 2, rs: 1052672, sr: 1052672, "rs+": 1052674, "sr+": 1052674,
@@ -50,46 +54,115 @@
 
     const { Stats, BigIntStats, makeStats } = createStats();
 
-    type CopyOptions = { recursive?: boolean; force?: boolean; errorOnExist?: boolean; filter?: (from: string, to: string) => boolean | Promise<boolean> };
+    type CopyOptions = {
+      recursive?: boolean;
+      force?: boolean;
+      errorOnExist?: boolean;
+      dereference?: boolean;
+      verbatimSymlinks?: boolean;
+      filter?: (from: string, to: string) => boolean | Promise<boolean>;
+    };
     function copyError(code: string, from: string, to: string): Error {
-      return Object.assign(new Error(`${code}: cannot copy '${from}' to '${to}'`), { code, path: from, dest: to, syscall: "cp" });
+      const path = code === "ERR_FS_EISDIR" ? from : to;
+      return Object.assign(new Error(`${code}: cannot copy '${from}' to '${to}'`), { code, path, dest: to, syscall: "cp" });
     }
     function isCode(error: unknown, code: string): boolean {
       return error !== null && typeof error === "object" && "code" in error && error.code === code;
     }
-    function copyEntry(from: string, to: string, options: CopyOptions): boolean {
-      const src = absolute(from), dest = absolute(to);
-      const directory = (native.stat(src, false).mode & 0o170000) === 0o040000;
-      if (src === dest || (directory && dest.startsWith(src.endsWith("/") ? src : `${src}/`))) throw copyError("ERR_FS_CP_EINVAL", from, to);
-      if (directory && !options.recursive) throw copyError("ERR_FS_EISDIR", from, to);
-      if (directory) { native.mkdir(dest, true); return true; }
-      const parent = dest.replace(/\/+$/, "").replace(/\/[^/]*$/, "") || "/";
+    function tryStat(path: string, link: boolean): { mode: number } | null {
+      try {
+        return native.stat(path, link);
+      } catch (error) {
+        if (isCode(error, "ENOENT")) return null;
+        throw error;
+      }
+    }
+    function parentDir(path: string): string {
+      return path.replace(/\/+$/, "").replace(/\/[^/]*$/, "") || "/";
+    }
+    function ensureParent(dest: string): void {
+      const parent = parentDir(dest);
       try {
         native.stat(parent, false);
       } catch (error) {
         if (!isCode(error, "ENOENT")) throw error;
         native.mkdir(parent, true);
       }
+    }
+    function resolvePosix(base: string, rel: string): string {
+      const parts = (rel.startsWith("/") ? rel : `${base}/${rel}`).split("/");
+      const out: string[] = [];
+      for (const part of parts) {
+        if (!part || part === ".") continue;
+        if (part === "..") out.pop();
+        else out.push(part);
+      }
+      return `/${out.join("/")}`;
+    }
+    function copySymlink(src: string, dest: string, from: string, to: string, destExists: boolean, options: CopyOptions): void {
+      if (destExists && options.force === false) {
+        if (options.errorOnExist) throw copyError("ERR_FS_CP_EEXIST", from, to);
+        return;
+      }
+      if (destExists) native.unlink?.(dest);
+      const rawTarget = native.readlink!(src);
+      const target = options.verbatimSymlinks || rawTarget.startsWith("/") ? rawTarget : resolvePosix(parentDir(src), rawTarget);
+      native.symlink!(target, dest);
+    }
+    function copyEntry(from: string, to: string, options: CopyOptions): { isDir: boolean; mode: number | null } {
+      const src = absolute(from), dest = absolute(to);
+      const dereference = options.dereference === true;
+      const srcStat = native.stat(src, !dereference);
+      const srcKind = srcStat.mode & 0o170000;
+      const directory = srcKind === 0o040000;
+      const symlink = srcKind === 0o120000;
+      if (src === dest || (directory && dest.startsWith(src.endsWith("/") ? src : `${src}/`))) throw copyError("ERR_FS_CP_EINVAL", from, to);
+      if (directory && !options.recursive) throw copyError("ERR_FS_EISDIR", from, to);
+      const destLstat = tryStat(dest, true);
+      const destStat = destLstat && (destLstat.mode & 0o170000) === 0o120000 ? (tryStat(dest, false) ?? destLstat) : destLstat;
+      const destIsDir = destStat !== null && (destStat.mode & 0o170000) === 0o040000;
+      if (directory) {
+        if (destStat !== null && !destIsDir) throw copyError("ERR_FS_CP_DIR_TO_NON_DIR", from, to);
+        if (destLstat === null) {
+          native.mkdir(dest, true);
+          return { isDir: true, mode: srcStat.mode & 0o7777 };
+        }
+        return { isDir: true, mode: null };
+      }
+      if (destIsDir) throw copyError("ERR_FS_CP_NON_DIR_TO_DIR", from, to);
+      ensureParent(dest);
+      if (symlink && native.readlink && native.symlink) {
+        copySymlink(src, dest, from, to, destLstat !== null, options);
+        return { isDir: false, mode: null };
+      }
       try {
         native.copyFile(src, dest, options.force === false ? 1 : 0);
       } catch (error) {
         if (options.force !== false || !isCode(error, "EEXIST")) throw error;
-        if ((native.stat(dest, false).mode & 0o170000) === 0o040000) throw copyError("ERR_FS_CP_NON_DIR_TO_DIR", from, to);
         if (options.errorOnExist) throw copyError("ERR_FS_CP_EEXIST", from, to);
+        return { isDir: false, mode: null };
       }
-      return false;
+      native.chmod?.(dest, srcStat.mode & 0o7777);
+      return { isDir: false, mode: null };
     }
     function childPath(parent: string, name: string): string { return `${parent.endsWith("/") ? parent.slice(0, -1) : parent}/${name}`; }
     function cpSync(from: string, to: string, options: CopyOptions = {}): void {
       const accepted = options.filter ? options.filter(from, to) : true;
       if (typeof accepted !== "boolean") throw Object.assign(new TypeError("options.filter must return a boolean"), { code: "ERR_INVALID_RETURN_VALUE" });
-      if (!accepted || !copyEntry(from, to, options)) return;
+      if (!accepted) return;
+      const entry = copyEntry(from, to, options);
+      if (!entry.isDir) return;
       for (const [name] of native.readdir(absolute(from))) cpSync(childPath(from, name), childPath(to, name), options);
+      if (entry.mode !== null) native.chmod?.(absolute(to), entry.mode);
     }
     async function cp(from: string, to: string, options: CopyOptions = {}): Promise<void> {
       const accepted = options.filter ? await options.filter(from, to) : true;
-      if (!accepted || !copyEntry(from, to, options)) return;
+      if (typeof accepted !== "boolean") throw Object.assign(new TypeError("options.filter must return a boolean"), { code: "ERR_INVALID_RETURN_VALUE" });
+      if (!accepted) return;
+      const entry = copyEntry(from, to, options);
+      if (!entry.isDir) return;
       for (const [name] of native.readdir(absolute(from))) await cp(childPath(from, name), childPath(to, name), options);
+      if (entry.mode !== null) native.chmod?.(absolute(to), entry.mode);
     }
     return { flagsNumber, parseFileMode, Stats, BigIntStats, makeStats, timeSpec, cpSync, cp };
   };

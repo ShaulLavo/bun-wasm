@@ -42,11 +42,15 @@ function fixture() {
     exists: host.existsSync,
     stat(file: string, link: boolean, bigint = false) { return metadata(link ? host.lstatSync(file, { bigint }) : host.statSync(file, { bigint })); },
     fstat(fd: number, bigint = false) { return metadata(host.fstatSync(fd, { bigint })); },
-    mkdir(file: string, recursive: boolean) { return host.mkdirSync(file, { recursive }); },
+    mkdir(file: string, recursive: boolean, mode?: number) { return host.mkdirSync(file, { recursive, mode }); },
     readdir(file: string) { return host.readdirSync(file, { withFileTypes: true }).map(entry => [entry.name, entry.isDirectory() ? "dir" : "file"]); },
     copyFile: host.copyFileSync,
     copyDir(from: string, to: string) { host.cpSync(from, to, { recursive: true }); },
+    readlink: host.readlinkSync,
     symlink: host.symlinkSync,
+    unlink: host.unlinkSync,
+    chmod: host.chmodSync,
+    fchmod: host.fchmodSync,
     utf8Decode(bytes: Uint8Array) { return Buffer.from(bytes).toString(); },
   };
   const factory = runInNewContext(source, { Uint8Array, ArrayBuffer, URL, Date, FinalizationRegistry });
@@ -210,8 +214,12 @@ test("file copies retain source and destination symlink behavior", async () => {
   host.writeFileSync(target, "old");
   host.symlinkSync(target, destinationLink);
   fs.cpSync(sourceLink, path.join(root, "copied-link"));
-  expect(host.lstatSync(path.join(root, "copied-link")).isSymbolicLink()).toBe(false);
+  expect(host.lstatSync(path.join(root, "copied-link")).isSymbolicLink()).toBe(true);
+  expect(host.readlinkSync(path.join(root, "copied-link"))).toBe(from);
   expect(host.readFileSync(path.join(root, "copied-link"), "utf8")).toBe("asset");
+  fs.cpSync(sourceLink, path.join(root, "dereferenced-link"), { dereference: true });
+  expect(host.lstatSync(path.join(root, "dereferenced-link")).isSymbolicLink()).toBe(false);
+  expect(host.readFileSync(path.join(root, "dereferenced-link"), "utf8")).toBe("asset");
   await fs.promises.cp(from, destinationLink);
   expect(host.lstatSync(destinationLink).isSymbolicLink()).toBe(true);
   expect(host.readFileSync(target, "utf8")).toBe("asset");

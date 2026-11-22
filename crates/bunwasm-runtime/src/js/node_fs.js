@@ -302,6 +302,10 @@
     return internal.concatBytes(chunks);
   }
 
+  function currentUmask() {
+    return typeof process !== "undefined" && typeof process.umask === "function" ? process.umask() : 0o022;
+  }
+
   function writeFileSync(path, data, options) {
     if (typeof path !== "number" && typeof path !== "string") path = toPath(path);
     const encoding = encodingOf(options);
@@ -311,7 +315,7 @@
       native.write(path, bytes, -1);
       return;
     }
-    withPath(path, (abs) => native.writeFileFlags(abs, bytes, flagsNumber(flag), parseFileMode(options && typeof options === "object" ? options.mode : undefined, "mode", 0o666)));
+    withPath(path, (abs) => native.writeFileFlags(abs, bytes, flagsNumber(flag), parseFileMode(options && typeof options === "object" ? options.mode : undefined, "mode", 0o666), currentUmask()));
   }
 
   function appendFileSync(path, data, options) {
@@ -353,9 +357,8 @@
       throw Object.assign(new TypeError(`The "recursive" property must be of type boolean, got ${kind}`), { code: "ERR_INVALID_ARG_TYPE" });
     }
     const recursive = given === true;
-    // Node validates the mode (a number or string argument, or options.mode); WASI applies none.
-    parseFileMode(options && typeof options === "object" ? options.mode : options, "mode", 0o777);
-    const created = withPath(path, (abs) => native.mkdir(abs, recursive));
+    const mode = parseFileMode(options && typeof options === "object" ? options.mode : options, "mode", 0o777);
+    const created = withPath(path, (abs) => native.mkdir(abs, recursive, mode, currentUmask()));
     return recursive ? (created === null ? undefined : created) : undefined;
   }
 
@@ -464,7 +467,7 @@
   }
 
   function openSync(path, flags, mode) {
-    return withPath(path, (abs) => native.open(abs, flagsNumber(flags), parseFileMode(mode, "mode", 0o666)));
+    return withPath(path, (abs) => native.open(abs, flagsNumber(flags), parseFileMode(mode, "mode", 0o666), currentUmask()));
   }
 
   function closeSync(fd) {
@@ -791,14 +794,16 @@
     },
     symlinkSync: (target, path) => withPath(path, (abs) => native.symlink(toPath(target, "target"), abs)),
     linkSync: (from, to) => withPath(from, (abs) => native.link(abs, absolute(toPath(to, "newPath")))),
-    // WASI has no permission bits to set: the mode is validated as Node's parseFileMode does
-    // and the path must exist.
     chmodSync: (path, mode) => {
-      parseFileMode(mode, "mode");
-      void statSync(path);
+      const parsed = parseFileMode(mode, "mode");
+      withPath(path, (abs) => (native.chmod ? native.chmod(abs, parsed) : void native.stat(abs, false)));
     },
     lchmodSync: (path, mode) => void parseFileMode(mode, "mode"),
-    fchmodSync: (fd, mode) => void parseFileMode(mode, "mode"),
+    fchmodSync: (fd, mode) => {
+      validateFd(fd);
+      const parsed = parseFileMode(mode, "mode");
+      if (native.fchmod) native.fchmod(fd, parsed);
+    },
     chownSync: (path) => void statSync(path),
     lchownSync: () => {},
     fchownSync: () => {},
