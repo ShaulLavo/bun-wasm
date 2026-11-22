@@ -520,10 +520,11 @@ fn write_file(
     let existed = flags & 64 != 0 && fs::symlink_metadata(path).is_ok();
     let mut file = open_file(path, flags, mode).map_err(|e| io_error(e, "open", Some(path)))?;
     #[cfg(target_os = "wasi")]
-    if flags & 64 != 0 && !existed {
-        if let Ok(stat) = descriptor_metadata(file.as_raw_fd()) {
-            record_inode_mode(state, &stat, mask_creation_mode(mode, umask));
-        }
+    if flags & 64 != 0
+        && !existed
+        && let Ok(stat) = descriptor_metadata(file.as_raw_fd())
+    {
+        record_inode_mode(state, &stat, mask_creation_mode(mode, umask));
     }
     #[cfg(not(target_os = "wasi"))]
     let _ = (state, umask);
@@ -1273,10 +1274,11 @@ fn install_fds(t: &mut Table, state: &Rc<State>) {
         let file = open_file(path, flags, mode).map_err(|e| io_error(e, "open", Some(path)))?;
         let fd = file.as_raw_fd();
         #[cfg(target_os = "wasi")]
-        if flags & 64 != 0 && !existed {
-            if let Ok(stat) = descriptor_metadata(fd) {
-                record_inode_mode(&st, &stat, mask_creation_mode(mode, umask));
-            }
+        if flags & 64 != 0
+            && !existed
+            && let Ok(stat) = descriptor_metadata(fd)
+        {
+            record_inode_mode(&st, &stat, mask_creation_mode(mode, umask));
         }
         let mut fds = st.fds.borrow_mut();
         fds.files.insert(fd, file);
