@@ -508,7 +508,14 @@ fn open_file(path: &str, flags: i32, mode: u32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn write_file(state: &State, path: &str, bytes: &[u8], flags: i32, mode: u32, umask: u32) -> NativeResult {
+fn write_file(
+    state: &State,
+    path: &str,
+    bytes: &[u8],
+    flags: i32,
+    mode: u32,
+    umask: u32,
+) -> NativeResult {
     #[cfg(target_os = "wasi")]
     let existed = flags & 64 != 0 && fs::symlink_metadata(path).is_ok();
     let mut file = open_file(path, flags, mode).map_err(|e| io_error(e, "open", Some(path)))?;
@@ -737,8 +744,8 @@ fn create_dir_with_mode(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        let cpath =
-            std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let cpath = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
         if unsafe { libc::mkdir(cpath.as_ptr(), mode as libc::mode_t) } < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -869,8 +876,7 @@ fn install_fs(t: &mut Table, state: &Rc<State>) {
         }
         #[cfg(target_os = "wasi")]
         {
-            let stat =
-                path_metadata(path, false).map_err(|e| io_error(e, "chmod", Some(path)))?;
+            let stat = path_metadata(path, false).map_err(|e| io_error(e, "chmod", Some(path)))?;
             record_inode_mode(&st, &stat, mode);
         }
         ok()
@@ -2178,7 +2184,8 @@ mod builtin_tests {
             .unwrap();
         assert_eq!(fs::read(existing).unwrap(), b"original!");
         let state = test_state();
-        let Val::Object(fields) = stat_record(&state, &path_metadata(existing, false).unwrap(), true)
+        let Val::Object(fields) =
+            stat_record(&state, &path_metadata(existing, false).unwrap(), true)
         else {
             panic!("stat record");
         };
@@ -2288,8 +2295,7 @@ mod builtin_tests {
         };
         assert!(fields.contains(&("ino".into(), Val::BigUint(original.ino()))));
         assert!(fields.contains(&("size".into(), Val::BigUint(3))));
-        let Val::Object(current) =
-            stat_record(&state, &path_metadata(&path, false).unwrap(), true)
+        let Val::Object(current) = stat_record(&state, &path_metadata(&path, false).unwrap(), true)
         else {
             panic!("stat record");
         };
