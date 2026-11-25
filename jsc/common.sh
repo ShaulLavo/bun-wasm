@@ -32,7 +32,7 @@ JSC_CONFIG_SHIM_DIR="$JSC_CONFIG_DIR/shim"
 JSC_TOOLCHAIN_FILE="$JSC_CONFIG_DIR/wasi-jsc.cmake"
 JOBS="${JOBS:-6}"
 # The commit Bun pins (oven-sh/bun scripts/build/deps/webkit.ts) and its ICU (icu/source.json there).
-WEBKIT_COMMIT=3d3257150c40a1aabdc5f8b48d5b33d0413674cb
+WEBKIT_COMMIT=d6375c72affe0f70222cdcb45012b10f0bf3a9d5
 ICU_VERSION=78.3
 ICU_SHA256=3a2e7a47604ba702f345878308e6fefeca612ee895cf4a5f222e7955fabfe0c0
 # Every compile step runs in a memory cage: this machine also runs production services.
