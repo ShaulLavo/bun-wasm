@@ -10,11 +10,11 @@ capability, not Nuxt acceptance or shared-memory support in the Wasmi interprete
 
 | Source | Class | Local change |
 | --- | --- | --- |
-| Bun `src/js/node/wasi.ts` | Patch and port | Include the generated factory as module 188; add reactor initialization, a shared one-time startup guard, and refresh cached views when the memory buffer changes. |
+| Bun `src/js/node/wasi.ts` | Patch and port | Include the generated factory as module 192; add reactor initialization, a shared one-time startup guard, and refresh cached views when the memory buffer changes. |
 | Builtin registration, constants hook, and selection policy | Original adapter | Route `node:wasi` to the factory, supply existing filesystem constants lazily, and retain existing adapters for unselected public dependencies. |
 
 The source comes from pinned Bun revision
-`9510e74152073d850a18758ca41114d8f214ffa6`, with the checked-in Bun patch series.
+`a7733435cf40429e3b35c36072769df2052b80f1`, with the checked-in Bun patch series.
 `0015-node-wasi-initialize-reactor-instances-with-exported.patch` adds
 `WASI.initialize(instance)`. It binds exported memory before calling an optional
 `_initialize`, rejects command modules exporting `_start`, and shares a one-time

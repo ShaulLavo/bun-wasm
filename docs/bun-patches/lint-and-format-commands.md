@@ -1,6 +1,14 @@
 ## Lint and format commands
 
-Class **Port**. Bun revision `9510e74152073d850a18758ca41114d8f214ffa6`.
+Class **Port**. Bun revision `a7733435cf40429e3b35c36072769df2052b80f1`.
+
+The adapter follows the driver's names at Bun 1.4.5: `mentions_format_rule`,
+`from_bunfig_at`, `parse_with_defaults`, `bun_format_defaults`,
+`bunfig::BunfigError`, `Engine::thread_has_realm` and
+`bun_sema_driver::run_regions_inline_on_this_thread`. Behavior is unchanged.
+The driver now also links Bun's JSON and Markdown rule crates
+(`src/lint/json`, `src/lint/markdown`). Native Bun 1.4.5 enables `bun lint` in
+canary builds only (`lint_command.rs::IS_ENABLED`); bun-wasm keeps the command.
 
 `crates/bunwasm-tools/src/lint_command.rs` calls `src/lint/driver` for both commands.
 Bun's native rule registry, parsers, semantic analysis, formatter, file discovery,
