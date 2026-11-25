@@ -1,7 +1,7 @@
 From 6c849cd881ac80197fde1db4b97349bc613ceff2 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Thu, 15 Oct 2026 01:39:19 +0300
-Subject: [PATCH 03/27] wasm: io waker, crash handler, resolver: bun_transpiler
+Subject: [PATCH 03/28] wasm: io waker, crash handler, resolver: bun_transpiler
  closure type-checks on wasm32-wasip1
 
 ---

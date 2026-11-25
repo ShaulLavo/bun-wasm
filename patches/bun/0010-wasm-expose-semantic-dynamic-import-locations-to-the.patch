@@ -1,7 +1,7 @@
 From c9213cfc6fe30eb6dbffb78e9175d67986d5b72e Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Fri, 16 Oct 2026 01:46:27 +0300
-Subject: [PATCH 10/27] wasm: expose semantic dynamic import locations to the
+Subject: [PATCH 10/28] wasm: expose semantic dynamic import locations to the
  host
 
 ---

@@ -1,7 +1,7 @@
-From 8fe69200b5c12174b4a755ecc66936883ce3261d Mon Sep 17 00:00:00 2001
+From 8869577ea2759baa1d861a70659f2b2957f5aa8e Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 25 Oct 2026 17:06:30 +0200
-Subject: [PATCH 14/27] wasm: preserve CommonJS require.main when printing
+Subject: [PATCH 14/28] wasm: preserve CommonJS require.main when printing
 
 Co-Authored-By: Kimi Code <noreply@moonshot.cn>
 ---

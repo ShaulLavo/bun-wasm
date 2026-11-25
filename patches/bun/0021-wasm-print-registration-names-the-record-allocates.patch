@@ -1,7 +1,7 @@
-From e9aa28c5f941b7ae691041caa9310a4e4a2f73f5 Mon Sep 17 00:00:00 2001
+From ea4328892f2ed190c2a6dd301fd84f5a3baa5154 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Fri, 6 Nov 2026 06:15:03 +0200
-Subject: [PATCH 21/27] wasm: print registration names the record allocates
+Subject: [PATCH 21/28] wasm: print registration names the record allocates
 
 A registration record body refers to the loader's API object and, for a
 top-level for await, to an iterator and a step result. The caller now

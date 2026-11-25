@@ -1,7 +1,7 @@
-From a16e1f1f36ff2a8a3cf6d57095d4f5d757f053e8 Mon Sep 17 00:00:00 2001
+From 3114b4ea2178982d76723f14cf2b581053ed88c2 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Thu, 29 Oct 2026 08:27:56 +0200
-Subject: [PATCH 17/27] wasm: print ES module bodies for registration records
+Subject: [PATCH 17/28] wasm: print ES module bodies for registration records
 
 ---
  src/js_printer/lib.rs | 108 +++++++++++++++++++++++++++++++++++++++++-

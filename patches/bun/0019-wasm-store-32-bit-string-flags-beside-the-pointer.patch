@@ -1,7 +1,7 @@
-From 64fce0674bcf98de2f57f12b92e1747509cb7a7c Mon Sep 17 00:00:00 2001
+From 509783e950a49aaa70d1dd52fad9cd81a0540c50 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Thu, 29 Oct 2026 16:21:28 +0200
-Subject: [PATCH 19/27] wasm: store 32-bit string flags beside the pointer
+Subject: [PATCH 19/28] wasm: store 32-bit string flags beside the pointer
 
 ---
  src/bun_core/string/mod.rs | 104 ++++++++++++++++++++++++++-----------

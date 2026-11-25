@@ -1,7 +1,7 @@
 From 8a2063acfa3f22cac14cfb5bd53576460325e8a0 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Thu, 15 Oct 2026 01:30:35 +0300
-Subject: [PATCH 01/27] wasm: wasi arms for alloc/core/errno, 32-bit pointer
+Subject: [PATCH 01/28] wasm: wasi arms for alloc/core/errno, 32-bit pointer
  tags, treat wasi as unix in toolchain cfgs
 
 ---

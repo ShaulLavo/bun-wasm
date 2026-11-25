@@ -1,7 +1,7 @@
-From 9b3650539c97f6defb9e5b635d03e6882cfc1067 Mon Sep 17 00:00:00 2001
+From 4f761e375e07fd8d9cb6b95c6e65bb907371246b Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 8 Nov 2026 22:43:51 +0200
-Subject: [PATCH 25/27] wasm: preserve namespaces in required ES module imports
+Subject: [PATCH 25/28] wasm: preserve namespaces in required ES module imports
 
 ---
  src/js_printer/lib.rs | 33 +++++++++++++++++++++++++++++++++

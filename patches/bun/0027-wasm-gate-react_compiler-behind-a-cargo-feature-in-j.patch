@@ -1,7 +1,7 @@
-From ae5732e48e618954d80cc89cd0a891ef0083fbd4 Mon Sep 17 00:00:00 2001
+From e879956c5cd5bfe92d387108860c6e587780cef3 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 22 Nov 2026 23:29:45 +0200
-Subject: [PATCH 27/27] wasm: gate react_compiler behind a cargo feature in
+Subject: [PATCH 27/28] wasm: gate react_compiler behind a cargo feature in
  js_parser
 
 ---

@@ -1,7 +1,7 @@
-From 080ec1fa107eee792814e3dce3ce14ba7b17987a Mon Sep 17 00:00:00 2001
+From 10bf916aa7324cad671943b51597b99498fa5323 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Thu, 29 Oct 2026 14:01:56 +0200
-Subject: [PATCH 18/27] wasm: collect runtime source splices and prepare eval
+Subject: [PATCH 18/28] wasm: collect runtime source splices and prepare eval
  arguments
 
 Co-Authored-By: Kimi Code <noreply@moonshot.cn>
