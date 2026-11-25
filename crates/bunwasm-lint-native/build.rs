@@ -42,13 +42,16 @@ extern "C" void Yarr__RegularExpression__deinit(Bun::RegularExpression* re) {{ d
 extern "C" void bunwasm_yarr_initialize() {{ WTF::initialize(); using namespace WTF; JSC::Options::AllowUnfinalizedAccessScope scope; {options} g_jscConfig.options.isFinalized = true; }}
 "#
     );
-    let conversions = manifest.join("../../vendor/bun/src/jsc/bindings/NumberConversions.cpp");
-    println!("cargo:rerun-if-changed={}", conversions.display());
-    let conversions = fs::read_to_string(conversions)
-        .unwrap()
-        .replace("#include \"root.h\"", "#include \"config.h\"")
-        .replace("[[ZIG_EXPORT(nothrow)]] ", "");
-    source.push_str(&conversions);
+    // Whole binding files that need only WTF and ICU: number formatting and Unicode normalization.
+    for name in ["NumberConversions.cpp", "bun_icu_normalize.cpp"] {
+        let binding = manifest.join("../../vendor/bun/src/jsc/bindings").join(name);
+        println!("cargo:rerun-if-changed={}", binding.display());
+        let binding = fs::read_to_string(binding)
+            .unwrap()
+            .replace("#include \"root.h\"", "#include \"config.h\"")
+            .replace("[[ZIG_EXPORT(nothrow)]] ", "");
+        source.push_str(&binding);
+    }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     fs::write(out.join("yarr.cpp"), source).unwrap();
 
