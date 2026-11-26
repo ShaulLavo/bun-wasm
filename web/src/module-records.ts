@@ -1,3 +1,4 @@
+import { f5Event, f5Now } from "./f5-trace.ts";
 // ES modules as registration records (crates/bunwasm-runtime/src/js/esm_loader.ts) for an
 // EngineHost without a module store: a worker's every ES module, whether or not a service
 // worker controls it.
@@ -127,7 +128,8 @@ export function createModuleRecords(host: RecordHost, factory: LoaderFactory, th
   });
   const importKey = (key: string): Promise<object> => new NativePromise<object>((resolve, reject) => {
     if (!host.active()) return;
-    then(prepare(key), () => { then(loader.importName(key), resolve, reject); }, reject);
+    const graphStart = f5Now();
+    then(prepare(key), () => { f5Event("G", graphStart, key); const linkStart = f5Now(); const linked = loader.importName(key); f5Event("L", linkStart, key); then(linked, resolve, reject); }, reject);
   });
   return {
     importKey,
@@ -170,12 +172,17 @@ function prepareGraph(host: RecordHost, root: string, entryOf: (key: string) => 
         return;
       }
       const entries: Entry[] = [];
+      const levelStart = f5Now();
       for (let index = 0; index < keys.length; index++) arrayPush(entries, entryOf(keys[index]!));
+      f5Event("Vs", levelStart, keys.length);
       all(entries, then, () => {
+        f5Event("V", levelStart, keys.length);
         if (!host.active()) return;
         const next: string[] = [];
         try {
+          const addStart = f5Now();
           for (let index = 0; index < keys.length; index++) addRequests(host, keys[index]!, entries[index]!.value!, seen, next, ready);
+          f5Event("A", addStart, keys.length);
         } catch (error) {
           reject(error);
           return;

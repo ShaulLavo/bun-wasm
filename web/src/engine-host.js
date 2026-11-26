@@ -7,6 +7,7 @@ import { memoryViews } from "waffle/core/memory-views";
 import { isWasmMemoryBuffer, transferArrayBuffers } from "./buffer-transfer.ts";
 import { ContentModules } from "./content-modules.ts";
 import { createModuleRecords } from "./module-records.ts";
+import { f5Event, f5Now } from "./f5-trace.ts";
 import { SLOT_NAMES } from "./net/trampoline.ts";
 import { trackLookup } from "./net/lookup.ts";
 import { bindSharedObjectHost } from "./shared-objects/host.ts";
@@ -523,6 +524,7 @@ class EngineHost {
       const factory = this.evalPolyfill("bootstrap");
       internal = factory(native);
     } catch (err) {
+      console.error("F5 bootstrap failed", err && err.stack ? err.stack : err);
       if (this.transfer(err)) return;
       this.o.onExit && this.writeErr(`bun-wasm: bootstrap failed: ${err && err.stack ? err.stack : err}\n`);
       return this.exit(70);
@@ -604,6 +606,14 @@ class EngineHost {
     native.DOMException = NativeDOMException;
     const mapPosition = native.mapPosition;
     Object.assign(native, this.valueNatives((name, line, col) => name.startsWith("bunwasm:hot:") && native.hotMapLookup ? native.hotMapLookup(name, line, col) : mapPosition(name, line, col)));
+    for (const [name, kind] of [["hostModuleRecord", "R"], ["resolveImport", "S"], ["resolve", "N"], ["hostCjsSource", "C"], ["hostEsmAsCjs", "X"], ["hostModuleSource", "M"]]) {
+      const original = native[name];
+      if (typeof original !== "function") continue;
+      native[name] = (a, b, c) => {
+        const start = f5Now();
+        try { return original(a, b, c); } finally { f5Event(kind, start, a); }
+      };
+    }
     return native;
   }
 
@@ -716,7 +726,8 @@ class EngineHost {
   // Indirect eval: global scope, sloppy unless the code says otherwise; the
   // sourceURL names the file in stack traces.
   evalAt(code, filename) {
-    return nativeEval(`${code}\n//# sourceURL=${filename}`);
+    const start = f5Now();
+    try { return nativeEval(`${code}\n//# sourceURL=${filename}`); } finally { f5Event("E", start, filename); }
   }
 
   /**
@@ -730,7 +741,13 @@ class EngineHost {
       record: key => host.native.hostModuleRecord(key),
       // A module URL the URL -> path table maps back to the file in stack traces.
       evaluate: (code, key, done, fail) => {
+        const urlStart = f5Now();
         const url = host.url(code, key);
+        f5Event("U", urlStart, code.length);
+        const importStart = f5Now();
+        const settle = (fn) => (value) => { f5Event("I", importStart, key); fn(value); };
+        done = settle(done);
+        fail = settle(fail);
         const revoke = host.o.moduleUrls === "blob" ? nativeRevokeObjectURL : null;
         const sourceURL = revoke ? nativeStringSlice(url, 0, nativeStringIndexOf(url, "#")) : "";
         // Compiled record functions keep their code and stack names without the source Blob.
@@ -823,12 +840,15 @@ class EngineHost {
 
   /** A non-ES module's exports, run (or reused) through require's cache, and its default. */
   handoff(key, format) {
-    if (format === "builtin") {
-      const [value, def] = this.internal.builtinImport(key);
+    const start = f5Now();
+    try {
+      if (format === "builtin") {
+        const [value, def] = this.internal.builtinImport(key);
+        return { value, default: def };
+      }
+      const [value, def] = this.internal.importNonEsm(key, format);
       return { value, default: def };
-    }
-    const [value, def] = this.internal.importNonEsm(key, format);
-    return { value, default: def };
+    } finally { f5Event(format === "builtin" ? "B" : "H", start, key); }
   }
 
   linkEsm(key, info) {
