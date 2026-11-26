@@ -149,12 +149,33 @@ pub fn dirname(path: &str) -> &str {
     }
 }
 
+static F18_PROBES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn f18_count(slot: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    F18_PROBES[slot].fetch_add(1, Relaxed);
+    let total: u64 = F18_PROBES.iter().map(|c| c.load(Relaxed)).sum();
+    if total % 1000 == 0 {
+        eprintln!(
+            "[f18-probe] total={total} file_hit={} file_miss={} dir_hit={} dir_miss={}",
+            F18_PROBES[0].load(Relaxed),
+            F18_PROBES[1].load(Relaxed),
+            F18_PROBES[2].load(Relaxed),
+            F18_PROBES[3].load(Relaxed)
+        );
+    }
+}
+
 fn is_file(path: &str) -> bool {
-    fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+    let hit = fs::metadata(path).map(|m| m.is_file()).unwrap_or(false);
+    f18_count(if hit { 0 } else { 1 });
+    hit
 }
 
 fn is_dir(path: &str) -> bool {
-    fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+    let hit = fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false);
+    f18_count(if hit { 2 } else { 3 });
+    hit
 }
 
 /// File URL → path, for `import "file:///x.js"`.
