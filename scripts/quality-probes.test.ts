@@ -72,6 +72,9 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
       + `\nfunction qualityExtractedMemoryMax(bytes: Uint8Array): number | undefined {\n${grandfatheredBody}\n}\n`;
     writeFileSync(baselineFile, movedBody);
     rejectsGate("lint", "no-nested-ternary");
+    // Removing a grandfathered nested ternary without shrinking the baseline must fail.
+    writeFileSync(baselineFile, original.replace(grandfatheredBody, "    let limits = undefined;\n    if (flags & 1) { limits = readVarUint(bytes, offset); }"));
+    rejectsGate("lint", "stale nested-ternary baseline entry src/engine-kind.ts:");
     // Adding multi-byte UTF-8 text or an adjacent statement before an unchanged baseline ternary must not invalidate it.
     writeFileSync(baselineFile, `// Café 🚀 non-ASCII comment\n${original.replace("    const limits =", "    void size;\n    const limits =")}`);
     const unicodeResult = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });

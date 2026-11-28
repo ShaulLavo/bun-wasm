@@ -220,9 +220,7 @@ function collectAstNestedTernariesInFile(
   visit(sourceFile, false);
 }
 
-function collectAllNestedTernaries(fileCache: Map<string, CachedFile>): Diagnostic[] {
-  const ignoreMatchers = loadOxlintIgnoreMatchers();
-  const files = collectLintableFiles(ignoreMatchers);
+function collectAllNestedTernaries(fileCache: Map<string, CachedFile>, files: readonly string[]): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   for (const filename of files) {
     collectAstNestedTernariesInFile(fileCache, filename, diagnostics);
@@ -368,8 +366,11 @@ function runOxlint(): Diagnostic[] {
   verifyNoRootExtraOxlintFiles();
   verifyNoNestedConfigs(oxlintConfigNames, "oxlint config");
   verifyOxlintConfig();
+  const files = collectLintableFiles(loadOxlintIgnoreMatchers());
   const oxlint = resolve(root, "node_modules/.bin/oxlint");
-  const result = spawnSync(oxlint, ["--config", resolve(root, ".oxlintrc.json"), "--deny-warnings", "--format", "json"], {
+  const args = ["--config", resolve(root, ".oxlintrc.json"), "--no-ignore", "--deny-warnings", "--format", "json", "--"]
+    .concat(files);
+  const result = spawnSync(oxlint, args, {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -380,12 +381,12 @@ function runOxlint(): Diagnostic[] {
       process.stderr.write(result.stderr);
       process.exit(result.status ?? 1);
     }
-    return collectAllNestedTernaries(new Map());
+    return collectAllNestedTernaries(new Map(), files);
   }
   const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[] };
   if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint JSON output");
   const nonTernary = parsed.diagnostics.filter(diagnostic => diagnostic.code !== nestedTernaryCode);
-  return nonTernary.concat(collectAllNestedTernaries(new Map()));
+  return nonTernary.concat(collectAllNestedTernaries(new Map(), files));
 }
 
 function parseFileFingerprints(filename: string, hashes: unknown, label: string): string[] {
@@ -509,6 +510,18 @@ function writeBaseline(diagnostics: readonly Diagnostic[]): void {
   console.log(`Wrote ${diagnostics.length} nested-ternary AST hashes across ${Object.keys(files).length} files`);
 }
 
+function collectStaleBaselineFailures(remaining: ReadonlyMap<string, ReadonlyMap<string, number>>): string[] {
+  const stale: string[] = [];
+  for (const [file, counts] of remaining.entries()) {
+    for (const [hash, left] of counts.entries()) {
+      if (left > 0) {
+        stale.push(`stale nested-ternary baseline entry ${file}:${hash} (${left} unused); run bun scripts/quality-lint.ts --write-baseline`);
+      }
+    }
+  }
+  return stale;
+}
+
 function checkDiagnostics(diagnostics: readonly Diagnostic[]): void {
   const baseline = loadBaseline();
   verifyBaselineMonotonic(baseline);
@@ -532,8 +545,9 @@ function checkDiagnostics(diagnostics: readonly Diagnostic[]): void {
     }
     failures.push(`${formatDiagnostic(diagnostic)} [new nested ternary, span ${hash}]`);
   }
-  if (failures.length === 0) return;
-  for (const line of failures) console.error(line);
+  const allFailures = failures.concat(collectStaleBaselineFailures(remaining));
+  if (allFailures.length === 0) return;
+  for (const line of allFailures) console.error(line);
   process.exit(1);
 }
 
