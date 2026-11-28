@@ -36,6 +36,243 @@ test("lint rejects an unused authored variable", () => {
 test("lint rejects accidental ambient browser name capture", () => {
   withProbe("web/src/quality-global-probe.ts", "export const qualityAmbientName = () => name;\n", () => rejectsGate("lint", "no-restricted-globals"));
 });
+test("lint rejects new nested ternaries, component violations, ignore overrides, and else-if after return", () => {
+  withProbe("src/quality-ternary-probe.ts", "export const pick = (a: number) => a === 1 ? 1 : a === 2 ? 2 : 3;\n", () => {
+    rejectsGate("lint", "no-nested-ternary");
+    withProbe("src/.oxlintrc.json", '{"rules":{"no-nested-ternary":"off"}}\n', () => rejectsGate("lint", "nested oxlint config: src/.oxlintrc.json"));
+  });
+  withProbe(
+    "sandbox/template-vite-vue/src/QualityVueProbe.vue",
+    "<script setup lang=\"ts\">if (true) globalThis.console.log(name);</script>\n",
+    () => rejectsGate("lint", "no-restricted-globals"),
+  );
+  withProbe(
+    "sandbox/template-vite-vue/src/QualityVueTernaryProbe.vue",
+    '<script setup lang="ts">const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3; globalThis.console.log(pick(true, false));</script>\n',
+    () => rejectsGate("lint", "no-nested-ternary"),
+  );
+  withProbe(".eslintignore", "src/**\n", () => rejectsGate("lint", "unexpected oxlint config or ignore file: .eslintignore"));
+  withProbe("oxlint-suppressions.json", "{}\n", () => rejectsGate("lint", "unexpected oxlint config or ignore file: oxlint-suppressions.json"));
+  withProbe(
+    "src/quality-inline-disable-probe.ts",
+    "/* oxlint-disable no-nested-ternary */\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n/* oxlint-enable no-nested-ternary */\n",
+    () => rejectsGate("lint", "disallowed inline lint suppression"),
+  );
+  withProbe(
+    "sandbox/template-vite-vue/src/QualityVueDisableProbe.vue",
+    '<script setup lang="ts">\nconst quote = `"`; /* oxlint-disable no-nested-ternary */ const otherQuote = `"`;\nconst pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\nglobalThis.console.log(quote, otherQuote, pick(true, false));\n</script>\n',
+    () => rejectsGate("lint", "disallowed inline lint suppression"),
+  );
+  withProbe(
+    "sandbox/template-vite-vue/src/QualityVueSafeTemplateProbe.vue",
+    '<script setup lang="ts">\nconst s = `/* oxlint-disable no-nested-ternary */`;\nglobalThis.console.log(s);\n</script>\n',
+    () => {
+      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    },
+  );
+  withProbe(
+    "src/quality-inline-blanket-probe.ts",
+    "// oxlint-disable-next-line\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+    () => rejectsGate("lint", "disallowed inline lint suppression"),
+  );
+  withProbe(
+    "src/quality-inline-desc-blanket-probe.ts",
+    "// oxlint-disable-next-line --keep\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+    () => rejectsGate("lint", "disallowed inline lint suppression"),
+  );
+  withProbe(
+    "src/quality-inline-comma-blanket-probe.ts",
+    "// oxlint-disable-next-line ,,\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+    () => rejectsGate("lint", "disallowed inline lint suppression"),
+  );
+  withProbe(
+    "src/quality-inline-single-hyphen-probe.ts",
+    "// oxlint-disable-next-line no-unused-vars - fixture rationale\nconst reviewUnused = 1;\n// oxlint-disable-next-line no-unused-vars-- The text no-nested-ternary is in the description.\nconst reviewUnused2 = 2;\n/* eslint-disable no-unused-vars */\nconst reviewUnused3 = 3;\n/* eslint-enable no-unused-vars, no-console, no-nested-ternary */\nexport const reviewUsed = 4;\n",
+    () => {
+      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    },
+  );
+  const escapedFixture = resolve(root, "tests/async-context-runtime/escaped-callsite.mjs");
+  const originalEscaped = readFileSync(escapedFixture, "utf8");
+  try {
+    writeFileSync(
+      escapedFixture,
+      originalEscaped.replace(
+        "// oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.",
+        "/* oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression. */ globalThis.console.log(als ? 1 : code ? 2 : 3);",
+      ),
+    );
+    rejectsGate("lint", "disallowed inline lint suppression");
+  } finally {
+    writeFileSync(escapedFixture, originalEscaped);
+  }
+  withProbe(
+    "src/quality-inline-trailing-space-blanket-probe.ts",
+    "/* oxlint-disable - */\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+    () => rejectsGate("lint", "disallowed inline lint suppression"),
+  );
+  withProbe(
+    "src/quality-heap-min.ts",
+    "export const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+    () => rejectsGate("lint", "oxlint skipped lintable file(s)"),
+  );
+  withProbe(
+    "src/quality-inline-hyphen-word-probe.ts",
+    "// oxlint-disable-next-line no-unused-vars -reason no-nested-ternary\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+    () => rejectsGate("lint", "disallowed inline lint suppression"),
+  );
+  withProbe(
+    "src/quality-inline-bom-probe.ts",
+    "/* oxlint-disable no-irregular-whitespace */\n// oxlint-disable-next-line no-unused-vars -\uFEFF no-nested-ternary\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+    () => rejectsGate("lint", "disallowed inline lint suppression"),
+  );
+  withProbe("src/quality-else-probe.ts", "export function sign(a: number) { if (a > 0) return 1; else if (a < 0) return -1; return 0; }\n", () => rejectsGate("lint", "no-else-return"));
+});
+test("lint pins grandfathered nested ternaries against moves, wrappers, stale entries, and baseline growth", () => {
+  const baselineFile = resolve(root, "src/engine-kind.ts");
+  const original = readFileSync(baselineFile, "utf8");
+  const grandfatheredBody = [
+    "  const module: Cursor = { bytes, at: 8 };",
+    "  while (module.at < bytes.length) {",
+    "    const id = bytes[module.at++];",
+    "    const size = readUnsigned(module);",
+    "    const section: Cursor = { bytes: bytes.subarray(module.at, module.at + size), at: 0 };",
+    "    module.at += size;",
+    "    const limits = id === 2 ? memoryImport(section) : id === 5 && readUnsigned(section) > 0 ? readLimits(section) : undefined;",
+    "    if (limits) return limits.maximum === undefined ? undefined : limits.maximum * 65536;",
+    "  }",
+    "  return undefined;",
+  ].join("\n");
+  expect(original).toContain(grandfatheredBody);
+  try {
+    writeFileSync(baselineFile, `${original}\nexport const qualityAddedTernary = (n: number) => n === 1 ? "a" : n === 2 ? "b" : "c";\n`);
+    rejectsGate("lint", "no-nested-ternary");
+    const movedBody = original.replace(grandfatheredBody, "  return qualityExtractedMemoryMax(bytes);")
+      + `\nfunction qualityExtractedMemoryMax(bytes: Uint8Array): number | undefined {\n${grandfatheredBody}\n}\n`;
+    writeFileSync(baselineFile, movedBody);
+    rejectsGate("lint", "no-nested-ternary");
+    // Wrapping a grandfathered ternary inside a new anonymous function must also invalidate its baseline hash.
+    const wrappedBody = original.replace(
+      grandfatheredBody,
+      `    const limits = (() => {\n${grandfatheredBody}\n      return limits;\n    })();`,
+    );
+    writeFileSync(baselineFile, wrappedBody);
+    rejectsGate("lint", "no-nested-ternary");
+    // Removing a grandfathered nested ternary without shrinking the baseline must fail.
+    writeFileSync(baselineFile, original.replace(grandfatheredBody, "    let limits = undefined;\n    if (flags & 1) { limits = readVarUint(bytes, offset); }"));
+    rejectsGate("lint", "stale nested-ternary baseline entry src/engine-kind.ts:");
+    // Adding multi-byte UTF-8 text or an adjacent statement before an unchanged baseline ternary must not invalidate it.
+    writeFileSync(baselineFile, `// Café 🚀 non-ASCII comment\n${original.replace("    const limits =", "    void size;\n    const limits =")}`);
+    const unicodeResult = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
+    expect(unicodeResult.status, unicodeResult.stdout + unicodeResult.stderr).toBe(0);
+  } finally {
+    writeFileSync(baselineFile, original);
+  }
+  const baselineJsonPath = resolve(root, ".oxlint-nested-ternary-baseline.json");
+  const originalBaseline = readFileSync(baselineJsonPath, "utf8");
+  try {
+    const mutated = JSON.parse(originalBaseline) as { reason: string; files: Record<string, string[]> };
+    mutated.files["src/engine-kind.ts"] = mutated.files["src/engine-kind.ts"]!.concat(["0123456789abcdef"]);
+    writeFileSync(baselineJsonPath, `${JSON.stringify(mutated, null, 2)}\n`);
+    rejectsGate("lint", "nested-ternary baseline adds allowance");
+  } finally {
+    writeFileSync(baselineJsonPath, originalBaseline);
+  }
+});
+test("lint rejects weakened .oxlintrc.json rules and expanded ignorePatterns", () => {
+  const oxlintRcPath = resolve(root, ".oxlintrc.json");
+  const originalOxlintRc = readFileSync(oxlintRcPath, "utf8");
+  try {
+    writeFileSync(oxlintRcPath, originalOxlintRc.replace('"import/no-cycle": "error"', '"import/no-cycle": "off"'));
+    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
+    writeFileSync(
+      oxlintRcPath,
+      originalOxlintRc.replace('"import/no-cycle": "error"', '"import/no-cycle": ["error", { "maxDepth": 1 }]'),
+    );
+    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
+    const withExclude = JSON.parse(originalOxlintRc) as { overrides: Record<string, unknown>[] };
+    withExclude.overrides[0]!.excludeFiles = ["src/review-cycle-a.ts", "web/src/review-cycle-b.ts"];
+    writeFileSync(oxlintRcPath, JSON.stringify(withExclude, null, 2));
+    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
+    writeFileSync(
+      oxlintRcPath,
+      originalOxlintRc.replace('"web/src/**/*"', '"web/src/**/*", "!src/review-cycle-a.ts"'),
+    );
+    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
+    writeFileSync(
+      oxlintRcPath,
+      originalOxlintRc.replace('"**/node_modules/**",', '"**/node_modules/**",\n    "src/quality-ignore-probe.ts",'),
+    );
+    rejectsGate("lint", "oxlint config adds ignorePatterns entry: src/quality-ignore-probe.ts");
+    writeFileSync(
+      oxlintRcPath,
+      originalOxlintRc.replace('"no-nested-ternary": "error",', '"no-nested-ternary": "error",\n    "eslint/max-depth": "off",'),
+    );
+    rejectsGate("lint", "oxlint config weakens required rule: max-depth");
+  } finally {
+    writeFileSync(oxlintRcPath, originalOxlintRc);
+  }
+});
+function probeStructurePolicyTampering(): void {
+  const allowPath = resolve(root, ".unknot.allow");
+  const originalAllow = readFileSync(allowPath, "utf8");
+  const configPath = resolve(root, ".unknot.json");
+  const originalConfig = readFileSync(configPath, "utf8");
+  const projectPath = resolve(root, "tsconfig.unknot.json");
+  const originalProject = readFileSync(projectPath, "utf8");
+  try {
+    writeFileSync(allowPath, `${originalAllow}module-cycle src <-> web/src/net\n`);
+    rejectsGate("structure", "structure allowlist adds entry");
+    writeFileSync(allowPath, originalAllow.replace(" module-cycle", ""));
+    rejectsGate("structure", "structure allowlist removes adopted rule");
+    writeFileSync(allowPath, originalAllow);
+    writeFileSync(configPath, `${JSON.stringify({ ...JSON.parse(originalConfig), rules: { "module-cycle": false } }, null, 2)}\n`);
+    rejectsGate("structure", "structure config disables adopted rule");
+    writeFileSync(configPath, `${JSON.stringify({ ...JSON.parse(originalConfig), rules: { "wide-directory": { max: 100 } } }, null, 2)}\n`);
+    rejectsGate("structure", "structure config weakens rule");
+    writeFileSync(configPath, `${JSON.stringify({ ...JSON.parse(originalConfig), ignore: ["web/src/net/**"] }, null, 2)}\n`);
+    rejectsGate("structure", "structure config adds ignore pattern");
+    withProbe("tsconfig.unknot-shadow-probe.json", '{"extends":"./tsconfig.unknot.json","compilerOptions":{"moduleSuffixes":[".missing"]}}\n', () => {
+      writeFileSync(configPath, `${JSON.stringify({ ...JSON.parse(originalConfig), projects: ["tsconfig.unknot-shadow-probe.json", "tsconfig.unknot.json"] }, null, 2)}\n`);
+      rejectsGate("structure", "structure config reorders or removes project");
+    });
+    writeFileSync(configPath, originalConfig);
+    writeFileSync(projectPath, originalProject.replace('    "web/src/**/*"\n', "").replace('"src/**/*",\n', '"src/**/*"\n'));
+    rejectsGate("structure", "structure project tsconfig.unknot.json removes include");
+    writeFileSync(projectPath, `${JSON.stringify({ ...JSON.parse(originalProject), compilerOptions: { allowJs: false } }, null, 2)}\n`);
+    rejectsGate("structure", "structure project tsconfig.unknot.json changes resolution option: allowJs");
+    writeFileSync(projectPath, `${JSON.stringify({ ...JSON.parse(originalProject), compilerOptions: { moduleSuffixes: [".missing"] } }, null, 2)}\n`);
+    rejectsGate("structure", "structure project tsconfig.unknot.json changes resolution option: moduleSuffixes");
+    const qualityTsconfig = JSON.parse(readFileSync(resolve(root, "web/tsconfig.quality.json"), "utf8")) as { compilerOptions?: { paths?: Record<string, string[]> } };
+    expect(qualityTsconfig.compilerOptions?.paths).toBeDefined();
+    writeFileSync(projectPath, `${JSON.stringify({ ...JSON.parse(originalProject), compilerOptions: { paths: qualityTsconfig.compilerOptions?.paths } }, null, 2)}\n`);
+    rejectsGate("structure", "structure project tsconfig.unknot.json changes resolution option: pathsBasePath");
+  } finally {
+    writeFileSync(allowPath, originalAllow);
+    writeFileSync(configPath, originalConfig);
+    writeFileSync(projectPath, originalProject);
+  }
+}
+
+test("structure and lint gates reject import cycles and allowlist growth", () => {
+  withProbe("src/quality-cycle-a.ts", 'import { b } from "./quality-cycle-b"; export const a = () => b();\n', () => {
+    withProbe("src/quality-cycle-b.ts", 'import { a } from "./quality-cycle-a"; export const b = () => a();\n', () => {
+      rejectsGate("structure", "import-cycle");
+      withProbe("src/.unknot.json", '{"ignore":["**"]}\n', () => rejectsGate("structure", "nested unknot config: src/.unknot.json"));
+    });
+  });
+  withProbe("src/quality-cross-a.ts", 'import { b } from "../web/src/quality-cross-b"; export const a = () => b();\n', () => {
+    withProbe("web/src/quality-cross-b.ts", 'import { a } from "../../src/quality-cross-a"; export const b = () => a();\n', () => rejectsGate("lint", "no-cycle"));
+  });
+  withProbe("src/quality-cross-net-a.ts", 'import { b } from "../web/src/net/quality-cross-net-b"; export const a = () => b();\n', () => {
+    withProbe("web/src/net/quality-cross-net-b.ts", 'import { a } from "../../../src/quality-cross-net-a"; export const b = () => a();\n', () => {
+      rejectsGate("structure", "module-cycle");
+      probeStructurePolicyTampering();
+    });
+  });
+});
 test("strict scripts project rejects a wrong type", () => {
   withProbe("scripts/quality-type-probe.ts", 'export const qualityValue: number = "wrong";\n', () => rejectsGate("types", "not assignable to type 'number'"));
 });
