@@ -768,36 +768,6 @@ fn direct_file(file: &str) -> String {
         .into_owned()
 }
 
-fn is_short_filter_flag(flag: &str) -> bool {
-    let Some(shorts) = flag.strip_prefix('-').map(str::as_bytes) else {
-        return false;
-    };
-    if shorts.first().is_none_or(|first| *first == b'-') {
-        return false;
-    }
-    for &short in shorts {
-        if short == b'F' {
-            return true;
-        }
-        if !matches!(short, b'b' | b'h' | b'i' | b'v') {
-            return false;
-        }
-    }
-    false
-}
-
-fn unsupported_run_scope_flag(flag: &str, after_run: bool) -> Option<&'static str> {
-    let name = flag.split_once('=').map_or(flag, |(name, _)| name);
-    match name {
-        "--filter" => Some("--filter"),
-        "--workspaces" => Some("--workspaces"),
-        "--sequential" => Some("--sequential"),
-        "--parallel" if after_run => Some("--parallel"),
-        _ if is_short_filter_flag(flag) => Some("-F"),
-        _ => None,
-    }
-}
-
 fn parse_command(args: Vec<String>, run_file: bool) -> Command {
     parse_command_with_flags(
         args,
@@ -806,7 +776,6 @@ fn parse_command(args: Vec<String>, run_file: bool) -> Command {
         Vec::new(),
         Vec::new(),
         RunFlags::default(),
-        false,
     )
 }
 
@@ -817,7 +786,6 @@ fn parse_command_with_flags(
     conditions: Vec<String>,
     exec_argv: Vec<String>,
     flags: RunFlags,
-    mut saw_parallel: bool,
 ) -> Command {
     let mut rest = args.into_iter();
     let mut conditions = conditions;
@@ -826,10 +794,6 @@ fn parse_command_with_flags(
     while let Some(arg) = rest.next() {
         // `bun -` runs standard input, like `bun run -`; `bun - check` passes it `check`.
         if arg == "-" || run_file && !arg.starts_with('-') {
-            if saw_parallel {
-                eprintln!("error: --parallel is not supported in bun-wasm yet");
-                return Command::Exit(1);
-            }
             return run_command(
                 Entry::File(arg),
                 rest.collect(),
@@ -926,10 +890,6 @@ fn parse_command_with_flags(
                 continue;
             }
             "-e" | "--eval" => {
-                if saw_parallel {
-                    eprintln!("error: --parallel is not supported in bun-wasm yet");
-                    return Command::Exit(1);
-                }
                 let Some(code) = rest.next() else {
                     return usage_error("--eval requires code");
                 };
@@ -942,10 +902,6 @@ fn parse_command_with_flags(
                 );
             }
             "-p" | "--print" => {
-                if saw_parallel {
-                    eprintln!("error: --parallel is not supported in bun-wasm yet");
-                    return Command::Exit(1);
-                }
                 let Some(code) = rest.next() else {
                     return usage_error("--print requires code");
                 };
@@ -1005,10 +961,6 @@ fn parse_command_with_flags(
                 return Command::Exit(1);
             }
             "run" => {
-                if saw_parallel {
-                    eprintln!("error: --parallel is not supported in bun-wasm yet");
-                    return Command::Exit(1);
-                }
                 return parse_command_with_flags(
                     rest.collect(),
                     true,
@@ -1016,14 +968,9 @@ fn parse_command_with_flags(
                     conditions,
                     exec_argv,
                     flags,
-                    saw_parallel,
                 );
             }
             "--" => {
-                if saw_parallel {
-                    eprintln!("error: --parallel is not supported in bun-wasm yet");
-                    return Command::Exit(1);
-                }
                 let Some(file) = rest.next() else {
                     return usage_error("bun run needs a file to run");
                 };
@@ -1042,22 +989,6 @@ fn parse_command_with_flags(
             }
             // Flags native Bun accepts that change nothing here.
             "--smol" | "--no-install" => continue,
-            // Workspace/multi-script scope flags are not wired into `bun run` yet; fail explicitly
-            // instead of silently running in the current working directory.
-            flag if (!run_file || after_run)
-                && unsupported_run_scope_flag(flag, after_run).is_some() =>
-            {
-                let name = unsupported_run_scope_flag(flag, after_run).unwrap_or(flag);
-                eprintln!("error: {name} is not supported in bun-wasm yet");
-                return Command::Exit(1);
-            }
-            // `--parallel` is valid before `bun test` (`bun --parallel=2 test`), but not for `run`
-            // or direct script execution (`bun --parallel first second`).
-            flag if !run_file && (flag == "--parallel" || flag.starts_with("--parallel=")) => {
-                saw_parallel = true;
-                exec_argv.push(arg);
-                continue;
-            }
             // Like native Bun, other runtime flags (Node's --enable-source-maps, --no-warnings, ...)
             // are accepted and kept in process.execArgv, so forked children receive them too.
             // `bun run --silent` reaches package scripts this way and hides their `$ command` lines.
@@ -1068,10 +999,6 @@ fn parse_command_with_flags(
             }
             flag if flag.starts_with('-') => exec_argv.push(flag.to_owned()),
             file => {
-                if saw_parallel {
-                    eprintln!("error: --parallel is not supported in bun-wasm yet");
-                    return Command::Exit(1);
-                }
                 return run_command(
                     Entry::File(direct_file(file)),
                     rest.collect(),
@@ -1392,64 +1319,5 @@ mod tests {
         };
         assert_eq!(script_args, ["--experimental-stream-iter"]);
         assert!(!as_script_arg.experimental_stream_iter);
-    }
-
-    #[test]
-    fn rejects_unimplemented_run_scope_flags_explicitly() {
-        for args in [
-            vec!["run", "--filter", "app", "dev"],
-            vec!["run", "--filter=app", "dev"],
-            vec!["run", "-F", "app", "dev"],
-            vec!["run", "-Fapp", "dev"],
-            vec!["run", "-bFapp", "dev"],
-            vec!["run", "-iFapp", "dev"],
-            vec!["run", "-biFapp", "dev"],
-            vec!["run", "--workspaces", "dev"],
-            vec!["run", "--parallel", "a", "b"],
-            vec!["run", "--sequential", "a", "b"],
-            vec!["--filter=app", "dev"],
-            vec!["--workspaces", "dev"],
-            vec!["--sequential", "a", "b"],
-            vec!["--parallel", "run", "first", "second"],
-            vec!["--parallel", "first", "second"],
-            vec!["--parallel", "-e", "1"],
-            vec!["--parallel", "-p", "1"],
-        ] {
-            let owned: Vec<String> = args.into_iter().map(String::from).collect();
-            assert!(
-                matches!(parse_command(owned, false), Command::Exit(1)),
-                "expected Exit(1)"
-            );
-        }
-
-        // Script passthrough, `--`, values of other flags, `bun --parallel=2 test`,
-        // `bun install --filter`, and `node` invocations stay intact.
-        assert!(matches!(
-            parse_command(vec!["entry.ts".into(), "--filter=app".into()], false),
-            Command::Run(Entry::File(_), ref args, _, _, _) if args == &["--filter=app"]
-        ));
-        assert!(matches!(
-            parse_command(vec!["run".into(), "--".into(), "--filter=app".into()], false),
-            Command::Run(Entry::File(ref file), _, _, _, _) if file == "--filter=app"
-        ));
-        assert!(matches!(
-            parse_command(
-                vec!["--title".into(), "--filter=app".into(), "entry.ts".into()],
-                false
-            ),
-            Command::Run(Entry::File(_), _, _, _, _)
-        ));
-        assert!(matches!(
-            parse_command(vec!["--parallel=2".into(), "test".into()], false),
-            Command::Run(Entry::Test(_), _, _, _, _)
-        ));
-        assert!(matches!(
-            parse_command(vec!["install".into(), "--filter".into(), "pkg".into()], false),
-            Command::Install(ref cmd, ref args) if cmd == "install" && args == &["--filter", "pkg"]
-        ));
-        assert!(matches!(
-            node_command(vec!["--filter=pkg".into(), "entry.ts".into()]),
-            Command::Run(Entry::File(_), _, _, _, _)
-        ));
     }
 }

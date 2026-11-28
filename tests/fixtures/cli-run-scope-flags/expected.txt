@@ -1,1 +1,0 @@
-all scope flags rejected without running scripts

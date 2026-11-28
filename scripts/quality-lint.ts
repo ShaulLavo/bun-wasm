@@ -222,6 +222,11 @@ function isStrongNoElseReturn(value: unknown): boolean {
   return value[1].allowElseIf === false;
 }
 
+function isStrongImportCycle(value: unknown): boolean {
+  if (value === "error" || value === 2) return true;
+  return Array.isArray(value) && value.length === 1 && (value[0] === "error" || value[0] === 2);
+}
+
 const importCycleRuleAliases = ["import/no-cycle", "import-x/no-cycle", "eslint-plugin-import/no-cycle"] as const;
 
 function assertStrongOxlintRule(
@@ -261,14 +266,33 @@ function assertNoWeakProtectedRules(rules: Record<string, unknown>): {
       ["no-else-return", "eslint/no-else-return"],
       isStrongNoElseReturn,
     ),
-    hasImportCycle: assertStrongOxlintRule(rules, "import/no-cycle", importCycleRuleAliases, isErrorRuleLevel),
+    hasImportCycle: assertStrongOxlintRule(rules, "import/no-cycle", importCycleRuleAliases, isStrongImportCycle),
   };
+}
+
+function verifyOxlintIgnorePatternsNotExpanded(currentPatterns: readonly unknown[]): void {
+  const baseText = loadComparisonFile(".oxlintrc.json", "OXLINT_BASE_REF");
+  if (baseText === undefined) return;
+  const baseParsed: unknown = JSON.parse(baseText);
+  const baseList = isObject(baseParsed) && Array.isArray(baseParsed.ignorePatterns) ? baseParsed.ignorePatterns : [];
+  const allowed = new Set(baseList.filter((item): item is string => typeof item === "string"));
+  for (const pattern of currentPatterns) {
+    if (typeof pattern !== "string" || !allowed.has(pattern)) {
+      throw new Error(`oxlint config adds ignorePatterns entry: ${String(pattern)}`);
+    }
+  }
 }
 
 function verifyOxlintOverrideRules(overrides: readonly unknown[], rootHasCycleGuard: boolean): void {
   let hasCycleGuard = rootHasCycleGuard;
   for (const item of overrides) {
     if (!isObject(item)) continue;
+    if (Object.hasOwn(item, "plugins")) {
+      const overridePlugins = Array.isArray(item.plugins) ? item.plugins : [];
+      if (!overridePlugins.includes("import")) {
+        throw new Error("oxlint config override disables plugin: import");
+      }
+    }
     const files = Array.isArray(item.files) ? item.files : [];
     const rules = isObject(item.rules) ? item.rules : {};
     const status = assertNoWeakProtectedRules(rules);
@@ -286,10 +310,15 @@ function verifyOxlintConfig(): void {
   if (!isObject(parsed) || !isObject(parsed.rules)) {
     throw new Error("oxlint config must define rules");
   }
+  if (Object.hasOwn(parsed, "extends")) {
+    throw new Error("oxlint config must not use extends");
+  }
   const plugins = Array.isArray(parsed.plugins) ? parsed.plugins : [];
   if (!plugins.includes("import")) {
     throw new Error("oxlint config must enable plugin: import");
   }
+  const ignorePatterns = Array.isArray(parsed.ignorePatterns) ? parsed.ignorePatterns : [];
+  verifyOxlintIgnorePatternsNotExpanded(ignorePatterns);
   const rootStatus = assertNoWeakProtectedRules(parsed.rules);
   if (!rootStatus.hasNestedTernary) {
     throw new Error("oxlint config weakens required rule: no-nested-ternary");
