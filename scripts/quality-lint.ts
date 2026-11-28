@@ -324,7 +324,7 @@ function stripCommentDelimiters(raw: string): string {
 const validRuleNamePattern = /^(?!-)[@a-zA-Z0-9/_-]+$/;
 
 function parseDirectiveRuleNames(rest: string): string[] {
-  const withoutDescription = rest.split(/(?:^|[\s,])--/)[0]!;
+  const withoutDescription = rest.split(/(?:^|[\s,])-/)[0]!;
   return withoutDescription
     .split(/[,\s]+/)
     .map(token => token.trim())

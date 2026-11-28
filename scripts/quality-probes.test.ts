@@ -85,6 +85,14 @@ test("lint rejects new nested ternaries, component violations, ignore overrides,
     "// oxlint-disable-next-line ,,\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
     () => rejectsGate("lint", "disallowed inline lint suppression"),
   );
+  withProbe(
+    "src/quality-inline-single-hyphen-probe.ts",
+    "// oxlint-disable-next-line no-unused-vars - fixture rationale\nconst reviewUnused = 1;\nexport const reviewUsed = 2;\n",
+    () => {
+      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    },
+  );
   withProbe("src/quality-else-probe.ts", "export function sign(a: number) { if (a > 0) return 1; else if (a < 0) return -1; return 0; }\n", () => rejectsGate("lint", "no-else-return"));
 });
 test("lint pins grandfathered nested ternaries against moves, wrappers, stale entries, and baseline growth", () => {
