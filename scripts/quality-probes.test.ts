@@ -61,7 +61,7 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
   );
   withProbe(
     "sandbox/template-vite-vue/src/QualityVueTernaryProbe.vue",
-    '<script setup lang="ts">const id = <T>(value: T) => value; const pick = (x: boolean, y: boolean) => x ? { value: y ? "a" : "b" } : undefined; globalThis.console.log(id(pick(true, false)));</script>\n',
+    '<script setup data-description="a > b" lang="ts">const id = <T>(value: T) => value; const pick = (x: boolean, y: boolean) => x ? { value: y ? "a" : "b" } : undefined; globalThis.console.log(id(pick(true, false)));</script >\n',
     () => rejectsGate("lint", "no-nested-ternary"),
   );
   withProbe(

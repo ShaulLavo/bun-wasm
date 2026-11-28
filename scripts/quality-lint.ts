@@ -226,7 +226,7 @@ function extractComponentScriptSlices(filename: string, text: string): ScriptSli
       scanOffset = frontmatter[0].length;
     }
   }
-  const tokenPattern = /<!--[\s\S]*?-->|(<script\b[^>]*>)([\s\S]*?)<\/script>/gi;
+  const tokenPattern = /<!--[\s\S]*?-->|(<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>)([\s\S]*?)<\/script\s*>/gi;
   tokenPattern.lastIndex = scanOffset;
   let match: RegExpExecArray | null;
   while ((match = tokenPattern.exec(text)) !== null) {
@@ -462,8 +462,16 @@ function runOxlint(): Diagnostic[] {
   }
   const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[] };
   if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint JSON output");
-  const keptOxlint = parsed.diagnostics.filter(diagnostic => diagnostic.code !== nestedTernaryCode);
-  return keptOxlint.concat(collectAllNestedTernaries(new Map(), files));
+  const astTernaries = collectAllNestedTernaries(new Map(), files);
+  const astKeys = new Set(
+    astTernaries.map(d => `${d.filename}:${d.labels?.[0]?.span?.offset ?? -1}`),
+  );
+  const keptOxlint = parsed.diagnostics.filter(diagnostic => {
+    if (diagnostic.code !== nestedTernaryCode) return true;
+    if (astLintableExtensions.has(extname(diagnostic.filename).toLowerCase())) return false;
+    return !astKeys.has(`${diagnostic.filename}:${diagnostic.labels?.[0]?.span?.offset ?? -1}`);
+  });
+  return keptOxlint.concat(astTernaries);
 }
 
 function parseFileFingerprints(filename: string, hashes: unknown, label: string): string[] {
