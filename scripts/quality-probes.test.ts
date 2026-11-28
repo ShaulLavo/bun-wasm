@@ -78,6 +78,11 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
   try {
     writeFileSync(oxlintRcPath, originalOxlintRc.replace('"import/no-cycle": "error"', '"import/no-cycle": "off"'));
     rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
+    writeFileSync(
+      oxlintRcPath,
+      originalOxlintRc.replace('"no-nested-ternary": "error",', '"no-nested-ternary": "error",\n    "eslint/max-depth": "off",'),
+    );
+    rejectsGate("lint", "oxlint config weakens required rule: max-depth");
   } finally {
     writeFileSync(oxlintRcPath, originalOxlintRc);
   }

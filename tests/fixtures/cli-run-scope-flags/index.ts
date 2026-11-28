@@ -13,6 +13,7 @@ try {
     ["run", "--parallel", "first", "second"],
     ["run", "--filter", "app", "first"],
     ["run", "-F", "app", "first"],
+    ["run", "-iFapp", "first"],
     ["run", "--workspaces", "first"],
     ["run", "--sequential", "first", "second"],
   ]) {

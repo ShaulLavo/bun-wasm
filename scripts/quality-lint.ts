@@ -222,12 +222,47 @@ function isStrongNoElseReturn(value: unknown): boolean {
   return value[1].allowElseIf === false;
 }
 
-function assertStrongOxlintRule(rules: Record<string, unknown>, rule: string, check: (value: unknown) => boolean): void {
-  for (const key of [rule, `eslint/${rule}`]) {
-    if (Object.hasOwn(rules, key) && !check(rules[key])) {
+const importCycleRuleAliases = ["import/no-cycle", "import-x/no-cycle", "eslint-plugin-import/no-cycle"] as const;
+
+function assertStrongOxlintRule(
+  rules: Record<string, unknown>,
+  rule: string,
+  aliases: readonly string[],
+  check: (value: unknown) => boolean,
+): boolean {
+  let matched = false;
+  for (const key of aliases) {
+    if (!Object.hasOwn(rules, key)) continue;
+    if (!check(rules[key])) {
       throw new Error(`oxlint config weakens required rule: ${rule}`);
     }
+    matched = true;
   }
+  return matched;
+}
+
+function assertNoWeakProtectedRules(rules: Record<string, unknown>): {
+  hasNestedTernary: boolean;
+  hasMaxDepth: boolean;
+  hasNoElseReturn: boolean;
+  hasImportCycle: boolean;
+} {
+  return {
+    hasNestedTernary: assertStrongOxlintRule(
+      rules,
+      "no-nested-ternary",
+      ["no-nested-ternary", "eslint/no-nested-ternary"],
+      isErrorRuleLevel,
+    ),
+    hasMaxDepth: assertStrongOxlintRule(rules, "max-depth", ["max-depth", "eslint/max-depth"], isStrongMaxDepth),
+    hasNoElseReturn: assertStrongOxlintRule(
+      rules,
+      "no-else-return",
+      ["no-else-return", "eslint/no-else-return"],
+      isStrongNoElseReturn,
+    ),
+    hasImportCycle: assertStrongOxlintRule(rules, "import/no-cycle", importCycleRuleAliases, isErrorRuleLevel),
+  };
 }
 
 function verifyOxlintOverrideRules(overrides: readonly unknown[], rootHasCycleGuard: boolean): void {
@@ -236,13 +271,8 @@ function verifyOxlintOverrideRules(overrides: readonly unknown[], rootHasCycleGu
     if (!isObject(item)) continue;
     const files = Array.isArray(item.files) ? item.files : [];
     const rules = isObject(item.rules) ? item.rules : {};
-    assertStrongOxlintRule(rules, "no-nested-ternary", isErrorRuleLevel);
-    assertStrongOxlintRule(rules, "max-depth", isStrongMaxDepth);
-    assertStrongOxlintRule(rules, "no-else-return", isStrongNoElseReturn);
-    if (Object.hasOwn(rules, "import/no-cycle") && !isErrorRuleLevel(rules["import/no-cycle"])) {
-      throw new Error("oxlint config weakens required rule: import/no-cycle");
-    }
-    if (files.includes("src/**/*") && files.includes("web/src/**/*") && isErrorRuleLevel(rules["import/no-cycle"])) {
+    const status = assertNoWeakProtectedRules(rules);
+    if (files.includes("src/**/*") && files.includes("web/src/**/*") && status.hasImportCycle) {
       hasCycleGuard = true;
     }
   }
@@ -260,22 +290,18 @@ function verifyOxlintConfig(): void {
   if (!plugins.includes("import")) {
     throw new Error("oxlint config must enable plugin: import");
   }
-  const rules = parsed.rules;
-  if (!isErrorRuleLevel(rules["no-nested-ternary"])) {
+  const rootStatus = assertNoWeakProtectedRules(parsed.rules);
+  if (!rootStatus.hasNestedTernary) {
     throw new Error("oxlint config weakens required rule: no-nested-ternary");
   }
-  if (!isStrongMaxDepth(rules["max-depth"])) {
+  if (!rootStatus.hasMaxDepth) {
     throw new Error("oxlint config weakens required rule: max-depth");
   }
-  if (!isStrongNoElseReturn(rules["no-else-return"])) {
+  if (!rootStatus.hasNoElseReturn) {
     throw new Error("oxlint config weakens required rule: no-else-return");
   }
-  const rootHasCycleGuard = Object.hasOwn(rules, "import/no-cycle") && isErrorRuleLevel(rules["import/no-cycle"]);
-  if (Object.hasOwn(rules, "import/no-cycle") && !rootHasCycleGuard) {
-    throw new Error("oxlint config weakens required rule: import/no-cycle");
-  }
   const overrides = Array.isArray(parsed.overrides) ? parsed.overrides : [];
-  verifyOxlintOverrideRules(overrides, rootHasCycleGuard);
+  verifyOxlintOverrideRules(overrides, rootStatus.hasImportCycle);
 }
 
 function runOxlint(): Diagnostic[] {

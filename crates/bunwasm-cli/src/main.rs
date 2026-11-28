@@ -779,7 +779,7 @@ fn is_short_filter_flag(flag: &str) -> bool {
         if short == b'F' {
             return true;
         }
-        if !matches!(short, b'b' | b'h' | b'v') {
+        if !matches!(short, b'b' | b'h' | b'i' | b'v') {
             return false;
         }
     }
@@ -1402,6 +1402,8 @@ mod tests {
             vec!["run", "-F", "app", "dev"],
             vec!["run", "-Fapp", "dev"],
             vec!["run", "-bFapp", "dev"],
+            vec!["run", "-iFapp", "dev"],
+            vec!["run", "-biFapp", "dev"],
             vec!["run", "--workspaces", "dev"],
             vec!["run", "--parallel", "a", "b"],
             vec!["run", "--sequential", "a", "b"],
