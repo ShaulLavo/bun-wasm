@@ -304,7 +304,7 @@ function verifyOxlintConfig(): void {
 }
 
 const protectedInlineRulePattern = /\b(?:no-nested-ternary|no-else-return|max-depth|no-cycle)\b/;
-const disableDirectivePattern = /^(?:oxlint|eslint)-disable(?:-next-line|-line)?(?=$|[\s,])([\s\S]*)$/;
+const disableDirectivePattern = /^(?:oxlint|eslint)-(?:disable|enable)(?:-next-line|-line)?(?=$|[\s,])([\s\S]*)$/;
 const escapedCallsiteBlanket = "oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.";
 const escapedCallsiteNextLine = "return e\\u0076al(code);";
 
@@ -329,7 +329,6 @@ function checkDisableDirectiveSpan(
 ): string | undefined {
   const raw = bytes.subarray(span.offset, span.offset + span.length).toString("utf8").trim();
   const body = stripCommentDelimiters(raw);
-  if (/^(?:oxlint|eslint)-enable(?=$|[\s,])/.test(body)) return undefined;
   const disable = disableDirectivePattern.exec(body);
   const rulePart = disable ? disable[1]!.split(/\s+--(?:\s|$)/)[0]!.trim() : "";
   if (
