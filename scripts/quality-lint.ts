@@ -303,8 +303,9 @@ function verifyOxlintConfig(): void {
   verifyOxlintOverrideRules(overrides, rootStatus.hasImportCycle);
 }
 
-const protectedInlineRulePattern = /\b(?:no-nested-ternary|no-else-return|max-depth|no-cycle)\b/;
-const disableDirectivePattern = /^(?:oxlint|eslint)-(?:disable|enable)(?:-next-line|-line)?(?=$|[\s,])([\s\S]*)$/;
+const protectedInlineRulePattern = /(?:^|\/)(?:no-nested-ternary|no-else-return|max-depth|no-cycle)$/;
+const rustWhitespacePattern = /\p{White_Space}/u;
+const rustTrimPattern = /^\p{White_Space}+|\p{White_Space}+$/gu;
 const escapedCallsiteBlanket = "oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.";
 const escapedCallsiteNextLine = "return e\\u0076al(code);";
 
@@ -315,20 +316,64 @@ function nextLineAfter(text: string, offset: number): string {
   return text.slice(nl + 1, end === -1 ? text.length : end).trim();
 }
 
-function stripCommentDelimiters(raw: string): string {
-  if (raw.startsWith("/*") && raw.endsWith("*/")) return raw.slice(2, -2).trim();
-  if (raw.startsWith("//")) return raw.slice(2).trim();
-  return raw.trim();
+function isRustWhitespace(ch: string | undefined): boolean {
+  return ch !== undefined && rustWhitespacePattern.test(ch);
 }
 
-const validRuleNamePattern = /^(?!-)[@a-zA-Z0-9/_-]+$/;
+function stripCommentDelimiters(raw: string): string {
+  if (raw.startsWith("/*") && raw.endsWith("*/")) return raw.slice(2, -2).replace(rustTrimPattern, "");
+  if (raw.startsWith("//")) return raw.slice(2).replace(rustTrimPattern, "");
+  return raw.replace(rustTrimPattern, "");
+}
+
+// Mirrors oxc_linter's match_directive + collect_rule_names (oxlint v1.88.0) so
+// whitespace (Rust char::is_whitespace = Unicode White_Space, excluding U+FEFF)
+// and description separators (`--` anywhere, or single `-` surrounded by White_Space)
+// match Oxlint's own parser identically.
+function matchOxlintDirectiveRest(body: string): string | undefined {
+  let rest: string | undefined;
+  if (body.startsWith("oxlint-")) rest = body.slice("oxlint-".length);
+  if (rest === undefined && body.startsWith("eslint-")) rest = body.slice("eslint-".length);
+  if (rest === undefined) return undefined;
+  let after: string | undefined;
+  for (const kind of ["disable-next-line", "disable-line", "disable", "enable"]) {
+    if (rest.startsWith(kind)) {
+      after = rest.slice(kind.length);
+      break;
+    }
+  }
+  if (after === undefined) return undefined;
+  if (after.length > 0 && !isRustWhitespace(Array.from(after)[0])) return undefined;
+  return after;
+}
 
 function parseDirectiveRuleNames(rest: string): string[] {
-  const withoutDescription = rest.split(/(?:^|[\s,])--|(?:^|\s)-(?=\s|$)/)[0]!;
-  return withoutDescription
-    .split(/[,\s]+/)
-    .map(token => token.trim())
-    .filter(token => token.length > 0);
+  const chars = Array.from(rest);
+  const rules: string[] = [];
+  let ruleStart: number | undefined;
+  let ruleEnd = chars.length;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    const prev = i > 0 ? chars[i - 1] : undefined;
+    const next = i + 1 < chars.length ? chars[i + 1] : undefined;
+    const isDescStart = ch === "-" && (next === "-" || (isRustWhitespace(prev) && isRustWhitespace(next)));
+    if (isDescStart) {
+      ruleEnd = i;
+      break;
+    }
+    if (ch === "," || isRustWhitespace(ch)) {
+      if (ruleStart !== undefined) {
+        rules.push(chars.slice(ruleStart, i).join(""));
+        ruleStart = undefined;
+      }
+      continue;
+    }
+    if (ruleStart === undefined) ruleStart = i;
+  }
+  if (ruleStart !== undefined) {
+    rules.push(chars.slice(ruleStart, ruleEnd).join(""));
+  }
+  return rules;
 }
 
 function checkDisableDirectiveSpan(
@@ -337,9 +382,9 @@ function checkDisableDirectiveSpan(
   span: Span,
   usedEscaped: Set<string>,
 ): string | undefined {
-  const raw = bytes.subarray(span.offset, span.offset + span.length).toString("utf8").trim();
+  const raw = bytes.subarray(span.offset, span.offset + span.length).toString("utf8").replace(rustTrimPattern, "");
   const body = stripCommentDelimiters(raw);
-  const disable = disableDirectivePattern.exec(body);
+  const directiveRest = matchOxlintDirectiveRest(body);
   if (
     filename === "tests/async-context-runtime/escaped-callsite.mjs"
     && body === escapedCallsiteBlanket
@@ -352,10 +397,9 @@ function checkDisableDirectiveSpan(
       return undefined;
     }
   }
-  const rules = disable ? parseDirectiveRuleNames(disable[1]!) : [];
-  const hasInvalidOrProtected = rules.length === 0
-    || rules.some(rule => !validRuleNamePattern.test(rule) || protectedInlineRulePattern.test(rule));
-  if (!disable || hasInvalidOrProtected) {
+  const rules = directiveRest !== undefined ? parseDirectiveRuleNames(directiveRest) : [];
+  const hasProtected = rules.length === 0 || rules.some(rule => protectedInlineRulePattern.test(rule));
+  if (directiveRest === undefined || hasProtected) {
     return `${filename}: disallowed inline lint suppression (${body.split(/\r?\n/)[0]!.trim()})`;
   }
   return undefined;
