@@ -1375,9 +1375,13 @@
     function inheritedExecArgv(flags: string[]): string[] {
       const kept: string[] = [];
       for (let index = 0; index < flags.length; index++) {
-        const flag = flags[index];
-        if (flag === "-e" || flag === "--eval" || flag === "-p" || flag === "--print") index++;
-        else kept.push(flag);
+        const flag = flags[index]!;
+        if (flag === "-e" || flag === "--eval" || flag === "-p" || flag === "--print" || flag === "--cwd") {
+          index++;
+          continue;
+        }
+        if (flag.startsWith("--cwd=")) continue;
+        kept.push(flag);
       }
       return kept;
     }

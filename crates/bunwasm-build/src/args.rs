@@ -136,15 +136,14 @@ impl BuildEntrypoint {
 }
 
 /// Parse the build command's operands, without its executable or subcommand.
-/// `None` requests help. Each `--cwd` resolves against the working directory at
-/// invocation time and changes the process directory immediately, including
-/// before help or errors, so repeated `--cwd` matches native Bun (last wins).
+/// `None` requests help. Like native Bun, `--help` wins before applying `--cwd`
+/// and only the last `--cwd` is validated and applied once parsing succeeds.
 pub fn parse_build_args(
     argv: impl IntoIterator<Item = String>,
     entrypoint: BuildEntrypoint,
 ) -> Result<Option<BuildArgs>, String> {
-    let origin = std::env::current_dir().ok();
     let mut args = BuildArgs::default();
+    let mut last_cwd: Option<String> = None;
     let mut argv = argv.into_iter();
     while let Some(arg) = argv.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -156,25 +155,28 @@ pub fn parse_build_args(
         }
         parse_argument(
             &mut args,
+            &mut last_cwd,
             &mut argv,
             &arg,
             flag,
             inline,
             entrypoint,
-            origin.as_deref(),
         )?;
+    }
+    if let Some(dir) = last_cwd {
+        change_cwd(&dir)?;
     }
     Ok(Some(args))
 }
 
 fn parse_argument(
     args: &mut BuildArgs,
+    last_cwd: &mut Option<String>,
     argv: &mut impl Iterator<Item = String>,
     arg: &str,
     flag: &str,
     inline: Option<&str>,
     entrypoint: BuildEntrypoint,
-    origin: Option<&std::path::Path>,
 ) -> Result<(), String> {
     let mut value = |name: &str| {
         inline
@@ -186,7 +188,7 @@ fn parse_argument(
         "--outdir" => args.outdir = Some(value("--outdir")?),
         "--outfile" => args.outfile = Some(value("--outfile")?),
         "--root" => args.root = Some(value("--root")?),
-        "--cwd" => change_cwd(&value("--cwd")?, origin)?,
+        "--cwd" => *last_cwd = Some(value("--cwd")?),
         "--minify" => args.set_minify(true),
         "--minify-syntax" => args.minify_syntax = true,
         "--minify-whitespace" => args.minify_whitespace = true,
@@ -219,12 +221,8 @@ fn parse_argument(
     Ok(())
 }
 
-fn change_cwd(dir: &str, origin: Option<&std::path::Path>) -> Result<(), String> {
-    let target = match origin {
-        Some(base) => base.join(dir),
-        None => std::path::PathBuf::from(dir),
-    };
-    std::env::set_current_dir(&target).map_err(|error| format!("--cwd {dir}: {error}"))
+fn change_cwd(dir: &str) -> Result<(), String> {
+    std::env::set_current_dir(dir).map_err(|error| format!("--cwd {dir}: {error}"))
 }
 
 fn parse_format(value: &str) -> Result<Format, String> {

@@ -41,6 +41,8 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
     rejectsGate("lint", "no-nested-ternary");
     withProbe("src/.oxlintrc.json", '{"rules":{"no-nested-ternary":"off"}}\n', () => rejectsGate("lint", "nested oxlint config: src/.oxlintrc.json"));
   });
+  withProbe("src/quality-ternary-cond-probe.ts", "export const pickCond = (x: boolean, y: boolean) => (x ? y : false) ? 1 : 0;\n", () => rejectsGate("lint", "no-nested-ternary"));
+  withProbe("src/quality-ternary-expr-probe.ts", "export const pickExpr = (x: boolean, y: boolean) => x ? 0 : 1 + (y ? 2 : 3);\n", () => rejectsGate("lint", "no-nested-ternary"));
   const baselineFile = resolve(root, "src/engine-kind.ts");
   const original = readFileSync(baselineFile, "utf8");
   const grandfatheredBody = [

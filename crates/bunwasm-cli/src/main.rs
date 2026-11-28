@@ -861,7 +861,12 @@ fn extract_subcommand_cwd(
     let mut rest = args;
     let mut kept = Vec::new();
     while let Some(arg) = rest.next() {
-        if arg == "--" || (stop_at_help && matches!(arg.as_str(), "-h" | "--help")) {
+        if stop_at_help && matches!(arg.as_str(), "-h" | "--help") {
+            kept.push(arg);
+            kept.extend(rest);
+            return Ok((None, kept));
+        }
+        if arg == "--" {
             kept.push(arg);
             kept.extend(rest);
             break;
@@ -950,13 +955,16 @@ fn parse_command_with_flags(
             let Some(dir) = rest.next() else {
                 return usage_error("--cwd requires a directory");
             };
-            cwd = Some(dir);
+            cwd = Some(dir.clone());
+            exec_argv.push(arg);
+            exec_argv.push(dir);
             continue;
         }
         if (!run_file || after_run)
             && let Some(dir) = arg.strip_prefix("--cwd=")
         {
             cwd = Some(dir.to_owned());
+            exec_argv.push(arg);
             continue;
         }
         if flags.mode == RunMode::Hot
@@ -1559,7 +1567,7 @@ mod tests {
     }
 
     #[test]
-    fn cwd_flag_wraps_command_without_leaking_to_exec_argv() {
+    fn cwd_flag_wraps_command_and_preserves_exec_argv() {
         let Command::InDir(cwd, inner) =
             parse(vec!["--cwd".into(), "app".into(), "index.ts".into()], "bun")
         else {
@@ -1569,7 +1577,7 @@ mod tests {
         let Command::Run(Entry::File(_), _, _, exec_argv, _) = *inner else {
             panic!("expected Run inside InDir");
         };
-        assert!(exec_argv.is_empty());
+        assert_eq!(exec_argv, ["--cwd", "app"]);
 
         let Command::InDir(cwd, inner) = parse(
             vec![
@@ -1680,6 +1688,19 @@ mod tests {
             panic!("expected Build inside InDir");
         };
         assert_eq!(build_args, ["entry.ts"]);
+
+        let Command::Build(build_args) = parse(
+            vec![
+                "build".into(),
+                "--cwd".into(),
+                "missing".into(),
+                "--help".into(),
+            ],
+            "bun",
+        ) else {
+            panic!("expected build --cwd missing --help to skip InDir");
+        };
+        assert_eq!(build_args, ["--help"]);
 
         let Command::Build(build_args) = parse(
             vec!["build".into(), "--help".into(), "--cwd=missing".into()],

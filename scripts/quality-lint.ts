@@ -140,6 +140,81 @@ export function verifyNoNestedConfigs(filenames: ReadonlySet<string>, label: str
   }
 }
 
+const lintableExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
+
+function loadOxlintIgnoreMatchers(): readonly Bun.Glob[] {
+  const parsed = JSON.parse(readFileSync(resolve(root, ".oxlintrc.json"), "utf8")) as { ignorePatterns?: unknown };
+  const patterns = Array.isArray(parsed.ignorePatterns)
+    ? parsed.ignorePatterns.filter((value): value is string => typeof value === "string")
+    : [];
+  return patterns.map(pattern => new Bun.Glob(pattern));
+}
+
+function collectLintableFiles(
+  ignoreMatchers: readonly Bun.Glob[],
+  dir: string,
+  out: string[],
+): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const entryPath = resolve(dir, entry.name);
+    const relPath = relative(root, entryPath).replaceAll("\\", "/");
+    if (entry.isDirectory()) {
+      if (skippedNestedDirs.has(entry.name)) continue;
+      if (ignoreMatchers.some(glob => glob.match(`${relPath}/`) || glob.match(relPath))) continue;
+      collectLintableFiles(ignoreMatchers, entryPath, out);
+      continue;
+    }
+    if (!lintableExtensions.has(extname(entry.name).toLowerCase())) continue;
+    if (ignoreMatchers.some(glob => glob.match(relPath))) continue;
+    out.push(relPath);
+  }
+}
+
+function collectAstNestedTernariesInFile(
+  fileCache: Map<string, CachedFile>,
+  filename: string,
+  out: Diagnostic[],
+): void {
+  const raw = readFileSync(resolve(root, filename), "utf8");
+  if (!raw.includes("?")) return;
+  const { sourceFile } = loadCachedFile(fileCache, filename);
+  const text = sourceFile.text;
+  const visit = (node: ts.Node, inConditional: boolean): void => {
+    if (ts.isConditionalExpression(node)) {
+      if (inConditional) {
+        const start = node.getStart(sourceFile);
+        const end = node.getEnd();
+        const pos = sourceFile.getLineAndCharacterOfPosition(start);
+        const offset = Buffer.byteLength(text.slice(0, start), "utf8");
+        const length = Buffer.byteLength(text.slice(start, end), "utf8");
+        out.push({
+          code: nestedTernaryCode,
+          message: "Do not nest ternary expressions.",
+          filename,
+          labels: [{ span: { offset, length, line: pos.line + 1, column: pos.character + 1 } }],
+        });
+      }
+      ts.forEachChild(node, child => visit(child, true));
+      return;
+    }
+    const nextInConditional = ts.isFunctionLike(node) || ts.isClassStaticBlockDeclaration(node) ? false : inConditional;
+    ts.forEachChild(node, child => visit(child, nextInConditional));
+  };
+  visit(sourceFile, false);
+}
+
+function collectAllNestedTernaries(fileCache: Map<string, CachedFile>): Diagnostic[] {
+  const ignoreMatchers = loadOxlintIgnoreMatchers();
+  const files: string[] = [];
+  collectLintableFiles(ignoreMatchers, root, files);
+  files.sort();
+  const diagnostics: Diagnostic[] = [];
+  for (const filename of files) {
+    collectAstNestedTernariesInFile(fileCache, filename, diagnostics);
+  }
+  return diagnostics;
+}
+
 function runOxlint(): Diagnostic[] {
   verifyNoNestedConfigs(oxlintConfigNames, "oxlint config");
   const oxlint = resolve(root, "node_modules/.bin/oxlint");
@@ -154,11 +229,12 @@ function runOxlint(): Diagnostic[] {
       process.stderr.write(result.stderr);
       process.exit(result.status ?? 1);
     }
-    return [];
+    return collectAllNestedTernaries(new Map());
   }
   const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[] };
   if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint JSON output");
-  return parsed.diagnostics;
+  const nonTernary = parsed.diagnostics.filter(diagnostic => diagnostic.code !== nestedTernaryCode);
+  return nonTernary.concat(collectAllNestedTernaries(new Map()));
 }
 
 function parseFileFingerprints(filename: string, hashes: unknown, label: string): string[] {

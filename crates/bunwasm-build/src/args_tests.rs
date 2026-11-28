@@ -319,21 +319,21 @@ fn cwd_ordering() {
 fn check_cwd_ordering(entrypoint: BuildEntrypoint, root: &std::path::Path) {
     std::env::set_current_dir(root).unwrap();
     let result = parse_build_args(
-        ["--cwd", "nested", "--cwd=sibling", "--help", "--bad"].map(String::from),
+        ["--cwd", "missing", "--help", "--bad"].map(String::from),
         entrypoint,
     );
     assert!(matches!(result, Ok(None)));
-    assert_eq!(std::env::current_dir().unwrap(), root.join("sibling"));
+    assert_eq!(std::env::current_dir().unwrap(), root);
+    let result = parse_build_args(["--cwd=missing", "--bad"].map(String::from), entrypoint);
+    assert!(result.unwrap_err().starts_with("unknown flag --bad\n"));
+    assert_eq!(std::env::current_dir().unwrap(), root);
     assert!(
-        parse_build_args(["--cwd=missing", "--help"].map(String::from), entrypoint)
+        parse_build_args(["--cwd=missing", "entry.ts"].map(String::from), entrypoint)
             .unwrap_err()
             .starts_with("--cwd missing: ")
     );
-    let result = parse_build_args(["--cwd=..", "--bad"].map(String::from), entrypoint);
-    assert!(result.unwrap_err().starts_with("unknown flag --bad\n"));
-    assert_eq!(std::env::current_dir().unwrap(), root);
     let result = parse_build_args(
-        ["--cwd=nested/deeper", "entry.ts"].map(String::from),
+        ["--cwd", "missing", "--cwd=sibling", "entry.ts"].map(String::from),
         entrypoint,
     )
     .unwrap();
@@ -342,7 +342,7 @@ fn check_cwd_ordering(entrypoint: BuildEntrypoint, root: &std::path::Path) {
     };
     assert_eq!(args.cwd, None);
     assert_eq!(args.entry_points, ["entry.ts"]);
-    assert_eq!(std::env::current_dir().unwrap(), root.join("nested/deeper"));
+    assert_eq!(std::env::current_dir().unwrap(), root.join("sibling"));
 }
 
 struct CwdFixture(std::path::PathBuf);

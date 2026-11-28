@@ -1,1 +1,1 @@
-ran app file app
+ran app file app ["--cwd","first","--cwd","app"]
