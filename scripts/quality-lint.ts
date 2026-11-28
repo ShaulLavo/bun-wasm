@@ -307,12 +307,34 @@ const disableDirectivePattern = /^(?:oxlint|eslint)-disable(?:-next-line|-line)?
 const inlineConfigPattern = /^(?:oxlint|eslint)\s+([\s\S]+)$/;
 
 const escapedCallsiteBlanket = "oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.";
+const escapedCallsiteNextLine = "return e\\u0076al(code);";
 
-function checkCommentDirective(filename: string, text: string, isBlock: boolean): string | undefined {
-  const body = (isBlock ? text.slice(2, -2) : text.slice(2)).trim();
+function nextLineAfter(text: string, offset: number): string {
+  const nl = text.indexOf("\n", offset);
+  if (nl === -1) return "";
+  const end = text.indexOf("\n", nl + 1);
+  return text.slice(nl + 1, end === -1 ? text.length : end).trim();
+}
+
+function checkCommentDirective(
+  filename: string,
+  sourceText: string,
+  commentStart: number,
+  commentEnd: number,
+  isBlock: boolean,
+  state: { usedEscapedException: boolean },
+): string | undefined {
+  const raw = sourceText.slice(commentStart, commentEnd);
+  const body = (isBlock ? raw.slice(2, -2) : raw.slice(2)).trim();
   const disable = disableDirectivePattern.exec(body);
   if (disable) {
-    if (filename === "tests/async-context-runtime/escaped-callsite.mjs" && body === escapedCallsiteBlanket) {
+    if (
+      !state.usedEscapedException
+      && filename === "tests/async-context-runtime/escaped-callsite.mjs"
+      && body === escapedCallsiteBlanket
+      && nextLineAfter(sourceText, commentEnd) === escapedCallsiteNextLine
+    ) {
+      state.usedEscapedException = true;
       return undefined;
     }
     const rulePart = disable[1]!.split(/\s+--(?:\s|$)/)[0]!.trim();
@@ -335,6 +357,7 @@ function inspectCommentRanges(
   text: string,
   ranges: readonly ts.CommentRange[] | undefined,
   seen: Set<number>,
+  state: { usedEscapedException: boolean },
   failures: string[],
 ): void {
   if (!ranges) return;
@@ -343,30 +366,38 @@ function inspectCommentRanges(
     seen.add(range.pos);
     const err = checkCommentDirective(
       filename,
-      text.slice(range.pos, range.end),
+      text,
+      range.pos,
+      range.end,
       range.kind === ts.SyntaxKind.MultiLineCommentTrivia,
+      state,
     );
     if (err) failures.push(err);
   }
 }
 
+const componentCommentPattern = /"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|(\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)/g;
+
 function collectDisallowedDirectivesInFile(filename: string, failures: string[]): void {
   const text = readFileSync(resolve(root, filename), "utf8");
   if (!text.includes("oxlint") && !text.includes("eslint")) return;
+  const state = { usedEscapedException: false };
   if (astLintableExtensions.has(extname(filename).toLowerCase())) {
-    const sourceFile = ts.createSourceFile(filename, text, ts.ScriptTarget.Latest, false, scriptKindFor(filename));
+    const sourceFile = ts.createSourceFile(filename, text, ts.ScriptTarget.Latest, true, scriptKindFor(filename));
     const seen = new Set<number>();
     const visit = (node: ts.Node): void => {
-      inspectCommentRanges(filename, text, ts.getLeadingCommentRanges(text, node.pos), seen, failures);
-      inspectCommentRanges(filename, text, ts.getTrailingCommentRanges(text, node.end), seen, failures);
-      ts.forEachChild(node, visit);
+      inspectCommentRanges(filename, text, ts.getLeadingCommentRanges(text, node.pos), seen, state, failures);
+      inspectCommentRanges(filename, text, ts.getTrailingCommentRanges(text, node.end), seen, state, failures);
+      for (const child of node.getChildren(sourceFile)) visit(child);
     };
     visit(sourceFile);
     return;
   }
-  for (const match of text.matchAll(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g)) {
-    const raw = match[0];
-    const err = checkCommentDirective(filename, raw, raw.startsWith("/*"));
+  for (const match of text.matchAll(componentCommentPattern)) {
+    const raw = match[1];
+    if (!raw) continue;
+    const start = match.index ?? 0;
+    const err = checkCommentDirective(filename, text, start, start + raw.length, raw.startsWith("/*"), state);
     if (err) failures.push(err);
   }
 }
