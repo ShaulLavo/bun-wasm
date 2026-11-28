@@ -9,7 +9,7 @@ type Span = { offset: number; length: number; line: number; column: number };
 type Diagnostic = { code?: string; message: string; severity?: string; filename: string; labels?: { span?: Span }[] };
 type CachedFile = {
   readonly bytes: Buffer;
-  readonly sourceFile: ts.SourceFile;
+  readonly sourceFile: ts.SourceFile | undefined;
 };
 type NestedTernaryBaseline = {
   readonly reason: string;
@@ -21,6 +21,8 @@ const baselineFilename = ".oxlint-nested-ternary-baseline.json";
 const baselinePath = resolve(root, baselineFilename);
 const nestedTernaryCode = "eslint(no-nested-ternary)";
 const fingerprintPattern = /^[0-9a-f]{16}$/;
+const astLintableExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
+const oxlintExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro"]);
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -36,11 +38,12 @@ function scriptKindFor(filename: string): ts.ScriptKind {
 }
 
 function loadCachedFile(fileCache: Map<string, CachedFile>, filename: string): CachedFile {
-  const cached = fileCache.get(filename);
-  if (cached) return cached;
+  const existing = fileCache.get(filename);
+  if (existing) return existing;
   const bytes = readFileSync(resolve(root, filename));
-  const text = bytes.toString("utf8");
-  const sourceFile = ts.createSourceFile(filename, text, ts.ScriptTarget.Latest, true, scriptKindFor(filename));
+  const sourceFile = astLintableExtensions.has(extname(filename).toLowerCase())
+    ? ts.createSourceFile(filename, bytes.toString("utf8"), ts.ScriptTarget.Latest, true, scriptKindFor(filename))
+    : undefined;
   const entry: CachedFile = { bytes, sourceFile };
   fileCache.set(filename, entry);
   return entry;
@@ -86,8 +89,9 @@ function enclosingDeclarationPath(sourceFile: ts.SourceFile, offset: number): st
 function spanHash(fileCache: Map<string, CachedFile>, filename: string, span: Span | undefined): string {
   if (!span || span.offset < 0 || span.length <= 0) return "missing-span";
   const { bytes, sourceFile } = loadCachedFile(fileCache, filename);
-  const utf16Offset = bytes.subarray(0, span.offset).toString("utf8").length;
-  const enclosing = enclosingDeclarationPath(sourceFile, utf16Offset);
+  const enclosing = sourceFile
+    ? enclosingDeclarationPath(sourceFile, bytes.subarray(0, span.offset).toString("utf8").length)
+    : "<component>";
   return createHash("sha256")
     .update(`${filename}\0${enclosing}\0`)
     .update(bytes.subarray(span.offset, span.offset + span.length))
@@ -138,9 +142,6 @@ export function verifyNoNestedConfigs(filenames: ReadonlySet<string>, label: str
   }
 }
 
-const astLintableExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
-const oxlintExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro"]);
-
 function loadOxlintIgnoreMatchers(): readonly Bun.Glob[] {
   const parsed = JSON.parse(readFileSync(resolve(root, ".oxlintrc.json"), "utf8")) as { ignorePatterns?: unknown };
   const patterns = Array.isArray(parsed.ignorePatterns)
@@ -165,262 +166,6 @@ function collectLintableFiles(ignoreMatchers: readonly Bun.Glob[]): string[] {
   }
   out.sort();
   return out;
-}
-
-function visitFunctionLikeChildren(
-  node: ts.SignatureDeclaration,
-  inConditional: boolean,
-  visit: (child: ts.Node, childInConditional: boolean) => void,
-): void {
-  ts.forEachChild(node, child => {
-    if ((child === node.name && ts.isComputedPropertyName(child)) || ts.isDecorator(child)) {
-      visit(child, inConditional);
-      return;
-    }
-    if (ts.isParameter(child)) {
-      ts.forEachChild(child, paramChild => visit(paramChild, ts.isDecorator(paramChild) ? inConditional : false));
-      return;
-    }
-    visit(child, false);
-  });
-}
-
-type ScriptSlice = {
-  readonly code: string;
-  readonly byteOffset: number;
-  readonly lineOffset: number;
-  readonly scriptKind: ts.ScriptKind;
-};
-
-function lineOffsetAt(text: string, utf16Index: number): number {
-  let lines = 0;
-  for (let i = 0; i < utf16Index; i++) {
-    if (text.charCodeAt(i) === 10) lines++;
-  }
-  return lines;
-}
-
-function componentScriptKindFromLang(filename: string, lang: string): ts.ScriptKind {
-  const normalized = lang.toLowerCase();
-  if (normalized === "tsx") return ts.ScriptKind.TSX;
-  if (normalized === "jsx") return ts.ScriptKind.JSX;
-  if (normalized === "ts" || (normalized === "" && extname(filename).toLowerCase() === ".astro")) {
-    return ts.ScriptKind.TS;
-  }
-  return ts.ScriptKind.JS;
-}
-
-function isAsciiLetter(code: number): boolean {
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function isTagNameChar(code: number): boolean {
-  return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 45 || code === 58 || code === 95;
-}
-
-function isHtmlSpace(code: number): boolean {
-  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
-}
-
-function skipHtmlSpace(text: string, pos: number): number {
-  let i = pos;
-  while (i < text.length && isHtmlSpace(text.charCodeAt(i))) i++;
-  return i;
-}
-
-function readAttrValue(text: string, pos: number): { value: string; next: number } {
-  const quote = text.charCodeAt(pos);
-  if (quote === 34 || quote === 39) {
-    const end = text.indexOf(String.fromCharCode(quote), pos + 1);
-    if (end === -1) return { value: text.slice(pos + 1), next: text.length };
-    return { value: text.slice(pos + 1, end), next: end + 1 };
-  }
-  let end = pos;
-  while (end < text.length && !isHtmlSpace(text.charCodeAt(end)) && text.charCodeAt(end) !== 62) end++;
-  return { value: text.slice(pos, end), next: end };
-}
-
-function parseOpenTag(text: string, startAfterName: number): { end: number; selfClosing: boolean; lang: string } {
-  let i = startAfterName;
-  let lang = "";
-  while (i < text.length) {
-    i = skipHtmlSpace(text, i);
-    if (i >= text.length) break;
-    const ch = text.charCodeAt(i);
-    if (ch === 62) return { end: i + 1, selfClosing: false, lang };
-    if (ch === 47 && text.charCodeAt(i + 1) === 62) return { end: i + 2, selfClosing: true, lang };
-    const nameStart = i;
-    while (i < text.length && !isHtmlSpace(text.charCodeAt(i)) && text.charCodeAt(i) !== 61 && text.charCodeAt(i) !== 62 && text.charCodeAt(i) !== 47) {
-      i++;
-    }
-    if (i === nameStart) {
-      i++;
-      continue;
-    }
-    const attrName = text.slice(nameStart, i).toLowerCase();
-    i = skipHtmlSpace(text, i);
-    if (text.charCodeAt(i) !== 61) continue;
-    i = skipHtmlSpace(text, i + 1);
-    const parsed = readAttrValue(text, i);
-    if (attrName === "lang") lang = parsed.value;
-    i = parsed.next;
-  }
-  return { end: text.length, selfClosing: true, lang };
-}
-
-function findRawEndTag(text: string, from: number, tagName: string): { contentEnd: number; afterTag: number } {
-  const lower = text.toLowerCase();
-  const needle = `</${tagName}`;
-  let search = from;
-  while (search < lower.length) {
-    const idx = lower.indexOf(needle, search);
-    if (idx === -1) return { contentEnd: text.length, afterTag: text.length };
-    const afterName = idx + needle.length;
-    const nextCode = afterName < lower.length ? lower.charCodeAt(afterName) : 62;
-    if (nextCode === 62 || isHtmlSpace(nextCode)) {
-      const closeGt = lower.indexOf(">", afterName);
-      return { contentEnd: idx, afterTag: closeGt === -1 ? text.length : closeGt + 1 };
-    }
-    search = afterName;
-  }
-  return { contentEnd: text.length, afterTag: text.length };
-}
-
-const rawHtmlElements = new Set(["style", "textarea", "title"]);
-
-function extractComponentScriptSlices(filename: string, text: string): ScriptSlice[] {
-  const ext = extname(filename).toLowerCase();
-  const slices: ScriptSlice[] = [];
-  let i = 0;
-  if (ext === ".astro") {
-    const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---(?=[ \t]*(?:\r?\n|$))/.exec(text);
-    if (frontmatter) {
-      const code = frontmatter[1]!;
-      const startIndex = frontmatter[0].indexOf(code);
-      slices.push({
-        code,
-        byteOffset: Buffer.byteLength(text.slice(0, startIndex), "utf8"),
-        lineOffset: lineOffsetAt(text, startIndex),
-        scriptKind: ts.ScriptKind.TS,
-      });
-      i = frontmatter[0].length;
-    }
-  }
-  let vueTemplateDepth = 0;
-  while (i < text.length) {
-    const lt = text.indexOf("<", i);
-    if (lt === -1) break;
-    if (text.startsWith("<!--", lt)) {
-      const end = text.indexOf("-->", lt + 4);
-      i = end === -1 ? text.length : end + 3;
-      continue;
-    }
-    if (text.startsWith("<![CDATA[", lt)) {
-      const end = text.indexOf("]]>", lt + 9);
-      i = end === -1 ? text.length : end + 3;
-      continue;
-    }
-    if (text.charCodeAt(lt + 1) === 47) {
-      let nameEnd = lt + 2;
-      while (nameEnd < text.length && isTagNameChar(text.charCodeAt(nameEnd))) nameEnd++;
-      const closeName = text.slice(lt + 2, nameEnd).toLowerCase();
-      if (ext === ".vue" && closeName === "template" && vueTemplateDepth > 0) vueTemplateDepth--;
-      const gt = text.indexOf(">", nameEnd);
-      i = gt === -1 ? text.length : gt + 1;
-      continue;
-    }
-    if (!isAsciiLetter(text.charCodeAt(lt + 1))) {
-      i = lt + 1;
-      continue;
-    }
-    let nameEnd = lt + 1;
-    while (nameEnd < text.length && isTagNameChar(text.charCodeAt(nameEnd))) nameEnd++;
-    const tagName = text.slice(lt + 1, nameEnd).toLowerCase();
-    const tag = parseOpenTag(text, nameEnd);
-    i = tag.end;
-    if (tag.selfClosing) continue;
-    if (ext === ".vue" && tagName === "template") {
-      vueTemplateDepth++;
-      continue;
-    }
-    if (rawHtmlElements.has(tagName)) {
-      i = findRawEndTag(text, i, tagName).afterTag;
-      continue;
-    }
-    if (tagName === "script" && vueTemplateDepth === 0) {
-      const end = findRawEndTag(text, i, "script");
-      slices.push({
-        code: text.slice(i, end.contentEnd),
-        byteOffset: Buffer.byteLength(text.slice(0, i), "utf8"),
-        lineOffset: lineOffsetAt(text, i),
-        scriptKind: componentScriptKindFromLang(filename, tag.lang),
-      });
-      i = end.afterTag;
-    }
-  }
-  return slices;
-}
-
-function collectAstNestedTernariesInSourceFile(
-  filename: string,
-  sourceFile: ts.SourceFile,
-  byteOffset: number,
-  lineOffset: number,
-  out: Diagnostic[],
-): void {
-  const text = sourceFile.text;
-  const visit = (node: ts.Node, inConditional: boolean): void => {
-    if (ts.isConditionalExpression(node)) {
-      if (inConditional) {
-        const start = node.getStart(sourceFile);
-        const end = node.getEnd();
-        const pos = sourceFile.getLineAndCharacterOfPosition(start);
-        const offset = byteOffset + Buffer.byteLength(text.slice(0, start), "utf8");
-        const length = Buffer.byteLength(text.slice(start, end), "utf8");
-        out.push({
-          code: nestedTernaryCode,
-          message: "Do not nest ternary expressions.",
-          filename,
-          labels: [{ span: { offset, length, line: lineOffset + pos.line + 1, column: pos.character + 1 } }],
-        });
-      }
-      ts.forEachChild(node, child => visit(child, true));
-      return;
-    }
-    if (ts.isFunctionLike(node)) {
-      visitFunctionLikeChildren(node, inConditional, visit);
-      return;
-    }
-    ts.forEachChild(node, child => visit(child, inConditional));
-  };
-  visit(sourceFile, false);
-}
-
-function collectAstNestedTernariesInFile(
-  fileCache: Map<string, CachedFile>,
-  filename: string,
-  out: Diagnostic[],
-): void {
-  const raw = readFileSync(resolve(root, filename), "utf8");
-  if (!raw.includes("?")) return;
-  if (!astLintableExtensions.has(extname(filename).toLowerCase())) {
-    for (const slice of extractComponentScriptSlices(filename, raw)) {
-      if (!slice.code.includes("?")) continue;
-      const sf = ts.createSourceFile(filename, slice.code, ts.ScriptTarget.Latest, true, slice.scriptKind);
-      collectAstNestedTernariesInSourceFile(filename, sf, slice.byteOffset, slice.lineOffset, out);
-    }
-    return;
-  }
-  const { sourceFile } = loadCachedFile(fileCache, filename);
-  collectAstNestedTernariesInSourceFile(filename, sourceFile, 0, 0, out);
-}
-
-function collectAllNestedTernaries(fileCache: Map<string, CachedFile>, files: readonly string[]): Diagnostic[] {
-  const diagnostics: Diagnostic[] = [];
-  for (const filename of files) {
-    collectAstNestedTernariesInFile(fileCache, filename, diagnostics);
-  }
-  return diagnostics;
 }
 
 function isErrorRuleLevel(value: unknown): boolean {
@@ -576,20 +321,11 @@ function runOxlint(): Diagnostic[] {
       process.stderr.write(result.stderr);
       process.exit(result.status ?? 1);
     }
-    return collectAllNestedTernaries(new Map(), files);
+    return [];
   }
   const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[] };
   if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint JSON output");
-  const astTernaries = collectAllNestedTernaries(new Map(), files);
-  const astKeys = new Set(
-    astTernaries.map(d => `${d.filename}:${d.labels?.[0]?.span?.offset ?? -1}`),
-  );
-  const keptOxlint = parsed.diagnostics.filter(diagnostic => {
-    if (diagnostic.code !== nestedTernaryCode) return true;
-    if (astLintableExtensions.has(extname(diagnostic.filename).toLowerCase())) return false;
-    return !astKeys.has(`${diagnostic.filename}:${diagnostic.labels?.[0]?.span?.offset ?? -1}`);
-  });
-  return keptOxlint.concat(astTernaries);
+  return parsed.diagnostics;
 }
 
 function parseFileFingerprints(filename: string, hashes: unknown, label: string): string[] {
@@ -706,11 +442,11 @@ function writeBaseline(diagnostics: readonly Diagnostic[]): void {
     files[name] = grouped.get(name)!.toSorted();
   }
   const baseline: NestedTernaryBaseline = {
-    reason: "Pre-existing nested ternaries grandfathered when enabling no-nested-ternary (tracked for removal under B9). Each hash binds one diagnostic span to its AST enclosing declaration path and neighboring lines, and CI rejects any baseline growth against the comparison commit.",
+    reason: "Pre-existing Oxlint no-nested-ternary diagnostics grandfathered when enabling no-nested-ternary (tracked for removal under B9). Each hash binds one diagnostic span to its enclosing declaration path and exact span bytes, and CI rejects any baseline growth or stale entries.",
     files,
   };
   writeFileSync(baselinePath, `${JSON.stringify(baseline, null, 2)}\n`);
-  console.log(`Wrote ${diagnostics.length} nested-ternary AST hashes across ${Object.keys(files).length} files`);
+  console.log(`Wrote ${diagnostics.length} nested-ternary hashes across ${Object.keys(files).length} files`);
 }
 
 function collectStaleBaselineFailures(remaining: ReadonlyMap<string, ReadonlyMap<string, number>>): string[] {

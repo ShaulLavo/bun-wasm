@@ -185,11 +185,11 @@ private executor is configured.
   tests. Correctness and unused-variable rules are errors, control-flow depth is limited
   to 3, `else` / `else if` after `return` (`no-else-return` with `allowElseIf: false`)
   and nested ternaries (`no-nested-ternary`) are errors, and complexity is limited to 40.
-  Pre-existing nested ternaries are pinned by AST context-bound SHA-256 hashes (filename,
-  enclosing declaration path, surrounding lines, and diagnostic span) in
-  `.oxlint-nested-ternary-baseline.json`, and `quality:lint` rejects any baseline growth
-  against the comparison commit. Adding a new nested ternary, moving a grandfathered body
-  into another function, or running `--write-baseline` to expand allowances all fail CI.
+  Pre-existing Oxlint `no-nested-ternary` diagnostics are pinned by context-bound SHA-256 hashes (filename,
+  enclosing declaration path, and diagnostic span) in
+  `.oxlint-nested-ternary-baseline.json`, and `quality:lint` rejects any baseline growth or stale entries
+  against the comparison commit. Adding a new nested ternary, moving or wrapping a grandfathered body
+  in another function, leaving an unused allowance after cleanup, or running `--write-baseline` to expand allowances all fail CI.
   Unqualified browser-global `name` is forbidden, so a renamed local cannot
   silently capture `window.name` inside a callback.
   Guest fixtures deliberately testing invalid input under `tests/fixtures`,
