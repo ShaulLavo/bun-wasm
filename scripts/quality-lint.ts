@@ -110,6 +110,8 @@ const skippedNestedDirs = new Set([".git", ".ci-bun-cache", "node_modules", "tar
 const oxlintConfigNames = new Set([
   ".eslintignore",
   ".oxlintignore",
+  "eslint-suppressions.json",
+  "oxlint-suppressions.json",
   ".oxlintrc.json",
   ".oxlintrc.jsonc",
   "oxlint.config.ts",
@@ -476,7 +478,7 @@ function verifyNoDisallowedInlineDirectives(oxlint: string, files: readonly stri
     const emptyConfig = join(scratch, "empty.json");
     writeFileSync(emptyConfig, '{"categories":{"correctness":"off"},"rules":{}}\n');
     const args = [
-      "--config", emptyConfig, "--no-ignore", "-A", "all",
+      "--config", emptyConfig, "--disable-nested-config", "--no-ignore", "-A", "all",
       "--report-unused-disable-directives-severity=error", "--format", "json", "--",
     ].concat(candidates);
     const result = spawnSync(oxlint, args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -509,8 +511,10 @@ function runOxlint(): Diagnostic[] {
   const files = collectLintableFiles(loadOxlintIgnoreMatchers());
   const oxlint = resolve(root, "node_modules/.bin/oxlint");
   verifyNoDisallowedInlineDirectives(oxlint, files);
-  const args = ["--config", resolve(root, ".oxlintrc.json"), "--no-ignore", "--deny-warnings", "--format", "json", "--"]
-    .concat(files);
+  const args = [
+    "--config", resolve(root, ".oxlintrc.json"), "--disable-nested-config", "--no-ignore",
+    "--deny-warnings", "--format", "json", "--",
+  ].concat(files);
   const result = spawnSync(oxlint, args, {
     cwd: root,
     encoding: "utf8",

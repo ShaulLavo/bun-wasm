@@ -52,6 +52,7 @@ test("lint rejects new nested ternaries, component violations, ignore overrides,
     () => rejectsGate("lint", "no-nested-ternary"),
   );
   withProbe(".eslintignore", "src/**\n", () => rejectsGate("lint", "unexpected oxlint config or ignore file: .eslintignore"));
+  withProbe("oxlint-suppressions.json", "{}\n", () => rejectsGate("lint", "unexpected oxlint config or ignore file: oxlint-suppressions.json"));
   withProbe(
     "src/quality-inline-disable-probe.ts",
     "/* oxlint-disable no-nested-ternary */\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n/* oxlint-enable no-nested-ternary */\n",
