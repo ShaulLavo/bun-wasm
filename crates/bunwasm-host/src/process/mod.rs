@@ -265,6 +265,16 @@ impl Runtime {
         base: &'a wasmtime::Module,
     ) -> anyhow::Result<&'a wasmtime::Module> {
         let executable = argv.first().map_or("", String::as_str);
+        let exec_path = env
+            .iter()
+            .find(|(key, _)| key == "BUNWASM_EXEC_PATH")
+            .map(|(_, value)| value.as_str());
+        if exec_path
+            .is_some_and(|path| !executables::is_bun_path(path) || crate::tool_args::is_node(path))
+            || env.iter().any(|(key, _)| key == "BUNWASM_WORKER_INIT")
+        {
+            return Ok(base);
+        }
         let bun_options = env
             .iter()
             .find(|(key, _)| key == "BUN_OPTIONS")

@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import ts from "typescript-api";
-import { loadComparisonFile } from "./quality-lint";
+import { loadComparisonFile, verifyNoNestedConfigs } from "./quality-lint";
 
 const root = resolve(import.meta.dir, "..");
 const allowFilename = ".unknot.allow";
@@ -278,23 +278,10 @@ function verifyConfigMonotonic(requiredRules: ReadonlySet<string>): void {
   }
 }
 
-const skippedNestedDirs = new Set([".git", "node_modules", "target", "vendor", "dist"]);
-
-function verifyNoNestedUnknotConfigs(dir: string): void {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const entryPath = resolve(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (!skippedNestedDirs.has(entry.name)) verifyNoNestedUnknotConfigs(entryPath);
-      continue;
-    }
-    if (dir !== root && (entry.name === configFilename || entry.name === allowFilename)) {
-      throw new Error(`nested unknot config: ${relative(root, entryPath).replaceAll("\\", "/")}`);
-    }
-  }
-}
+const unknotConfigNames = new Set([configFilename, allowFilename]);
 
 function verifyStructurePolicy(): void {
-  verifyNoNestedUnknotConfigs(root);
+  verifyNoNestedConfigs(unknotConfigNames, "unknot config");
   const current = parseAllowlist(readFileSync(allowPath, "utf8"));
   const baseSource = loadComparisonFile(allowFilename, "STRUCTURE_BASE_REF");
   const requiredRules = new Set(current.rules);

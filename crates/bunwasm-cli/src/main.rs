@@ -1282,8 +1282,13 @@ fn main() {
     let mut argv = std::env::args();
     let executable = argv.next().unwrap_or_default();
     // Like Bun, BUN_OPTIONS arguments come right after argv[0], before what was typed.
+    // Worker threads already receive their explicit execArgv/conditions from worker_threads.ts
+    // and must keep inherited/shared BUN_OPTIONS untouched in process.env.
     let cli_argv: Vec<String> = argv.collect();
-    let bun_options_env = std::env::var("BUN_OPTIONS").ok();
+    let bun_options_env = std::env::var_os("BUNWASM_WORKER_INIT")
+        .is_none()
+        .then(|| std::env::var("BUN_OPTIONS").ok())
+        .flatten();
     let argv = tool_args::with_bun_options(&cli_argv, bun_options_env.as_deref());
     let args = if executable
         .rsplit('/')

@@ -319,11 +319,11 @@ fn cwd_ordering() {
 fn check_cwd_ordering(entrypoint: BuildEntrypoint, root: &std::path::Path) {
     std::env::set_current_dir(root).unwrap();
     let result = parse_build_args(
-        ["--cwd", "nested", "--cwd=deeper", "--help", "--bad"].map(String::from),
+        ["--cwd", "nested", "--cwd=sibling", "--help", "--bad"].map(String::from),
         entrypoint,
     );
     assert!(matches!(result, Ok(None)));
-    assert_eq!(std::env::current_dir().unwrap(), root.join("nested/deeper"));
+    assert_eq!(std::env::current_dir().unwrap(), root.join("sibling"));
     assert!(
         parse_build_args(["--cwd=missing", "--help"].map(String::from), entrypoint)
             .unwrap_err()
@@ -331,9 +331,12 @@ fn check_cwd_ordering(entrypoint: BuildEntrypoint, root: &std::path::Path) {
     );
     let result = parse_build_args(["--cwd=..", "--bad"].map(String::from), entrypoint);
     assert!(result.unwrap_err().starts_with("unknown flag --bad\n"));
-    assert_eq!(std::env::current_dir().unwrap(), root.join("nested"));
-    let result =
-        parse_build_args(["--cwd=deeper", "entry.ts"].map(String::from), entrypoint).unwrap();
+    assert_eq!(std::env::current_dir().unwrap(), root);
+    let result = parse_build_args(
+        ["--cwd=nested/deeper", "entry.ts"].map(String::from),
+        entrypoint,
+    )
+    .unwrap();
     let Some(args) = result else {
         panic!("expected build")
     };
@@ -361,6 +364,8 @@ fn run_cwd_child() {
     ));
     let fixture = CwdFixture(root);
     std::fs::create_dir_all(fixture.0.join("nested/deeper")).unwrap();
+    std::fs::create_dir_all(fixture.0.join("nested/sibling")).unwrap();
+    std::fs::create_dir_all(fixture.0.join("sibling")).unwrap();
     let thread = std::thread::current();
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", thread.name().unwrap(), "--nocapture"])

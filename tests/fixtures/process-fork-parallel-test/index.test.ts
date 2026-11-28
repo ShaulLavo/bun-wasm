@@ -25,7 +25,7 @@ test("BUN_OPTIONS=--parallel=2 stays readable in test, nested test, and forks cl
 
 test("BUN_OPTIONS='-u --parallel=2' keeps --parallel=2 as -u value when forking", () => {
   const result = Bun.spawnSync([process.execPath, "test", join(import.meta.dir, "short-flag-case.test.ts")], {
-    env: { ...process.env, BUN_OPTIONS: "-u --parallel=2" },
+    env: { ...process.env, BUN_OPTIONS: "  -u   --parallel=2  " },
     stdout: "pipe",
     stderr: "pipe",
   });

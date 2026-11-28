@@ -12,6 +12,11 @@ use super::{ACCES, IO, NOENT, NOTDIR};
 pub const DEFAULT_PATHS: [&str; 3] = ["/bin/bun", "/bin/node", "/bin/nodejs"];
 pub const SHELL_PATHS: [&str; 2] = ["/bin/sh", "/bin/bash"];
 pub const ENV_PATHS: [&str; 2] = ["/bin/env", "/usr/bin/env"];
+
+/// Whether `path` is a registered Bun/Node executable path (as opposed to `/bin/sh`, `/bin/env`, etc.).
+pub fn is_bun_path(path: &str) -> bool {
+    DEFAULT_PATHS.contains(&path) || ENGINE_PATHS.iter().any(|(_, paths)| paths.contains(&path))
+}
 pub const ENGINE_PATHS: [(&str, [&str; 3]); 3] = [
     (
         "quickjs",

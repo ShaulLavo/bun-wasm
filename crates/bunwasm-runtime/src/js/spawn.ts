@@ -52,7 +52,6 @@
     onExit?: (child: unknown, exitCode: number | null, signalCode: string | number | null, error: unknown) => void;
     _ipc?: boolean;
     _ipcTarget?: BunWasm.NodeEmitter;
-    _inheritedEnv?: boolean;
     [key: string]: unknown;
   }
   interface SpawnMeta {
@@ -270,24 +269,28 @@
     return { end: at, value };
   }
 
-  function stripParallelFromBunOptions(raw: string): string {
+  function stripParallelFromBunOptions(raw: string): string | null {
     const kept: string[] = [];
     let at = 0;
     let skipValue = false;
     let stop = false;
+    let removed = false;
     while (at < raw.length) {
       if (isAsciiWs(raw[at]!)) { at++; continue; }
       const parsed = raw.startsWith("--", at) ? scanLongOption(raw, at) : scanPlainOption(raw, at);
       const token = raw.slice(at, parsed.end);
       at = parsed.end;
-      if (!stop && !skipValue && (parsed.value === "--parallel" || parsed.value.startsWith("--parallel="))) continue;
+      if (!stop && !skipValue && (parsed.value === "--parallel" || parsed.value.startsWith("--parallel="))) {
+        removed = true;
+        continue;
+      }
       kept.push(token);
       if (stop) continue;
       if (skipValue) { skipValue = false; continue; }
       if (parsed.value === "--" || !parsed.value.startsWith("-")) { stop = true; continue; }
       skipValue = bunFlagNeedsNext(parsed.value);
     }
-    return kept.join(" ");
+    return removed ? kept.join(" ") : null;
   }
 
   function childRunsTest(argv: readonly string[]): boolean {
@@ -310,9 +313,8 @@
     env: Record<string, string>,
     parentEnv: Readonly<Record<string, string | undefined>>,
     explicitEnv: Record<string, unknown> | undefined,
-    inheritedEnv: boolean | undefined,
   ): void {
-    if (explicitEnv !== undefined && !inheritedEnv) return;
+    if (explicitEnv !== undefined) return;
     if (typeof native.argv !== "function" || native.argv()[1] !== "test") return;
     const exe = argv[0]!;
     const isExecPath = typeof native.execPath === "function" && exe === native.execPath();
@@ -321,6 +323,7 @@
     const inherited = parentEnv.BUN_OPTIONS;
     if (!inherited || env.BUN_OPTIONS === undefined) return;
     const cleaned = stripParallelFromBunOptions(env.BUN_OPTIONS);
+    if (cleaned === null) return;
     if (cleaned) {
       env.BUN_OPTIONS = cleaned;
       return;
@@ -345,7 +348,7 @@
     if (!native.hostCaps.proc_spawn) throw unsupported("Spawning a process without host process support");
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(options.env || proc.env)) if (value !== undefined) env[key] = String(value);
-    stripInheritedTestParallel(argv, env, proc.env, options.env, options._inheritedEnv);
+    if (operation.kind !== "thread") stripInheritedTestParallel(argv, env, proc.env, options.env);
     const io = options.stdio;
     const input = Array.isArray(io) ? io[0] : options.stdin;
     const output = Array.isArray(io) ? io[1] : options.stdout;

@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { extname, relative, resolve } from "node:path";
 import ts from "typescript-api";
 import { resolveBaseRef } from "./quality-duplicates";
 
@@ -115,9 +115,35 @@ function formatDiagnostic(diagnostic: Diagnostic): string {
   return `${location} ${diagnostic.code ?? "oxlint"}: ${diagnostic.message}`;
 }
 
+const skippedNestedDirs = new Set([".git", "node_modules", "target", "vendor", "dist"]);
+const oxlintConfigNames = new Set([
+  ".oxlintrc.json",
+  ".oxlintrc.jsonc",
+  "oxlint.config.ts",
+  "oxlint.config.mts",
+  "oxlint.config.cts",
+  "oxlint.config.js",
+  "oxlint.config.mjs",
+  "oxlint.config.cjs",
+]);
+
+export function verifyNoNestedConfigs(filenames: ReadonlySet<string>, label: string, dir = root): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const entryPath = resolve(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (!skippedNestedDirs.has(entry.name)) verifyNoNestedConfigs(filenames, label, entryPath);
+      continue;
+    }
+    if (dir !== root && filenames.has(entry.name)) {
+      throw new Error(`nested ${label}: ${relative(root, entryPath).replaceAll("\\", "/")}`);
+    }
+  }
+}
+
 function runOxlint(): Diagnostic[] {
+  verifyNoNestedConfigs(oxlintConfigNames, "oxlint config");
   const oxlint = resolve(root, "node_modules/.bin/oxlint");
-  const result = spawnSync(oxlint, ["--deny-warnings", "--format", "json"], {
+  const result = spawnSync(oxlint, ["--config", resolve(root, ".oxlintrc.json"), "--deny-warnings", "--format", "json"], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,

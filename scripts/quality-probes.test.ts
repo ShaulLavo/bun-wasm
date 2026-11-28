@@ -37,7 +37,10 @@ test("lint rejects accidental ambient browser name capture", () => {
   withProbe("web/src/quality-global-probe.ts", "export const qualityAmbientName = () => name;\n", () => rejectsGate("lint", "no-restricted-globals"));
 });
 test("lint rejects new nested ternaries (including moved copies and baseline growth) and else/else-if after return", () => {
-  withProbe("src/quality-ternary-probe.ts", "export const pick = (a: number) => a === 1 ? 1 : a === 2 ? 2 : 3;\n", () => rejectsGate("lint", "no-nested-ternary"));
+  withProbe("src/quality-ternary-probe.ts", "export const pick = (a: number) => a === 1 ? 1 : a === 2 ? 2 : 3;\n", () => {
+    rejectsGate("lint", "no-nested-ternary");
+    withProbe("src/.oxlintrc.json", '{"rules":{"no-nested-ternary":"off"}}\n', () => rejectsGate("lint", "nested oxlint config: src/.oxlintrc.json"));
+  });
   const baselineFile = resolve(root, "src/engine-kind.ts");
   const original = readFileSync(baselineFile, "utf8");
   const grandfatheredBody = [
