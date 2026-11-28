@@ -321,6 +321,16 @@ function stripCommentDelimiters(raw: string): string {
   return raw.trim();
 }
 
+const validRuleNamePattern = /^(?!-)[@a-zA-Z0-9/_-]+$/;
+
+function parseDirectiveRuleNames(rest: string): string[] {
+  const withoutDescription = rest.split(/(?:^|[\s,])--/)[0]!;
+  return withoutDescription
+    .split(/[,\s]+/)
+    .map(token => token.trim())
+    .filter(token => token.length > 0);
+}
+
 function checkDisableDirectiveSpan(
   filename: string,
   bytes: Buffer,
@@ -330,7 +340,6 @@ function checkDisableDirectiveSpan(
   const raw = bytes.subarray(span.offset, span.offset + span.length).toString("utf8").trim();
   const body = stripCommentDelimiters(raw);
   const disable = disableDirectivePattern.exec(body);
-  const rulePart = disable ? disable[1]!.split(/\s+--(?:\s|$)/)[0]!.trim() : "";
   if (
     filename === "tests/async-context-runtime/escaped-callsite.mjs"
     && body === escapedCallsiteBlanket
@@ -343,7 +352,10 @@ function checkDisableDirectiveSpan(
       return undefined;
     }
   }
-  if (!disable || rulePart.length === 0 || protectedInlineRulePattern.test(rulePart)) {
+  const rules = disable ? parseDirectiveRuleNames(disable[1]!) : [];
+  const hasInvalidOrProtected = rules.length === 0
+    || rules.some(rule => !validRuleNamePattern.test(rule) || protectedInlineRulePattern.test(rule));
+  if (!disable || hasInvalidOrProtected) {
     return `${filename}: disallowed inline lint suppression (${body.split(/\r?\n/)[0]!.trim()})`;
   }
   return undefined;
