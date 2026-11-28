@@ -137,7 +137,8 @@ export function verifyNoNestedConfigs(filenames: ReadonlySet<string>, label: str
   }
 }
 
-const lintableExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
+const astLintableExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
+const oxlintExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro"]);
 
 function loadOxlintIgnoreMatchers(): readonly Bun.Glob[] {
   const parsed = JSON.parse(readFileSync(resolve(root, ".oxlintrc.json"), "utf8")) as { ignorePatterns?: unknown };
@@ -156,7 +157,7 @@ function collectLintableFiles(ignoreMatchers: readonly Bun.Glob[]): string[] {
   const out: string[] = [];
   for (const relPath of output.split("\0")) {
     if (!relPath) continue;
-    if (!lintableExtensions.has(extname(relPath).toLowerCase())) continue;
+    if (!oxlintExtensions.has(extname(relPath).toLowerCase())) continue;
     if (ignoreMatchers.some(glob => glob.match(relPath))) continue;
     if (!existsSync(resolve(root, relPath))) continue;
     out.push(relPath);
@@ -214,8 +215,7 @@ function collectAstNestedTernariesInFile(
       visitFunctionLikeChildren(node, inConditional, visit);
       return;
     }
-    const nextInConditional = ts.isClassStaticBlockDeclaration(node) ? false : inConditional;
-    ts.forEachChild(node, child => visit(child, nextInConditional));
+    ts.forEachChild(node, child => visit(child, inConditional));
   };
   visit(sourceFile, false);
 }
@@ -223,6 +223,7 @@ function collectAstNestedTernariesInFile(
 function collectAllNestedTernaries(fileCache: Map<string, CachedFile>, files: readonly string[]): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   for (const filename of files) {
+    if (!astLintableExtensions.has(extname(filename).toLowerCase())) continue;
     collectAstNestedTernariesInFile(fileCache, filename, diagnostics);
   }
   return diagnostics;
@@ -385,8 +386,10 @@ function runOxlint(): Diagnostic[] {
   }
   const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[] };
   if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint JSON output");
-  const nonTernary = parsed.diagnostics.filter(diagnostic => diagnostic.code !== nestedTernaryCode);
-  return nonTernary.concat(collectAllNestedTernaries(new Map(), files));
+  const keptOxlint = parsed.diagnostics.filter(
+    diagnostic => diagnostic.code !== nestedTernaryCode || !astLintableExtensions.has(extname(diagnostic.filename).toLowerCase()),
+  );
+  return keptOxlint.concat(collectAllNestedTernaries(new Map(), files));
 }
 
 function parseFileFingerprints(filename: string, hashes: unknown, label: string): string[] {
