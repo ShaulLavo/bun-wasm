@@ -135,99 +135,30 @@ impl BuildEntrypoint {
     }
 }
 
-const BUILD_FLAGS_WITH_VALUE: &[&str] = &[
-    "--outdir",
-    "--outfile",
-    "--root",
-    "--cwd",
-    "--format",
-    "--target",
-    "--packages",
-    "-e",
-    "--external",
-    "--define",
-    "--drop",
-    "--conditions",
-    "--public-path",
-    "--banner",
-    "--footer",
-    "--entry-naming",
-    "--chunk-naming",
-    "--asset-naming",
-];
-
-fn scan_help(argv: &[String]) -> Result<bool, String> {
-    let mut saw_help = false;
-    let mut index = 0;
-    while let Some(arg) = argv.get(index) {
-        if arg == "--" {
-            break;
-        }
-        if arg.starts_with("--help=") {
-            return Err("--help does not take a value".into());
-        }
-        if matches!(arg.as_str(), "-h" | "--help") {
-            saw_help = true;
-            index += 1;
-            continue;
-        }
-        if BUILD_FLAGS_WITH_VALUE.contains(&arg.as_str()) {
-            if argv.get(index + 1).is_none() {
-                let name = if arg == "-e" {
-                    "--external"
-                } else {
-                    arg.as_str()
-                };
-                return Err(format!("{name} needs a value"));
-            }
-            index += 2;
-            continue;
-        }
-        index += 1;
-    }
-    Ok(saw_help)
-}
-
 /// Parse the build command's operands, without its executable or subcommand.
-/// `None` requests help. Like native Bun, `--help` bypasses semantic validation
-/// (such as invalid enum values or a missing `--cwd`), while still rejecting
-/// `--help=<val>` and missing required flag values; only the last `--cwd` is
-/// validated and applied once parsing succeeds.
+/// `None` requests help. `--cwd` changes the process directory immediately,
+/// including before help or errors.
 pub fn parse_build_args(
     argv: impl IntoIterator<Item = String>,
     entrypoint: BuildEntrypoint,
 ) -> Result<Option<BuildArgs>, String> {
-    let argv: Vec<String> = argv.into_iter().collect();
-    if scan_help(&argv)? {
-        return Ok(None);
-    }
     let mut args = BuildArgs::default();
-    let mut last_cwd: Option<String> = None;
     let mut argv = argv.into_iter();
     while let Some(arg) = argv.next() {
         let (flag, inline) = match arg.split_once('=') {
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
             _ => (arg.as_str(), None),
         };
-        parse_argument(
-            &mut args,
-            &mut last_cwd,
-            &mut argv,
-            &arg,
-            flag,
-            inline,
-            entrypoint,
-        )?;
-    }
-    if let Some(dir) = last_cwd {
-        change_cwd(&dir)?;
+        if matches!(flag, "-h" | "--help") {
+            return Ok(None);
+        }
+        parse_argument(&mut args, &mut argv, &arg, flag, inline, entrypoint)?;
     }
     Ok(Some(args))
 }
 
 fn parse_argument(
     args: &mut BuildArgs,
-    last_cwd: &mut Option<String>,
     argv: &mut impl Iterator<Item = String>,
     arg: &str,
     flag: &str,
@@ -244,7 +175,7 @@ fn parse_argument(
         "--outdir" => args.outdir = Some(value("--outdir")?),
         "--outfile" => args.outfile = Some(value("--outfile")?),
         "--root" => args.root = Some(value("--root")?),
-        "--cwd" => *last_cwd = Some(value("--cwd")?),
+        "--cwd" => change_cwd(&value("--cwd")?)?,
         "--minify" => args.set_minify(true),
         "--minify-syntax" => args.minify_syntax = true,
         "--minify-whitespace" => args.minify_whitespace = true,

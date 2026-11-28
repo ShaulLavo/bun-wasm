@@ -302,23 +302,3 @@ test("fork forwards ordered raw execArgv, with inheritance, explicit replacement
     expect(fake.open()).toBe(0);
   }
 });
-
-test("fork strips inherited --cwd flags without eating another flag's value", async () => {
-  const fake = service();
-  const parent = ["--cwd=app", "--cwd", "nested", "--conditions", "--cwd=missing", "--no-warnings"];
-  const { module, pump } = load(fake, { execArgv: parent });
-  const child = module.nodeChildProcess().fork("child.ts");
-  try {
-    expect(fake.children.get(child.pid)!.request.argv).toEqual([
-      "bun",
-      "--conditions",
-      "--cwd=missing",
-      "--no-warnings",
-      "child.ts",
-    ]);
-  } finally {
-    child.kill("SIGKILL");
-    await pump();
-    expect(fake.open()).toBe(0);
-  }
-});

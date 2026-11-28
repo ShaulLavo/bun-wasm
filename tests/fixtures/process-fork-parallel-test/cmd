@@ -1,3 +1,0 @@
---parallel=2
-test
-./index.test.ts

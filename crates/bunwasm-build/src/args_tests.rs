@@ -164,21 +164,7 @@ fn cases(usage: &str) -> Vec<(Vec<&'static str>, Expected)> {
             })),
         ),
         (vec!["-h"], Ok(None)),
-        (
-            vec!["--help=ignored", "--invalid"],
-            Err("--help does not take a value".into()),
-        ),
-        (
-            vec!["--format=bogus", "--help=false"],
-            Err("--help does not take a value".into()),
-        ),
-        (
-            vec!["--help", "--format"],
-            Err("--format needs a value".into()),
-        ),
-        (vec!["--format=bogus", "--help"], Ok(None)),
-        (vec!["--invalid", "--help"], Ok(None)),
-        (vec!["--help", "--invalid"], Ok(None)),
+        (vec!["--help=ignored", "--invalid"], Ok(None)),
         (
             vec!["--react-fast-refresh", "entry.tsx", "--help"],
             Ok(None),
@@ -333,30 +319,27 @@ fn cwd_ordering() {
 fn check_cwd_ordering(entrypoint: BuildEntrypoint, root: &std::path::Path) {
     std::env::set_current_dir(root).unwrap();
     let result = parse_build_args(
-        ["--cwd", "missing", "--format=bogus", "--help", "--bad"].map(String::from),
+        ["--cwd", "nested", "--cwd=deeper", "--help", "--bad"].map(String::from),
         entrypoint,
     );
     assert!(matches!(result, Ok(None)));
-    assert_eq!(std::env::current_dir().unwrap(), root);
-    let result = parse_build_args(["--cwd=missing", "--bad"].map(String::from), entrypoint);
-    assert!(result.unwrap_err().starts_with("unknown flag --bad\n"));
-    assert_eq!(std::env::current_dir().unwrap(), root);
+    assert_eq!(std::env::current_dir().unwrap(), root.join("nested/deeper"));
     assert!(
-        parse_build_args(["--cwd=missing", "entry.ts"].map(String::from), entrypoint)
+        parse_build_args(["--cwd=missing", "--help"].map(String::from), entrypoint)
             .unwrap_err()
             .starts_with("--cwd missing: ")
     );
-    let result = parse_build_args(
-        ["--cwd", "missing", "--cwd=sibling", "entry.ts"].map(String::from),
-        entrypoint,
-    )
-    .unwrap();
+    let result = parse_build_args(["--cwd=..", "--bad"].map(String::from), entrypoint);
+    assert!(result.unwrap_err().starts_with("unknown flag --bad\n"));
+    assert_eq!(std::env::current_dir().unwrap(), root.join("nested"));
+    let result =
+        parse_build_args(["--cwd=deeper", "entry.ts"].map(String::from), entrypoint).unwrap();
     let Some(args) = result else {
         panic!("expected build")
     };
     assert_eq!(args.cwd, None);
     assert_eq!(args.entry_points, ["entry.ts"]);
-    assert_eq!(std::env::current_dir().unwrap(), root.join("sibling"));
+    assert_eq!(std::env::current_dir().unwrap(), root.join("nested/deeper"));
 }
 
 struct CwdFixture(std::path::PathBuf);
@@ -378,8 +361,6 @@ fn run_cwd_child() {
     ));
     let fixture = CwdFixture(root);
     std::fs::create_dir_all(fixture.0.join("nested/deeper")).unwrap();
-    std::fs::create_dir_all(fixture.0.join("nested/sibling")).unwrap();
-    std::fs::create_dir_all(fixture.0.join("sibling")).unwrap();
     let thread = std::thread::current();
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", thread.name().unwrap(), "--nocapture"])
