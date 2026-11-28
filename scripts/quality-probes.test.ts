@@ -59,6 +59,11 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
     "<script setup lang=\"ts\">if (true) globalThis.console.log(name);</script>\n",
     () => rejectsGate("lint", "no-restricted-globals"),
   );
+  withProbe(
+    "sandbox/template-vite-vue/src/QualityVueTernaryProbe.vue",
+    '<script setup lang="ts">const pick = (x: boolean, y: boolean) => x ? { value: y ? "a" : "b" } : undefined; globalThis.console.log(pick(true, false));</script>\n',
+    () => rejectsGate("lint", "no-nested-ternary"),
+  );
   withProbe(".eslintignore", "src/**\n", () => rejectsGate("lint", "unexpected oxlint config or ignore file: .eslintignore"));
   const baselineFile = resolve(root, "src/engine-kind.ts");
   const original = readFileSync(baselineFile, "utf8");
@@ -81,6 +86,13 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
     const movedBody = original.replace(grandfatheredBody, "  return qualityExtractedMemoryMax(bytes);")
       + `\nfunction qualityExtractedMemoryMax(bytes: Uint8Array): number | undefined {\n${grandfatheredBody}\n}\n`;
     writeFileSync(baselineFile, movedBody);
+    rejectsGate("lint", "no-nested-ternary");
+    // Wrapping a grandfathered ternary inside a new anonymous function must also invalidate its baseline hash.
+    const wrappedBody = original.replace(
+      grandfatheredBody,
+      `    const limits = (() => {\n${grandfatheredBody}\n      return limits;\n    })();`,
+    );
+    writeFileSync(baselineFile, wrappedBody);
     rejectsGate("lint", "no-nested-ternary");
     // Removing a grandfathered nested ternary without shrinking the baseline must fail.
     writeFileSync(baselineFile, original.replace(grandfatheredBody, "    let limits = undefined;\n    if (flags & 1) { limits = readVarUint(bytes, offset); }"));

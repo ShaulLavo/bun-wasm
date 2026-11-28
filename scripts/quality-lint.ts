@@ -61,7 +61,8 @@ function declarationLabel(node: ts.Node): string | undefined {
   if (ts.isConstructorDeclaration(node)) return "constructor";
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) return `var:${node.name.text}`;
   if (ts.isPropertyAssignment(node)) return `prop:${propertyNameLabel(node.name)}`;
-  if (ts.isFunctionExpression(node) && node.name) return `fn:${node.name.text}`;
+  if (ts.isFunctionExpression(node)) return `fn:${node.name?.text ?? "<anon>"}`;
+  if (ts.isArrowFunction(node)) return "arrow";
   return undefined;
 }
 
@@ -184,14 +185,55 @@ function visitFunctionLikeChildren(
   });
 }
 
-function collectAstNestedTernariesInFile(
-  fileCache: Map<string, CachedFile>,
+type ScriptSlice = {
+  readonly code: string;
+  readonly byteOffset: number;
+  readonly lineOffset: number;
+};
+
+function lineOffsetAt(text: string, utf16Index: number): number {
+  let lines = 0;
+  for (let i = 0; i < utf16Index; i++) {
+    if (text.charCodeAt(i) === 10) lines++;
+  }
+  return lines;
+}
+
+function extractComponentScriptSlices(filename: string, text: string): ScriptSlice[] {
+  const slices: ScriptSlice[] = [];
+  if (extname(filename).toLowerCase() === ".astro") {
+    const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---(?=[ \t]*(?:\r?\n|$))/.exec(text);
+    if (frontmatter) {
+      const code = frontmatter[1]!;
+      const startIndex = frontmatter[0].indexOf(code);
+      slices.push({
+        code,
+        byteOffset: Buffer.byteLength(text.slice(0, startIndex), "utf8"),
+        lineOffset: lineOffsetAt(text, startIndex),
+      });
+    }
+  }
+  const scriptPattern = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  for (const match of text.matchAll(scriptPattern)) {
+    const code = match[1]!;
+    const fullStart = match.index ?? 0;
+    const startIndex = fullStart + match[0].indexOf(">") + 1;
+    slices.push({
+      code,
+      byteOffset: Buffer.byteLength(text.slice(0, startIndex), "utf8"),
+      lineOffset: lineOffsetAt(text, startIndex),
+    });
+  }
+  return slices;
+}
+
+function collectAstNestedTernariesInSourceFile(
   filename: string,
+  sourceFile: ts.SourceFile,
+  byteOffset: number,
+  lineOffset: number,
   out: Diagnostic[],
 ): void {
-  const raw = readFileSync(resolve(root, filename), "utf8");
-  if (!raw.includes("?")) return;
-  const { sourceFile } = loadCachedFile(fileCache, filename);
   const text = sourceFile.text;
   const visit = (node: ts.Node, inConditional: boolean): void => {
     if (ts.isConditionalExpression(node)) {
@@ -199,13 +241,13 @@ function collectAstNestedTernariesInFile(
         const start = node.getStart(sourceFile);
         const end = node.getEnd();
         const pos = sourceFile.getLineAndCharacterOfPosition(start);
-        const offset = Buffer.byteLength(text.slice(0, start), "utf8");
+        const offset = byteOffset + Buffer.byteLength(text.slice(0, start), "utf8");
         const length = Buffer.byteLength(text.slice(start, end), "utf8");
         out.push({
           code: nestedTernaryCode,
           message: "Do not nest ternary expressions.",
           filename,
-          labels: [{ span: { offset, length, line: pos.line + 1, column: pos.character + 1 } }],
+          labels: [{ span: { offset, length, line: lineOffset + pos.line + 1, column: pos.character + 1 } }],
         });
       }
       ts.forEachChild(node, child => visit(child, true));
@@ -220,10 +262,28 @@ function collectAstNestedTernariesInFile(
   visit(sourceFile, false);
 }
 
+function collectAstNestedTernariesInFile(
+  fileCache: Map<string, CachedFile>,
+  filename: string,
+  out: Diagnostic[],
+): void {
+  const raw = readFileSync(resolve(root, filename), "utf8");
+  if (!raw.includes("?")) return;
+  if (!astLintableExtensions.has(extname(filename).toLowerCase())) {
+    for (const slice of extractComponentScriptSlices(filename, raw)) {
+      if (!slice.code.includes("?")) continue;
+      const sf = ts.createSourceFile(filename, slice.code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      collectAstNestedTernariesInSourceFile(filename, sf, slice.byteOffset, slice.lineOffset, out);
+    }
+    return;
+  }
+  const { sourceFile } = loadCachedFile(fileCache, filename);
+  collectAstNestedTernariesInSourceFile(filename, sourceFile, 0, 0, out);
+}
+
 function collectAllNestedTernaries(fileCache: Map<string, CachedFile>, files: readonly string[]): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   for (const filename of files) {
-    if (!astLintableExtensions.has(extname(filename).toLowerCase())) continue;
     collectAstNestedTernariesInFile(fileCache, filename, diagnostics);
   }
   return diagnostics;
@@ -386,9 +446,7 @@ function runOxlint(): Diagnostic[] {
   }
   const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[] };
   if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint JSON output");
-  const keptOxlint = parsed.diagnostics.filter(
-    diagnostic => diagnostic.code !== nestedTernaryCode || !astLintableExtensions.has(extname(diagnostic.filename).toLowerCase()),
-  );
+  const keptOxlint = parsed.diagnostics.filter(diagnostic => diagnostic.code !== nestedTernaryCode);
   return keptOxlint.concat(collectAllNestedTernaries(new Map(), files));
 }
 

@@ -2,241 +2,241 @@
   "reason": "Pre-existing nested ternaries grandfathered when enabling no-nested-ternary (tracked for removal under B9). Each hash binds one diagnostic span to its AST enclosing declaration path and neighboring lines, and CI rejects any baseline growth against the comparison commit.",
   "files": {
     "crates/bunwasm-runtime/src/js/assert.ts": [
-      "82d8bc01876c1677",
-      "8564a5de091ccadb"
+      "e5d74662f83293b8",
+      "eb816dac0bc4bd52"
     ],
     "crates/bunwasm-runtime/src/js/buffer.js": [
-      "0b65e04b59aceed2",
-      "cb74e079e4677ef0"
+      "697b67c36ded536a",
+      "c03eca5a4653f511"
     ],
     "crates/bunwasm-runtime/src/js/buffer_encoding_bindings.ts": [
-      "4f17e61458e8e113"
+      "20efb1284193d86e"
     ],
     "crates/bunwasm-runtime/src/js/bun.js": [
-      "fe9cad91fa6ac0d2"
+      "178edfc471fc2b3a"
     ],
     "crates/bunwasm-runtime/src/js/bun_color.ts": [
-      "263becf8a2f652f0",
-      "7e59d902b160883b"
+      "0bd0613708e7dd3e",
+      "1d13a53129cd5969"
     ],
     "crates/bunwasm-runtime/src/js/bun_file.ts": [
-      "434f4c43cdf2cdd2"
+      "aa37bd5497ede2fe"
     ],
     "crates/bunwasm-runtime/src/js/bun_provided_internals.ts": [
-      "2553084b581cc784"
+      "5a23820b8e4fe1d4"
     ],
     "crates/bunwasm-runtime/src/js/bun_tcp.ts": [
-      "442f2c2a2f1d245f",
-      "a2a7e87a2df2e3ae"
+      "0c0fc1804debb5ed",
+      "95c1b35b881d5921"
     ],
     "crates/bunwasm-runtime/src/js/bun_test.js": [
-      "0c9ee49b05464a02",
-      "1712e1b9073fc697",
-      "2b0a7c325fd87c00",
-      "57cd36ff637721ab",
-      "8182625e52f103a2",
-      "b8a81ed82fb9152f",
-      "e08f1bcb37e7b50b",
-      "e550905228a912d0",
-      "eb6c5d6f3a2a6d54"
+      "2a637e176f5630d1",
+      "35217b02629e35be",
+      "3a41cee44ce617bb",
+      "4a3bc6273dda3257",
+      "58934af93fd09fee",
+      "84beb154e1eb0b9b",
+      "c8b656fea5d4e51a",
+      "e7d54d53ea9fcd8d",
+      "e94da263a8de587f"
     ],
     "crates/bunwasm-runtime/src/js/caller_origin.ts": [
-      "9881b54c62b5a555"
+      "5caa36f714cdacf7"
     ],
     "crates/bunwasm-runtime/src/js/child_ipc.ts": [
-      "7d6bad6d18fba7d3"
+      "916797e0d7d5140d"
     ],
     "crates/bunwasm-runtime/src/js/compression_streams.ts": [
-      "77c066c4e5556cf7"
+      "011da7b80ee5df5d"
     ],
     "crates/bunwasm-runtime/src/js/console.ts": [
-      "5ec42eca21c15609"
+      "d0372232d0cf37b0"
     ],
     "crates/bunwasm-runtime/src/js/cookie.ts": [
-      "1fc17ebd4fff6009",
-      "6343b29a6268ad91"
+      "36d46ff93be661c1",
+      "bc905cd8e8a82837"
     ],
     "crates/bunwasm-runtime/src/js/crypto.js": [
-      "02efc772453dda1c",
-      "23ee6f49cd33c2a3",
-      "5816f9ce475c4ec5",
-      "7bd90a6d0e33989f",
-      "bea1f602f0285f94",
-      "c37385ecc2d74470",
-      "c813c6ba307fd77a",
-      "fb56e80ac32b58b9"
+      "182a3e1bc8b283f5",
+      "1f3471543af63326",
+      "64be4878912aef5c",
+      "7ebca017775a9f47",
+      "b84d3c60c7622e98",
+      "e2dc3dfe7e97f0fb",
+      "e67205610d770b87",
+      "ec4ea388290d8ad5"
     ],
     "crates/bunwasm-runtime/src/js/crypto_keys.ts": [
-      "24199bd16b579f59",
-      "29edfab82f157b67",
-      "51c68a83d6ecbbcd",
-      "5935558551930f60",
-      "64dac1a2c201fd0e",
-      "65c292e5810e2162",
-      "720c20e198b78e4c",
-      "79f42e8a82260aa9",
-      "9e7f1580716a1379",
-      "b7f7dc3b9e8780a7"
+      "797b58c8f6ee2e11",
+      "8c3c05fb52c04dd1",
+      "915a20f11194be42",
+      "927fc30c49144c91",
+      "95a464fe0977413e",
+      "b9c53a9bc143467e",
+      "c2c5d60809ab7d05",
+      "c46fa06638e86c50",
+      "d7e4074b98070e8f",
+      "e89c28a70950299a"
     ],
     "crates/bunwasm-runtime/src/js/esm_loader.ts": [
-      "34644b40a9aaaeeb"
+      "3f0844977bb8084a"
     ],
     "crates/bunwasm-runtime/src/js/form_data_body.ts": [
-      "83d2bdfc35aa145b"
+      "9a8e6ff75d0d0f72"
     ],
     "crates/bunwasm-runtime/src/js/formats.ts": [
-      "2911d488aee7195d",
-      "34f4d6510a1c0861",
-      "377ab264a7da7960",
-      "450eeded9daf1ba6",
-      "bc3af33c288a82ef",
-      "d31fe06232922ba8"
+      "34c3ed8fa760f488",
+      "527e9d506bcfe11b",
+      "a10c1370ec8c32f5",
+      "a1bda1128d9bb1bc",
+      "b079bd6dd31f8516",
+      "c8b2e537b9ef833e"
     ],
     "crates/bunwasm-runtime/src/js/fs_options.ts": [
-      "884f1804816a9982"
+      "e2d144aeb8e7f427"
     ],
     "crates/bunwasm-runtime/src/js/fs_watch.ts": [
-      "cd5c978249b1c653"
+      "521fff2c9e9406fe"
     ],
     "crates/bunwasm-runtime/src/js/html_server.js": [
-      "b7c80d7c58a447aa"
+      "3d454219976d9517"
     ],
     "crates/bunwasm-runtime/src/js/http2_response.ts": [
-      "9887b0939f3d07f4"
+      "ee138fb77650bd1c"
     ],
     "crates/bunwasm-runtime/src/js/inspect.js": [
-      "0745b3774d41f1b4",
-      "26a4e95d1442c5c2",
-      "43feb5085c2d05de",
-      "7635b601df5b1f47",
-      "84062e9e8d555073",
-      "a3df05d2157c91b0",
-      "a6218e926d1f0c89",
-      "bd51742461b2c303",
-      "c1f7efff117b4653",
-      "e6833ea526bf198c",
-      "ef9f4a7128b36871",
-      "f241d8d59be870dd"
+      "2b1c77037ef4f36d",
+      "2db12313871d1ec8",
+      "2e21f8a3a9bcd833",
+      "3681ee9d02099e3d",
+      "9d5909bf39750964",
+      "a5907fc76eb25f02",
+      "a6df92bb4f9da0e2",
+      "b8b33239974c84bc",
+      "f41d27b44ba3b725",
+      "f701017c23218fc0",
+      "fc52c00816216181",
+      "ff34e758f4edcffd"
     ],
     "crates/bunwasm-runtime/src/js/jsonl.ts": [
-      "4c5caf60022cfbf9",
-      "be9524189bf4e290"
+      "0e259dd4273c1494",
+      "32951d69ac9775c6"
     ],
     "crates/bunwasm-runtime/src/js/net.js": [
-      "038a38918f160158",
-      "4f4db65cefc27b27",
-      "dd36a6d022e80816",
-      "fb18e8f0d9dc74f4"
+      "063fbb9f581f69f1",
+      "0f8f3456bee4efd6",
+      "285ae2527cf38270",
+      "a1897005cb550479"
     ],
     "crates/bunwasm-runtime/src/js/net_address.ts": [
-      "c8258274461ba108"
+      "2aa0b7af983cd27b"
     ],
     "crates/bunwasm-runtime/src/js/node_fs.js": [
-      "0752d77ef3d05058",
-      "6a0a5678da8756c0",
-      "6c87850e11d8f5c6",
-      "8f61625f22ba09db",
-      "c66091e31105de7b",
-      "e3ee31665905277a"
+      "0fd88206202f6dd0",
+      "43073f9c82c1b4d4",
+      "4ee0acaed503b6db",
+      "5ba5bdfb0c2a138d",
+      "87f4d8a0262bada9",
+      "b6883b6376cb8580"
     ],
     "crates/bunwasm-runtime/src/js/node_net.js": [
-      "1f7c0c3339a57252"
+      "e4faf0b266cda83b"
     ],
     "crates/bunwasm-runtime/src/js/node_net_server.ts": [
-      "d683017810b564d1"
+      "79ddbb87e077a302"
     ],
     "crates/bunwasm-runtime/src/js/node_pbkdf2.ts": [
-      "0b4d75b72bb81998"
+      "e954b1caf0bb227a"
     ],
     "crates/bunwasm-runtime/src/js/node_stream_web.js": [
-      "58edddffeaeed59c"
+      "7e4d7a22faf1c65d"
     ],
     "crates/bunwasm-runtime/src/js/node_test.ts": [
-      "674b3c6e0a46d01d"
+      "f6cbafe4484fb91e"
     ],
     "crates/bunwasm-runtime/src/js/node_tls.ts": [
-      "4d5b8aeef3d63753",
-      "91c3003c655594e1",
-      "f2bfb9a1232e6eca"
+      "3f891015ff57f915",
+      "78c987ee23932315",
+      "b2e5e07cca0c4032"
     ],
     "crates/bunwasm-runtime/src/js/node_url.ts": [
-      "34bd059a4659c942",
-      "fdd749e41d68786d"
+      "0b39a0bb8395b1a5",
+      "5a07c6943354c160"
     ],
     "crates/bunwasm-runtime/src/js/path.ts": [
-      "4793dbf4ba4c5dff",
-      "6353dcf5bb7531bf"
+      "5fcb1c970b7bb36f",
+      "7e3f1f3675229561"
     ],
     "crates/bunwasm-runtime/src/js/process.ts": [
-      "4b5b437400bbbcc7",
-      "cf6c2e4b840ed85a"
+      "a17cd05337b1f614",
+      "a18d21f4cf5c7938"
     ],
     "crates/bunwasm-runtime/src/js/source_prepare.ts": [
-      "c21dc1652febc478"
+      "d6a761cbfe523dda"
     ],
     "crates/bunwasm-runtime/src/js/spawn.ts": [
-      "2c052ac1035dd76d",
-      "98fe7071e954e41d",
-      "a574f7376d7531ae"
+      "3e313e36ca687f98",
+      "4e778726d2354d7a",
+      "80c00c71652251cd"
     ],
     "crates/bunwasm-runtime/src/js/test_lifecycle.ts": [
-      "8eba61a34a586ebf"
+      "794cdbb3b0d28e19"
     ],
     "crates/bunwasm-runtime/src/js/test_matchers.ts": [
-      "1df2fd2086e22747"
+      "9ddf9480a49cbb57"
     ],
     "crates/bunwasm-runtime/src/js/util.ts": [
-      "0ca0b018abcbef95",
-      "8b683283e2f27136",
-      "b33bcb6dddbdaef1",
-      "b90fa120cd27bba7",
-      "ce8bd04fa663d7e1"
+      "1fd79b0336602a1e",
+      "4d0c6ea7ec6f0bc0",
+      "72311fa4872dd0a9",
+      "821a8b3fc955c68e",
+      "f765055ab89dd849"
     ],
     "crates/bunwasm-runtime/src/js/web.js": [
-      "c250f4ef8b5dd3ca",
-      "c4863c872874c0fa",
-      "cfa2f590b82e65c8"
+      "29fc7acd7c39bd5d",
+      "b2a59c02686bd8c2",
+      "cf57fa076421b046"
     ],
     "crates/bunwasm-runtime/src/js/web_worker.ts": [
-      "22ab4dfd45e1ce91",
-      "ace8c2691d364877"
+      "8924b3ec924b5daa",
+      "c6ce02b75c6ebe43"
     ],
     "crates/bunwasm-runtime/src/js/webassembly.ts": [
-      "f9385f7686cdee60"
+      "267c8fb0e87a2cd7"
     ],
     "crates/bunwasm-runtime/src/js/websocket.ts": [
-      "63f52fc99f1b2b81",
-      "94c7ab600cd3068c",
-      "a85d522c4e576376",
-      "cbc7df6351f68d49"
+      "3c965eee5260f7bb",
+      "7b4e3687ed8cd84a",
+      "a75eae3ade7e53e4",
+      "cba10456dfd167fb"
     ],
     "crates/bunwasm-runtime/src/js/worker_codec.ts": [
-      "e1de765a22468514"
+      "535a25f35cb5458b"
     ],
     "crates/bunwasm-runtime/src/js/worker_threads.ts": [
-      "b63bb13c92c00397"
+      "71d409c06cd16569"
     ],
     "crates/bunwasm-runtime/src/js/x509.ts": [
-      "640ea511477075c0"
+      "f3f8f32a67f0c200"
     ],
     "crates/bunwasm-runtime/src/js/zlib.ts": [
-      "07ceae8798321c56",
-      "411711ca85525149",
-      "a6412953861dabbb"
+      "077f8575ddff4ad2",
+      "27bfff76c7b27f8a",
+      "48a30cd6b73ce2c0"
     ],
     "sandbox/src/app.tsx": [
-      "30a150a457ded64f"
+      "592c99d7d78e411e"
     ],
     "sandbox/src/sandbox.ts": [
       "2a8cba1a1c25886a",
       "48cc84cd970e24f0",
       "48cc84cd970e24f0",
-      "7651e36327533b53",
+      "e9e691b12a5b0815",
       "f3bc794ac1c5887d"
     ],
     "sandbox/tests/storage-browser.ts": [
-      "909ef51f407bb053",
-      "e4847079acca54c5"
+      "18e23bcb3160e644",
+      "e5dd1b6dce3772e0"
     ],
     "scripts/app-matrix/browser-error-phase-correction.test.ts": [
       "4f24940e9b2b0049",
@@ -249,7 +249,7 @@
       "47eaf6a8e5c7068c"
     ],
     "scripts/app-matrix/next-acceptance.test.ts": [
-      "a3eb78e8328ca67b"
+      "1faa89c4ed67d797"
     ],
     "scripts/app-matrix/next-acceptance.ts": [
       "6d4a0137f1fa9cff",
@@ -259,13 +259,13 @@
       "fed1ac575fc646b6"
     ],
     "scripts/app-matrix/product-report.ts": [
-      "0aa93db2cd4cba72"
+      "87ca7a9602f62745"
     ],
     "scripts/app-matrix/run.mjs": [
-      "368c55c9c87ebc1b",
+      "29b6ce6f3d96f66f",
       "41843ee087889291",
+      "4d7deffc2b019e8f",
       "7404f289bcd4085f",
-      "91e39f56157a85a2",
       "e6ee7d16aa4b4a24"
     ],
     "scripts/app-matrix/vinext-probe.ts": [
@@ -277,18 +277,18 @@
     "scripts/browser-guest-coverage.ts": [
       "013964dbd02d22cd",
       "2ea0ee82579f1023",
-      "e353cfe2bdf85a4f"
+      "5b0b3a6740f32162"
     ],
     "scripts/browser-guest-regression.test.ts": [
-      "9b902056cd47a3c8"
+      "25409f32e874cee2"
     ],
     "scripts/bun-api-probe.ts": [
-      "91f1cda9e8c83fd8",
-      "e289f2ba0dcc9896",
-      "eb95383853dd7888"
+      "4374f5c3a8462b58",
+      "87303991278103bb",
+      "b45b61bec25ed565"
     ],
     "scripts/c1/claim.test.ts": [
-      "2b293279839aac61"
+      "f833f196d7f5b39b"
     ],
     "scripts/c1/inputs.ts": [
       "50d02fce45ed307f"
@@ -300,48 +300,48 @@
       "1e5e814063d634a3"
     ],
     "scripts/ci-cache-inputs.test.ts": [
-      "5da3b3f6c37eaf5e",
-      "b8ba1b4061e29197"
+      "5609c6b9357be12e",
+      "9942d46c8806e244"
     ],
     "scripts/ci-cache-policy.test.ts": [
-      "a8707cc299a40bb3"
+      "a1edf02a4c2f6dc7"
     ],
     "scripts/ci-jsc-artifact.ts": [
       "5aea49e8fd89e5ca",
       "716ebfb48a4047e4"
     ],
     "scripts/ci-jsc-cache.test.ts": [
-      "37c38ed0946562c4"
+      "b3e94004422e8e67"
     ],
     "scripts/ci-jsc-prebuild.test.ts": [
-      "c7d9bb0977729da2"
+      "78a38a8e9461e701"
     ],
     "scripts/ci-ordinary-jsc-program.test.ts": [
-      "78200fbf555a8d52",
-      "c112ba04c44eff17"
+      "5c18419af33c449a",
+      "e9331c69021a8dd0"
     ],
     "scripts/ci-ordinary-web-workflow.test.ts": [
-      "1223955615a5e715",
-      "4a2cfc95a1f84da1",
+      "3a2fdbe247f6516c",
+      "8896dcd45bc577e4",
       "f2badd7e89452e39"
     ],
     "scripts/ci-production-separation.test.ts": [
-      "048c981e37b34392",
-      "c5c36fd1bee233f8",
-      "facca7b91d5856d7"
+      "52afb8cb9cea1959",
+      "70d5c6767831cbd1",
+      "e77cb96beb9d7ec8"
     ],
     "scripts/ci-quality.test.ts": [
       "49b38a77a6d9aa2a"
     ],
     "scripts/ci-release-coverage.test.ts": [
-      "39ff36d89aa1645c",
-      "fe69047428db0b0e"
+      "94d982eaf93aaccf",
+      "d4904eef0ea670e3"
     ],
     "scripts/ci-shared-jsc-cache.test.ts": [
-      "dcc7290f93c62514"
+      "000a41169d6c5df2"
     ],
     "scripts/deploy-upgrade-browser.test.ts": [
-      "893aa861b87f2195",
+      "12bf3b126a9eb80e",
       "a07f36a74480f923",
       "f2848897b9761360"
     ],
@@ -355,10 +355,10 @@
       "206589ee30117c66"
     ],
     "scripts/engine-memory-hook.test.ts": [
-      "06f2a5e054073e28"
+      "e038c3013227703d"
     ],
     "scripts/fetch-lifetime.test.ts": [
-      "905503333def8d82"
+      "2c0ed311f356a07c"
     ],
     "scripts/fixtures/deadline-scenario.ts": [
       "39089c095c263f30"
@@ -374,31 +374,31 @@
       "4d3c475969c38b12"
     ],
     "scripts/fs-options.test.ts": [
-      "cfd086da20466c5c"
+      "4e88edc65d858a3e"
     ],
     "scripts/fs-promises-watch.test.ts": [
-      "10580564ef0dafc1"
+      "c64113a7ee3d3ffb"
     ],
     "scripts/generate-crypto-vectors.mjs": [
       "1a36beaf1c4284f4",
       "d5cd937d2c62cf41"
     ],
     "scripts/goals-matrix/build-deadlines.test.ts": [
-      "7e5e5faeb05c6b03"
+      "23f02d343d512572"
     ],
     "scripts/goals-matrix/cell-deadlines.test.ts": [
-      "2f78eaa4f013a63a",
-      "80b52fad4009e14d",
-      "80b52fad4009e14d",
-      "98c78c072e825463",
-      "f7fb1ee8ce6c56f3",
-      "f899c2e045599dc5"
+      "34cd6c403be53e48",
+      "360063bf1a64e266",
+      "360063bf1a64e266",
+      "50583401d80ecb36",
+      "d7b1e5ae178b0f48",
+      "facb4f5f5719f141"
     ],
     "scripts/goals-matrix/deadlines.test.ts": [
-      "29d63980d6925210",
-      "e4060588ccfd69ca",
-      "fa26c526cbc3892d",
-      "ff46db2a2fc680c6"
+      "750b7e2e8b963cc4",
+      "a60f06b07a21b2a9",
+      "b5f5f19c232cffd9",
+      "b619c3e4ed92aeb3"
     ],
     "scripts/goals-matrix/deadlines.ts": [
       "00751888c7cd0691"
@@ -408,23 +408,23 @@
       "44b474d258e9f367"
     ],
     "scripts/goals-matrix/native.ts": [
-      "1eef054debdc7fd5"
+      "13339b4f15a9fe70"
     ],
     "scripts/goals-matrix/next-build-observer.test.ts": [
-      "70b9024f02864382"
+      "293886b9ce0f1f74"
     ],
     "scripts/goals-matrix/owner-slot-deadline-browser.test.ts": [
-      "18cfc3073814d9d1",
-      "c92af50dd5e5e5cb"
+      "36c6de7211d4088f",
+      "f44354bf999d741a"
     ],
     "scripts/goals-matrix/policy-metadata.ts": [
-      "f98b6d20243c0c6a"
+      "b69137cd1d52db73"
     ],
     "scripts/goals-matrix/run.test.ts": [
-      "e853e87a04cf9184"
+      "5868ff397d9df1b7"
     ],
     "scripts/goals-matrix/safari-causal-capture.test.ts": [
-      "ffd4a50b0b1add8b"
+      "5625d8006b3ec30a"
     ],
     "scripts/goals-matrix/safari-ownership.ts": [
       "4bc5051c06261a25",
@@ -432,7 +432,7 @@
       "a06d3e12285604bb"
     ],
     "scripts/goals-matrix/safari-transport.ts": [
-      "f3af20da095518cb"
+      "7194108a517e1b54"
     ],
     "scripts/goals-matrix/transport.ts": [
       "332b52bf11ada96b"
@@ -454,10 +454,10 @@
       "e038a3beb89c3a05"
     ],
     "scripts/install-fixture-command.ts": [
-      "ebc3baa6b265ef1b"
+      "4ab000f78ad46b25"
     ],
     "scripts/install-tarballs.test.ts": [
-      "90906a50a73cddbe"
+      "260331b832b7ad4d"
     ],
     "scripts/io-resource-context-intake.ts": [
       "f58dd85dd494ec01"
@@ -469,11 +469,11 @@
       "c7f7b3e05d74512b"
     ],
     "scripts/iphone-smoke/run.ts": [
-      "9ac5b4b515a69611",
-      "e250440b87bfb3e2"
+      "92bd1753aa23c920",
+      "9ac5b4b515a69611"
     ],
     "scripts/iphone-smoke/smoke.test.ts": [
-      "83707f526e1a4438"
+      "5fd447a809df57ef"
     ],
     "scripts/jsc-allocation-boundary.test.ts": [
       "cca3e4bbb068f1ea"
@@ -482,7 +482,7 @@
       "515657fddff5a0a9"
     ],
     "scripts/measure-light-startup.ts": [
-      "03840ad40c8b7545"
+      "683b267f61cce032"
     ],
     "scripts/mode-memory-allowlist.test.ts": [
       "868cdf3fdeb93c06",
@@ -499,7 +499,7 @@
       "97a094df18f76b9f"
     ],
     "scripts/package-scripts.test.ts": [
-      "6bf10baca0fa23fd"
+      "651a3a57e5eb5e6f"
     ],
     "scripts/performance/lifecycle-browser.ts": [
       "1b5fc9d583f1e5cf"
@@ -515,13 +515,13 @@
       "46238441c72da117"
     ],
     "scripts/pretty-output.test.ts": [
-      "e33f1d8f50beef93"
+      "47bac489a77f7a36"
     ],
     "scripts/producer-diagnostics.ts": [
-      "8117d066d47634b6"
+      "7fa8d6398f18d8d6"
     ],
     "scripts/publish-guest.ts": [
-      "e5d24fc9ac94e2d5"
+      "099846b29000c401"
     ],
     "scripts/quality-input-times.ts": [
       "6e4e60fee2777cdb"
@@ -530,7 +530,7 @@
       "84604b0669040b4c"
     ],
     "scripts/refresh-compatibility-docs.ts": [
-      "8e0977240fede333"
+      "d7646b0ba5c1ebfa"
     ],
     "scripts/rolldown-memory-browser.ts": [
       "bf3bc9c9d3cb6655"
@@ -539,53 +539,53 @@
       "88f19bd3c3468539"
     ],
     "scripts/runtime-events.test.ts": [
-      "2d466f2c356fb171",
-      "5bdd9c1cee10a2f8",
-      "72448953c1527d56",
-      "846eff06652dcdc7",
-      "a1ec103359568d73"
+      "172a957479c5a8f9",
+      "60e2ff03dd780d5d",
+      "6e6de2c822e1231a",
+      "84c2d64a82c326e0",
+      "acbc642e329c1652"
     ],
     "scripts/runtime-js-controls.test.ts": [
-      "5cfb6bc04815b978",
-      "ec9ec8261e2d3403"
+      "4c149d4822115aeb",
+      "b7d42808e3062c7e"
     ],
     "scripts/runtime-util-controls.ts": [
-      "5c1471ac584ce544"
+      "a5e6ef6ec4de02a4"
     ],
     "scripts/sandbox-readiness-browser.test.ts": [
       "ef7d15809ff3b254"
     ],
     "scripts/selected-message-tasks.test.ts": [
-      "25919d32dd10ebea",
-      "2ea9f06a658e50d4",
-      "689a665bb55eafcd"
+      "0f57e311e7c2a2bc",
+      "b896b010a788c6ee",
+      "e3fe0f0a4e4a1de8"
     ],
     "scripts/spawn-runtime-proc-fixture.ts": [
       "514f650dae6d0fa8"
     ],
     "scripts/spawn-runtime-proc.test.ts": [
-      "0be8cafde3754fc8"
+      "2e59a146ae67a70a"
     ],
     "scripts/spidermonkey-memory-browser.test.ts": [
-      "79784290fb2492ab"
+      "7609c0c141f67c53"
     ],
     "scripts/spidermonkey-side-core-receipt.ts": [
-      "1a198acfcc98f637"
+      "e15a89ae377b1e8d"
     ],
     "scripts/src/engine-explicit-init.ts": [
       "e0dce190cf2f40d4"
     ],
     "scripts/stage-guest-wasm.ts": [
-      "c76b90e9aae7b86c"
+      "e54da7df26a8d459"
     ],
     "scripts/storage-diagnostics-browser.test.ts": [
-      "21cc46c3f5df35ad"
+      "ca8c2b0cc9e7aa56"
     ],
     "scripts/storage-document-browser.test.ts": [
       "a3147325b3c6f215"
     ],
     "scripts/storage-failure-report.test.ts": [
-      "d3b0d8dbb9f197b4"
+      "3c4a67a29fdb922a"
     ],
     "scripts/storage-fs-metadata.ts": [
       "afcb4cc28d0d6e13"
@@ -594,22 +594,22 @@
       "7d6f35937a7b9e86"
     ],
     "scripts/storage-routing-evidence.ts": [
-      "294d1c3233a03449"
+      "fba1ac428705bfa6"
     ],
     "scripts/stream-polyfill-node-hooks.ts": [
-      "21f6606492e2f732"
+      "2f5e0e2090d63257"
     ],
     "scripts/test-checks.test.ts": [
       "244d27f57b4b7095",
-      "39ec6a62fb030528"
+      "47908765a54df3a7"
     ],
     "scripts/test-checks.ts": [
       "bfaf5cdc8affbd9b"
     ],
     "scripts/tls-qualification.test.ts": [
-      "5c2718f0f8b05ffb",
-      "5e9d727627ce0ea6",
-      "5e9d727627ce0ea6"
+      "17dfa5dca32cdd72",
+      "3bd0707f76dedbed",
+      "3bd0707f76dedbed"
     ],
     "scripts/wasm-size-breakdown.ts": [
       "b080b48bfb214ace",
@@ -619,10 +619,10 @@
       "fd008d79b6433639"
     ],
     "scripts/yaml-coercion.test.ts": [
-      "523d916c0198bbc0"
+      "03ea1fc309a48181"
     ],
     "spidermonkey/native-profile.ts": [
-      "b1d79236e235cd0d"
+      "7696faacce01a7ad"
     ],
     "src/engine-kind.ts": [
       "2c959fa12e3668be"
@@ -672,33 +672,33 @@
       "f50dc33a32b90853"
     ],
     "tests/package/adapter.test.ts": [
-      "3e93588b06b488da"
+      "26db10cd1322201f"
     ],
     "tests/package/engine-preparation.test.ts": [
-      "c996250e69ee0e8a"
+      "8587813e8c9872b2"
     ],
     "tests/package/guest-acceptance.test.ts": [
       "76c60ae6e8300da4",
       "7c81ee0421166553"
     ],
     "tests/package/guest-producer-inputs.test.ts": [
-      "1b8a75db5fc09700"
+      "870d29ebc7229387"
     ],
     "tests/package/package-continuation.test.ts": [
-      "379d4dbd73e3acd8",
-      "474b5ba0c48c598a",
-      "66a9034f6a56b8b1",
-      "77e5f5d54cc3cbab"
+      "180f3c478eb57030",
+      "e1a604f0b0444ba6",
+      "f0e9a611f46423dd",
+      "fc6acbf892c52251"
     ],
     "tests/package/package-handoff.test.ts": [
-      "39e34307af0ef1b6"
+      "8f6f2b4fa83a877b"
     ],
     "tests/package/quickjs-plan-fixture.ts": [
-      "680f8706eb656001"
+      "bc77e9c8376e07fe"
     ],
     "tests/test-directory-descriptors.ts": [
-      "359c7fdee596a2e9",
-      "56abe6cd0625a174"
+      "56abe6cd0625a174",
+      "5fc53ff5de4d75b2"
     ],
     "tests/wasm-tables/client.ts": [
       "77723375a126672e",
@@ -709,20 +709,20 @@
     ],
     "web/scripts/node-host.ts": [
       "6e69285f05f7fdf4",
-      "873987137f9b1e4b"
+      "e827ed0c26bedcf9"
     ],
     "web/scripts/node-install-net.ts": [
       "22c2a9de3c672540",
       "5a2c9a96316854a7"
     ],
     "web/scripts/node-net.mjs": [
-      "75ad1567028ce552",
-      "a82eee07baae4bd6",
-      "ae4bfcd9c125c97c"
+      "1222b7689846c37c",
+      "2080222f67ea8d65",
+      "a0dce3fd6a90c730"
     ],
     "web/scripts/node-process.ts": [
-      "8098a81f171e2653",
-      "d993e56ca34d8c76"
+      "533332f0476e6631",
+      "cbf9eef60971ff6f"
     ],
     "web/serve.ts": [
       "a500d1908170dc73"
@@ -759,7 +759,7 @@
       "91850f66a15c23a6"
     ],
     "web/src/playground/editor-pane.tsx": [
-      "10a48569b863b980"
+      "640c3fda50d2e062"
     ],
     "web/src/playground/playground.ts": [
       "c752ca7d71cc2913",
@@ -780,18 +780,18 @@
       "a28cc894e5a9984f"
     ],
     "web/src/sw.ts": [
-      "f83b8280bd1dab09"
+      "0c15b2fcf77f434f"
     ],
     "web/tests/browser-editor.ts": [
       "29d0d64ee509ce00",
       "b846a6de10b9a59c"
     ],
     "web/tests/browser-engine-interruption.ts": [
-      "a163a9c00584ef3a",
+      "45c7ea4b6c5731e3",
       "fe8ac22720872ad3"
     ],
     "web/tests/browser-persistence.ts": [
-      "0bdd784a87ba5a0d"
+      "b3c0f50910e0abab"
     ],
     "web/tests/browser-process-hosted.ts": [
       "09f75453140fb638"
@@ -800,7 +800,7 @@
       "ed2251e72c737a33"
     ],
     "web/tests/browser-quickjs-stack.ts": [
-      "15768cf74e9a810f"
+      "ba734133b4c7bcce"
     ],
     "web/tests/browser-safari.ts": [
       "e1826f59dbc0d38f"
@@ -810,12 +810,12 @@
       "9f1e1e71a15e8768"
     ],
     "web/tests/bun-executor.test.ts": [
-      "9fd4c86a03584d7f",
+      "1a1ba4cd575e6cc3",
       "abaa055e2f7e6bd7"
     ],
     "web/tests/bun-runtime-proc-fixtures.test.ts": [
-      "36995a304396eb91",
-      "dfc787d4154e1c9f"
+      "a3a4029735490a3c",
+      "dc95201b3b41c40b"
     ],
     "web/tests/bun-runtime-proc-main.ts": [
       "d0d1e93ce8c42a98"
@@ -827,18 +827,18 @@
       "fa187e1ce0ebe912"
     ],
     "web/tests/engine-interruption-main.ts": [
-      "bb9b15c12a7041b7",
-      "bdc99d0b47c300eb"
+      "285daf04f942e079",
+      "74305c4bbd644e11"
     ],
     "web/tests/engine-interruption-probe.ts": [
-      "c596d71d17af4b78"
+      "e685a7271a45b764"
     ],
     "web/tests/engine-interruption-scope.test.ts": [
       "8b0e6627bc20b285"
     ],
     "web/tests/filesystem-bench-main.ts": [
-      "ab78ba3c4f203348",
-      "d5dd9cb8f4409025"
+      "4741e4e1ba362bc0",
+      "f25f05881a6d169e"
     ],
     "web/tests/fixtures/node-install-fetch.ts": [
       "8a8767cb9956536b"
@@ -846,24 +846,24 @@
     "web/tests/fixtures/tls/pg-client.ts": [
       "511b2bbd78157614",
       "5875f34ba982c330",
-      "61726683ff004c1a",
+      "dd1d69481cccf695",
       "e15feced172eca23"
     ],
     "web/tests/install-cache.test.ts": [
-      "1a1468ad93373fb3",
-      "82a09400620f685c"
+      "77c0534bbdb6e5de",
+      "f7a0ee574ee2f231"
     ],
     "web/tests/native-stream-dictionary-controls.ts": [
       "9674f416f723d4dc"
     ],
     "web/tests/network-consumer.test.ts": [
-      "9a8cc8850ed03d4a"
+      "824ad77e8abbc6ae"
     ],
     "web/tests/next-framework-registry.ts": [
       "f5e7fc780f78808c"
     ],
     "web/tests/node-install-fetch.test.ts": [
-      "d2c99c77969d263e"
+      "462cadd1e3aee7c4"
     ],
     "web/tests/node-root-signals.ts": [
       "4010b15af24182b6",
@@ -871,7 +871,7 @@
       "b6b8120de8f2ae57"
     ],
     "web/tests/node-signals.test.ts": [
-      "fd115f8f89980786"
+      "d92e74760e683a52"
     ],
     "web/tests/persistence-browser-main.ts": [
       "7925d9ee173ec48a"
@@ -881,36 +881,36 @@
       "b814bcdb8bfda779"
     ],
     "web/tests/playground-profile.test.ts": [
-      "a2584751bf11227e"
+      "ec14184971832dd2"
     ],
     "web/tests/process-case-runner.ts": [
-      "35c1224caa378c50"
+      "2d6af22898c570ec"
     ],
     "web/tests/process-fixtures.ts": [
       "69266e4cdee5134e"
     ],
     "web/tests/process-page-adapter.ts": [
       "25a3b8552eb42aad",
-      "a6353e440679ac64",
-      "bb1fd32a19b2c05d"
+      "6725f159ad2b10ba",
+      "a6353e440679ac64"
     ],
     "web/tests/process-runtime-fixture.ts": [
       "b1c7fb08410b44fb"
     ],
     "web/tests/runtime-proc-fixtures.test.ts": [
-      "4e9ac89665cada50",
-      "87d86b5813f9c79a",
-      "bc7397c2eca2e86f",
-      "c2eebe9ade7c3282",
-      "ef0c3ec7b136c2fa"
+      "222413f470ecb42a",
+      "57dbdadefd86c1d9",
+      "5a55e1656deab775",
+      "d293ee6365632906",
+      "e286a9baf9096e60"
     ],
     "web/tests/runtime-streams.test.ts": [
-      "e641472fdbd061a1"
+      "015ffdd111e0f633"
     ],
     "web/tests/serve-encoding.test.ts": [
-      "82213e1103a606f5",
-      "82213e1103a606f5",
-      "f2286959cc55d3d8"
+      "29bedd2cf6042f4f",
+      "9cbe31ad31cf2052",
+      "9cbe31ad31cf2052"
     ],
     "web/tests/shared-wasm-browser-plan.ts": [
       "f53d037acad9ffd5"
@@ -923,15 +923,15 @@
       "a84ebbcc5271ec30"
     ],
     "web/tests/site-assets.test.ts": [
-      "68240aa996f42de0",
-      "71b5ce057892de11",
-      "bd982c51506564dc"
+      "4629604f534f20cf",
+      "98b3d5511728429e",
+      "fa7db892dad95dbe"
     ],
     "web/tests/timeout.test.ts": [
-      "162df794eeb3cbec"
+      "81234fd1f6a328d6"
     ],
     "web/tests/tls-relay-page.ts": [
-      "083c0c433387b6e2"
+      "d36d0afbab911514"
     ],
     "web/tests/tools-lifecycle.ts": [
       "6496a531f0bae9f3"
