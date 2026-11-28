@@ -5,8 +5,8 @@ import type { BunWasmAsset } from "./assets.js";
 export const BUN_WASM_ASSET: BunWasmAsset | null = {
   "kind": "single",
   "core": {
-    "url": "https://bun-artifacts.shaulavo.dev/c8a5703b543d8f3800e0dfae89afc86aea144ffa8a6d964312583a24dc8ce354/bun.wasm.gz",
-    "sha256": "c8a5703b543d8f3800e0dfae89afc86aea144ffa8a6d964312583a24dc8ce354",
-    "bytes": 16637885
+    "url": "https://bun-artifacts.shaulavo.dev/62d6d6199ffc0918279c9b7f97512879c68b913f095fe7114c1ffa077dab9307/bun.wasm.gz",
+    "sha256": "62d6d6199ffc0918279c9b7f97512879c68b913f095fe7114c1ffa077dab9307",
+    "bytes": 12832502
   }
 };
