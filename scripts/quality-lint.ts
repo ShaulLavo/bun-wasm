@@ -488,8 +488,13 @@ function verifyNoDisallowedInlineDirectives(oxlint: string, files: readonly stri
       }
       return;
     }
-    const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[] };
+    const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[]; number_of_files?: number };
     if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint directive JSON output");
+    if (parsed.number_of_files !== candidates.length) {
+      throw new Error(
+        `oxlint skipped lintable file(s) during directive check (expected ${candidates.length}, linted ${String(parsed.number_of_files)})`,
+      );
+    }
     const failures = collectDirectiveFailures(parsed.diagnostics);
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {
@@ -519,8 +524,13 @@ function runOxlint(): Diagnostic[] {
     }
     return [];
   }
-  const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[] };
+  const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[]; number_of_files?: number };
   if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint JSON output");
+  if (parsed.number_of_files !== files.length) {
+    throw new Error(
+      `oxlint skipped lintable file(s) (expected ${files.length}, linted ${String(parsed.number_of_files)})`,
+    );
+  }
   return parsed.diagnostics;
 }
 

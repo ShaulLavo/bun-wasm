@@ -113,6 +113,11 @@ test("lint rejects new nested ternaries, component violations, ignore overrides,
     () => rejectsGate("lint", "disallowed inline lint suppression"),
   );
   withProbe(
+    "src/quality-heap-min.ts",
+    "export const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+    () => rejectsGate("lint", "oxlint skipped lintable file(s)"),
+  );
+  withProbe(
     "src/quality-inline-hyphen-word-probe.ts",
     "// oxlint-disable-next-line no-unused-vars -reason no-nested-ternary\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
     () => rejectsGate("lint", "disallowed inline lint suppression"),
