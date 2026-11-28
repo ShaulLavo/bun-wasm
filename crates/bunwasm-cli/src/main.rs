@@ -613,7 +613,7 @@ enum Command {
     Run(Entry, Vec<String>, Vec<String>, Vec<String>, RunFlags),
     Build(Vec<String>),
     Lint,
-    Install(String, Vec<String>),
+    Install,
     X(Vec<String>),
     Init(Vec<String>),
     Exit(i32),
@@ -929,7 +929,7 @@ fn parse_command_with_flags(
             }
             "build" | "bun" => return Command::Build(rest.collect()),
             "install" | "i" | "ci" | "add" | "a" | "remove" | "rm" | "r" | "uninstall" | "pm"
-            | "update" | "up" => return Command::Install(arg, rest.collect()),
+            | "update" | "up" => return Command::Install,
             "x" | "bunx" => return Command::X(rest.collect()),
             "create" | "c" => return create_command(rest.collect()),
             "init" => return Command::Init(rest.collect()),
@@ -1167,29 +1167,28 @@ fn main() {
             std::process::exit(1);
         }
         Command::Build(args) => std::process::exit(build(args)),
-        Command::Install(command, args) => std::process::exit(bunwasm_runtime::install::run(
-            &command,
-            args,
-            transpiler().as_ref(),
-        )),
+        Command::Install => {
+            eprintln!(
+                "error: bun install, add, remove, update and pm require a host that loads dist/bun-pm.wasm"
+            );
+            std::process::exit(1);
+        }
         Command::Init(args) => {
             std::process::exit(bunwasm_runtime::init::run(args, transpiler().as_ref()))
         }
-        Command::X(args) => {
-            match bunwasm_runtime::install::prepare_x(args, transpiler().as_ref()) {
-                Ok((file, args)) => (
-                    Entry::File(file),
-                    args,
-                    Vec::new(),
-                    Vec::new(),
-                    RunFlags::default(),
-                ),
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    std::process::exit(1);
-                }
+        Command::X(args) => match bunwasm_runtime::bunx::prepare_x(args, transpiler().as_ref()) {
+            Ok((file, args)) => (
+                Entry::File(file),
+                args,
+                Vec::new(),
+                Vec::new(),
+                RunFlags::default(),
+            ),
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
             }
-        }
+        },
         Command::Run(entry, args, conditions, exec_argv, flags) => {
             (entry, args, conditions, exec_argv, flags)
         }

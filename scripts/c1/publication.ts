@@ -42,7 +42,7 @@ const NATIVE_COPIES = [".bunwasm-artifacts", "build/jsc/.bunwasm-inputs", "build
   "inputs/wasi-jsc.cmake", "inputs/shim/wasi-compat.h", "inputs/shim/wasi-compat.c", "inputs/shim/madvise.c"];
 const NATIVE_GROUPS = ["jsc-prebuild", "sdk", "sysroot", "jsc-helper-sdk-headers", "jsc-helper-sysroot-headers"];
 /** Recipe logs that must exist with exit 0 before a delivery is complete. */
-const REQUIRED_GATES = ["native-before.log", "browser-producer.log", "source-cache-browser-producer.log", "tools-producer.log", "tls-page-producer.log", "split-producer.log", "jsc-embedding.log",
+const REQUIRED_GATES = ["native-before.log", "browser-producer.log", "source-cache-browser-producer.log", "tools-producer.log", "pm-producer.log", "tls-page-producer.log", "split-producer.log", "jsc-embedding.log",
   "web-guests.log", "source-cache-web-guests.log", "publication-inputs.log", "publication-matrix.log", "split-verify.log", "native-after.log", "native-preseal.log"];
 
 const publication = (context: PublicationContext, ...parts: string[]) => join(context.artifact, "publication", ...parts);
@@ -119,7 +119,7 @@ export function initialize(context: PublicationContext): void {
 async function sourceCapture(context: PublicationContext) {
   const sysroot = context.manifest.native.sysroot.root;
   const guests: Partial<Record<GuestBuild, unknown>> = {};
-  for (const build of ["browser", "source-cache-browser", "tools"] as const) guests[build] = await prepareGuestBuildInputs(sourceOptions(context.sourceRoot, sysroot, build));
+  for (const build of ["browser", "source-cache-browser", "tools", "pm"] as const) guests[build] = await prepareGuestBuildInputs(sourceOptions(context.sourceRoot, sysroot, build));
   const components: ProgramInputSnapshot[] = [];
   for (const scope of producerScopes("split")) {
     components.push(await captureProgramInputs(sourceOptions(context.sourceRoot, sysroot, scope === "core" ? "browser" : scope), scope, scope === "core" ? producerSelection("split") : undefined));
@@ -181,7 +181,7 @@ function browserConsumer(context: PublicationContext) {
   return { installed, metadata, files: files(installed) };
 }
 
-export function stageGuest(context: PublicationContext, build: "browser" | "tools"): void {
+export function stageGuest(context: PublicationContext, build: "browser" | "tools" | "pm"): void {
   const path = publicationGuestPaths[build];
   for (const suffix of ["", ".build.json"]) copyNew(join(context.sourceRoot, "dist", basename(path) + suffix), publication(context, path + suffix));
 }
@@ -194,6 +194,7 @@ export function smokeInputs(context: Pick<PublicationContext, "sourceRoot" | "ar
   const browser = join(context.artifact, "publication", variant === "source-cache" ? publicationGuestPaths["source-cache-browser"] : publicationGuestPaths.browser);
   for (const suffix of ["", ".build.json"]) restage(browser + suffix, join(output, `bun-browser.wasm${suffix}`));
   for (const suffix of ["", ".build.json"]) restage(join(context.artifact, "publication", publicationGuestPaths.tools + suffix), join(output, `bun-tools.wasm${suffix}`));
+  for (const suffix of ["", ".build.json"]) restage(join(context.artifact, "publication", publicationGuestPaths.pm + suffix), join(output, `bun-pm.wasm${suffix}`));
   if (variant !== "matrix") return;
   const matrix = join(context.artifact, "publication-matrix");
   for (const name of ["bun.wasm", "bun.wasm.build.json", "quickjs.wasm", "bun-jsc.wasm", "bun-jsc.wasm.build.json", "jsc-engine.wasm", "bun-browser.wasm", "bun-browser.wasm.build.json"]) {
@@ -285,7 +286,12 @@ async function verifyGuests(context: PublicationContext, delivery: string): Prom
   if (JSON.stringify(builds) !== JSON.stringify(field(json(join(delivery, "split/manifest.json")), "engineBuilds"))) fail("served registry differs from the producer manifest");
   const paths = handoffMemberPaths();
   for (const name of publicationAssets) {
-    const raw = name === "bun-browser.wasm" ? paths.browserGuest : name === "bun-tools.wasm" ? paths.toolsGuest : `split/dist/${name}`;
+    const rawByName: Record<string, string> = {
+      "bun-browser.wasm": paths.browserGuest,
+      "bun-tools.wasm": paths.toolsGuest,
+      "bun-pm.wasm": paths.pmGuest,
+    };
+    const raw = rawByName[name] ?? `split/dist/${name}`;
     const bytes = readFileSync(join(delivery, raw));
     if (fileIdentity(join(delivery, raw)).sha256 !== builds[name]) fail(`registry fingerprint differs for ${name}`);
     if (!Buffer.from(Bun.gunzipSync(readFileSync(join(delivery, "split/web", `${name}.gz`)))).equals(bytes)) fail(`served gzip differs from ${name}`);

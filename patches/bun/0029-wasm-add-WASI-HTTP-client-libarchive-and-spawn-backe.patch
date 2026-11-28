@@ -1,0 +1,1278 @@
+From eea51652f21799c22e31ffbe1cf1dcdbdf56c7f3 Mon Sep 17 00:00:00 2001
+From: Shaul Lavochkin <shaul9191@gmail.com>
+Date: Sun, 29 Nov 2026 01:27:17 +0200
+Subject: [PATCH 29/31] wasm: add WASI HTTP client, libarchive, and spawn
+ backend hooks
+
+---
+ src/bun_core/output.rs         |   6 +-
+ src/http/Cargo.toml            |  14 +-
+ src/http/error.rs              |  12 +
+ src/http/lib.rs                |  98 ++++--
+ src/http/wasi.rs               | 586 +++++++++++++++++++++++++++++++++
+ src/libarchive/lib.rs          |  47 ++-
+ src/spawn/ctrl_c.rs            |   4 +-
+ src/spawn/lib.rs               |   4 +-
+ src/spawn/process.rs           | 111 ++++++-
+ src/spawn_sys/spawn_process.rs |  21 ++
+ 10 files changed, 844 insertions(+), 59 deletions(-)
+ create mode 100644 src/http/wasi.rs
+
+diff --git a/src/bun_core/output.rs b/src/bun_core/output.rs
+index f4d0075b..ed0d83de 100644
+--- a/src/bun_core/output.rs
++++ b/src/bun_core/output.rs
+@@ -890,7 +890,7 @@ pub fn is_verbose() -> bool {
+ }
+ 
+ pub fn enable_buffering() {
+-    if Environment::IS_NATIVE {
++    if Environment::IS_NATIVE || cfg!(target_os = "wasi") {
+         ENABLE_BUFFERING.store(true, Ordering::Relaxed);
+     }
+ }
+@@ -920,7 +920,7 @@ pub fn enable_buffering_scope() -> EnableBufferingScope {
+ 
+ pub fn disable_buffering() {
+     flush();
+-    if Environment::IS_NATIVE {
++    if Environment::IS_NATIVE || cfg!(target_os = "wasi") {
+         ENABLE_BUFFERING.store(false, Ordering::Relaxed);
+     }
+ }
+@@ -1040,7 +1040,7 @@ pub fn reset_terminal_all() {
+ /// Bun automatically calls this function in Global.exit().
+ #[inline(never)]
+ pub fn flush() {
+-    if Environment::IS_NATIVE && SOURCE_SET.get() {
++    if (Environment::IS_NATIVE || cfg!(target_os = "wasi")) && SOURCE_SET.get() {
+         // Same re-entrancy hazard as with_dest_writer: drop the RefCell borrow
+         // before calling into the writer so a flush triggered from inside a
+         // print (or vice-versa) doesn't BorrowMutError.
+diff --git a/src/http/Cargo.toml b/src/http/Cargo.toml
+index da1bf199..316931fc 100644
+--- a/src/http/Cargo.toml
++++ b/src/http/Cargo.toml
+@@ -17,25 +17,27 @@ bstr.workspace = true
+ scopeguard.workspace = true
+ bun_analytics.workspace = true
+ bun_base64.workspace = true
+-bun_boringssl.workspace = true
+-bun_boringssl_sys.workspace = true
+-bun_brotli.workspace = true
+ bun_alloc.workspace = true
+ bun_core.workspace = true
+ bun_collections.workspace = true
+-bun_dns.workspace = true
+ bun_dotenv.workspace = true
+ bun_event_loop.workspace = true
+ bun_http_types.workspace = true
+ bun_io.workspace = true
+-bun_libdeflate_sys.workspace = true
+ bun_ast.workspace = true
+ bun_picohttp.workspace = true
+ bun_ptr.workspace = true
+ bun_sys.workspace = true
+ bun_threading.workspace = true
+ bun_url.workspace = true
+-bun_uws.workspace = true
+ bun_wyhash.workspace = true
++
++[target.'cfg(not(target_os = "wasi"))'.dependencies]
++bun_boringssl.workspace = true
++bun_boringssl_sys.workspace = true
++bun_brotli.workspace = true
++bun_dns.workspace = true
++bun_libdeflate_sys.workspace = true
++bun_uws.workspace = true
+ bun_zlib.workspace = true
+ bun_zstd.workspace = true
+diff --git a/src/http/error.rs b/src/http/error.rs
+index 605c2973..f3b11a2b 100644
+--- a/src/http/error.rs
++++ b/src/http/error.rs
+@@ -109,16 +109,20 @@ pub enum Error {
+     Cert(#[from] CertError),
+     #[error(transparent)]
+     Alloc(#[from] bun_alloc::AllocError),
++    #[cfg(not(target_os = "wasi"))]
+     #[error(transparent)]
+     Hpack(#[from] crate::lshpack::HpackError),
+     #[error(transparent)]
+     Core(#[from] bun_core::Error),
+     #[error(transparent)]
+     Sys(#[from] bun_errno::SystemErrno),
++    #[cfg(not(target_os = "wasi"))]
+     #[error(transparent)]
+     Zlib(bun_zlib::ZlibError),
++    #[cfg(not(target_os = "wasi"))]
+     #[error(transparent)]
+     Brotli(bun_brotli::Error),
++    #[cfg(not(target_os = "wasi"))]
+     #[error(transparent)]
+     Zstd(bun_zstd::ZstdError),
+     #[error(transparent)]
+@@ -320,11 +324,15 @@ impl Error {
+             Self::TLSHandshakeFailed => "TLSHandshakeFailed",
+             Self::Cert(e) => <&'static str>::from(e),
+             Self::Alloc(_) => "OutOfMemory",
++            #[cfg(not(target_os = "wasi"))]
+             Self::Hpack(e) => <&'static str>::from(e),
+             Self::Core(e) => e.name(),
+             Self::Sys(e) => <&'static str>::from(e),
++            #[cfg(not(target_os = "wasi"))]
+             Self::Zlib(e) => <&'static str>::from(e),
++            #[cfg(not(target_os = "wasi"))]
+             Self::Brotli(e) => e.name(),
++            #[cfg(not(target_os = "wasi"))]
+             Self::Zstd(e) => <&'static str>::from(e),
+             Self::Picohttp(e) => <&'static str>::from(e),
+         }
+@@ -337,6 +345,7 @@ impl bun_core::output::ErrName for Error {
+     }
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ impl From<bun_zlib::ZlibError> for Error {
+     fn from(e: bun_zlib::ZlibError) -> Self {
+         match e {
+@@ -346,6 +355,7 @@ impl From<bun_zlib::ZlibError> for Error {
+     }
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ impl From<bun_brotli::Error> for Error {
+     fn from(e: bun_brotli::Error) -> Self {
+         match e {
+@@ -355,6 +365,7 @@ impl From<bun_brotli::Error> for Error {
+     }
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ impl From<bun_zstd::ZstdError> for Error {
+     fn from(e: bun_zstd::ZstdError) -> Self {
+         match e {
+@@ -364,6 +375,7 @@ impl From<bun_zstd::ZstdError> for Error {
+     }
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ impl From<bun_uws::ConnectError> for Error {
+     fn from(_: bun_uws::ConnectError) -> Self {
+         Error::FailedToOpenSocket
+diff --git a/src/http/lib.rs b/src/http/lib.rs
+index c59a51b1..c147553f 100644
+--- a/src/http/lib.rs
++++ b/src/http/lib.rs
+@@ -1,53 +1,88 @@
+ //! HTTP client.
+ 
+ #![warn(unused_must_use)]
++#![cfg_attr(target_os = "wasi", allow(dead_code))]
+ pub mod error;
+ pub use error::{CertError, Error, Result};
+-#[path = "AsyncHTTP.rs"]
+-pub mod async_http;
+-#[path = "CertificateInfo.rs"]
+-pub mod certificate_info;
+-pub mod compress_body;
+-#[path = "Decompressor.rs"]
+-pub mod decompressor;
+-#[path = "H2Client.rs"]
+-pub mod h2_client;
+-pub use bun_http_types::h2 as h2_frame_parser;
+-#[path = "H3Client.rs"]
+-pub mod h3_client;
+ #[path = "HeaderBuilder.rs"]
+ pub mod header_builder;
+ #[path = "HeaderValueIterator.rs"]
+ pub mod header_value_iterator;
+ #[path = "Headers.rs"]
+ pub mod headers;
+-#[path = "HTTPCertError.rs"]
+-pub mod http_cert_error;
+-#[path = "HTTPContext.rs"]
+-pub mod http_context;
+-#[path = "HTTPRequestBody.rs"]
+-pub mod http_request_body;
+-#[path = "HTTPThread.rs"]
+-pub mod http_thread;
+ #[path = "InitError.rs"]
+ pub mod init_error;
+-#[path = "InternalState.rs"]
+-pub mod internal_state;
+-#[path = "lshpack.rs"]
+-pub mod lshpack;
+-#[path = "ProxyTunnel.rs"]
+-pub mod proxy_tunnel;
+-#[path = "SendFile.rs"]
+-pub mod send_file;
+-#[path = "session_cache.rs"]
+-pub mod session_cache;
+ #[path = "Signals.rs"]
+ pub mod signals;
++
++#[cfg(target_os = "wasi")]
++mod wasi;
++#[cfg(target_os = "wasi")]
++pub use wasi::*;
++
++#[cfg(not(target_os = "wasi"))]
++#[path = "AsyncHTTP.rs"]
++pub mod async_http;
++#[cfg(not(target_os = "wasi"))]
++#[path = "CertificateInfo.rs"]
++pub mod certificate_info;
++#[cfg(not(target_os = "wasi"))]
++pub mod compress_body;
++#[cfg(not(target_os = "wasi"))]
++#[path = "Decompressor.rs"]
++pub mod decompressor;
++#[cfg(not(target_os = "wasi"))]
++#[path = "H2Client.rs"]
++pub mod h2_client;
++pub use bun_http_types::h2 as h2_frame_parser;
++#[cfg(not(target_os = "wasi"))]
++#[path = "H3Client.rs"]
++pub mod h3_client;
++#[cfg(not(target_os = "wasi"))]
++#[path = "HTTPCertError.rs"]
++pub mod http_cert_error;
++#[cfg(not(target_os = "wasi"))]
++#[path = "HTTPContext.rs"]
++pub mod http_context;
++#[cfg(not(target_os = "wasi"))]
++#[path = "HTTPRequestBody.rs"]
++pub mod http_request_body;
++#[cfg(not(target_os = "wasi"))]
++#[path = "HTTPThread.rs"]
++pub mod http_thread;
++#[cfg(not(target_os = "wasi"))]
++#[path = "InternalState.rs"]
++pub mod internal_state;
++#[cfg(not(target_os = "wasi"))]
++#[path = "lshpack.rs"]
++pub mod lshpack;
++#[cfg(not(target_os = "wasi"))]
++#[path = "ProxyTunnel.rs"]
++pub mod proxy_tunnel;
++#[cfg(not(target_os = "wasi"))]
++#[path = "SendFile.rs"]
++pub mod send_file;
++#[cfg(not(target_os = "wasi"))]
++#[path = "session_cache.rs"]
++pub mod session_cache;
++#[cfg(not(target_os = "wasi"))]
+ #[path = "ThreadSafeStreamBuffer.rs"]
+ pub mod thread_safe_stream_buffer;
++#[cfg(not(target_os = "wasi"))]
+ #[path = "websocket.rs"]
+ pub mod websocket;
+ 
++#[cfg(not(target_os = "wasi"))]
++#[path = "ssl_config.rs"]
++pub mod ssl_config;
++
++macro_rules! native_only {
++    ($($item:item)*) => {
++        $(#[cfg(not(target_os = "wasi"))] $item)*
++    };
++}
++
++native_only! {
+ // ── crate-root re-exports ──
+ pub use async_http::AsyncHTTP;
+ pub use certificate_info::CertificateInfo;
+@@ -64,8 +99,6 @@ pub use proxy_tunnel::ProxyTunnel;
+ pub use send_file::SendFile;
+ pub use signals::Signals;
+ pub use thread_safe_stream_buffer::ThreadSafeStreamBuffer;
+-#[path = "ssl_config.rs"]
+-pub mod ssl_config;
+ pub use ssl_config::SSLConfig;
+ // SSLWrapper was MOVE_DOWN to bun_uws (tier 4); re-export here so
+ // `crate::ssl_wrapper::SSLWrapper` resolves for ProxyTunnel/HTTPContext.
+@@ -5444,3 +5477,4 @@ impl<'a> HTTPClient<'a> {
+         }
+     }
+ } // impl HTTPClient
++} // native_only!
+diff --git a/src/http/wasi.rs b/src/http/wasi.rs
+new file mode 100644
+index 00000000..bfbadcdb
+--- /dev/null
++++ b/src/http/wasi.rs
+@@ -0,0 +1,586 @@
++//! WASI `bun_http` implementation backed by host `fetch` slots (`__bun_wasi_http_*`).
++//!
++//! Keeps `bun_install` free of BoringSSL, uSockets, c-ares, libdeflate, brotli,
++//! HTTP/2, and HTTP/3 on `wasm32-wasip1` while preserving the exact `AsyncHTTP`,
++//! `HTTPClient`, `HTTPClientResult`, `HTTPResponseMetadata`, and `HTTPThread` API.
++
++use core::ffi::c_void;
++use core::ptr::NonNull;
++use core::sync::atomic::{AtomicUsize, Ordering};
++
++use bun_ast::Log;
++use bun_core::MutableString;
++use bun_dotenv::Loader as DotEnvLoader;
++use bun_picohttp as picohttp;
++use bun_threading::thread_pool::{self, Batch};
++use bun_url::{PercentEncoding, URL};
++
++pub use crate::header_builder::HeaderBuilder;
++pub use crate::headers::{Headers, HeadersExt};
++pub use crate::init_error::InitError;
++pub use crate::signals::Signals;
++pub use bun_http_types::Encoding::Encoding;
++pub use bun_http_types::FetchRedirect::FetchRedirect;
++pub use bun_http_types::Method::Method;
++pub use bun_http_types::{ETag, MimeType};
++pub use bun_url::strip_ipv6_brackets;
++
++#[repr(u8)]
++#[derive(Copy, Clone, PartialEq, Eq, Default)]
++pub enum HTTPVerboseLevel {
++    #[default]
++    None,
++    Headers,
++    Curl,
++}
++
++#[repr(u8)]
++#[derive(Copy, Clone, PartialEq, Eq, Default)]
++pub enum Protocol {
++    #[default]
++    Http1_1,
++    Http2,
++    Http3,
++}
++
++#[repr(u8)]
++#[derive(Copy, Clone, PartialEq, Eq, Default)]
++pub enum RedirectCredentialsPolicy {
++    #[default]
++    SameOrigin,
++    HttpsUpgrade,
++}
++
++#[derive(Clone, Copy, Default)]
++pub struct Flags {
++    pub disable_timeout: bool,
++    pub disable_keepalive: bool,
++    pub disable_decompression: bool,
++    pub reject_unauthorized: bool,
++    pub force_last_modified: bool,
++    pub yields_to_other_requests: bool,
++    pub redirect_credentials: RedirectCredentialsPolicy,
++}
++
++#[derive(Default, Copy, Clone)]
++pub enum BodySize {
++    TotalReceived(usize),
++    ContentLength(usize),
++    #[default]
++    Unknown,
++}
++
++#[derive(Clone, Copy, Default, PartialEq, Eq)]
++pub struct PoolOptions {
++    pub id: u64,
++    pub idle_timeout_seconds: u32,
++    pub max_idle_sockets: u16,
++}
++
++pub struct HTTPResponseMetadata {
++    pub url: bun_ptr::RawSlice<u8>,
++    pub owned_buf: Box<[u8]>,
++    pub response: bun_picohttp::Response<'static>,
++}
++
++impl HTTPResponseMetadata {
++    #[inline]
++    pub fn status_code(&self) -> u32 {
++        self.response.status_code
++    }
++    #[inline]
++    pub fn status_text(&self) -> &[u8] {
++        self.response.status
++    }
++    #[inline]
++    pub fn header(&self, name: &[u8]) -> Option<&[u8]> {
++        self.response.headers.get(name)
++    }
++    #[inline]
++    pub fn header_if_other_is_absent(&self, name: &[u8], other: &[u8]) -> Option<&[u8]> {
++        self.response.headers.get_if_other_is_absent(name, other)
++    }
++}
++
++impl Drop for HTTPResponseMetadata {
++    fn drop(&mut self) {
++        let list = self.response.headers.list;
++        if !list.is_empty() {
++            // SAFETY: header list is allocated via `bun_core::heap::into_raw` / `Box::leak`.
++            unsafe { bun_core::heap::destroy(core::ptr::from_ref(list).cast_mut()) };
++        }
++        self.response.headers = bun_picohttp::HeaderList::default();
++        self.response.status = b"";
++    }
++}
++
++#[derive(Default)]
++pub struct HTTPClientResult<'a> {
++    pub body: &'a [u8],
++    pub body_owned: Vec<u8>,
++    pub has_more: bool,
++    pub redirected: bool,
++    pub can_stream: bool,
++    pub is_http2: bool,
++    pub fail: Option<crate::Error>,
++    pub dns_error: i32,
++    pub dns_hostname: Option<Box<[u8]>>,
++    pub metadata: Option<HTTPResponseMetadata>,
++    pub body_size: BodySize,
++    pub connect_errno: i32,
++    pub proxy_connect_response: Option<Box<HTTPResponseMetadata>>,
++}
++
++impl<'a> HTTPClientResult<'a> {
++    pub fn is_success(&self) -> bool {
++        self.fail.is_none()
++    }
++
++    pub fn into_metadata(self) -> crate::Result<HTTPResponseMetadata> {
++        if let Some(err) = self.fail {
++            return Err(err);
++        }
++        self.metadata.ok_or(crate::Error::ConnectionClosed)
++    }
++
++    #[inline]
++    pub fn body_bytes(&self) -> &[u8] {
++        if self.body.is_empty() {
++            self.body_owned.as_slice()
++        } else {
++            self.body
++        }
++    }
++
++    #[inline]
++    pub fn body_into(&mut self, dest: &mut Vec<u8>) {
++        if !self.body.is_empty() {
++            dest.extend_from_slice(self.body);
++        } else if !self.body_owned.is_empty() {
++            if dest.is_empty() {
++                core::mem::swap(dest, &mut self.body_owned);
++            } else {
++                dest.extend_from_slice(&self.body_owned);
++            }
++        }
++    }
++
++    /// # Safety
++    /// Caller must not read `.body` from the returned value.
++    #[inline]
++    pub unsafe fn detach_lifetime(self) -> HTTPClientResult<'static> {
++        HTTPClientResult {
++            body: &[],
++            body_owned: self.body_owned,
++            has_more: self.has_more,
++            redirected: self.redirected,
++            can_stream: self.can_stream,
++            is_http2: self.is_http2,
++            fail: self.fail,
++            dns_error: self.dns_error,
++            dns_hostname: self.dns_hostname,
++            metadata: self.metadata,
++            body_size: self.body_size,
++            connect_errno: self.connect_errno,
++            proxy_connect_response: self.proxy_connect_response,
++        }
++    }
++}
++
++pub type HTTPClientResultCallbackFunction =
++    fn(*mut (), *mut AsyncHTTP<'static>, HTTPClientResult<'_>);
++
++#[derive(Copy, Clone)]
++pub struct HTTPClientResultCallback {
++    pub ctx: *mut (),
++    pub function: HTTPClientResultCallbackFunction,
++    pub release_at_shutdown: Option<unsafe fn(*mut ())>,
++}
++
++impl HTTPClientResultCallback {
++    pub fn run(self, async_http: *mut AsyncHTTP<'static>, result: HTTPClientResult<'_>) {
++        (self.function)(self.ctx, async_http, result);
++    }
++
++    pub fn new<T>(
++        this: *mut T,
++        callback: fn(*mut T, *mut AsyncHTTP<'static>, HTTPClientResult<'_>),
++    ) -> Self {
++        Self {
++            ctx: this.cast::<()>(),
++            // SAFETY: fn-pointer cast over *mut T -> *mut () first arg.
++            function: unsafe {
++                bun_ptr::cast_fn_ptr::<
++                    fn(*mut T, *mut AsyncHTTP<'static>, HTTPClientResult<'_>),
++                    HTTPClientResultCallbackFunction,
++                >(callback)
++            },
++            release_at_shutdown: None,
++        }
++    }
++}
++
++pub struct ProxySettings {
++    http_proxy: Box<[u8]>,
++    https_proxy: Box<[u8]>,
++    #[allow(dead_code)]
++    no_proxy: Box<[u8]>,
++}
++
++impl ProxySettings {
++    fn new(
++        http_proxy: Option<&[u8]>,
++        https_proxy: Option<&[u8]>,
++        no_proxy: &[u8],
++    ) -> Option<Box<Self>> {
++        let http_proxy = http_proxy.unwrap_or(b"");
++        let https_proxy = https_proxy.unwrap_or(b"");
++        if http_proxy.is_empty() && https_proxy.is_empty() {
++            return None;
++        }
++        Some(Box::new(Self {
++            http_proxy: http_proxy.into(),
++            https_proxy: https_proxy.into(),
++            no_proxy: no_proxy.into(),
++        }))
++    }
++
++    pub fn from_env(env: &DotEnvLoader) -> Option<Box<Self>> {
++        let [http, https] = env.proxy_env_for_both_schemes();
++        if http.is_none() && https.is_none() {
++            return None;
++        }
++        Self::new(http, https, env.no_proxy_list())
++    }
++
++    pub fn resolve(&self, url: &URL<'_>) -> Option<&[u8]> {
++        let href: &[u8] = if url.is_http() {
++            &self.http_proxy
++        } else {
++            &self.https_proxy
++        };
++        if href.is_empty() {
++            return None;
++        }
++        Some(href)
++    }
++}
++
++pub enum HTTPRequestBody<'a> {
++    Bytes(&'a [u8]),
++}
++
++pub struct HTTPClient<'a> {
++    pub method: Method,
++    pub header_entries: crate::headers::EntryList,
++    pub header_buf: &'a [u8],
++    pub url: URL<'a>,
++    pub verbose: HTTPVerboseLevel,
++    pub remaining_redirect_count: u8,
++    pub redirect_type: FetchRedirect,
++    pub flags: Flags,
++    pub idle_timeout_seconds: Option<core::ffi::c_uint>,
++    pub if_modified_since: &'a [u8],
++    pub http_proxy: Option<URL<'a>>,
++    pub proxy_settings: Option<Box<ProxySettings>>,
++    pub proxy_headers: Option<Headers>,
++    pub signals: Signals,
++    pub async_http_id: u32,
++    pub progress_node: Option<NonNull<bun_core::Progress::Node>>,
++}
++
++pub struct AsyncHTTP<'a> {
++    pub response: Option<picohttp::Response<'static>>,
++    pub request_headers: crate::headers::EntryList,
++    pub request_body: HTTPRequestBody<'a>,
++    pub method: Method,
++    pub url: URL<'a>,
++    pub real: Option<NonNull<AsyncHTTP<'a>>>,
++    pub next: bun_threading::Link<AsyncHTTP<'static>>,
++    pub task: thread_pool::Task,
++    pub result_callback: HTTPClientResultCallback,
++    pub client: HTTPClient<'a>,
++    pub err: Option<crate::Error>,
++    pub async_http_id: u32,
++    pub elapsed: u64,
++    pub signals: Signals,
++}
++
++bun_threading::intrusive_work_task!(['a] AsyncHTTP<'a>, task);
++
++// SAFETY: `next` is the sole intrusive link.
++unsafe impl bun_threading::Linked for AsyncHTTP<'static> {
++    #[inline]
++    unsafe fn link(item: *mut Self) -> *const bun_threading::Link<Self> {
++        unsafe { core::ptr::addr_of!((*item).next) }
++    }
++}
++
++fn noop_result_callback(_: *mut (), _: *mut AsyncHTTP<'static>, _: HTTPClientResult<'_>) {}
++
++const fn noop_callback() -> HTTPClientResultCallback {
++    HTTPClientResultCallback {
++        ctx: core::ptr::null_mut(),
++        function: noop_result_callback,
++        release_at_shutdown: None,
++    }
++}
++
++pub mod async_http {
++    use super::*;
++    pub use super::AsyncHTTP;
++
++    pub static MAX_SIMULTANEOUS_REQUESTS: AtomicUsize = AtomicUsize::new(64);
++    pub static DEFAULT_IDLE_TIMEOUT_SECONDS: AtomicUsize = AtomicUsize::new(300);
++
++    #[derive(Default)]
++    pub struct Options<'a> {
++        pub http_proxy: Option<URL<'a>>,
++        pub proxy_settings: Option<Box<ProxySettings>>,
++        pub proxy_headers: Option<Headers>,
++        pub signals: Option<Signals>,
++        pub unix_socket_path: Option<&'a [u8]>,
++        pub disable_timeout: Option<bool>,
++        pub idle_timeout_seconds: Option<core::ffi::c_uint>,
++        pub verbose: Option<HTTPVerboseLevel>,
++        pub disable_keepalive: Option<bool>,
++        pub disable_decompression: Option<bool>,
++        pub max_redirects: Option<u8>,
++        pub reject_unauthorized: Option<bool>,
++        pub pool: PoolOptions,
++        pub bypass_pool: bool,
++    }
++
++    pub fn breaks_header_line(value: &[u8]) -> bool {
++        bun_core::strings::contains_any(value, b"\r\n\0")
++    }
++
++    pub fn basic_authorization(url: &URL<'_>) -> Option<Vec<u8>> {
++        if url.username.is_empty() && url.password.is_empty() {
++            return None;
++        }
++        let username = PercentEncoding::decode_alloc(url.username).ok()?;
++        let password = PercentEncoding::decode_alloc(url.password).ok()?;
++        let mut auth = Vec::with_capacity(username.len() + 1 + password.len());
++        auth.extend_from_slice(&username);
++        auth.push(b':');
++        auth.extend_from_slice(&password);
++        let size = bun_base64::encode_len_from_size(auth.len());
++        let mut buf = vec![0u8; size + b"Basic ".len()];
++        let encoded_len = bun_base64::encode(&mut buf[b"Basic ".len()..], &auth);
++        buf[..b"Basic ".len()].copy_from_slice(b"Basic ");
++        buf.truncate(b"Basic ".len() + encoded_len);
++        Some(buf)
++    }
++
++    pub fn load_env(log: &mut Log, env: &DotEnvLoader) {
++        if let Some(raw) = env.get(b"BUN_CONFIG_MAX_HTTP_REQUESTS") {
++            match bun_core::parse_int::<u16>(raw, 10) {
++                Ok(n) if n > 0 => {
++                    MAX_SIMULTANEOUS_REQUESTS.store(usize::from(n), Ordering::Relaxed);
++                }
++                _ => {
++                    log.add_error_fmt(
++                        None,
++                        bun_ast::Loc::EMPTY,
++                        format_args!("BUN_CONFIG_MAX_HTTP_REQUESTS must be a number between 1 and 65535"),
++                    );
++                }
++            }
++        }
++        if let Some(raw) = env.get(b"BUN_CONFIG_HTTP_IDLE_TIMEOUT") {
++            if let Ok(seconds) = bun_core::parse_int::<u32>(raw, 10) {
++                DEFAULT_IDLE_TIMEOUT_SECONDS.store(seconds as usize, Ordering::Relaxed);
++            }
++        }
++    }
++}
++
++unsafe extern "Rust" {
++    fn __bun_wasi_http_schedule(batch: Batch);
++    fn __bun_wasi_http_send_sync(
++        request: &mut AsyncHTTP<'_>,
++        response_buffer: &mut MutableString,
++    ) -> crate::Result<HTTPClientResult<'static>>;
++}
++
++impl<'a> AsyncHTTP<'a> {
++    #[inline]
++    pub fn max_simultaneous_requests() -> &'static AtomicUsize {
++        &async_http::MAX_SIMULTANEOUS_REQUESTS
++    }
++
++    #[inline]
++    pub fn method(&self) -> Method {
++        self.method
++    }
++
++    pub fn enable_response_body_streaming(&self) {
++        self.signals.store(
++            crate::signals::Field::ResponseBodyStreaming,
++            true,
++            Ordering::Release,
++        );
++    }
++
++    pub fn clear_data(&mut self) {
++        self.response = None;
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub fn init(
++        method: Method,
++        url: URL<'a>,
++        headers: crate::headers::EntryList,
++        headers_buf: &'a [u8],
++        request_body: &'a [u8],
++        result_callback: HTTPClientResultCallback,
++        redirect_type: FetchRedirect,
++        options: async_http::Options<'a>,
++    ) -> AsyncHTTP<'a> {
++        static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
++        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed) as u32;
++        let signals = options.signals.unwrap_or_default();
++        let mut flags = Flags {
++            disable_timeout: options.disable_timeout.unwrap_or(false),
++            disable_keepalive: options.disable_keepalive.unwrap_or(false),
++            disable_decompression: options.disable_decompression.unwrap_or(false),
++            reject_unauthorized: options.reject_unauthorized.unwrap_or(true),
++            force_last_modified: false,
++            yields_to_other_requests: false,
++            redirect_credentials: RedirectCredentialsPolicy::SameOrigin,
++        };
++        if options.http_proxy.is_some() {
++            flags.disable_keepalive = true;
++        }
++        let client_headers = headers.clone().expect("OOM");
++        AsyncHTTP {
++            response: None,
++            request_headers: headers,
++            request_body: HTTPRequestBody::Bytes(request_body),
++            method,
++            url: url.clone(),
++            real: None,
++            next: bun_threading::Link::new(),
++            task: thread_pool::Task {
++                callback: noop_task_callback,
++                node: Default::default(),
++            },
++            result_callback,
++            client: HTTPClient {
++                method,
++                header_entries: client_headers,
++                header_buf: headers_buf,
++                url,
++                verbose: options.verbose.unwrap_or(HTTPVerboseLevel::None),
++                remaining_redirect_count: options.max_redirects.unwrap_or(127),
++                redirect_type,
++                flags,
++                idle_timeout_seconds: options.idle_timeout_seconds,
++                if_modified_since: b"",
++                http_proxy: options.http_proxy,
++                proxy_settings: options.proxy_settings,
++                proxy_headers: options.proxy_headers,
++                signals,
++                async_http_id: id,
++                progress_node: None,
++            },
++            err: None,
++            async_http_id: id,
++            elapsed: 0,
++            signals,
++        }
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub fn init_sync(
++        method: Method,
++        url: URL<'a>,
++        headers: crate::headers::EntryList,
++        headers_buf: &'a [u8],
++        request_body: &'a [u8],
++        http_proxy: Option<URL<'a>>,
++        proxy_settings: Option<Box<ProxySettings>>,
++        redirect_type: FetchRedirect,
++    ) -> AsyncHTTP<'a> {
++        Self::init(
++            method,
++            url,
++            headers,
++            headers_buf,
++            request_body,
++            noop_callback(),
++            redirect_type,
++            async_http::Options {
++                http_proxy,
++                proxy_settings,
++                ..Default::default()
++            },
++        )
++    }
++
++    pub fn schedule(&mut self, batch: &mut Batch) {
++        batch.push(Batch::from(core::ptr::addr_of_mut!(self.task)));
++    }
++
++    pub fn send_sync(
++        &mut self,
++        response_buffer: &mut MutableString,
++    ) -> crate::Result<HTTPResponseMetadata> {
++        self.send_sync_for_result(response_buffer)?.into_metadata()
++    }
++
++    pub fn send_sync_for_result(
++        &mut self,
++        response_buffer: &mut MutableString,
++    ) -> crate::Result<HTTPClientResult<'static>> {
++        if !self.client.url.has_http_like_protocol() {
++            return Err(crate::Error::UnsupportedProtocol);
++        }
++        // SAFETY: resolved at link time by `bunwasm-pm`.
++        unsafe { __bun_wasi_http_send_sync(self, response_buffer) }
++    }
++}
++
++unsafe fn noop_task_callback(_task: *mut thread_pool::Task) {}
++
++pub mod http_thread {
++    use super::*;
++
++    #[derive(Clone)]
++    pub struct InitOpts {
++        pub ca: Vec<*const c_void>,
++        pub abs_ca_file_name: &'static [u8],
++        pub on_init_error: fn(err: InitError, opts: &InitOpts) -> !,
++    }
++
++    unsafe impl Send for InitOpts {}
++
++    impl Default for InitOpts {
++        fn default() -> Self {
++            Self {
++                ca: Vec::new(),
++                abs_ca_file_name: b"",
++                on_init_error: |_, _| unreachable!(),
++            }
++        }
++    }
++
++    pub fn init(_opts: &InitOpts) {}
++    pub fn shutdown_for_exit() {}
++
++    pub struct HttpThread;
++
++    impl HttpThread {
++        pub fn schedule(batch: Batch) {
++            if batch.len == 0 {
++                return;
++            }
++            // SAFETY: resolved at link time by `bunwasm-pm`.
++            unsafe { __bun_wasi_http_schedule(batch) };
++        }
++    }
++}
++
++pub use http_thread::HttpThread as HTTPThread;
++pub use http_thread::shutdown_for_exit;
+diff --git a/src/libarchive/lib.rs b/src/libarchive/lib.rs
+index 556fbcc3..2f4b14f8 100644
+--- a/src/libarchive/lib.rs
++++ b/src/libarchive/lib.rs
+@@ -1,5 +1,6 @@
+ // @link "../deps/libarchive.a"
+ #![warn(unused_must_use)]
++#![cfg_attr(target_os = "wasi", allow(dead_code, unused_imports))]
+ // ──────────────────────────────────────────────────────────────────────────
+ // Thin `extern "C"` wrappers over the libarchive C library live in `mod lib`
+ // below; higher-level extraction logic (`Archiver`, `BufferReadStream`) sits
+@@ -10,7 +11,7 @@ use core::ptr;
+ use bun_collections::StringArrayHashMap;
+ use bun_core::{MutableString, slice_to_nul, strings};
+ use bun_core::{Output, ZStr, slice_as_bytes};
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ use bun_paths::PathBuffer;
+ use bun_paths::{OSPathChar, SEP, SEP_STR};
+ use bun_sys::{self, Fd, FdExt};
+@@ -572,8 +573,11 @@ pub mod lib {
+     impl Drop for ReadArchive {
+         #[inline]
+         fn drop(&mut self) {
+-            // SAFETY: handle came from archive_read_new() and is freed exactly once.
+-            let _ = unsafe { archive_read_free(self.0.as_ptr()) };
++            #[cfg(not(target_os = "wasi"))]
++            {
++                // SAFETY: handle came from archive_read_new() and is freed exactly once.
++                let _ = unsafe { archive_read_free(self.0.as_ptr()) };
++            }
+         }
+     }
+ 
+@@ -1068,7 +1072,7 @@ pub fn first_path_component(path: &[OSPathChar]) -> &[OSPathChar] {
+ /// The check works by normalizing `symlink_dir/link_target` as a relative
+ /// path with leading `..` preserved; the target is unsafe if the result
+ /// climbs above the extraction root.
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ pub fn is_symlink_target_safe(
+     symlink_path: &[u8],
+     link_target: &ZStr,
+@@ -1127,13 +1131,13 @@ pub fn is_symlink_target_safe(
+     !(strings::eql(resolved, b"..") || strings::has_prefix_comptime(resolved, b"../"))
+ }
+ 
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ pub struct DeferredSymlink {
+     path: bun_core::ZBox,
+     target: bun_core::ZBox,
+ }
+ 
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ impl DeferredSymlink {
+     pub fn new(path: &[u8], target: &[u8]) -> Self {
+         Self {
+@@ -1143,7 +1147,7 @@ impl DeferredSymlink {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ fn open_dir_with_stat(dir_fd: Fd, sub_path: &[u8]) -> Option<(Fd, bun_sys::Stat)> {
+     let fd = bun_sys::open_dir_at(dir_fd, sub_path).ok()?;
+     match bun_sys::fstat(fd) {
+@@ -1155,7 +1159,7 @@ fn open_dir_with_stat(dir_fd: Fd, sub_path: &[u8]) -> Option<(Fd, bun_sys::Stat)
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ pub fn create_deferred_symlinks(dir_fd: Fd, symlinks: &[DeferredSymlink], log: bool) -> u32 {
+     let mut parents: Vec<Option<bun_sys::Stat>> = Vec::with_capacity(symlinks.len());
+     for symlink in symlinks {
+@@ -1504,6 +1508,32 @@ impl Archiver {
+         appender: &mut A,
+         options: ExtractOptions,
+     ) -> crate::Result<u32> {
++        #[cfg(target_os = "wasi")]
++        {
++            unsafe extern "Rust" {
++                fn __bun_wasi_extract_to_dir(
++                    file_buffer: &[u8],
++                    dir: Fd,
++                    options: ExtractOptions,
++                    on_first_dirname: Option<&mut dyn FnMut(&[u8])>,
++                ) -> crate::Result<u32>;
++            }
++            let _ = ctx;
++            let mut on_first = |name: &[u8]| {
++                if A::HAS_ON_FIRST_DIRECTORY_NAME && appender.needs_first_dirname() {
++                    appender.on_first_directory_name(name);
++                }
++            };
++            let cb = if A::HAS_ON_FIRST_DIRECTORY_NAME {
++                Some(&mut on_first as &mut dyn FnMut(&[u8]))
++            } else {
++                None
++            };
++            // SAFETY: resolved at link time by the WASI host crate (`bunwasm-pm`).
++            return unsafe { __bun_wasi_extract_to_dir(file_buffer, dir, options, cb) };
++        }
++        #[cfg(not(target_os = "wasi"))]
++        {
+         let mut entry: *mut lib::Entry = ptr::null_mut();
+ 
+         // SAFETY: `file_buffer` outlives `stream` (stack-local, dropped at fn exit).
+@@ -1965,6 +1995,7 @@ impl Archiver {
+         create_deferred_symlinks(dir_fd, &deferred_symlinks, options.log);
+ 
+         Ok(count)
++        }
+     }
+ 
+     pub fn extract_to_disk<A: ArchiveAppender>(
+diff --git a/src/spawn/ctrl_c.rs b/src/spawn/ctrl_c.rs
+index 6b7f0f60..2c9dc56b 100644
+--- a/src/spawn/ctrl_c.rs
++++ b/src/spawn/ctrl_c.rs
+@@ -87,7 +87,7 @@ pub fn child_died_of_it(status: &Status) -> bool {
+     if !RECEIVED.load(Ordering::SeqCst) {
+         return false;
+     }
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     return status.signal_code() == Some(bun_core::SignalCode::SIGINT);
+     #[cfg(windows)]
+     return matches!(status, Status::Exited(e) if e.raw == bun_sys::windows::STATUS_CONTROL_C_EXIT);
+@@ -95,7 +95,7 @@ pub fn child_died_of_it(status: &Status) -> bool {
+ 
+ /// End this process the way a child killed by Ctrl+C ended.
+ pub fn exit_like_child() -> ! {
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     bun_core::Global::raise_ignoring_panic_handler(bun_core::SignalCode::SIGINT);
+     #[cfg(windows)]
+     bun_core::Global::exit(bun_sys::windows::STATUS_CONTROL_C_EXIT);
+diff --git a/src/spawn/lib.rs b/src/spawn/lib.rs
+index 70eda171..ef141c9c 100644
+--- a/src/spawn/lib.rs
++++ b/src/spawn/lib.rs
+@@ -93,7 +93,9 @@ link_impl_ProcessExit! {
+ }
+ #[cfg(unix)]
+ pub use process::{PosixSpawnOptions, PosixSpawnResult, PosixStdio as Stdio, WaitPidResult};
+-#[cfg(unix)]
++#[cfg(target_os = "wasi")]
++pub use process::{PosixSpawnOptions, PosixSpawnResult, PosixStdio as Stdio};
++#[cfg(any(unix, target_os = "wasi"))]
+ pub type SpawnResult = process::PosixSpawnResult;
+ 
+ #[cfg(windows)]
+diff --git a/src/spawn/process.rs b/src/spawn/process.rs
+index 8235db3b..e6b9876a 100644
+--- a/src/spawn/process.rs
++++ b/src/spawn/process.rs
+@@ -1,3 +1,4 @@
++#![cfg_attr(target_os = "wasi", allow(dead_code, unused_imports))]
+ #[cfg(any(windows, target_os = "macos"))]
+ use core::ffi::c_void;
+ use core::ffi::{c_char, c_int};
+@@ -319,9 +320,32 @@ impl Process {
+         self.on_wait_pid(&waitpid_result, &rusage);
+     }
+ 
++    #[cfg(target_os = "wasi")]
++    pub(crate) fn init_wasi(
++        posix: &PosixSpawnResult,
++        event_loop: EventLoopHandle,
++    ) -> *mut Process {
++        bun_core::heap::into_raw(Box::new(Process {
++            ref_count: bun_ptr::ThreadSafeRefCount::init(),
++            pid: posix.pid,
++            event_loop,
++            poller: Poller::Detached,
++            status: Status::Running,
++            exit_handler: ProcessExitHandler::default(),
++        }))
++    }
++
+     pub fn wait(&mut self, sync_: bool) {
+         #[cfg(unix)]
+         self.wait_posix(sync_);
++        #[cfg(target_os = "wasi")]
++        {
++            unsafe extern "Rust" {
++                fn __bun_wasi_process_wait(process: &mut Process, sync_: bool);
++            }
++            // SAFETY: resolved at link time by the WASI host crate (`bunwasm-pm`).
++            unsafe { __bun_wasi_process_wait(self, sync_) };
++        }
+         #[cfg(windows)]
+         let _ = sync_;
+     }
+@@ -458,6 +482,14 @@ impl Process {
+     }
+ 
+     pub fn watch(&mut self) -> bun_sys::Result<()> {
++        #[cfg(target_os = "wasi")]
++        {
++            unsafe extern "Rust" {
++                fn __bun_wasi_process_watch(process: &mut Process) -> bun_sys::Result<()>;
++            }
++            // SAFETY: resolved at link time by the WASI host crate (`bunwasm-pm`).
++            return unsafe { __bun_wasi_process_watch(self) };
++        }
+         #[cfg(windows)]
+         {
+             if let Poller::Uv(p) = &mut self.poller {
+@@ -774,6 +806,14 @@ impl Process {
+     }
+ 
+     pub fn kill(&mut self, signal: u8) -> Maybe<()> {
++        #[cfg(target_os = "wasi")]
++        {
++            unsafe extern "Rust" {
++                fn __bun_wasi_process_kill(process: &mut Process, signal: u8) -> Maybe<()>;
++            }
++            // SAFETY: resolved at link time by the WASI host crate (`bunwasm-pm`).
++            return unsafe { __bun_wasi_process_kill(self, signal) };
++        }
+         #[cfg(unix)]
+         {
+             // Detached is a deliberate no-op: spawnSync's `read_all()` runs
+@@ -808,6 +848,7 @@ impl Process {
+             }
+         }
+ 
++        #[cfg(not(target_os = "wasi"))]
+         Ok(())
+     }
+ }
+@@ -995,6 +1036,27 @@ impl PollerPosix {
+ pub type Poller = PollerPosix;
+ #[cfg(windows)]
+ pub type Poller = PollerWindows;
++#[cfg(target_os = "wasi")]
++pub type Poller = PollerWasi;
++
++#[cfg(target_os = "wasi")]
++pub enum PollerWasi {
++    Detached,
++}
++
++#[cfg(target_os = "wasi")]
++impl PollerWasi {
++    pub(crate) fn enable_keeping_event_loop_alive(&mut self, _ctx: bun_io::EventLoopCtx) {}
++    pub(crate) fn disable_keeping_event_loop_alive(&mut self, _ctx: bun_io::EventLoopCtx) {}
++}
++
++#[cfg(target_os = "wasi")]
++pub struct WaiterThread;
++
++#[cfg(target_os = "wasi")]
++impl WaiterThread {
++    pub fn set_should_keep_process_alive(_alive: bool) {}
++}
+ 
+ #[cfg(windows)]
+ pub enum PollerWindows {
+@@ -1862,17 +1924,25 @@ impl SpawnResultExt for PosixSpawnResult {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(target_os = "wasi")]
++impl SpawnResultExt for PosixSpawnResult {
++    fn to_process(self, event_loop: EventLoopHandle) -> RefPtr<Process> {
++        // SAFETY: `init_wasi` heap-allocates the `Process` with its initial ref.
++        unsafe { RefPtr::from_raw(Process::init_wasi(&self, event_loop)) }
++    }
++}
++
++#[cfg(any(unix, target_os = "wasi"))]
+ pub type SpawnOptions = PosixSpawnOptions;
+ #[cfg(windows)]
+ pub type SpawnOptions = WindowsSpawnOptions;
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ pub type Stdio = PosixStdio;
+ #[cfg(windows)]
+ pub type Stdio = WindowsStdio;
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ pub type SpawnProcessResult = PosixSpawnResult;
+ #[cfg(windows)]
+ pub type SpawnProcessResult = WindowsSpawnResult;
+@@ -1932,7 +2002,19 @@ mod spawn_process_body {
+             // SAFETY: forwarded from this function's safety contract.
+             unsafe { spawn_process_posix(options, argv, envp) }.map_err(Into::into)
+         }
+-        #[cfg(not(unix))]
++        #[cfg(target_os = "wasi")]
++        {
++            unsafe extern "Rust" {
++                fn __bun_wasi_spawn_process(
++                    options: &SpawnOptions,
++                    argv: Argv,
++                    envp: Envp,
++                ) -> Result<bun_sys::Result<SpawnProcessResult>, crate::Error>;
++            }
++            // SAFETY: forwarded from this function's safety contract; resolved at link time.
++            unsafe { __bun_wasi_spawn_process(options, argv, envp) }
++        }
++        #[cfg(windows)]
+         {
+             spawn_process_windows(options, argv, envp)
+         }
+@@ -1965,7 +2047,7 @@ mod spawn_process_body {
+             // libuv: a null `env` inherits the parent's environment.
+             #[cfg(windows)]
+             SpawnEnv::Inherit => core::ptr::null(),
+-            #[cfg(unix)]
++            #[cfg(any(unix, target_os = "wasi"))]
+             SpawnEnv::Inherit => bun_core::c_environ(),
+             SpawnEnv::Strings(strings) => {
+                 env_block = strings
+@@ -2492,7 +2574,7 @@ mod spawn_process_body {
+         }
+ 
+         // Helper alias: SpawnOptions::Stdio differs by platform
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "wasi"))]
+         pub(crate) type SpawnOptionsStdio = PosixStdio;
+         #[cfg(windows)]
+         pub(crate) type SpawnOptionsStdio = WindowsStdio;
+@@ -2986,7 +3068,22 @@ mod spawn_process_body {
+             }
+ 
+             #[cfg(unix)]
+-            spawn_posix(options, argv, envp)
++            {
++                spawn_posix(options, argv, envp)
++            }
++
++            #[cfg(target_os = "wasi")]
++            {
++                unsafe extern "Rust" {
++                    fn __bun_wasi_spawn_sync(
++                        options: &Options,
++                        argv: *const *const c_char,
++                        envp: *const *const c_char,
++                    ) -> core::result::Result<Maybe<Result>, crate::Error>;
++                }
++                // SAFETY: caller passes valid NUL-terminated argv/envp; resolved at link time.
++                unsafe { __bun_wasi_spawn_sync(options, argv, envp) }
++            }
+         }
+ 
+         pub fn spawn(options: &Options) -> core::result::Result<Maybe<Result>, crate::Error> {
+diff --git a/src/spawn_sys/spawn_process.rs b/src/spawn_sys/spawn_process.rs
+index ac70fd67..2034d194 100644
+--- a/src/spawn_sys/spawn_process.rs
++++ b/src/spawn_sys/spawn_process.rs
+@@ -464,6 +464,27 @@ pub struct PosixSpawnResult {
+     pub has_exited: bool,
+ }
+ 
++#[cfg(target_os = "wasi")]
++impl PosixSpawnResult {
++    pub fn from_wasi(
++        pid: PidT,
++        stdin: Option<Fd>,
++        stdout: Option<Fd>,
++        stderr: Option<Fd>,
++    ) -> Self {
++        Self {
++            pid,
++            stdin,
++            stdout,
++            stderr,
++            ipc: None,
++            extra_pipes: Vec::new(),
++            memfds: [false; 3],
++            has_exited: false,
++        }
++    }
++}
++
+ /// Entry in `extra_pipes` for a stdio slot at index >= 3.
+ pub enum ExtraPipe {
+     /// We created this fd (e.g. socketpair for `"pipe"`); `finalizeStreams`

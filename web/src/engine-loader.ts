@@ -53,6 +53,14 @@ export function createToolsLoader(): () => Promise<WebAssembly.Module> {
     .catch(error => { loading = undefined; throw error; });
 }
 
+/** Retain verified package manager for one consumer; loaded only on first PM command. */
+export function createPmLoader(): () => Promise<WebAssembly.Module> {
+  let loading: Promise<WebAssembly.Module> | undefined;
+  return () => loading ??= loadWasm("bun-pm.wasm", () => {})
+    .then(result => result.module)
+    .catch(error => { loading = undefined; throw error; });
+}
+
 /** Select the engine and memory profile before fetching any program bytes. */
 export async function loadEngineProgram(engine: Engine, profile: ProgramMemoryProfile, progress: (text: string) => void, override?: string) {
   requireProfileEngine(engine, profile);
@@ -76,7 +84,9 @@ export async function loadEngineProgram(engine: Engine, profile: ProgramMemoryPr
 export async function loadWasm(url: string, progress: (text: string) => void, asset = url): Promise<{ module: WebAssembly.Module; size: number; build: string | null }> {
   const requested = new URL(url, location.href);
   const name = requested.pathname;
-  if (name.replace(/\.gz$/, "").endsWith("bun-tools.wasm")) return loadVerifiedTools(url, progress);
+  const stripped = name.replace(/\.gz$/, "");
+  if (stripped.endsWith("bun-tools.wasm")) return loadVerifiedAuxiliary(url, "bun-tools.wasm", progress);
+  if (stripped.endsWith("bun-pm.wasm")) return loadVerifiedAuxiliary(url, "bun-pm.wasm", progress);
   for (const kind of pairedEngineKinds) {
     const standard = new URL(ENGINES[kind].wasm, location.href);
     if (requested.origin === standard.origin && requested.pathname.replace(/\.gz$/, "") === standard.pathname) return loadPaired(url, kind, progress);
@@ -377,9 +387,9 @@ async function loadProgramSide(url: string, kind: PairedEngine, core: Awaited<Re
   return { module, size: loadedCore.bytes.length + side.bytes.length, build: loadedCore.build };
 }
 
-async function loadVerifiedTools(url: string, progress: (text: string) => void): Promise<{ module: WebAssembly.Module; size: number; build: string }> {
-  const { bytes, build } = await loadVerifiedFile(url, "bun-tools.wasm", progress);
-  if (build === null) throw new Error("bun-tools.wasm: build manifest fingerprint is missing");
+async function loadVerifiedAuxiliary(url: string, asset: string, progress: (text: string) => void): Promise<{ module: WebAssembly.Module; size: number; build: string }> {
+  const { bytes, build } = await loadVerifiedFile(url, asset, progress);
+  if (build === null) throw new Error(`${asset}: build manifest fingerprint is missing`);
   return { module: await prepareProgram({ kind: "single", core: bytes }), size: bytes.length, build };
 }
 

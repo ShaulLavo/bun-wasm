@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isToolCommand } from "../src/tool-command";
+import { isPmCommand, isToolCommand } from "../src/tool-command";
 
 test("only a CLI lint, fmt or check subcommand selects the tools artifact", () => {
   for (const args of [["lint"], ["fmt", "x.ts"], ["--cwd", "lint", "fmt"], ["--cwd=project", "lint"], ["--config=custom.toml", "--silent", "fmt"],
@@ -13,7 +13,27 @@ test("only a CLI lint, fmt or check subcommand selects the tools artifact", () =
   }
 });
 
-test("node runs files, never subcommands", () => {
-  for (const executable of ["/bin/node", "nodejs", "/usr/bin/node.wasm"]) expect(isToolCommand(["check"], executable)).toBe(false);
+test("only a CLI package-manager subcommand selects the pm artifact", () => {
+  for (const args of [
+    ["install"], ["i"], ["ci"], ["add", "is-odd"], ["a", "is-odd"], ["remove", "is-odd"], ["rm", "is-odd"], ["r", "is-odd"], ["uninstall", "is-odd"],
+    ["update"], ["up"], ["pm", "ls"], ["list"], ["whoami"], ["why", "is-odd"], ["outdated"], ["link"], ["unlink"], ["patch", "pkg"], ["patch-commit", "dir"], ["dedupe"], ["prune"],
+    ["--cwd", "/app", "install"], ["--cwd=/app", "add", "pkg"], ["--silent", "install"], ["--", "install"],
+  ]) {
+    expect(isPmCommand(args)).toBe(true);
+  }
+  for (const args of [
+    [], ["run", "install"], ["test", "add"], ["build", "pm"], ["x", "install"], ["init"], ["-e", "install"], ["--eval", "add"], ["-p", "pm"],
+    ["--cwd", "install"], ["--conditions", "install", "run", "./entry.ts"], ["-r", "install", "entry.ts"], ["-", "install"], ["index.ts", "install"],
+  ]) {
+    expect(isPmCommand(args)).toBe(false);
+  }
+});
+
+test("node and non-bun executables run files, never subcommands", () => {
+  for (const executable of ["/bin/node", "nodejs", "/usr/bin/node.wasm", "/bin/bunx", "/bin/sh"]) {
+    expect(isToolCommand(["check"], executable)).toBe(false);
+    expect(isPmCommand(["install"], executable)).toBe(false);
+  }
   expect(isToolCommand(["check"], "/bin/bun")).toBe(true);
+  expect(isPmCommand(["install"], "/bin/bun")).toBe(true);
 });

@@ -256,6 +256,7 @@ fn run(options: Options) -> Result<i32> {
     env.push(("BUNWASM_EXEC_PATH".into(), "/bin/bun".into()));
     let mut runtime = process::Runtime::new(engine.clone(), module, dirs)?;
     Arc::get_mut(&mut runtime).unwrap().tools_path = Some(wasm.with_file_name("bun-tools.wasm"));
+    Arc::get_mut(&mut runtime).unwrap().pm_path = Some(wasm.with_file_name("bun-pm.wasm"));
     Arc::get_mut(&mut runtime).unwrap().linked = linked;
     for (name, path) in &options.engines {
         let module = Arc::get_mut(&mut runtime)

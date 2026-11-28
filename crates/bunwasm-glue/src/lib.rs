@@ -18,6 +18,7 @@ mod extra;
 mod native_host;
 
 pub use bun_native::set_stack_size;
+pub use bundler::set_loop_tick_hook;
 
 /// Reference from a binary's `main` so the linker keeps this crate.
 pub fn init() {

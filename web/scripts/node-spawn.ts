@@ -1,5 +1,5 @@
 import { pairedEngineKinds } from "../../src/engine-kind.ts";
-import { isToolCommand } from "../src/tool-command.ts";
+import { isPmCommand, isToolCommand } from "../src/tool-command.ts";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -364,7 +364,20 @@ export class NodeProcessBroker {
   }
 }
 
+const auxiliaryModules = new Map<string, Promise<WebAssembly.Module>>();
+
+function compileAuxiliary(wasmPath: string, name: string): Promise<WebAssembly.Module> {
+  const path = join(dirname(wasmPath), name);
+  let pending = auxiliaryModules.get(path);
+  if (!pending) {
+    pending = WebAssembly.compile(readFileSync(path));
+    auxiliaryModules.set(path, pending);
+  }
+  return pending;
+}
+
 export async function nodeModule(options: { args: readonly string[]; executable?: string; baseModule: WebAssembly.Module; wasmPath: string }): Promise<WebAssembly.Module> {
-  if (!isToolCommand(options.args, options.executable)) return options.baseModule;
-  return WebAssembly.compile(readFileSync(join(dirname(options.wasmPath), "bun-tools.wasm")));
+  if (isToolCommand(options.args, options.executable)) return compileAuxiliary(options.wasmPath, "bun-tools.wasm");
+  if (isPmCommand(options.args, options.executable)) return compileAuxiliary(options.wasmPath, "bun-pm.wasm");
+  return options.baseModule;
 }

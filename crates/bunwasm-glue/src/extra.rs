@@ -228,6 +228,9 @@ fn __bun_macro_context_init(_transpiler: *mut c_void) -> bun_js_parser::Macro::M
 }
 
 /// `npm:` alias parsing lives in bun_install; without it aliases resolve as names.
+/// Weak linkage lets binaries that link `bun_install` (such as `bun-pm.wasm`)
+/// resolve the real upstream parser instead of this fallback.
+#[linkage = "weak"]
 #[unsafe(no_mangle)]
 fn __bun_resolver_parse_dependency(
     _name: bun_semver::String,

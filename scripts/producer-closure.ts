@@ -62,13 +62,14 @@ export const publicationGuestPaths = {
   browser: "browser/default/bun-browser.wasm",
   "source-cache-browser": "browser/source-cache/bun-browser.wasm",
   tools: "tools/bun-tools.wasm",
+  pm: "pm/bun-pm.wasm",
 } as const;
 const publicationPaired: readonly (SupportedPairedEngine | "browser")[] = pairedEngines;
 export const publicationEngines: readonly (SupportedPairedEngine | "browser")[] = publicationPaired.concat(["browser"]);
 export const publicationAssets: readonly string[] = pairedEngines.flatMap<string>(engine => {
   const profile = programProfile(engine);
   return [profile.core, profile.side];
-}).concat(["bun-browser.wasm", "bun-tools.wasm"]);
+}).concat(["bun-browser.wasm", "bun-tools.wasm", "bun-pm.wasm"]);
 
 /** Reject partial or extended asset registries, including stale withdrawn-engine references. */
 export function verifyPublicationBuilds(value: unknown): asserts value is Record<string, string> {
@@ -134,6 +135,7 @@ export function handoffMemberPaths(releaseMembers?: ReleaseArchiveMembers): Read
     browserGuest: publicationGuestPaths.browser, browserGuestReceipt: `${publicationGuestPaths.browser}.build.json`,
     sourceCacheBrowserGuest: publicationGuestPaths["source-cache-browser"], sourceCacheBrowserGuestReceipt: `${publicationGuestPaths["source-cache-browser"]}.build.json`,
     toolsGuest: publicationGuestPaths.tools, toolsGuestReceipt: `${publicationGuestPaths.tools}.build.json`,
+    pmGuest: publicationGuestPaths.pm, pmGuestReceipt: `${publicationGuestPaths.pm}.build.json`,
     webIndex: "split/web/index.html", engineBuilds: "split/web/engine-builds.json", producerManifest: "split/manifest.json",
     sourceArchive: "source.tar.gz", runtimeArchive: releaseMembers?.runtimeArchive ?? archives.runtime.path, relayArchive: releaseMembers?.relayArchive ?? archives.relay.path,
     programManifest: "inputs/programs-release/program-release.json", programChecksums: "inputs/programs-release/SHA256SUMS",

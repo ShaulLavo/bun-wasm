@@ -239,9 +239,6 @@
     "scripts/c1/loaded.ts": [
       "6379d78b1fb6b72c"
     ],
-    "scripts/c1/publication.ts": [
-      "19e58f2c22260d90"
-    ],
     "scripts/ci-cache-inputs.test.ts": [
       "87a99473ae44d946",
       "bec75d5a0415f20e"

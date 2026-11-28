@@ -206,7 +206,7 @@ test("repeated staging replaces task-owned copies of 0444 originals without touc
   const artifact = join(root, "artifact"), source = join(root, "source");
   const paths = handoffMemberPaths();
   const originals = ["split/dist/bun.wasm", "split/dist/quickjs.wasm", "split/dist/bun-jsc.wasm", "split/dist/jsc-engine.wasm", "split/dist/bun.wasm.build.json", "split/dist/bun-jsc.wasm.build.json"]
-    .concat([paths.browserGuest, paths.sourceCacheBrowserGuest, paths.toolsGuest].flatMap(path => [`publication/${path}`, `publication/${path}.build.json`]));
+    .concat([paths.browserGuest, paths.sourceCacheBrowserGuest, paths.toolsGuest, paths.pmGuest].flatMap(path => [`publication/${path}`, `publication/${path}.build.json`]));
   for (const path of originals) write(join(artifact, path), `original ${path}`, 0o444);
   const before = originals.map(path => statSync(join(artifact, path), { bigint: true })).map(stat => [stat.ino, stat.mode, stat.size]);
   for (const variant of ["default", "source-cache", "matrix"] as const) smokeInputs({ sourceRoot: source, artifact }, variant);

@@ -160,7 +160,7 @@ export const HANDOFF_ROLES = [
   "jscGuest", "jscGuestReceipt", "jscSide", "jscSideReceipt", "jscEmbeddingReceipt",
   "launcher", "launcherReceipt", "shell", "envUtility", "shellReceipt",
   "browserGuest", "browserGuestReceipt", "sourceCacheBrowserGuest", "sourceCacheBrowserGuestReceipt",
-  "toolsGuest", "toolsGuestReceipt", "webIndex", "engineBuilds", "producerManifest",
+  "toolsGuest", "toolsGuestReceipt", "pmGuest", "pmGuestReceipt", "webIndex", "engineBuilds", "producerManifest",
   "sourceArchive", "runtimeArchive", "relayArchive", "programManifest", "programChecksums",
   "fd3Artifact", "fd3Receipt", "config", "inputs", "environment", "stages",
   "tlsPageIndex", "tlsPageEntry", "tlsPageReceipt", "tlsPgClient",

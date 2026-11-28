@@ -24,6 +24,8 @@ export interface BunAdapterOptions extends LoadBunWasmOptions {
   readonly executables?: readonly string[];
   /** Loads bun-tools.wasm for `bun lint`, `bun fmt` and `bun check`, on their first use. Without it they exit 1. */
   readonly loadTools?: () => Promise<WebAssembly.Module>;
+  /** Loads bun-pm.wasm for package-manager commands (`install`, `add`, `remove`, `update`, `pm`, etc.), on their first use. */
+  readonly loadPm?: () => Promise<WebAssembly.Module>;
 }
 
 export interface BunAdapterInstallation {
@@ -83,7 +85,8 @@ export async function installBunAdapters(runtime: ProcessRuntime, options: BunAd
     const defaults: readonly Engine[] = pairedEngines;
     const adapters = defaults.concat(["browser"], engine === "spidermonkey" ? [engine] : []);
     const loadTools = options.loadTools && onceLoader(options.loadTools);
-    for (const name of adapters) unregisters.push(runtime.registerAdapter(`bun:${name}`, bunLauncher(name, { workerUrl: options.workerUrl.toString(), notificationWorkerUrl: options.notificationWorkerUrl.toString(), loadTools, runtime, network: options.network })));
+    const loadPm = options.loadPm && onceLoader(options.loadPm);
+    for (const name of adapters) unregisters.push(runtime.registerAdapter(`bun:${name}`, bunLauncher(name, { workerUrl: options.workerUrl.toString(), notificationWorkerUrl: options.notificationWorkerUrl.toString(), loadTools, loadPm, runtime, network: options.network })));
     const loadModule = moduleLoader(options, engine);
     for (const name of names) unregisters.push(runtime.registerProgram(name, {
       adapter: `bun:${engine}`, cooperative: true, module: loadModule,

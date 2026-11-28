@@ -1,0 +1,235 @@
+import { test } from "bun:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { installFixtureTargets, type InstallFixtureTarget } from "./install-fixture-command";
+import { createRegistry, packageFixture, tarEntry } from "../tests/install/registry.mjs";
+
+const root = resolve(import.meta.dir, "..");
+
+async function runPm(
+  target: InstallFixtureTarget,
+  directory: string,
+  args: string[],
+  envExtra: Record<string, string> = {},
+  expected = 0,
+): Promise<string> {
+  const launcher = process.env.BUN_WASM_LAUNCHER ?? join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/bun-wasm");
+  const envFlags = Object.entries(envExtra).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
+  const guest = [
+    "--wasm", target.wasm,
+    "--dir", `${directory}::/`,
+    "--env", "PWD=/",
+    "--env", "HOME=/",
+    "--env", "PATH=/bin:/usr/bin",
+    "--env", "BUN_INSTALL_CACHE_DIR=/cache",
+  ].concat(envFlags, ["--"], args);
+  const shellFlags = ["--shell", resolve(root, "dist/bash-web-shell.wasm"), "--env-utility", resolve(root, "dist/bash-web-env.wasm")];
+  const program = target.engine === "browser" ? "node" : launcher;
+  const argv = target.engine === "browser"
+    ? ["--no-warnings", join(root, "web/scripts/node-host.mjs"), "--net"].concat(shellFlags, guest)
+    : shellFlags.concat(guest);
+  const child = spawn(program, argv, { cwd: directory, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.on("data", bytes => { output += bytes; });
+  child.stderr.on("data", bytes => { output += bytes; });
+  const timer = setTimeout(() => child.kill("SIGKILL"), 90_000);
+  try {
+    const code = await new Promise<number | null>((resolveExit, reject) => {
+      child.once("error", reject);
+      child.once("close", resolveExit);
+    });
+    assert.equal(code, expected, `${target.engine} bun ${args.join(" ")}\n${output}`);
+    return output;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function readVersion(filePath: string): string {
+  const manifest = JSON.parse(readFileSync(filePath, "utf8")) as { version: string };
+  return manifest.version;
+}
+
+async function workspaceIsolatedOverridesAndCatalogs(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-ws-"));
+  const registry = await createRegistry();
+  try {
+    mkdirSync(join(directory, "packages/lib"), { recursive: true });
+    mkdirSync(join(directory, "packages/app"), { recursive: true });
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-workspace",
+      dependencies: { "is-number": "7.0.0" },
+      overrides: { "is-number": "$is-number" },
+      workspaces: {
+        packages: ["packages/*"],
+        catalog: { "is-odd": "3.0.1" },
+        catalogs: { extras: { versioned: "2.0.0" } },
+      },
+    }, null, 2));
+    writeFileSync(join(directory, "packages/lib/package.json"), JSON.stringify({
+      name: "@fixture/lib",
+      version: "1.0.0",
+      dependencies: { "is-odd": "catalog:" },
+    }, null, 2));
+    writeFileSync(join(directory, "packages/app/package.json"), JSON.stringify({
+      name: "@fixture/app",
+      version: "1.0.0",
+      dependencies: {
+        "@fixture/lib": "workspace:*",
+        versioned: "catalog:extras",
+        "is-number": "^1.0.0",
+      },
+    }, null, 2));
+
+    await runPm(target, directory, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(readVersion(join(directory, "node_modules/is-number/package.json")), "7.0.0");
+    assert.equal(readVersion(join(directory, "packages/app/node_modules/@fixture/lib/package.json")), "1.0.0");
+    assert.equal(readVersion(join(directory, "packages/app/node_modules/versioned/package.json")), "2.0.0");
+    assert.equal(readVersion(join(directory, "packages/app/node_modules/is-number/package.json")), "7.0.0");
+    assert.equal(readVersion(join(directory, "packages/lib/node_modules/is-odd/package.json")), "3.0.1");
+
+    const lock = readFileSync(join(directory, "bun.lock"), "utf8");
+    rmSync(join(directory, "node_modules"), { recursive: true, force: true });
+    rmSync(join(directory, "packages/app/node_modules"), { recursive: true, force: true });
+    rmSync(join(directory, "packages/lib/node_modules"), { recursive: true, force: true });
+    registry.setOffline(true);
+    await runPm(target, directory, ["install", "--frozen-lockfile"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(readFileSync(join(directory, "bun.lock"), "utf8"), lock);
+    assert.equal(readVersion(join(directory, "packages/app/node_modules/versioned/package.json")), "2.0.0");
+  } finally {
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function npmrcRedirectAliasesAndLocalFiles(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-net-"));
+  const registry = await createRegistry();
+  const privatePkg = packageFixture("@private/secret-mod", "1.2.3");
+  const releasePkg = packageFixture("gh-release", "2.0.0");
+  let privateBase = "";
+  let privateAuthSeen = false;
+  const privateServer = createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (url === "/releases/download/v2.0.0/gh-release.tgz") {
+      res.writeHead(302, { location: `${privateBase}/cdn/gh-release.tgz` });
+      res.end();
+      return;
+    }
+    if (url === "/cdn/gh-release.tgz") {
+      res.end(releasePkg.archive);
+      return;
+    }
+    if (req.headers.authorization !== "Bearer conformance-token") {
+      res.writeHead(401).end("unauthorized");
+      return;
+    }
+    privateAuthSeen = true;
+    if (url === "/tarballs/secret-mod-1.2.3.tgz") {
+      res.end(privatePkg.archive);
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({
+      name: "@private/secret-mod",
+      "dist-tags": { latest: "1.2.3" },
+      versions: {
+        "1.2.3": {
+          ...privatePkg.manifest,
+          dist: { tarball: `${privateBase}/tarballs/secret-mod-1.2.3.tgz`, integrity: privatePkg.integrity },
+        },
+      },
+    }));
+  });
+  try {
+    await new Promise<void>(resolveListen => privateServer.listen(0, "127.0.0.1", resolveListen));
+    const address = privateServer.address();
+    assert.ok(address && typeof address === "object");
+    privateBase = `http://127.0.0.1:${address.port}`;
+
+    mkdirSync(join(directory, "local-lib"), { recursive: true });
+    writeFileSync(join(directory, "local-lib/package.json"), JSON.stringify({ name: "local-lib", version: "0.1.0" }));
+    writeFileSync(join(directory, ".npmrc"), [
+      `registry=${registry.base}`,
+      `@private:registry=${privateBase}`,
+      `//127.0.0.1:${address.port}/:_authToken=conformance-token`,
+      "",
+    ].join("\n"));
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-net",
+      dependencies: {
+        "@private/secret-mod": "1.2.3",
+        "gh-release": `${privateBase}/releases/download/v2.0.0/gh-release.tgz`,
+        "local-lib": "file:./local-lib",
+        "aliased-num": "npm:is-number@7.0.0",
+      },
+    }, null, 2));
+
+    await runPm(target, directory, ["install"]);
+    assert.equal(privateAuthSeen, true, ".npmrc scoped Bearer auth was not sent");
+    assert.equal(readVersion(join(directory, "node_modules/@private/secret-mod/package.json")), "1.2.3");
+    assert.equal(readVersion(join(directory, "node_modules/gh-release/package.json")), "2.0.0");
+    assert.equal(readVersion(join(directory, "node_modules/local-lib/package.json")), "0.1.0");
+    assert.equal(readVersion(join(directory, "node_modules/aliased-num/package.json")), "7.0.0");
+
+    await runPm(target, directory, ["install", "--frozen-lockfile"]);
+  } finally {
+    privateServer.closeAllConnections();
+    await new Promise<void>(resolveClose => privateServer.close(() => resolveClose()));
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function lifecycleBinsAndPmSubcommands(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-pm-"));
+  const withScript = packageFixture("scripted-pkg", "1.0.0", {
+    bin: { "hello-cli": "cli.js" },
+    scripts: { postinstall: "bun -e \"require('node:fs').writeFileSync('postinstall.txt', 'postinstall-ok\\n')\"" },
+  }, undefined, [
+    tarEntry("package/cli.js", "#!/usr/bin/env bun\nconsole.log('hello-cli');\n"),
+  ]);
+  const registry = await createRegistry([withScript]);
+  try {
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-pm",
+      dependencies: { "scripted-pkg": "1.0.0", "is-odd": "3.0.1" },
+      trustedDependencies: ["scripted-pkg"],
+    }, null, 2));
+
+    await runPm(target, directory, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(existsSync(join(directory, "node_modules/.bin/hello-cli")), true, "bin link missing");
+    assert.equal(
+      readFileSync(join(directory, "node_modules/scripted-pkg/postinstall.txt"), "utf8").trim(),
+      "postinstall-ok",
+      "trusted postinstall script did not run",
+    );
+
+    const lsOut = await runPm(target, directory, ["pm", "ls"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.match(lsOut, /scripted-pkg@1\.0\.0/);
+    assert.match(lsOut, /is-odd@3\.0\.1/);
+
+    const binOut = await runPm(target, directory, ["pm", "bin"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.match(binOut, /node_modules\/\.bin/);
+
+    const whyOut = await runPm(target, directory, ["why", "is-number"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.match(whyOut, /is-odd@3\.0\.1/);
+
+    await runPm(target, directory, ["pm", "hash"], { NPM_CONFIG_REGISTRY: registry.base });
+    await runPm(target, directory, ["dedupe"], { NPM_CONFIG_REGISTRY: registry.base });
+    await runPm(target, directory, ["prune"], { NPM_CONFIG_REGISTRY: registry.base });
+  } finally {
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+for (const target of installFixtureTargets()) {
+  test(`workspace $pkg overrides, catalogs, and isolated linker replay (${target.engine})`, () => workspaceIsolatedOverridesAndCatalogs(target), 120_000);
+  test(`.npmrc scoped auth, 302 release tarballs, file:, and npm: aliases (${target.engine})`, () => npmrcRedirectAliasesAndLocalFiles(target), 120_000);
+  test(`trusted lifecycle scripts, bin links, and bun pm subcommands (${target.engine})`, () => lifecycleBinsAndPmSubcommands(target), 120_000);
+}

@@ -11,7 +11,7 @@ type Source = { head: string; tree: string };
 export const deliveryFixtureSource = fixtureReceipt(wasm, "browser").sourceManifest.source;
 
 export async function writeBrowserDeliveryFixture(directory: string, source = deliveryFixtureSource): Promise<void> {
-  for (const build of ["browser", "tools", "quickjs"] as const) {
+  for (const build of ["browser", "tools", "pm", "quickjs"] as const) {
     const pair = build === "quickjs" ? quickjsPair() : undefined;
     const bytes = pair?.core ?? wasm;
     const receipt = fixtureReceipt(bytes, build, pair?.side);

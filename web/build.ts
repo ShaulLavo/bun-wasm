@@ -106,6 +106,10 @@ const toolsSource = resolve(here, process.env.BUN_TOOLS_WASM ?? "../dist/bun-too
 if (!copyWasm(toolsSource, "bun-tools.wasm")) {
   console.warn(`bun-tools.wasm: ${toolsSource} not found; lint, fmt and check will not be available.`);
 }
+const pmSource = resolve(here, process.env.BUN_PM_WASM ?? "../dist/bun-pm.wasm");
+if (!copyWasm(pmSource, "bun-pm.wasm")) {
+  console.warn(`bun-pm.wasm: ${pmSource} not found; package-manager commands will not be available.`);
+}
 const staging = guests.map(async ({ source, name }) => {
   await stageGuestWasm(source, name, out, engineBuilds);
   console.log(`${name}: copied ${source} (${(statSync(source).size / 1024 / 1024).toFixed(1)} MB)`);

@@ -7,7 +7,7 @@ import { programMetadata } from "../../src/assets.js";
 // and the sandbox (../sandbox/).
 
 import type { ProcessRuntime } from "../../src/process-runtime.js";
-import { createToolsLoader, loadEngineProgram, MODULE_SCOPE } from "./engine-loader";
+import { createPmLoader, createToolsLoader, loadEngineProgram, MODULE_SCOPE } from "./engine-loader";
 import { verifyMemoryProfile, type ProgramMemoryProfile } from "./program-profile";
 import { createBunNetworkHelper, dispatchBunNetwork, type BunNetworkOptions, type RuntimeNetworkHelper } from "./net/helper";
 import { createRing } from "./net/ring";
@@ -17,7 +17,7 @@ import { entryAssetUrl } from "./entry-assets.js";
 import { PAGE_INSTALL_ENV } from "./install-cache.js";
 import { createNotificationBridge, type NotificationBridge } from "waffle/browser/notification-relay";
 import { createPreview1Network } from "waffle/browser/preview1-network";
-import { isToolCommand } from "./tool-command";
+import { isPmCommand, isToolCommand } from "./tool-command";
 import { ENGINE_BIN, bunEnvironment, engineEnvironment } from "../../src/executable-paths.js";
 import { claimOutcome, type OutcomeWord } from "waffle/proc/outcome";
 import { captureNativeReturn, captureProcessObserver, type ProcessObserver } from "waffle/proc/observation";
@@ -30,6 +30,7 @@ import { runtimeSharedObjectRoute, type SharedObjectRoute } from "./shared-objec
 import type { BunSharedConnection } from "./shared-objects/protocol.js";
 
 const loadTools = createToolsLoader();
+const loadPm = createPmLoader();
 
 export function physicalStop(worker: Pick<Worker, "terminate">, terminating: () => void, returned: () => void, stopped: () => void): Promise<void> {
   const terminate = worker.terminate.bind(worker);
@@ -331,7 +332,7 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
       stop: stopRoot,
     });
     subprocess = new SubprocessBroker(workerUrl, options.runtime, {
-      loadTools, network: options.network,
+      loadTools, loadPm, network: options.network,
       rootFilesystem: request.filesystem, rootAcknowledged: () => rootAcknowledged,
       stopRoot: () => {
         const observed = rootObserver?.read();
@@ -456,8 +457,9 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
     worker.onerror = onError;
     const { port: _port, ...filesystem } = request.filesystem;
     transport.data = { ...(transport.data as object | undefined), filesystem };
-    if (options.adapter !== "preview1" && isToolCommand(options.args)) {
-      request.module = await loadTools();
+    const commandModule = await selectRootCommandModule(options.adapter, options.args, loadTools, loadPm);
+    if (commandModule) {
+      request.module = commandModule;
       Object.assign(request, programMetadata(request.module));
     }
     if (preparationStopped()) return;
@@ -550,4 +552,16 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
     if (result) finish({ code: waitStatus(result) }, false, result.kind === "signaled" ? result.code : undefined);
   }
   return { done, kill };
+}
+
+async function selectRootCommandModule(
+  adapter: RunOptions["adapter"],
+  args: readonly string[],
+  loadTools: () => Promise<WebAssembly.Module>,
+  loadPm: () => Promise<WebAssembly.Module>,
+): Promise<WebAssembly.Module | undefined> {
+  if (adapter === "preview1") return undefined;
+  if (isToolCommand(args)) return loadTools();
+  if (isPmCommand(args)) return loadPm();
+  return undefined;
 }

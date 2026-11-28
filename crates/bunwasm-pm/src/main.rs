@@ -1,0 +1,268 @@
+#![cfg_attr(target_os = "wasi", feature(wasi_ext))]
+#![feature(sync_unsafe_cell)]
+
+#[cfg(target_os = "wasi")]
+extern crate bunwasm_posix;
+
+mod cli;
+#[path = "../../bunwasm-runtime/src/host.rs"]
+#[allow(dead_code)]
+mod host;
+mod platform_manifest;
+mod wasi_archive;
+#[cfg(target_os = "wasi")]
+mod wasi_glue;
+#[cfg(target_os = "wasi")]
+mod wasi_http;
+#[cfg(target_os = "wasi")]
+mod wasi_spawn;
+
+#[cfg(not(target_os = "wasi"))]
+mod wasi_http {
+    pub fn has_pending() -> bool {
+        false
+    }
+    pub fn tick(_blocking: bool) -> bool {
+        false
+    }
+    pub fn close_all() {}
+}
+
+#[cfg(not(target_os = "wasi"))]
+mod wasi_spawn {
+    pub fn has_pending() -> bool {
+        false
+    }
+    pub fn tick(_blocking: bool) -> bool {
+        false
+    }
+}
+
+pub use cli::{Cli, Command, Error, Result, api, command, package_manager_command};
+
+use bun_core::Output;
+use bun_install::package_manager_real::Subcommand;
+use bun_options_types::context::ContextData;
+
+#[used]
+static KEEP_HOST_SLOTS: extern "C" fn() -> *mut host::HostSlots = host::bun_wasm_host_slots;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchCommand {
+    Install,
+    Add,
+    Remove,
+    Update,
+    Pm,
+    Why,
+    Outdated,
+    Link,
+    Unlink,
+    Patch,
+    PatchCommit,
+    Dedupe,
+    Prune,
+}
+
+fn tick_wasi_event_loop(blocking: bool) {
+    let http_progressed = wasi_http::tick(false);
+    let proc_progressed = wasi_spawn::tick(false);
+    if !blocking || http_progressed || proc_progressed {
+        return;
+    }
+    if wasi_http::has_pending() {
+        let _ = wasi_http::tick(true);
+        let _ = wasi_spawn::tick(false);
+        return;
+    }
+    if wasi_spawn::has_pending() {
+        let _ = wasi_spawn::tick(true);
+    }
+}
+
+fn configure_output() {
+    let forced = bun_core::env_var::FORCE_COLOR
+        .get()
+        .is_some_and(|level| level > 0);
+    let override_ansi = forced.then_some(true).or_else(|| {
+        bun_core::env_var::NO_COLOR
+            .get()
+            .filter(|&off| off)
+            .map(|_| false)
+    });
+    let ordering = core::sync::atomic::Ordering::Relaxed;
+    Output::ENABLE_ANSI_COLORS_STDOUT.store(
+        override_ansi.unwrap_or_else(Output::is_stdout_tty),
+        ordering,
+    );
+    Output::ENABLE_ANSI_COLORS_STDERR.store(
+        override_ansi.unwrap_or_else(Output::is_stderr_tty),
+        ordering,
+    );
+}
+
+fn pick_command(args: &[String]) -> Option<DispatchCommand> {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--cwd" {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--cwd=") {
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            i += 1;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return match arg {
+            "install" | "i" => {
+                let global = args.iter().any(|a| a == "-g" || a == "--global");
+                Some(if global {
+                    DispatchCommand::Add
+                } else {
+                    DispatchCommand::Install
+                })
+            }
+            "ci" => Some(DispatchCommand::Install),
+            "add" | "a" => Some(DispatchCommand::Add),
+            "remove" | "rm" | "r" | "uninstall" => Some(DispatchCommand::Remove),
+            "update" | "up" => Some(DispatchCommand::Update),
+            "pm" | "list" | "whoami" => Some(DispatchCommand::Pm),
+            "why" => Some(DispatchCommand::Why),
+            "outdated" => Some(DispatchCommand::Outdated),
+            "link" => Some(DispatchCommand::Link),
+            "unlink" => Some(DispatchCommand::Unlink),
+            "patch" => Some(DispatchCommand::Patch),
+            "patch-commit" => Some(DispatchCommand::PatchCommit),
+            "dedupe" => Some(DispatchCommand::Dedupe),
+            "prune" => Some(DispatchCommand::Prune),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// When `BUN_WASM_INSTALL_CACHE=off`, redirect `BUN_INSTALL_CACHE_DIR` to a
+/// scratch directory that is removed on drop so no cache files persist in the
+/// workspace filesystem while extraction still works normally.
+struct EphemeralCacheGuard {
+    dir: Option<std::path::PathBuf>,
+}
+
+impl EphemeralCacheGuard {
+    fn maybe_enter() -> Self {
+        let off = std::env::var("BUN_WASM_INSTALL_CACHE").is_ok_and(|v| {
+            v.eq_ignore_ascii_case("off") || v == "0" || v.eq_ignore_ascii_case("false")
+        });
+        if !off {
+            return Self { dir: None };
+        }
+        let nonce = bun_core::time::nano_timestamp();
+        let base = std::env::var("TMPDIR")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let mut tmp = base.join(format!(".bun-pm-nocache-{nonce}"));
+        if std::fs::create_dir_all(&tmp).is_err() {
+            tmp = std::path::PathBuf::from(format!(".bun-pm-nocache-{nonce}"));
+            let _ = std::fs::create_dir_all(&tmp);
+        }
+        // SAFETY: single-threaded WASI startup before any threads exist.
+        unsafe {
+            std::env::set_var("BUN_INSTALL_CACHE_DIR", &tmp);
+            std::env::set_var("BUN_CONFIG_NO_CACHE", "1");
+        }
+        Self { dir: Some(tmp) }
+    }
+}
+
+impl Drop for EphemeralCacheGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn dispatch(cmd: DispatchCommand, ctx: &mut ContextData) -> Result<()> {
+    match cmd {
+        DispatchCommand::Install => cli::install_command::InstallCommand::exec(ctx),
+        DispatchCommand::Add => {
+            cli::pm_update_package_json::update_package_json_and_install_catch_error(
+                ctx,
+                Subcommand::Add,
+            )
+        }
+        DispatchCommand::Remove => {
+            cli::pm_update_package_json::update_package_json_and_install_catch_error(
+                ctx,
+                Subcommand::Remove,
+            )
+        }
+        DispatchCommand::Update => {
+            cli::pm_update_package_json::update_package_json_and_install_catch_error(
+                ctx,
+                Subcommand::Update,
+            )
+        }
+        DispatchCommand::Pm => cli::package_manager_command::PackageManagerCommand::exec(ctx),
+        DispatchCommand::Why => cli::why_command::WhyCommand::exec(ctx),
+        DispatchCommand::Outdated => cli::outdated_command::OutdatedCommand::exec(ctx),
+        DispatchCommand::Link => cli::link_command::LinkCommand::exec(ctx),
+        DispatchCommand::Unlink => cli::unlink_command::UnlinkCommand::exec(ctx),
+        DispatchCommand::Patch => cli::patch_command::PatchCommand::exec(ctx),
+        DispatchCommand::PatchCommit => cli::patch_commit_command::PatchCommitCommand::exec(ctx),
+        DispatchCommand::Dedupe => cli::dedupe_command::DedupeCommand::exec(ctx),
+        DispatchCommand::Prune => cli::prune_command::PruneCommand::exec(ctx),
+    }
+}
+
+fn main() {
+    bunwasm_glue::init();
+    Output::stdio::init();
+    let started_at = bun_core::time::nano_timestamp();
+    bun_core::set_start_time(started_at);
+    bunwasm_glue::set_loop_tick_hook(tick_wasi_event_loop);
+    configure_output();
+    if let Ok(pwd) = std::env::var("PWD") {
+        let _ = std::env::set_current_dir(&pwd);
+    }
+    let _ephemeral_cache = EphemeralCacheGuard::maybe_enter();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = pick_command(&args) else {
+        eprintln!("error: unsupported package-manager subcommand");
+        std::process::exit(2);
+    };
+
+    let log_ptr = Cli::init_log();
+    let mut ctx = ContextData {
+        start_time: started_at,
+        log: log_ptr,
+        ..Default::default()
+    };
+
+    let outcome = dispatch(cmd, &mut ctx);
+    wasi_http::close_all();
+    if let Err(err) = outcome {
+        // SAFETY: `Cli::init_log` initialized `Cli::LOG_` above.
+        let log = unsafe { &mut *log_ptr };
+        if log.has_errors() {
+            let _ = log.print(core::ptr::from_mut(Output::error_writer()));
+        } else {
+            eprintln!("error: {err}");
+        }
+        Output::flush();
+        drop(_ephemeral_cache);
+        std::process::exit(1);
+    }
+    Output::flush();
+}

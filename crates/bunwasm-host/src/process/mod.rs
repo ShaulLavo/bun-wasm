@@ -78,6 +78,8 @@ pub struct Runtime {
     pub linked: crate::linked::Programs,
     pub tools_path: Option<std::path::PathBuf>,
     tools: std::sync::OnceLock<Result<wasmtime::Module, String>>,
+    pub pm_path: Option<std::path::PathBuf>,
+    pm: std::sync::OnceLock<Result<wasmtime::Module, String>>,
     pub dirs: Vec<(std::path::PathBuf, String)>,
     pub thread_stack: usize,
     executables: executables::Executables,
@@ -216,6 +218,8 @@ impl Runtime {
             dirs,
             tools_path: None,
             tools: std::sync::OnceLock::new(),
+            pm_path: None,
+            pm: std::sync::OnceLock::new(),
             thread_stack: crate::THREAD_STACK,
             executables,
             next_access: AtomicU32::new(1),
@@ -264,22 +268,17 @@ impl Runtime {
         base: &'a wasmtime::Module,
     ) -> anyhow::Result<&'a wasmtime::Module> {
         let executable = argv.first().map_or("", String::as_str);
-        if crate::tool_args::is_node(executable)
-            || crate::tool_args::before_command(argv.get(1..).unwrap_or_default()).is_none()
-        {
+        if crate::tool_args::is_non_bun(executable) {
             return Ok(base);
         }
-        let tools = self.tools.get_or_init(|| {
-            let path = self
-                .tools_path
-                .as_ref()
-                .ok_or("tools artifact path is unavailable")?;
-            wasmtime::Module::from_file(&self.engine, path)
-                .map_err(|error| format!("loading {}: {error}", path.display()))
-        });
-        tools
-            .as_ref()
-            .map_err(|message| anyhow::anyhow!("{message}"))
+        let rest = argv.get(1..).unwrap_or_default();
+        if crate::tool_args::before_command(rest).is_some() {
+            return load_auxiliary_module(&self.engine, &self.tools, &self.tools_path, "tools");
+        }
+        if crate::tool_args::is_pm_command(rest) {
+            return load_auxiliary_module(&self.engine, &self.pm, &self.pm_path, "pm");
+        }
+        Ok(base)
     }
 
     /// Root teardown owns every still-running child, even if its direct parent
@@ -305,6 +304,24 @@ impl Runtime {
             let _ = thread.join();
         }
     }
+}
+
+fn load_auxiliary_module<'a>(
+    engine: &wasmtime::Engine,
+    slot: &'a std::sync::OnceLock<Result<wasmtime::Module, String>>,
+    path: &Option<std::path::PathBuf>,
+    label: &str,
+) -> anyhow::Result<&'a wasmtime::Module> {
+    let loaded = slot.get_or_init(|| {
+        let path = path
+            .as_ref()
+            .ok_or_else(|| format!("{label} artifact path is unavailable"))?;
+        wasmtime::Module::from_file(engine, path)
+            .map_err(|error| format!("loading {}: {error}", path.display()))
+    });
+    loaded
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!("{message}"))
 }
 
 // This is Waffle's proc/types.ts SpawnRequest plus the Bun worker extension.

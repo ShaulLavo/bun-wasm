@@ -16,34 +16,36 @@ test("the loader and ordinary menu register SpiderMonkey alongside the other eng
   expect(source).toMatch(/^const ENGINE_OPTIONS = Object\.entries\(copy\.engineOptions\)/m);
 });
 
-for (const source of ["download", "cache"] as const) {
-  for (const bytes of [valid, substituted]) test(`tools integrity rejects ${source} mismatch before compilation (${bytes.length} bytes)`, async () => {
-    const expected = "0".repeat(64);
-    await withTools(bytes, expected, source, async state => {
-      await expect(loadWasm("bun-tools.wasm", () => {})).rejects.toThrow(
-        `bun-tools.wasm integrity mismatch: expected ${expected}, received ${hash(bytes)}`,
-      );
-      expect(state.compile).not.toHaveBeenCalled();
+for (const asset of ["bun-tools.wasm", "bun-pm.wasm"] as const) {
+  for (const source of ["download", "cache"] as const) {
+    for (const bytes of [valid, substituted]) test(`${asset} integrity rejects ${source} mismatch before compilation (${bytes.length} bytes)`, async () => {
+      const expected = "0".repeat(64);
+      await withTools(asset, bytes, expected, source, async state => {
+        await expect(loadWasm(asset, () => {})).rejects.toThrow(
+          `${asset} integrity mismatch: expected ${expected}, received ${hash(bytes)}`,
+        );
+        expect(state.compile).not.toHaveBeenCalled();
+        expect(state.streaming).not.toHaveBeenCalled();
+        expect(state.downloads()).toBe(source === "cache" ? 0 : 1);
+        expect(state.puts()).toBe(0);
+        expect(state.cached()).toBe(false);
+      });
+    });
+  }
+
+  test(`verified ${asset} compiles, runs and enters the cache`, async () => {
+    await withTools(asset, valid, hash(valid), "download", async state => {
+      const result = await loadWasm(asset, () => {});
+      expect(await WebAssembly.instantiate(result.module)).toBeInstanceOf(WebAssembly.Instance);
+      expect(state.compile).toHaveBeenCalledTimes(1);
       expect(state.streaming).not.toHaveBeenCalled();
-      expect(state.downloads()).toBe(source === "cache" ? 0 : 1);
-      expect(state.puts()).toBe(0);
-      expect(state.cached()).toBe(false);
+      expect(state.puts()).toBe(1);
+      expect(state.cached()).toBe(true);
     });
   });
 }
 
-test("verified tools compile, run and enter the cache", async () => {
-  await withTools(valid, hash(valid), "download", async state => {
-    const result = await loadWasm("bun-tools.wasm", () => {});
-    expect(await WebAssembly.instantiate(result.module)).toBeInstanceOf(WebAssembly.Instance);
-    expect(state.compile).toHaveBeenCalledTimes(1);
-    expect(state.streaming).not.toHaveBeenCalled();
-    expect(state.puts()).toBe(1);
-    expect(state.cached()).toBe(true);
-  });
-});
-
-async function withTools(bytes: Uint8Array, expected: string, source: "download" | "cache", check: (state: {
+async function withTools(asset: "bun-tools.wasm" | "bun-pm.wasm", bytes: Uint8Array, expected: string, source: "download" | "cache", check: (state: {
   compile: ReturnType<typeof spyOn<typeof WebAssembly, "compile">>;
   streaming: ReturnType<typeof spyOn<typeof WebAssembly, "compileStreaming">>;
   downloads(): number;
@@ -57,7 +59,7 @@ async function withTools(bytes: Uint8Array, expected: string, source: "download"
   let cached = source === "cache" ? new Response(new Uint8Array(bytes), { headers: { "x-bunwasm-build": expected } }) : undefined;
   const globals = {
     location: new URL("http://localhost/"),
-    __bunwasmBuilds: { "bun-tools.wasm": expected },
+    __bunwasmBuilds: { [asset]: expected },
     caches: {
       async match() { return cached?.clone(); },
       async open() { return {

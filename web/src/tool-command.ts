@@ -1,6 +1,11 @@
 // Mirrors crates/bunwasm-cli/src/tool_args.rs: whether `bun <args>` runs in bun-tools.wasm.
 
 const toolWords = new Set(["lint", "fmt", "check"]);
+const pmWords = new Set([
+  "install", "i", "ci", "add", "a", "remove", "rm", "r", "uninstall",
+  "update", "up", "pm", "list", "whoami", "why", "outdated",
+  "link", "unlink", "patch", "patch-commit", "dedupe", "prune",
+]);
 /** Bun's long flags whose value is the next argument (upstream `AUTO_PARAMS`). */
 const longWithValue = new Set(["--breakpoint-resolve", "--conditions", "--console-depth", "--cpu-prof-dir", "--cpu-prof-interval",
   "--cpu-prof-name", "--cron-period", "--cron-title", "--define", "--disable-warning", "--dns-result-order", "--drop", "--elide-lines",
@@ -12,10 +17,10 @@ const longWithValue = new Set(["--breakpoint-resolve", "--conditions", "--consol
 const shortWithValue = "deFlpru";
 const shortWithoutValue = "bhv";
 
-/** `node` and `nodejs` run files and have no subcommands. */
-function isNodeExecutable(executable: string): boolean {
+/** Non-Bun executables (`node`, `sh`, `bash`, `env`, `bunx`) have no Bun tool/PM subcommands. */
+function isNonBunExecutable(executable: string): boolean {
   const name = (executable.split("/").pop() ?? executable).replace(/\.wasm$/, "");
-  return name === "node" || name === "nodejs";
+  return name === "node" || name === "nodejs" || name === "sh" || name === "bash" || name === "env" || name === "bunx";
 }
 
 /** The letter of a chain of Bun's short flags that takes a value, and whether the value is the next argument. */
@@ -35,22 +40,36 @@ function evaluates(flag: string): boolean {
   return name === "--eval" || name === "--print" || letter === "e" || letter === "p";
 }
 
-/** `args` follows the executable; `executable` is argv[0]. */
-export function isToolCommand(args: readonly string[], executable = "bun"): boolean {
-  if (isNodeExecutable(executable)) return false;
+function matchesSubcommand(
+  args: readonly string[],
+  executable: string,
+  words: ReadonlySet<string>,
+  allowShortPBeforeCheck: boolean,
+): boolean {
+  if (isNonBunExecutable(executable)) return false;
   for (let at = 0; at < args.length; at++) {
     const arg = args[at]!;
-    if (toolWords.has(arg)) return true;
+    if (words.has(arg)) return true;
     // What follows `--` is the command or the file to run, even if it looks like a flag.
-    if (arg === "--") return toolWords.has(args[at + 1] ?? "");
+    if (arg === "--") return words.has(args[at + 1] ?? "");
     // `bun -` runs standard input: `bun - check` passes it `check`.
     if (arg === "-") return false;
     // `bun -ptsconfig.json check`: before `check`, `-p` is its `--project`, as upstream.
-    if (args[at + 1] === "check" && shortValue(arg)?.letter === "p") continue;
+    if (allowShortPBeforeCheck && args[at + 1] === "check" && shortValue(arg)?.letter === "p") continue;
     if (arg === "--cwd") { at++; continue; }
     if (["-v", "--version", "--revision"].includes(arg) || evaluates(arg)) return false;
     if (longWithValue.has(arg) || shortValue(arg)?.next) { at++; continue; }
     if (!arg.startsWith("-")) return false;
   }
   return false;
+}
+
+/** `args` follows the executable; `executable` is argv[0]. */
+export function isToolCommand(args: readonly string[], executable = "bun"): boolean {
+  return matchesSubcommand(args, executable, toolWords, true);
+}
+
+/** Whether `bun <args>` runs in `bun-pm.wasm`. */
+export function isPmCommand(args: readonly string[], executable = "bun"): boolean {
+  return matchesSubcommand(args, executable, pmWords, false);
 }

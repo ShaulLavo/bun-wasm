@@ -95,7 +95,7 @@ const SPLIT_GUESTS: readonly ArtifactRequirement[] = [
 ];
 const guest = (path: string, from: string): ArtifactRequirement => ({ path: `publication/${path}`, from, validate: guestReceipt });
 const PUBLICATION_GUESTS: readonly ArtifactRequirement[] = [guest(publicationGuestPaths.browser, "browser-stage.log"),
-  guest(publicationGuestPaths["source-cache-browser"], "source-cache-browser-producer.log"), guest(publicationGuestPaths.tools, "tools-stage.log")];
+  guest(publicationGuestPaths["source-cache-browser"], "source-cache-browser-producer.log"), guest(publicationGuestPaths.tools, "tools-stage.log"), guest(publicationGuestPaths.pm, "pm-stage.log")];
 const SMOKE_GUESTS = SPLIT_GUESTS.concat(PUBLICATION_GUESTS);
 /** The matrix's own copies, made by the generic smoke stage, revalidated by their receipts. */
 const MATRIX_GUESTS = ["bun-browser.wasm", "bun.wasm", "bun-jsc.wasm"].map((name): ArtifactRequirement => ({ path: `publication-matrix/${name}`, from: "publication-matrix-inputs.log", validate: guestReceipt }));
@@ -111,6 +111,8 @@ export const STAGES: readonly Stage[] = [
     join(context.privateRoot, "targets/source-cache-browser"), join(context.privateRoot, "source-cache-browser-inputs.json"), join(context.artifact, "publication", publicationGuestPaths["source-cache-browser"])] })) },
   { name: "tools-producer.log", eligibility: "production-only", needs: [], action: command(() => ({ argv: ["/usr/bin/bash", "scripts/build-bun-tools.sh"] })) },
   { name: "tools-stage.log", eligibility: "production-only", needs: [], action: step("stageTools") },
+  { name: "pm-producer.log", eligibility: "production-only", needs: [], action: command(() => ({ argv: ["/usr/bin/bash", "scripts/build-bun-pm.sh"] })) },
+  { name: "pm-stage.log", eligibility: "production-only", needs: [], action: step("stagePm") },
   // Producer work for the TLS consumer, before sealing: the page is bundled once from this source.
   { name: "tls-page-producer.log", eligibility: "production-only", needs: [],
     action: command(context => ({ argv: [bun(context), "scripts/c1/tls-page.ts", join(context.artifact, "publication/tls")] })) },

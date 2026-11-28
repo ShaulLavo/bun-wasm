@@ -49,7 +49,11 @@ test("preparation rejects missing tools and mismatched or corrupted receipt byte
     await expect(prepareWebGuestFixtures(directory, "quickjs")).rejects.toThrow("dist/bun-tools.wasm");
     const tools = join(directory, "dist/bun-tools.wasm");
     writeFileSync(tools, wasm);
-    writeFileSync(`${tools}.build.json`, JSON.stringify({ ...fixtureReceipt(wasm, "tools"), bunTree: "d".repeat(40) }));
+    writeFileSync(`${tools}.build.json`, JSON.stringify(fixtureReceipt(wasm, "tools")));
+    await expect(prepareWebGuestFixtures(directory, "quickjs")).rejects.toThrow("dist/bun-pm.wasm");
+    const pm = join(directory, "dist/bun-pm.wasm");
+    writeFileSync(pm, wasm);
+    writeFileSync(`${pm}.build.json`, JSON.stringify({ ...fixtureReceipt(wasm, "pm"), bunTree: "d".repeat(40) }));
     await expect(prepareWebGuestFixtures(directory, "quickjs")).rejects.toThrow("fixture mismatch: bunTree");
     writeFileSync(tools, "corrupted receipt fixture");
     await expect(prepareWebGuestFixtures(directory, "quickjs")).rejects.toThrow("does not match artifact bytes");

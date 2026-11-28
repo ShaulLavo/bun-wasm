@@ -367,6 +367,7 @@ function selectPath(path: string, inputs: Map<CoverageOwner, string[]>): Browser
   });
   if (touches(path, commonProducerRoots, commonProducerFiles)) return fullBrowserGuestSelection;
   if (path === "scripts/build-bun-tools.sh" || path === "scripts/optimize-tools.ts") return [{ owner: "tools-integrity", engines: ownerEngines("tools-integrity") }];
+  if (path === "scripts/build-bun-pm.sh") return [{ owner: "installer-links", engines: ownerEngines("installer-links") }];
   // SpiderMonkey is outside the catalogue, but the interruption batch runs its bundled pair, so its
   // engine inputs select that batch (crates/ already selects every batch).
   if (touches(path, spiderMonkeyRoots, spiderMonkeyFiles) && !path.endsWith(".md")) return [{ owner: "engine-interruption", engines: ownerEngines("engine-interruption") }];

@@ -29,7 +29,7 @@ await withStagedAssets(assetDirectory, async assets => {
   if (await guestSource.exited !== 0) throw new Error("Delivery guest source commit is unavailable; fetch its original source before preparation");
   const build = Bun.spawn(["bun", "web/build.ts"], { stdout: "inherit", stderr: "inherit", env: { ...process.env,
     BASH_WEB_GUESTS_DIR: resolve(shell), BASH_WEB_GUESTS: "required",
-    BUN_WASM: join(assets, "bun.wasm"), JSC_WASM: join(assets, "bun-jsc.wasm"), BUN_BROWSER_WASM: join(assets, "bun-browser.wasm"), BUN_TOOLS_WASM: join(assets, "bun-tools.wasm"),
+    BUN_WASM: join(assets, "bun.wasm"), JSC_WASM: join(assets, "bun-jsc.wasm"), BUN_BROWSER_WASM: join(assets, "bun-browser.wasm"), BUN_TOOLS_WASM: join(assets, "bun-tools.wasm"), BUN_PM_WASM: join(assets, "bun-pm.wasm"),
     SPIDERMONKEY_WASM: await Bun.file(join(assets, "bun-spidermonkey.wasm")).exists() ? join(assets, "bun-spidermonkey.wasm") : undefined,
     SHARED_QUICKJS_PROGRAM: await Bun.file(join(assets, "shared-quickjs/bun.wasm")).exists() ? join(assets, "shared-quickjs") : process.env.SHARED_QUICKJS_PROGRAM,
     SHARED_JSC_PROGRAM: await Bun.file(join(assets, "shared-jsc/bun.wasm")).exists() ? join(assets, "shared-jsc") : process.env.SHARED_JSC_PROGRAM,

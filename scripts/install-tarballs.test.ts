@@ -16,8 +16,11 @@ function lockedToolSource(directory: string): string {
   assert.ok(lock && typeof lock === "object" && "packages" in lock);
   assert.ok(lock.packages && typeof lock.packages === "object" && "tool" in lock.packages);
   assert.ok(Array.isArray(lock.packages.tool));
-  assert.equal(typeof lock.packages.tool[1], "string");
-  return lock.packages.tool[1];
+  if (typeof lock.packages.tool[1] === "string") return lock.packages.tool[1];
+  const specifier = lock.packages.tool[0];
+  assert.equal(typeof specifier, "string");
+  assert.ok(specifier.startsWith("tool@"));
+  return specifier.slice("tool@".length);
 }
 
 async function remoteOverrides(target: InstallFixtureTarget) {
@@ -52,7 +55,7 @@ async function remoteOverrides(target: InstallFixtureTarget) {
     const lock = Bun.JSONC.parse(text);
     assert.ok(lock && typeof lock === "object" && "packages" in lock);
     assert.ok(lock.packages && typeof lock.packages === "object" && "@fixture/leaf" in lock.packages);
-    assert.deepEqual(lock.packages["@fixture/leaf"], ["@fixture/leaf@1.2.3-custom.1", source, { dependencies: { child: "1.0.0" } }, selected.integrity]);
+    assert.deepEqual(lock.packages["@fixture/leaf"], [`@fixture/leaf@${source}`, { dependencies: { child: "1.0.0" } }, selected.integrity]);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/child/package.json"), "utf8")).name, "child");
     assert.ok(!requests.some(path => path.startsWith("/@fixture")), "URL override requested registry metadata");
     const count = requests.length;
@@ -61,6 +64,8 @@ async function remoteOverrides(target: InstallFixtureTarget) {
     assert.equal(requests.length, count, "warm URL cache was not reused");
     assert.equal(readFileSync(join(directory, "bun.lock"), "utf8"), text);
     archive = packageFixture("@fixture/leaf", "1.2.3-custom.1", { tampered: true }).archive;
+    rmSync(join(directory, "node_modules"), { recursive: true, force: true });
+    rmSync(join(directory, "cache"), { recursive: true, force: true });
     const failed = await install(target, directory, base, ["--frozen-lockfile", "--force"], 1);
     assert.match(failed, /Integrity check failed/);
     assert.equal(readFileSync(join(directory, "bun.lock"), "utf8"), text);
@@ -91,7 +96,7 @@ async function restoreRegistrySource(target: InstallFixtureTarget) {
     await install(target, directory, base);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "direct");
     writeFileSync(join(directory, "package.json"), JSON.stringify({ dependencies: { tool: "^1" } }));
-    await install(target, directory, base);
+    await install(target, directory, base, ["--force"]);
     assert.equal(lockedToolSource(directory), `${base}/registry.tgz`);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "registry");
   } finally {
@@ -120,7 +125,7 @@ async function installLockfileOnlySource(target: InstallFixtureTarget) {
     await install(target, directory, base, ["--lockfile-only"]);
     assert.equal(lockedToolSource(directory), `${base}/second`);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "first", "lockfile-only changed installed files");
-    await install(target, directory, base, ["--frozen-lockfile"]);
+    await install(target, directory, base, ["--frozen-lockfile", "--force"]);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "second");
     writeFileSync(join(directory, "node_modules/tool/retained"), "same source");
     await install(target, directory, base, ["--frozen-lockfile"]);

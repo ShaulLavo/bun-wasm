@@ -66,9 +66,21 @@ const SHORT_WITH_VALUE: &[u8] = b"deFlpru";
 const SHORT_WITHOUT_VALUE: &[u8] = b"bhv";
 
 /// `node` and `nodejs` run files and have no subcommands.
+#[allow(dead_code)]
 pub fn is_node(executable: &str) -> bool {
     let name = executable.rsplit('/').next().unwrap_or(executable);
     matches!(name.trim_end_matches(".wasm"), "node" | "nodejs")
+}
+
+/// Non-Bun executables registered in the host (`node`, `sh`, `bash`, `env`, `bunx`)
+/// must not be rerouted to `bun-tools.wasm` or `bun-pm.wasm`.
+#[allow(dead_code)]
+pub fn is_non_bun(executable: &str) -> bool {
+    let name = executable.rsplit('/').next().unwrap_or(executable);
+    matches!(
+        name.trim_end_matches(".wasm"),
+        "node" | "nodejs" | "sh" | "bash" | "env" | "bunx"
+    )
 }
 
 /// The letter of a chain of Bun's short flags that takes a value, and whether that value is the
@@ -101,6 +113,55 @@ pub fn takes_next_argument(flag: &str) -> bool {
 
 fn is_tool(word: &str) -> bool {
     matches!(word, "lint" | "fmt" | "check")
+}
+
+#[allow(dead_code)]
+fn is_pm_word(word: &str) -> bool {
+    matches!(
+        word,
+        "install"
+            | "i"
+            | "ci"
+            | "add"
+            | "a"
+            | "remove"
+            | "rm"
+            | "r"
+            | "uninstall"
+            | "update"
+            | "up"
+            | "pm"
+            | "list"
+            | "whoami"
+            | "why"
+            | "outdated"
+            | "link"
+            | "unlink"
+            | "patch"
+            | "patch-commit"
+            | "dedupe"
+            | "prune"
+    )
+}
+
+/// Whether `bun <args>` is a package-manager command handled by `bun-pm.wasm`.
+#[allow(dead_code)]
+pub fn is_pm_command(args: &[String]) -> bool {
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        match arg.as_str() {
+            word if is_pm_word(word) => return true,
+            "--" => return args.get(at + 1).is_some_and(|w| is_pm_word(w)),
+            "-" | "-v" | "--version" | "--revision" => return false,
+            "--cwd" => at += 1,
+            flag if evaluates(flag) => return false,
+            flag if takes_next_argument(flag) => at += 1,
+            flag if flag.starts_with('-') => {}
+            _ => return false,
+        }
+        at += 1;
+    }
+    false
 }
 
 /// What `bun <args>` passes to the tool. `bun lint` and `bun fmt` get the flags before them that

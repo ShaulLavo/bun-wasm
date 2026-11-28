@@ -1,0 +1,303 @@
+//! `bun x` / `bunx` binary resolution and delegation of package installation to
+//! `bun-pm.wasm` via `runtime_proc`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{Transpiler, host};
+
+type Result<T> = std::result::Result<T, String>;
+
+const EAGAIN_NEG: i32 = -6;
+const DEFAULT_REGISTRY: &str = "https://registry.npmjs.org";
+
+/// Spawns `/bin/bun install` in `cwd` (routed by the host to `bun-pm.wasm`)
+/// and waits for completion.
+pub fn run_bun_install(cwd: &Path, silent: bool) -> i32 {
+    let mut argv = vec!["/bin/bun".to_owned(), "install".to_owned()];
+    if silent {
+        argv.push("--silent".to_owned());
+    }
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    env.insert("PWD".to_owned(), cwd_str.clone());
+    let fds = [
+        json!({ "child": 0, "parent": 0 }),
+        json!({ "child": 1, "parent": 1 }),
+        json!({ "child": 2, "parent": 2 }),
+    ];
+    let request = json!({
+        "executable": "/bin/bun",
+        "argv": argv,
+        "cwd": cwd_str,
+        "env": env,
+        "job": -1,
+        "fds": fds,
+    });
+    let pid = host::proc_spawn(request.to_string().as_bytes());
+    if pid < 0 {
+        eprintln!("error: failed to spawn bun install (errno {})", -pid);
+        return 1;
+    }
+    loop {
+        match host::proc_wait(pid) {
+            Ok((0, code)) => return code,
+            Ok((_, sig)) => return 128 + sig,
+            Err(EAGAIN_NEG) => {
+                let _ = host::proc_poll(&[], 25);
+            }
+            Err(_) => return 1,
+        }
+    }
+}
+
+pub fn prepare_x(args: Vec<String>, parser: &dyn Transpiler) -> Result<(String, Vec<String>)> {
+    let parsed = parse_x_args(args)?;
+    let input = parsed.package.as_deref().unwrap_or(&parsed.binary);
+    let (name, range) = split_spec(input)?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let bin_name = if parsed.package.is_some() {
+        parsed.binary.as_str()
+    } else {
+        name.rsplit('/').next().unwrap_or(&name)
+    };
+    if input == name
+        && let Some(file) = find_local_bin(&cwd, &name, bin_name, parsed.package.is_some(), parser)?
+    {
+        return Ok((file.to_string_lossy().into_owned(), parsed.rest));
+    }
+    let destination = ensure_bunx_install(&cwd, &name, &range, bin_name, parsed.no_install)?;
+    let base = destination.join("node_modules").join(&name);
+    let meta = read_json(&base.join("package.json"), parser)?;
+    let requested = parsed.package.as_ref().map(|_| bin_name);
+    let file = package_binary(&meta, &base, requested)?
+        .ok_or_else(|| format!("Could not determine executable for package {name}"))?;
+    Ok((file.to_string_lossy().into_owned(), parsed.rest))
+}
+
+struct ParsedXArgs {
+    binary: String,
+    package: Option<String>,
+    no_install: bool,
+    rest: Vec<String>,
+}
+
+fn parse_x_args(args: Vec<String>) -> Result<ParsedXArgs> {
+    let mut iter = args.into_iter();
+    let mut package = None;
+    let mut no_install = false;
+    let binary = loop {
+        match iter.next().as_deref() {
+            Some("--bun" | "--silent" | "--") => continue,
+            Some("--no-install") => no_install = true,
+            Some("-p" | "--package") => {
+                package = Some(iter.next().ok_or("--package requires a name")?);
+            }
+            Some(flag) if flag.starts_with('-') => {
+                return Err(format!("Unknown bun x option: {flag}"));
+            }
+            Some(name) => break name.to_owned(),
+            None => return Err("bun x requires a package name".into()),
+        }
+    };
+    Ok(ParsedXArgs {
+        binary,
+        package,
+        no_install,
+        rest: iter.collect(),
+    })
+}
+
+fn split_spec(input: &str) -> Result<(String, String)> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Empty package specifier".into());
+    }
+    let search_from = usize::from(trimmed.starts_with('@'));
+    let Some(offset) = trimmed[search_from..].find('@') else {
+        return Ok((trimmed.to_owned(), "latest".to_owned()));
+    };
+    let at = search_from + offset;
+    let name = &trimmed[..at];
+    let range = trimmed[at + 1..].trim();
+    if name.is_empty() {
+        return Err(format!("Invalid package specifier: {input}"));
+    }
+    let version = if range.is_empty() { "latest" } else { range };
+    Ok((name.to_owned(), version.to_owned()))
+}
+
+fn find_local_bin(
+    cwd: &Path,
+    name: &str,
+    bin_name: &str,
+    explicit_package: bool,
+    parser: &dyn Transpiler,
+) -> Result<Option<PathBuf>> {
+    for ancestor in cwd.ancestors() {
+        let bin = ancestor.join("node_modules/.bin").join(bin_name);
+        let base = ancestor.join("node_modules").join(name);
+        if !base.join("package.json").is_file() {
+            if !explicit_package && bin.is_file() {
+                return Ok(Some(bin));
+            }
+            continue;
+        }
+        let meta = read_json(&base.join("package.json"), parser)?;
+        let requested = explicit_package.then_some(bin_name);
+        if let Some(file) = package_binary(&meta, &base, requested)? {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
+}
+
+fn cache_dir() -> PathBuf {
+    if let Ok(path) = std::env::var("BUN_INSTALL_CACHE_DIR")
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join(".bun/install/cache");
+    }
+    PathBuf::from("/.bun/install/cache")
+}
+
+fn registry_key() -> String {
+    for key in [
+        "BUN_CONFIG_REGISTRY",
+        "NPM_CONFIG_REGISTRY",
+        "npm_config_registry",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+    }
+    DEFAULT_REGISTRY.to_owned()
+}
+
+fn ensure_bunx_install(
+    cwd: &Path,
+    name: &str,
+    range: &str,
+    bin_name: &str,
+    no_install: bool,
+) -> Result<PathBuf> {
+    let hash = format!(
+        "{:x}",
+        Sha256::digest(format!("{}/{name}@{range}", registry_key()).as_bytes())
+    );
+    let cache = cwd.join(cache_dir()).join("bunx");
+    let destination = cache.join(hash);
+    if destination.join("bun.lock").exists() {
+        return Ok(destination);
+    }
+    if no_install {
+        return Err(format!("Executable not found: {bin_name}"));
+    }
+    fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let staging = cache.join(format!(".staging-{:x}", u128::from_le_bytes(random)));
+    fs::create_dir(&staging).map_err(|e| e.to_string())?;
+    let install_result = install_into_staging(&staging, &destination, name, range);
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    install_result?;
+    Ok(destination)
+}
+
+fn install_into_staging(staging: &Path, destination: &Path, name: &str, range: &str) -> Result<()> {
+    let manifest = json!({ "dependencies": { name: range } }).to_string();
+    fs::write(staging.join("package.json"), manifest).map_err(|e| e.to_string())?;
+    let code = run_bun_install(staging, true);
+    if code != 0 {
+        return Err(format!("Failed to install {name}@{range} (exit {code})"));
+    }
+    match fs::rename(staging, destination) {
+        Ok(()) => Ok(()),
+        Err(_) if destination.join("bun.lock").exists() => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn read_json(path: &Path, parser: &dyn Transpiler) -> Result<Value> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let normalized = parser
+        .transpile(&path.to_string_lossy(), &text, crate::Loader::Json)
+        .unwrap_or(text);
+    serde_json::from_str(&normalized).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn binary_entry(name: &str, file: &str) -> Option<(String, PathBuf)> {
+    let file = PathBuf::from(file);
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+        return None;
+    }
+    if file.as_os_str().is_empty() || file.is_absolute() {
+        return None;
+    }
+    let safe = file
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    if !safe {
+        return None;
+    }
+    Some((name.to_owned(), file))
+}
+
+fn binary_entries(meta: &Value, base: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut entries = Vec::new();
+    if let Some(bin) = meta["bin"].as_str() {
+        let name = meta["name"]
+            .as_str()
+            .and_then(|n| n.rsplit('/').next())
+            .ok_or("Binary package needs a name")?;
+        entries.extend(binary_entry(name, bin));
+        return Ok(entries);
+    }
+    if let Some(bins) = meta["bin"].as_object() {
+        for (name, file) in bins {
+            entries.extend(file.as_str().and_then(|file| binary_entry(name, file)));
+        }
+        return Ok(entries);
+    }
+    let Some(dir) = meta["directories"]["bin"].as_str() else {
+        return Ok(entries);
+    };
+    let dir = PathBuf::from(dir);
+    for entry in fs::read_dir(base.join(&dir)).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let rel = dir.join(&file_name);
+        entries.extend(binary_entry(
+            &file_name.to_string_lossy(),
+            &rel.to_string_lossy(),
+        ));
+    }
+    Ok(entries)
+}
+
+fn package_binary(meta: &Value, base: &Path, requested: Option<&str>) -> Result<Option<PathBuf>> {
+    let bins = binary_entries(meta, base)?;
+    Ok(bins
+        .iter()
+        .find(|(bin, file)| requested.is_none_or(|name| bin == name) && base.join(file).is_file())
+        .map(|(_, file)| base.join(file))
+        .filter(|file| file.is_file()))
+}

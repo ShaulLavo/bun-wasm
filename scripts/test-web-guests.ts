@@ -38,10 +38,12 @@ async function fixture(directory: string, artifact: string) {
 export async function prepareWebGuestFixtures(directory: string, engine: WebGuestEngine) {
   const guest = await fixture(directory, webGuestArtifacts[engine]);
   const tools = await fixture(directory, "bun-tools.wasm");
+  const pm = await fixture(directory, "bun-pm.wasm");
   for (const field of ["bunHead", "bunTree", "sysrootReceiptSha256"] as const) {
     if (guest[field] !== tools[field]) throw new Error(`Web guest/tools fixture mismatch: ${field}`);
+    if (guest[field] !== pm[field]) throw new Error(`Web guest/pm fixture mismatch: ${field}`);
   }
-  return { engine, guest, tools };
+  return { engine, guest, tools, pm };
 }
 
 if (import.meta.main) {

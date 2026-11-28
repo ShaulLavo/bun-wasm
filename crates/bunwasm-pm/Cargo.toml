@@ -1,0 +1,78 @@
+[package]
+name = "bunwasm-pm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "On-demand upstream Bun package manager and workspace runner for wasm32-wasip1"
+autobins = false
+
+[[bin]]
+name = "bun-pm"
+path = "src/main.rs"
+
+[dependencies]
+bun_alloc = { path = "../../vendor/bun/src/bun_alloc" }
+bun_ast = { path = "../../vendor/bun/src/ast" }
+bun_bunfig = { path = "../../vendor/bun/src/bunfig" }
+bun_clap = { path = "../../vendor/bun/src/clap" }
+bun_collections = { path = "../../vendor/bun/src/collections" }
+bun_core = { path = "../../vendor/bun/src/bun_core" }
+bun_dotenv = { path = "../../vendor/bun/src/dotenv" }
+bun_errno = { path = "../../vendor/bun/src/errno" }
+bun_event_loop = { path = "../../vendor/bun/src/event_loop" }
+bun_glob = { path = "../../vendor/bun/src/glob" }
+bun_http = { path = "../../vendor/bun/src/http" }
+bun_http_types = { path = "../../vendor/bun/src/http_types" }
+bun_install = { path = "../../vendor/bun/src/install" }
+bun_install_types = { path = "../../vendor/bun/src/install_types" }
+bun_io = { path = "../../vendor/bun/src/io" }
+bun_js_parser = { path = "../../vendor/bun/src/js_parser" }
+bun_js_printer = { path = "../../vendor/bun/src/js_printer" }
+bun_libarchive = { path = "../../vendor/bun/src/libarchive" }
+bun_options_types = { path = "../../vendor/bun/src/options_types" }
+bun_parsers = { path = "../../vendor/bun/src/parsers" }
+bun_paths = { path = "../../vendor/bun/src/paths" }
+bun_picohttp = { path = "../../vendor/bun/src/picohttp" }
+bun_ptr = { path = "../../vendor/bun/src/ptr" }
+bun_resolver = { path = "../../vendor/bun/src/resolver" }
+bun_semver = { path = "../../vendor/bun/src/semver" }
+bun_spawn = { path = "../../vendor/bun/src/spawn" }
+bun_sys = { path = "../../vendor/bun/src/sys" }
+bun_threading = { path = "../../vendor/bun/src/threading" }
+bun_url = { path = "../../vendor/bun/src/url" }
+bun_uws = { path = "../../vendor/bun/src/uws" }
+bun_which = { path = "../../vendor/bun/src/which" }
+bun_wyhash = { path = "../../vendor/bun/src/wyhash" }
+bstr = "1"
+const_format = "0.2"
+flate2 = "1"
+regex-automata = "0.4"
+serde_json = "1"
+strum = { version = "0.26", features = ["derive"] }
+tar = "0.4"
+
+bunwasm-glue = { path = "../bunwasm-glue" }
+
+[target.'cfg(target_os = "wasi")'.dependencies]
+bunwasm-posix = { path = "../bunwasm-posix" }
+url = "2"
+
+# Used by upstream Bun CLI modules included via #[path] in src/cli.rs.
+[package.metadata.cargo-machete]
+ignored = [
+    "bstr",
+    "bun_bunfig",
+    "bun_clap",
+    "bun_collections",
+    "bun_glob",
+    "bun_install_types",
+    "bun_js_parser",
+    "bun_parsers",
+    "bun_resolver",
+    "bun_semver",
+    "bun_url",
+    "bun_which",
+    "bun_wyhash",
+    "const_format",
+    "strum",
+]

@@ -1,0 +1,538 @@
+From f8ffe86a92794df36a98d0162978ecf00e4d669c Mon Sep 17 00:00:00 2001
+From: Shaul Lavochkin <shaul9191@gmail.com>
+Date: Sun, 29 Nov 2026 01:27:18 +0200
+Subject: [PATCH 30/31] wasm: enable upstream bun_install on wasm32-wasip1
+
+---
+ src/install/Cargo.toml                        |  6 ++--
+ src/install/PackageInstall.rs                 |  8 ++---
+ src/install/PackageInstaller.rs               | 10 +++----
+ .../PackageManager/PackageManagerEnqueue.rs   | 23 ++++++++++++++
+ .../PackageManager/install_with_manager.rs    |  5 ++++
+ src/install/PackageManager/runTasks.rs        |  4 +++
+ .../PackageManager/security_scanner.rs        |  4 +--
+ src/install/TarballStream.rs                  | 10 +++++++
+ src/install/extract_tarball.rs                |  7 +++++
+ src/install/git_runner.rs                     |  6 ++--
+ src/install/hoisted_install.rs                |  9 ++++++
+ src/install/lib.rs                            |  6 ++++
+ src/install/lifecycle_script_runner.rs        | 19 ++++++++----
+ src/install/npm.rs                            |  9 ++++--
+ src/install/wasi_platform.rs                  | 30 +++++++++++++++++++
+ src/install_types/resolver_hooks.rs           |  9 +++++-
+ 16 files changed, 141 insertions(+), 24 deletions(-)
+ create mode 100644 src/install/wasi_platform.rs
+
+diff --git a/src/install/Cargo.toml b/src/install/Cargo.toml
+index a8a45c65..2ef7e58b 100644
+--- a/src/install/Cargo.toml
++++ b/src/install/Cargo.toml
+@@ -34,7 +34,6 @@ bun_clap.workspace = true
+ bun_core.workspace = true
+ bun_collections.workspace = true
+ bun_crash_handler.workspace = true
+-bun_dns.workspace = true
+ bun_dotenv.workspace = true
+ bun_errno.workspace = true
+ bun_event_loop.workspace = true
+@@ -47,7 +46,6 @@ bun_io.workspace = true
+ bun_js_parser.workspace = true
+ bun_js_printer.workspace = true
+ bun_libarchive.workspace = true
+-bun_libdeflate_sys.workspace = true
+ bun_ast.workspace = true
+ bun_options_types.workspace = true
+ bun_patch.workspace = true
+@@ -67,3 +65,7 @@ bun_url.workspace = true
+ bun_uws.workspace = true
+ bun_which.workspace = true
+ bun_wyhash.workspace = true
++
++[target.'cfg(not(target_os = "wasi"))'.dependencies]
++bun_dns.workspace = true
++bun_libdeflate_sys.workspace = true
+diff --git a/src/install/PackageInstall.rs b/src/install/PackageInstall.rs
+index f8862a62..cffc294b 100644
+--- a/src/install/PackageInstall.rs
++++ b/src/install/PackageInstall.rs
+@@ -1190,13 +1190,13 @@ impl<'a> PackageInstall<'a> {
+         let Ok(destination_dir) = self.node_modules.open_dir(root_node_modules_dir) else {
+             return false;
+         };
+-        #[cfg(unix)]
++        #[cfg(not(windows))]
+         {
+             if sys::fstatat(&destination_dir, patch_tag_path).is_err() {
+                 return false;
+             }
+         }
+-        #[cfg(not(unix))]
++        #[cfg(windows)]
+         {
+             match sys::openat(&destination_dir, patch_tag_path, sys::O::RDONLY, 0) {
+                 Err(_) => return false,
+@@ -1891,7 +1891,7 @@ impl PackageFiles<'_> {
+                         break;
+                     }
+                 };
+-                #[cfg(unix)]
++                #[cfg(not(windows))]
+                 {
+                     match entry.kind {
+                         EntryKind::Directory => {
+@@ -1934,7 +1934,7 @@ impl PackageFiles<'_> {
+                         _ => {}
+                     }
+                 }
+-                #[cfg(not(unix))]
++                #[cfg(windows)]
+                 {
+                     match entry.kind {
+                         EntryKind::File => {}
+diff --git a/src/install/PackageInstaller.rs b/src/install/PackageInstaller.rs
+index 24775418..dd268116 100644
+--- a/src/install/PackageInstaller.rs
++++ b/src/install/PackageInstaller.rs
+@@ -353,7 +353,7 @@ impl NodeModulesFolder {
+         res.map_err(|e| e.to_zig_err().into())
+     }
+ 
+-    #[cfg(unix)]
++    #[cfg(not(windows))]
+     fn path_z<'b>(&self, buf: &'b mut PathBuffer) -> crate::Result<&'b ZStr> {
+         if self.path.len() >= MAX_PATH_BYTES {
+             return Err(NAME_TOO_LONG);
+@@ -362,7 +362,7 @@ impl NodeModulesFolder {
+     }
+ 
+     pub(crate) fn open_dir(&self, root: &Dir) -> crate::Result<Dir> {
+-        #[cfg(unix)]
++        #[cfg(not(windows))]
+         {
+             let mut path_buf = bun_paths::path_buffer_pool::get();
+             let path_z = self.path_z(&mut path_buf)?;
+@@ -371,7 +371,7 @@ impl NodeModulesFolder {
+                 .map_err(|e| e.to_zig_err().into());
+         }
+ 
+-        #[cfg(not(unix))]
++        #[cfg(windows)]
+         {
+             return Ok(Dir::from_fd(
+                 bun_sys::open_dir_at_windows_a(
+@@ -388,7 +388,7 @@ impl NodeModulesFolder {
+     }
+ 
+     fn make_and_open_dir(&self, root: &Dir, lockfile: &Lockfile) -> crate::Result<Dir> {
+-        #[cfg(unix)]
++        #[cfg(not(windows))]
+         {
+             if lockfile.is_importer_tree_id(self.tree_id) {
+                 return Ok(root.make_open_path(self.path.as_slice(), Default::default())?);
+@@ -398,7 +398,7 @@ impl NodeModulesFolder {
+             Ok(package_install::make_open_real_dir(root, path)?)
+         }
+ 
+-        #[cfg(not(unix))]
++        #[cfg(windows)]
+         {
+             let _ = lockfile;
+             Ok(Dir::from_fd(
+diff --git a/src/install/PackageManager/PackageManagerEnqueue.rs b/src/install/PackageManager/PackageManagerEnqueue.rs
+index 5ac1acd4..bdb370c6 100644
+--- a/src/install/PackageManager/PackageManagerEnqueue.rs
++++ b/src/install/PackageManager/PackageManagerEnqueue.rs
+@@ -1893,6 +1893,29 @@ fn asked_version<'a>(
+             }
+         }
+     }
++    #[cfg(target_os = "wasi")]
++    {
++        let effective_version = replacement.as_ref().unwrap_or(&dependency.version);
++        if matches!(
++            effective_version.tag,
++            dependency::version::Tag::Npm | dependency::version::Tag::DistTag
++        ) {
++            let sub = crate::wasi_platform::substitute_package(
++                this.lockfile.str(&name),
++                this.lockfile.str(&effective_version.literal),
++            );
++            if let Some(sub_name) = sub {
++                let bytes = sub_name.as_bytes();
++                let mut sb = this.lockfile.string_builder();
++                sb.count(bytes);
++                let _ = sb.allocate();
++                name = sb.append(bytes);
++                sb.clamp();
++                name_hash = Semver::string::Builder::string_hash(bytes);
++            }
++        }
++    }
++
+     let replacement: &'a Option<dependency::Version> = replacement;
+     Ok(Asked {
+         name,
+diff --git a/src/install/PackageManager/install_with_manager.rs b/src/install/PackageManager/install_with_manager.rs
+index 08e54adb..e3002fb2 100644
+--- a/src/install/PackageManager/install_with_manager.rs
++++ b/src/install/PackageManager/install_with_manager.rs
+@@ -66,6 +66,7 @@ pub fn install_with_manager(
+ 
+     // Start resolving DNS for the default registry immediately.
+     // Unless you're behind a proxy.
++    #[cfg(not(target_os = "wasi"))]
+     if !manager.env().has_http_proxy()
+         && manager.options.offline != crate::package_manager_real::options::OfflineMode::Offline
+     {
+@@ -1220,6 +1221,10 @@ impl<const CHECK_PEERS: bool, const ONLY_PRE_PATCH: bool>
+             }
+         }
+ 
++        #[cfg(target_os = "wasi")]
++        if this.log_mut().has_errors() {
++            return true;
++        }
+         pending_tasks == 0 || (closure.stops_for_peers && this.is_ready_for_peers())
+     }
+ 
+diff --git a/src/install/PackageManager/runTasks.rs b/src/install/PackageManager/runTasks.rs
+index c67c0773..945117eb 100644
+--- a/src/install/PackageManager/runTasks.rs
++++ b/src/install/PackageManager/runTasks.rs
+@@ -1726,6 +1726,10 @@ pub(crate) fn download_outcome(
+             http::Error::Cert(_)
+                 | http::Error::ERR_TLS_CERT_ALTNAME_INVALID
+                 | http::Error::TooManyRedirects
++                | http::Error::InvalidURL
++                | http::Error::InvalidRedirectURL
++                | http::Error::UnsupportedProtocol
++                | http::Error::UnsupportedRedirectProtocol
+         )
+     );
+     // `connect_errno` is a Winsock code on Windows: WSAETIMEDOUT.
+diff --git a/src/install/PackageManager/security_scanner.rs b/src/install/PackageManager/security_scanner.rs
+index 3ba6a40d..1927df59 100644
+--- a/src/install/PackageManager/security_scanner.rs
++++ b/src/install/PackageManager/security_scanner.rs
+@@ -21,7 +21,7 @@ use bun_install::{
+     DependencyID, PackageID, PackageManager, invalid_dependency_id, invalid_package_id,
+ };
+ use bun_io::Loop as AsyncLoop;
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ use bun_io::pipe_reader::PosixFlags;
+ use bun_io::{BufferedReader, ReadState};
+ use bun_ptr::{RefCount, RefPtr};
+@@ -911,7 +911,7 @@ impl<'a> SecurityScanSubprocess<'a> {
+     /// spawn machinery. The child's end is dup'd to fd 4 and closed in the
+     /// parent by spawn's to_close_at_end list. The parent's
+     /// end comes back via spawned.extra_pipes.
+-    #[cfg(unix)]
++    #[cfg(not(windows))]
+     fn spawn_posix(
+         &mut self,
+         argv: &[&CStr],
+diff --git a/src/install/TarballStream.rs b/src/install/TarballStream.rs
+index eb913f97..b5d56299 100644
+--- a/src/install/TarballStream.rs
++++ b/src/install/TarballStream.rs
+@@ -18,6 +18,8 @@
+ //! resolve thread pool without ever parking a worker on a condvar, and
+ //! without holding the full compressed or decompressed tarball in memory.
+ 
++#![cfg_attr(target_os = "wasi", allow(dead_code, unused_imports))]
++
+ use core::ffi::{c_int, c_void};
+ use core::mem::ManuallyDrop;
+ use core::sync::atomic::{AtomicBool, Ordering};
+@@ -358,6 +360,13 @@ impl TarballStream {
+     /// `&mut TarballStream` across those accesses. May free `*this` (via
+     /// `finish`) — caller must not touch `this` after return.
+     unsafe fn drain(this: *mut Self) {
++        #[cfg(target_os = "wasi")]
++        {
++            let _ = this;
++            unreachable!("streaming extraction is disabled on WASI");
++        }
++        #[cfg(not(target_os = "wasi"))]
++        {
+         Output::Source::configure_thread();
+ 
+         // SAFETY: see fn-level # Safety — `this` is live; raw-ptr field
+@@ -452,6 +461,7 @@ impl TarballStream {
+                 return;
+             }
+         } // unsafe
++        }
+     }
+ 
+     /// Move any bytes still sitting in `pending` into `reading` so the read
+diff --git a/src/install/extract_tarball.rs b/src/install/extract_tarball.rs
+index 8d377c76..f9faa168 100644
+--- a/src/install/extract_tarball.rs
++++ b/src/install/extract_tarball.rs
+@@ -180,6 +180,9 @@ thread_local! {
+ }
+ 
+ pub(crate) fn uses_streaming_extraction() -> bool {
++    if cfg!(target_os = "wasi") {
++        return false;
++    }
+     !bun_core::env_var::feature_flag::BUN_FEATURE_FLAG_DISABLE_STREAMING_INSTALL
+         .get()
+         .unwrap_or(false)
+@@ -306,7 +309,11 @@ impl ExtractTarball {
+             // so hand it the compressed bytes and never buffer the full tar.
+             // Small tarballs still try libdeflate first for speed; the gzip
+             // ISIZE trailer (size mod 2^32) is only trusted when small.
++            #[cfg(not(target_os = "wasi"))]
+             let mut decompressed_in_memory = false;
++            #[cfg(target_os = "wasi")]
++            let decompressed_in_memory = false;
++            #[cfg(not(target_os = "wasi"))]
+             if bun_core::FeatureFlags::is_libdeflate_enabled() && tgz_bytes.len() > 16 {
+                 let isize: u32 = u32::from_le_bytes(
+                     tgz_bytes[tgz_bytes.len() - 4..][..4]
+diff --git a/src/install/git_runner.rs b/src/install/git_runner.rs
+index a747a441..b565c6f3 100644
+--- a/src/install/git_runner.rs
++++ b/src/install/git_runner.rs
+@@ -16,7 +16,7 @@ use bun_io::BufferedReader;
+ use bun_io::{FilePollFlag, PosixFlags};
+ use bun_paths as Path;
+ use bun_ptr::{BackRef, JsCell, RefPtr, ThisPtr};
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ use bun_spawn::SpawnResultExt as _;
+ use bun_spawn::{Process, ProcessHandle, Rusage, SpawnEnv, SpawnOptions, Status};
+ use bun_sys::Fd;
+@@ -1233,9 +1233,9 @@ impl GitSubprocess {
+         // Windows: the `uv::Pipe` allocations are ours until the spawn succeeds.
+         let spawn_options = SpawnOptions {
+             stdin: bun_spawn::Stdio::Ignore,
+-            #[cfg(unix)]
++            #[cfg(not(windows))]
+             stdout: bun_spawn::Stdio::Buffer,
+-            #[cfg(unix)]
++            #[cfg(not(windows))]
+             stderr: bun_spawn::Stdio::Buffer,
+             #[cfg(windows)]
+             stdout: bun_spawn::Stdio::Buffer(bun_core::heap::into_raw(Box::new(
+diff --git a/src/install/hoisted_install.rs b/src/install/hoisted_install.rs
+index 32a93e9c..51b2e65f 100644
+--- a/src/install/hoisted_install.rs
++++ b/src/install/hoisted_install.rs
+@@ -122,6 +122,11 @@ fn run_tasks_until_done(
+                 );
+             }
+ 
++            #[cfg(target_os = "wasi")]
++            if manager.log_mut().has_errors() || closure.installer.summary.fail > 0 {
++                return true;
++            }
++
+             match closure.links {
+                 Some(links) => links.load(Ordering::Acquire) == 0,
+                 None => {
+@@ -549,6 +554,10 @@ pub(crate) fn install_hoisted_packages(
+             if this.pending_task_count() == 0 || !this.options.do_.install_packages() {
+                 break;
+             }
++            #[cfg(target_os = "wasi")]
++            if this.log_mut().has_errors() || installer.summary.fail > 0 {
++                break;
++            }
+             run_tasks_until_done(mgr_ptr, &mut installer, None)?;
+         }
+         installer.deferred = None;
+diff --git a/src/install/lib.rs b/src/install/lib.rs
+index aa762461..52f57e5a 100644
+--- a/src/install/lib.rs
++++ b/src/install/lib.rs
+@@ -1,4 +1,5 @@
+ #![allow(nonstandard_style)]
++#![cfg_attr(target_os = "wasi", allow(dead_code, unused_imports, unused_variables))]
+ #![feature(adt_const_params)]
+ 
+ // ──────────────────────────────────────────────────────────────────────────
+@@ -118,6 +119,8 @@ pub mod hoisted_install;
+ pub mod isolated_install;
+ pub mod lifecycle_script_runner;
+ pub mod migration;
++#[cfg(target_os = "wasi")]
++pub(crate) mod wasi_platform;
+ #[path = "PackageInstall.rs"]
+ pub mod package_install;
+ #[path = "PackageInstaller.rs"]
+@@ -1066,7 +1069,10 @@ pub enum TaskCallbackContext {
+ }
+ 
+ // One per waiter in `task_queue`.
++#[cfg(target_pointer_width = "64")]
+ const _: () = assert!(core::mem::size_of::<TaskCallbackContext>() == 32);
++#[cfg(target_pointer_width = "32")]
++const _: () = assert!(core::mem::size_of::<TaskCallbackContext>() <= 32);
+ 
+ // We can't know all the packages we need until we've downloaded all the packages
+ // The easy way would be:
+diff --git a/src/install/lifecycle_script_runner.rs b/src/install/lifecycle_script_runner.rs
+index 8f92cfb7..4dc15973 100644
+--- a/src/install/lifecycle_script_runner.rs
++++ b/src/install/lifecycle_script_runner.rs
+@@ -14,12 +14,12 @@ use bun_io::heap as io_heap;
+ use bun_io::{FilePollFlag, PosixFlags};
+ 
+ use bun_core::ZStr;
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ use bun_spawn::SpawnResultExt as _;
+ use bun_spawn::{
+     Process, ProcessExit, ProcessExitKind, ProcessHandle, Rusage, SpawnOptions, Status,
+ };
+-#[cfg(unix)]
++#[cfg(not(windows))]
+ use bun_sys::Fd;
+ // `BufferedReaderParent::loop_` is typed `*mut bun_uws::Loop` (the
+ // `bun_io::Loop` is the trait's nominal: `us_loop_t` on POSIX, `uv_loop_t`
+@@ -334,7 +334,12 @@ impl<'a> ScriptArgv<'a> {
+         let (null, script) = (core::ptr::null(), script.as_ptr());
+         let (exec, no_env_file) = (c"exec".as_ptr(), c"--no-env-file".as_ptr());
+         let argv = match shell {
+-            Some(sh) if cfg!(unix) => [sh.as_ptr(), c"-c".as_ptr(), script, null, null],
++            Some(sh) if cfg!(any(unix, target_os = "wasi")) => {
++                [sh.as_ptr(), c"-c".as_ptr(), script, null, null]
++            }
++            None if cfg!(target_os = "wasi") => {
++                [c"/bin/sh".as_ptr(), c"-c".as_ptr(), script, null, null]
++            }
+             _ => [
+                 bun_core::self_exe_path()?.as_ptr(),
+                 exec,
+@@ -700,11 +705,15 @@ impl<'a> LifecycleScriptSubprocess<'a> {
+                 } else if log_level.is_verbose() || foreground {
+                     bun_spawn::Stdio::Inherit
+                 } else {
+-                    #[cfg(unix)]
++                    #[cfg(target_os = "wasi")]
++                    {
++                        bun_spawn::Stdio::Inherit
++                    }
++                    #[cfg(all(not(windows), not(target_os = "wasi")))]
+                     {
+                         bun_spawn::Stdio::Buffer
+                     }
+-                    #[cfg(not(unix))]
++                    #[cfg(windows)]
+                     {
+                         // Ownership of this raw heap allocation transfers to
+                         // `spawn_process_windows`, which `heap::take`s it into
+diff --git a/src/install/npm.rs b/src/install/npm.rs
+index 8451545d..481c170b 100644
+--- a/src/install/npm.rs
++++ b/src/install/npm.rs
+@@ -1322,9 +1322,9 @@ pub mod package_manifest {
+             #[allow(unused_labels)]
+             let file: File = 'brk: {
+                 let flags = bun_sys::O::WRONLY;
+-                #[cfg(unix)]
++                #[cfg(not(windows))]
+                 let mask = 0o664;
+-                #[cfg(not(unix))]
++                #[cfg(windows)]
+                 let mask = 0;
+ 
+                 // Do our best to use O_TMPFILE, so that if this process is interrupted, we don't leave a temporary file behind.
+@@ -2445,6 +2445,11 @@ impl PackageManifest {
+         // `IntoStr`; the Source only lives for the duration of this function,
+         // so pass the caller's buffers through directly without manufacturing
+         // `'static` references here (PORTING.md §Forbidden lifetime extension).
++        #[cfg(target_os = "wasi")]
++        let adapted_json = crate::wasi_platform::adapt_packument_json(expected_name, json_buffer);
++        #[cfg(target_os = "wasi")]
++        let json_buffer = adapted_json.as_deref().unwrap_or(json_buffer);
++
+         let source = bun_ast::Source::init_path_string(expected_name, json_buffer);
+         initialize_store();
+         // `initialize_mini_store` deliberately keeps the allocator pushed
+diff --git a/src/install/wasi_platform.rs b/src/install/wasi_platform.rs
+new file mode 100644
+index 00000000..53fbf81a
+--- /dev/null
++++ b/src/install/wasi_platform.rs
+@@ -0,0 +1,30 @@
++//! WASI hooks for explicit WASM platform-distribution substitutions and
++//! packument adaptations owned by `bunwasm-pm`.
++
++unsafe extern "Rust" {
++    fn __bun_wasi_substitute_package(
++        package_name: &[u8],
++        version_literal: &[u8],
++    ) -> Option<&'static str>;
++
++    fn __bun_wasi_adapt_packument_json(
++        expected_name: &[u8],
++        json_buffer: &[u8],
++    ) -> Option<Vec<u8>>;
++}
++
++pub(crate) fn substitute_package(
++    package_name: &[u8],
++    version_literal: &[u8],
++) -> Option<&'static str> {
++    // SAFETY: linked by `bunwasm-pm`.
++    unsafe { __bun_wasi_substitute_package(package_name, version_literal) }
++}
++
++pub(crate) fn adapt_packument_json(
++    expected_name: &[u8],
++    json_buffer: &[u8],
++) -> Option<Vec<u8>> {
++    // SAFETY: linked by `bunwasm-pm`.
++    unsafe { __bun_wasi_adapt_packument_json(expected_name, json_buffer) }
++}
+diff --git a/src/install_types/resolver_hooks.rs b/src/install_types/resolver_hooks.rs
+index 390a5206..b0319ce1 100644
+--- a/src/install_types/resolver_hooks.rs
++++ b/src/install_types/resolver_hooks.rs
+@@ -818,6 +818,8 @@ impl OperatingSystem {
+ 
+     #[cfg(all(target_os = "linux", not(target_os = "android")))]
+     pub const CURRENT: Self = Self(Self::LINUX);
++    #[cfg(target_os = "wasi")]
++    pub const CURRENT: Self = Self(Self::LINUX);
+     #[cfg(target_os = "android")]
+     pub const CURRENT: Self = Self(Self::ANDROID);
+     #[cfg(target_os = "macos")]
+@@ -926,6 +928,7 @@ impl Architecture {
+     pub(crate) const S390X: u16 = 1 << 9;
+     pub(crate) const X32: u16 = 1 << 10;
+     pub(crate) const X64: u16 = 1 << 11;
++    pub(crate) const WASM32: u16 = 1 << 12;
+ 
+     pub const ALL_VALUE: u16 = Self::ARM
+         | Self::ARM64
+@@ -937,12 +940,15 @@ impl Architecture {
+         | Self::S390
+         | Self::S390X
+         | Self::X32
+-        | Self::X64;
++        | Self::X64
++        | Self::WASM32;
+ 
+     #[cfg(target_arch = "aarch64")]
+     pub const CURRENT: Self = Self(Self::ARM64);
+     #[cfg(target_arch = "x86_64")]
+     pub const CURRENT: Self = Self(Self::X64);
++    #[cfg(target_arch = "wasm32")]
++    pub const CURRENT: Self = Self(Self::WASM32);
+ 
+     #[inline]
+     pub fn is_match(self, target: Self) -> bool {
+@@ -962,6 +968,7 @@ negatable_names! { Architecture: u16, ARCHITECTURE_NAMES => [
+     b"arm" => ARM, b"ppc" => PPC, b"x32" => X32, b"x64" => X64,
+     b"ia32" => IA32, b"mips" => MIPS, b"s390" => S390,
+     b"arm64" => ARM64, b"ppc64" => PPC64, b"s390x" => S390X, b"mipsel" => MIPSEL,
++    b"wasm32" => WASM32,
+ ] }
+ 
+ // ─── Repository (data) ────────────────────────────────────────────────────

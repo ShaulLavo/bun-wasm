@@ -202,6 +202,23 @@ pub unsafe extern "C" fn bunwasm_fd_path(fd: c_int, buf: *mut u8, cap: usize) ->
     path.len() as isize
 }
 
+/// WASI has no `fchdir`; resolve the directory descriptor via our open-fd table
+/// and call `chdir`.
+#[unsafe(no_mangle)]
+pub extern "C" fn fchdir(fd: c_int) -> c_int {
+    let Some(path) = path_of(fd) else {
+        return crate::fail(libc::EBADF);
+    };
+    let path = canonicalize(&path);
+    let Ok(text) = core::str::from_utf8(&path) else {
+        return crate::fail(libc::ENOENT);
+    };
+    match std::env::set_current_dir(text) {
+        Ok(()) => 0,
+        Err(err) => crate::fail(err.raw_os_error().unwrap_or(libc::ENOENT)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::join;
