@@ -102,6 +102,8 @@ function formatDiagnostic(diagnostic: Diagnostic): string {
 
 const skippedNestedDirs = new Set([".git", ".ci-bun-cache", "node_modules", "target", "vendor", "dist"]);
 const oxlintConfigNames = new Set([
+  ".eslintignore",
+  ".oxlintignore",
   ".oxlintrc.json",
   ".oxlintrc.jsonc",
   "oxlint.config.ts",
@@ -111,6 +113,15 @@ const oxlintConfigNames = new Set([
   "oxlint.config.mjs",
   "oxlint.config.cjs",
 ]);
+
+function verifyNoRootExtraOxlintFiles(): void {
+  for (const name of oxlintConfigNames) {
+    if (name === ".oxlintrc.json") continue;
+    if (existsSync(resolve(root, name))) {
+      throw new Error(`unexpected oxlint config or ignore file: ${name}`);
+    }
+  }
+}
 
 export function verifyNoNestedConfigs(filenames: ReadonlySet<string>, label: string, dir = root): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -154,6 +165,24 @@ function collectLintableFiles(ignoreMatchers: readonly Bun.Glob[]): string[] {
   return out;
 }
 
+function visitFunctionLikeChildren(
+  node: ts.SignatureDeclaration,
+  inConditional: boolean,
+  visit: (child: ts.Node, childInConditional: boolean) => void,
+): void {
+  ts.forEachChild(node, child => {
+    if ((child === node.name && ts.isComputedPropertyName(child)) || ts.isDecorator(child)) {
+      visit(child, inConditional);
+      return;
+    }
+    if (ts.isParameter(child)) {
+      ts.forEachChild(child, paramChild => visit(paramChild, ts.isDecorator(paramChild) ? inConditional : false));
+      return;
+    }
+    visit(child, false);
+  });
+}
+
 function collectAstNestedTernariesInFile(
   fileCache: Map<string, CachedFile>,
   filename: string,
@@ -182,10 +211,7 @@ function collectAstNestedTernariesInFile(
       return;
     }
     if (ts.isFunctionLike(node)) {
-      ts.forEachChild(node, child => {
-        const keep = child === node.name && ts.isComputedPropertyName(child);
-        visit(child, keep ? inConditional : false);
-      });
+      visitFunctionLikeChildren(node, inConditional, visit);
       return;
     }
     const nextInConditional = ts.isClassStaticBlockDeclaration(node) ? false : inConditional;
@@ -334,6 +360,7 @@ function verifyOxlintConfig(): void {
 }
 
 function runOxlint(): Diagnostic[] {
+  verifyNoRootExtraOxlintFiles();
   verifyNoNestedConfigs(oxlintConfigNames, "oxlint config");
   verifyOxlintConfig();
   const oxlint = resolve(root, "node_modules/.bin/oxlint");

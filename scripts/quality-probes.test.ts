@@ -44,6 +44,12 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
   withProbe("src/quality-ternary-cond-probe.ts", "export const pickCond = (x: boolean, y: boolean) => (x ? y : false) ? 1 : 0;\n", () => rejectsGate("lint", "no-nested-ternary"));
   withProbe("src/quality-ternary-expr-probe.ts", "export const pickExpr = (x: boolean, y: boolean) => x ? 0 : 1 + (y ? 2 : 3);\n", () => rejectsGate("lint", "no-nested-ternary"));
   withProbe("src/quality-ternary-computed-probe.ts", 'export const pickMethod = (enabled: boolean, choose: boolean) => enabled ? { [choose ? "left" : "right"]() {} } : {};\n', () => rejectsGate("lint", "no-nested-ternary"));
+  withProbe(
+    "src/quality-ternary-decorator-probe.ts",
+    "function a(_t: unknown, _c: ClassMethodDecoratorContext) {}\nfunction b(_t: unknown, _c: ClassMethodDecoratorContext) {}\nexport const pickDec = (x: boolean, y: boolean) => x ? class { @(y ? a : b) m() {} } : undefined;\n",
+    () => rejectsGate("lint", "no-nested-ternary"),
+  );
+  withProbe(".eslintignore", "src/**\n", () => rejectsGate("lint", "unexpected oxlint config or ignore file: .eslintignore"));
   const baselineFile = resolve(root, "src/engine-kind.ts");
   const original = readFileSync(baselineFile, "utf8");
   const grandfatheredBody = [
