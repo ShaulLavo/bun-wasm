@@ -305,7 +305,8 @@ function verifyOxlintConfig(): void {
 
 const protectedInlineRulePattern = /(?:^|\/)(?:no-nested-ternary|no-else-return|max-depth|no-cycle)$/;
 const rustWhitespacePattern = /\p{White_Space}/u;
-const rustTrimPattern = /^\p{White_Space}+|\p{White_Space}+$/gu;
+const rustTrimStartPattern = /^\p{White_Space}+/u;
+const unusedDisableDirectiveMessagePattern = /^Unused (?:oxlint|eslint)-disable directive\b/;
 const escapedCallsiteBlanket = "oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.";
 const escapedCallsiteNextLine = "return e\\u0076al(code);";
 
@@ -321,9 +322,9 @@ function isRustWhitespace(ch: string | undefined): boolean {
 }
 
 function stripCommentDelimiters(raw: string): string {
-  if (raw.startsWith("/*") && raw.endsWith("*/")) return raw.slice(2, -2).replace(rustTrimPattern, "");
-  if (raw.startsWith("//")) return raw.slice(2).replace(rustTrimPattern, "");
-  return raw.replace(rustTrimPattern, "");
+  if (raw.startsWith("/*") && raw.endsWith("*/")) return raw.slice(2, -2).replace(rustTrimStartPattern, "");
+  if (raw.startsWith("//")) return raw.slice(2).replace(rustTrimStartPattern, "");
+  return raw.replace(rustTrimStartPattern, "");
 }
 
 // Mirrors oxc_linter's match_directive + collect_rule_names (oxlint v1.88.0) so
@@ -382,12 +383,12 @@ function checkDisableDirectiveSpan(
   span: Span,
   usedEscaped: Set<string>,
 ): string | undefined {
-  const raw = bytes.subarray(span.offset, span.offset + span.length).toString("utf8").replace(rustTrimPattern, "");
+  const raw = bytes.subarray(span.offset, span.offset + span.length).toString("utf8");
   const body = stripCommentDelimiters(raw);
   const directiveRest = matchOxlintDirectiveRest(body);
   if (
     filename === "tests/async-context-runtime/escaped-callsite.mjs"
-    && body === escapedCallsiteBlanket
+    && body.trimEnd() === escapedCallsiteBlanket
     && !usedEscaped.has(filename)
   ) {
     const text = bytes.toString("utf8");
@@ -410,7 +411,7 @@ function collectDirectiveFailures(diagnostics: readonly Diagnostic[]): string[] 
   const usedEscaped = new Set<string>();
   const failures: string[] = [];
   for (const diagnostic of diagnostics) {
-    if (!diagnostic.message.includes("disable directive")) continue;
+    if (!unusedDisableDirectiveMessagePattern.test(diagnostic.message)) continue;
     const span = diagnostic.labels?.[0]?.span;
     if (!span || span.offset < 0 || span.length <= 0) {
       failures.push(`${diagnostic.filename}: disallowed inline lint suppression`);

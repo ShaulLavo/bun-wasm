@@ -87,11 +87,16 @@ test("lint rejects new nested ternaries, component violations, ignore overrides,
   );
   withProbe(
     "src/quality-inline-single-hyphen-probe.ts",
-    "// oxlint-disable-next-line no-unused-vars - fixture rationale\nconst reviewUnused = 1;\n// oxlint-disable-next-line no-unused-vars-- The text no-nested-ternary is in the description.\nconst reviewUnused2 = 2;\nexport const reviewUsed = 3;\n",
+    "// oxlint-disable-next-line no-unused-vars - fixture rationale\nconst reviewUnused = 1;\n// oxlint-disable-next-line no-unused-vars-- The text no-nested-ternary is in the description.\nconst reviewUnused2 = 2;\n/* eslint-disable no-unused-vars */\nconst reviewUnused3 = 3;\n/* eslint-enable no-unused-vars, no-console */\nexport const reviewUsed = 4;\n",
     () => {
       const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
       expect(ok.status, ok.stdout + ok.stderr).toBe(0);
     },
+  );
+  withProbe(
+    "src/quality-inline-trailing-space-blanket-probe.ts",
+    "/* oxlint-disable - */\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+    () => rejectsGate("lint", "disallowed inline lint suppression"),
   );
   withProbe(
     "src/quality-inline-hyphen-word-probe.ts",
