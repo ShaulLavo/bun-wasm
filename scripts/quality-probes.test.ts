@@ -59,8 +59,16 @@ test("lint rejects new nested ternaries, component violations, ignore overrides,
   );
   withProbe(
     "sandbox/template-vite-vue/src/QualityVueDisableProbe.vue",
-    '<script setup lang="ts">\nconst url = "https://example.com"; const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3; // oxlint-disable-line no-nested-ternary\nglobalThis.console.log(url, pick(true, false));\n</script>\n',
+    '<script setup lang="ts">\nconst quote = `"`; /* oxlint-disable no-nested-ternary */ const otherQuote = `"`;\nconst pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\nglobalThis.console.log(quote, otherQuote, pick(true, false));\n</script>\n',
     () => rejectsGate("lint", "disallowed inline lint suppression"),
+  );
+  withProbe(
+    "sandbox/template-vite-vue/src/QualityVueSafeTemplateProbe.vue",
+    '<script setup lang="ts">\nconst s = `/* oxlint-disable no-nested-ternary */`;\nglobalThis.console.log(s);\n</script>\n',
+    () => {
+      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    },
   );
   withProbe(
     "src/quality-inline-blanket-probe.ts",

@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { extname, relative, resolve } from "node:path";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join, relative, resolve } from "node:path";
 import ts from "typescript-api";
 import { resolveBaseRef } from "./quality-duplicates";
 
@@ -304,8 +305,6 @@ function verifyOxlintConfig(): void {
 
 const protectedInlineRulePattern = /\b(?:no-nested-ternary|no-else-return|max-depth|no-cycle)\b/;
 const disableDirectivePattern = /^(?:oxlint|eslint)-disable(?:-next-line|-line)?(?=$|[\s,])([\s\S]*)$/;
-const inlineConfigPattern = /^(?:oxlint|eslint)\s+([\s\S]+)$/;
-
 const escapedCallsiteBlanket = "oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.";
 const escapedCallsiteNextLine = "return e\\u0076al(code);";
 
@@ -316,99 +315,89 @@ function nextLineAfter(text: string, offset: number): string {
   return text.slice(nl + 1, end === -1 ? text.length : end).trim();
 }
 
-function checkCommentDirective(
+function stripCommentDelimiters(raw: string): string {
+  if (raw.startsWith("/*") && raw.endsWith("*/")) return raw.slice(2, -2).trim();
+  if (raw.startsWith("//")) return raw.slice(2).trim();
+  return raw.trim();
+}
+
+function checkDisableDirectiveSpan(
   filename: string,
-  sourceText: string,
-  commentStart: number,
-  commentEnd: number,
-  isBlock: boolean,
-  state: { usedEscapedException: boolean },
+  bytes: Buffer,
+  span: Span,
+  usedEscaped: Set<string>,
 ): string | undefined {
-  const raw = sourceText.slice(commentStart, commentEnd);
-  const body = (isBlock ? raw.slice(2, -2) : raw.slice(2)).trim();
+  const raw = bytes.subarray(span.offset, span.offset + span.length).toString("utf8").trim();
+  const body = stripCommentDelimiters(raw);
+  if (/^(?:oxlint|eslint)-enable(?=$|[\s,])/.test(body)) return undefined;
   const disable = disableDirectivePattern.exec(body);
-  if (disable) {
-    if (
-      !state.usedEscapedException
-      && filename === "tests/async-context-runtime/escaped-callsite.mjs"
-      && body === escapedCallsiteBlanket
-      && nextLineAfter(sourceText, commentEnd) === escapedCallsiteNextLine
-    ) {
-      state.usedEscapedException = true;
+  const rulePart = disable ? disable[1]!.split(/\s+--(?:\s|$)/)[0]!.trim() : "";
+  if (
+    filename === "tests/async-context-runtime/escaped-callsite.mjs"
+    && body === escapedCallsiteBlanket
+    && !usedEscaped.has(filename)
+  ) {
+    const text = bytes.toString("utf8");
+    const endUtf16 = bytes.subarray(0, span.offset + span.length).toString("utf8").length;
+    if (nextLineAfter(text, endUtf16) === escapedCallsiteNextLine) {
+      usedEscaped.add(filename);
       return undefined;
     }
-    const rulePart = disable[1]!.split(/\s+--(?:\s|$)/)[0]!.trim();
-    if (rulePart.length === 0 || protectedInlineRulePattern.test(rulePart)) {
-      return `${filename}: disallowed inline lint suppression (${body.split(/\r?\n/)[0]!.trim()})`;
-    }
-    return undefined;
   }
-  if (isBlock) {
-    const inlineCfg = inlineConfigPattern.exec(body);
-    if (inlineCfg && protectedInlineRulePattern.test(inlineCfg[1]!)) {
-      return `${filename}: disallowed inline lint configuration (${body.split(/\r?\n/)[0]!.trim()})`;
-    }
+  if (!disable || rulePart.length === 0 || protectedInlineRulePattern.test(rulePart)) {
+    return `${filename}: disallowed inline lint suppression (${body.split(/\r?\n/)[0]!.trim()})`;
   }
   return undefined;
 }
 
-function inspectCommentRanges(
-  filename: string,
-  text: string,
-  ranges: readonly ts.CommentRange[] | undefined,
-  seen: Set<number>,
-  state: { usedEscapedException: boolean },
-  failures: string[],
-): void {
-  if (!ranges) return;
-  for (const range of ranges) {
-    if (seen.has(range.pos)) continue;
-    seen.add(range.pos);
-    const err = checkCommentDirective(
-      filename,
-      text,
-      range.pos,
-      range.end,
-      range.kind === ts.SyntaxKind.MultiLineCommentTrivia,
-      state,
-    );
-    if (err) failures.push(err);
-  }
-}
-
-const componentCommentPattern = /"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|(\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)/g;
-
-function collectDisallowedDirectivesInFile(filename: string, failures: string[]): void {
-  const text = readFileSync(resolve(root, filename), "utf8");
-  if (!text.includes("oxlint") && !text.includes("eslint")) return;
-  const state = { usedEscapedException: false };
-  if (astLintableExtensions.has(extname(filename).toLowerCase())) {
-    const sourceFile = ts.createSourceFile(filename, text, ts.ScriptTarget.Latest, true, scriptKindFor(filename));
-    const seen = new Set<number>();
-    const visit = (node: ts.Node): void => {
-      inspectCommentRanges(filename, text, ts.getLeadingCommentRanges(text, node.pos), seen, state, failures);
-      inspectCommentRanges(filename, text, ts.getTrailingCommentRanges(text, node.end), seen, state, failures);
-      for (const child of node.getChildren(sourceFile)) visit(child);
-    };
-    visit(sourceFile);
-    return;
-  }
-  for (const match of text.matchAll(componentCommentPattern)) {
-    const raw = match[1];
-    if (!raw) continue;
-    const start = match.index ?? 0;
-    const err = checkCommentDirective(filename, text, start, start + raw.length, raw.startsWith("/*"), state);
-    if (err) failures.push(err);
-  }
-}
-
-function verifyNoDisallowedInlineDirectives(files: readonly string[]): void {
+function collectDirectiveFailures(diagnostics: readonly Diagnostic[]): string[] {
+  const bytesCache = new Map<string, Buffer>();
+  const usedEscaped = new Set<string>();
   const failures: string[] = [];
-  for (const filename of files) {
-    collectDisallowedDirectivesInFile(filename, failures);
+  for (const diagnostic of diagnostics) {
+    if (!diagnostic.message.includes("disable directive")) continue;
+    const span = diagnostic.labels?.[0]?.span;
+    if (!span || span.offset < 0 || span.length <= 0) {
+      failures.push(`${diagnostic.filename}: disallowed inline lint suppression`);
+      continue;
+    }
+    let bytes = bytesCache.get(diagnostic.filename);
+    if (!bytes) {
+      bytes = readFileSync(resolve(root, diagnostic.filename));
+      bytesCache.set(diagnostic.filename, bytes);
+    }
+    const err = checkDisableDirectiveSpan(diagnostic.filename, bytes, span, usedEscaped);
+    if (err) failures.push(err);
   }
-  if (failures.length > 0) {
-    throw new Error(failures.join("\n"));
+  return failures;
+}
+
+function verifyNoDisallowedInlineDirectives(oxlint: string, files: readonly string[]): void {
+  const candidates = files.filter(filename => readFileSync(resolve(root, filename), "utf8").includes("disable"));
+  if (candidates.length === 0) return;
+  const scratch = mkdtempSync(join(tmpdir(), "bun-wasm-oxlint-directives-"));
+  try {
+    const emptyConfig = join(scratch, "empty.json");
+    writeFileSync(emptyConfig, '{"categories":{"correctness":"off"},"rules":{}}\n');
+    const args = [
+      "--config", emptyConfig, "--no-ignore", "-A", "all",
+      "--report-unused-disable-directives-severity=error", "--format", "json", "--",
+    ].concat(candidates);
+    const result = spawnSync(oxlint, args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    if (result.error) throw result.error;
+    if (!result.stdout.trim()) {
+      if (result.status !== 0) {
+        process.stderr.write(result.stderr);
+        process.exit(result.status ?? 1);
+      }
+      return;
+    }
+    const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[] };
+    if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint directive JSON output");
+    const failures = collectDirectiveFailures(parsed.diagnostics);
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -417,8 +406,8 @@ function runOxlint(): Diagnostic[] {
   verifyNoNestedConfigs(oxlintConfigNames, "oxlint config");
   verifyOxlintConfig();
   const files = collectLintableFiles(loadOxlintIgnoreMatchers());
-  verifyNoDisallowedInlineDirectives(files);
   const oxlint = resolve(root, "node_modules/.bin/oxlint");
+  verifyNoDisallowedInlineDirectives(oxlint, files);
   const args = ["--config", resolve(root, ".oxlintrc.json"), "--no-ignore", "--deny-warnings", "--format", "json", "--"]
     .concat(files);
   const result = spawnSync(oxlint, args, {
