@@ -200,19 +200,99 @@ function lineOffsetAt(text: string, utf16Index: number): number {
   return lines;
 }
 
-function componentScriptKind(filename: string, openTag: string): ts.ScriptKind {
-  const langMatch = /\blang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(openTag);
-  const lang = (langMatch?.[1] ?? langMatch?.[2] ?? langMatch?.[3] ?? "").toLowerCase();
-  if (lang === "tsx") return ts.ScriptKind.TSX;
-  if (lang === "jsx") return ts.ScriptKind.JSX;
-  if (lang === "ts" || (lang === "" && extname(filename).toLowerCase() === ".astro")) return ts.ScriptKind.TS;
+function componentScriptKindFromLang(filename: string, lang: string): ts.ScriptKind {
+  const normalized = lang.toLowerCase();
+  if (normalized === "tsx") return ts.ScriptKind.TSX;
+  if (normalized === "jsx") return ts.ScriptKind.JSX;
+  if (normalized === "ts" || (normalized === "" && extname(filename).toLowerCase() === ".astro")) {
+    return ts.ScriptKind.TS;
+  }
   return ts.ScriptKind.JS;
 }
 
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameChar(code: number): boolean {
+  return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 45 || code === 58 || code === 95;
+}
+
+function isHtmlSpace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+}
+
+function skipHtmlSpace(text: string, pos: number): number {
+  let i = pos;
+  while (i < text.length && isHtmlSpace(text.charCodeAt(i))) i++;
+  return i;
+}
+
+function readAttrValue(text: string, pos: number): { value: string; next: number } {
+  const quote = text.charCodeAt(pos);
+  if (quote === 34 || quote === 39) {
+    const end = text.indexOf(String.fromCharCode(quote), pos + 1);
+    if (end === -1) return { value: text.slice(pos + 1), next: text.length };
+    return { value: text.slice(pos + 1, end), next: end + 1 };
+  }
+  let end = pos;
+  while (end < text.length && !isHtmlSpace(text.charCodeAt(end)) && text.charCodeAt(end) !== 62) end++;
+  return { value: text.slice(pos, end), next: end };
+}
+
+function parseOpenTag(text: string, startAfterName: number): { end: number; selfClosing: boolean; lang: string } {
+  let i = startAfterName;
+  let lang = "";
+  while (i < text.length) {
+    i = skipHtmlSpace(text, i);
+    if (i >= text.length) break;
+    const ch = text.charCodeAt(i);
+    if (ch === 62) return { end: i + 1, selfClosing: false, lang };
+    if (ch === 47 && text.charCodeAt(i + 1) === 62) return { end: i + 2, selfClosing: true, lang };
+    const nameStart = i;
+    while (i < text.length && !isHtmlSpace(text.charCodeAt(i)) && text.charCodeAt(i) !== 61 && text.charCodeAt(i) !== 62 && text.charCodeAt(i) !== 47) {
+      i++;
+    }
+    if (i === nameStart) {
+      i++;
+      continue;
+    }
+    const attrName = text.slice(nameStart, i).toLowerCase();
+    i = skipHtmlSpace(text, i);
+    if (text.charCodeAt(i) !== 61) continue;
+    i = skipHtmlSpace(text, i + 1);
+    const parsed = readAttrValue(text, i);
+    if (attrName === "lang") lang = parsed.value;
+    i = parsed.next;
+  }
+  return { end: text.length, selfClosing: true, lang };
+}
+
+function findRawEndTag(text: string, from: number, tagName: string): { contentEnd: number; afterTag: number } {
+  const lower = text.toLowerCase();
+  const needle = `</${tagName}`;
+  let search = from;
+  while (search < lower.length) {
+    const idx = lower.indexOf(needle, search);
+    if (idx === -1) return { contentEnd: text.length, afterTag: text.length };
+    const afterName = idx + needle.length;
+    const nextCode = afterName < lower.length ? lower.charCodeAt(afterName) : 62;
+    if (nextCode === 62 || isHtmlSpace(nextCode)) {
+      const closeGt = lower.indexOf(">", afterName);
+      return { contentEnd: idx, afterTag: closeGt === -1 ? text.length : closeGt + 1 };
+    }
+    search = afterName;
+  }
+  return { contentEnd: text.length, afterTag: text.length };
+}
+
+const rawHtmlElements = new Set(["style", "textarea", "title"]);
+
 function extractComponentScriptSlices(filename: string, text: string): ScriptSlice[] {
+  const ext = extname(filename).toLowerCase();
   const slices: ScriptSlice[] = [];
-  let scanOffset = 0;
-  if (extname(filename).toLowerCase() === ".astro") {
+  let i = 0;
+  if (ext === ".astro") {
     const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---(?=[ \t]*(?:\r?\n|$))/.exec(text);
     if (frontmatter) {
       const code = frontmatter[1]!;
@@ -223,22 +303,60 @@ function extractComponentScriptSlices(filename: string, text: string): ScriptSli
         lineOffset: lineOffsetAt(text, startIndex),
         scriptKind: ts.ScriptKind.TS,
       });
-      scanOffset = frontmatter[0].length;
+      i = frontmatter[0].length;
     }
   }
-  const tokenPattern = /<!--[\s\S]*?-->|(<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>)([\s\S]*?)<\/script\s*>/gi;
-  tokenPattern.lastIndex = scanOffset;
-  let match: RegExpExecArray | null;
-  while ((match = tokenPattern.exec(text)) !== null) {
-    const openTag = match[1];
-    if (!openTag) continue;
-    const startIndex = match.index + openTag.length;
-    slices.push({
-      code: match[2]!,
-      byteOffset: Buffer.byteLength(text.slice(0, startIndex), "utf8"),
-      lineOffset: lineOffsetAt(text, startIndex),
-      scriptKind: componentScriptKind(filename, openTag),
-    });
+  let vueTemplateDepth = 0;
+  while (i < text.length) {
+    const lt = text.indexOf("<", i);
+    if (lt === -1) break;
+    if (text.startsWith("<!--", lt)) {
+      const end = text.indexOf("-->", lt + 4);
+      i = end === -1 ? text.length : end + 3;
+      continue;
+    }
+    if (text.startsWith("<![CDATA[", lt)) {
+      const end = text.indexOf("]]>", lt + 9);
+      i = end === -1 ? text.length : end + 3;
+      continue;
+    }
+    if (text.charCodeAt(lt + 1) === 47) {
+      let nameEnd = lt + 2;
+      while (nameEnd < text.length && isTagNameChar(text.charCodeAt(nameEnd))) nameEnd++;
+      const closeName = text.slice(lt + 2, nameEnd).toLowerCase();
+      if (ext === ".vue" && closeName === "template" && vueTemplateDepth > 0) vueTemplateDepth--;
+      const gt = text.indexOf(">", nameEnd);
+      i = gt === -1 ? text.length : gt + 1;
+      continue;
+    }
+    if (!isAsciiLetter(text.charCodeAt(lt + 1))) {
+      i = lt + 1;
+      continue;
+    }
+    let nameEnd = lt + 1;
+    while (nameEnd < text.length && isTagNameChar(text.charCodeAt(nameEnd))) nameEnd++;
+    const tagName = text.slice(lt + 1, nameEnd).toLowerCase();
+    const tag = parseOpenTag(text, nameEnd);
+    i = tag.end;
+    if (tag.selfClosing) continue;
+    if (ext === ".vue" && tagName === "template") {
+      vueTemplateDepth++;
+      continue;
+    }
+    if (rawHtmlElements.has(tagName)) {
+      i = findRawEndTag(text, i, tagName).afterTag;
+      continue;
+    }
+    if (tagName === "script" && vueTemplateDepth === 0) {
+      const end = findRawEndTag(text, i, "script");
+      slices.push({
+        code: text.slice(i, end.contentEnd),
+        byteOffset: Buffer.byteLength(text.slice(0, i), "utf8"),
+        lineOffset: lineOffsetAt(text, i),
+        scriptKind: componentScriptKindFromLang(filename, tag.lang),
+      });
+      i = end.afterTag;
+    }
   }
   return slices;
 }

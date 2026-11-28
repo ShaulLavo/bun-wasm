@@ -61,12 +61,12 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
   );
   withProbe(
     "sandbox/template-vite-vue/src/QualityVueTernaryProbe.vue",
-    '<script setup data-description="a > b" lang="ts">const id = <T>(value: T) => value; const pick = (x: boolean, y: boolean) => x ? { value: y ? "a" : "b" } : undefined; globalThis.console.log(id(pick(true, false)));</script >\n',
+    '<script setup data-info="lang=tsx" data-description="a > b" lang="ts">const id = <T>(value: T) => value; const pick = (x: boolean, y: boolean) => x ? { value: y ? "a" : "b" } : undefined; globalThis.console.log(id(pick(true, false)));</script >\n',
     () => rejectsGate("lint", "no-nested-ternary"),
   );
   withProbe(
     "sandbox/template-vite-vue/src/QualityVueCommentProbe.vue",
-    '<!-- <script setup lang="ts">const ignored = true ? (false ? 1 : 2) : 3;</script> -->\n<script setup lang="ts">export const ok = 1;</script>\n',
+    '<!-- <script setup lang="ts">const ignored = true ? (false ? 1 : 2) : 3;</script> -->\n<template><div title="<script>const pick = (x, y) => x ? {value: y ? 1 : 2} : {}; globalThis.console.log(pick(true, false));</script>"></div></template>\n<script setup lang="ts">export const ok = 1;</script>\n',
     () => {
       const commentResult = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
       expect(commentResult.status, commentResult.stdout + commentResult.stderr).toBe(0);
