@@ -1,0 +1,7 @@
+{
+  "name": "cli-run-scope-flags-fixture",
+  "scripts": {
+    "first": "bun write-marker.ts first",
+    "second": "bun write-marker.ts second"
+  }
+}

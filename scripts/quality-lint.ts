@@ -9,7 +9,6 @@ type Span = { offset: number; length: number; line: number; column: number };
 type Diagnostic = { code?: string; message: string; severity?: string; filename: string; labels?: { span?: Span }[] };
 type CachedFile = {
   readonly bytes: Buffer;
-  readonly lines: readonly string[];
   readonly sourceFile: ts.SourceFile;
 };
 type NestedTernaryBaseline = {
@@ -42,19 +41,9 @@ function loadCachedFile(fileCache: Map<string, CachedFile>, filename: string): C
   const bytes = readFileSync(resolve(root, filename));
   const text = bytes.toString("utf8");
   const sourceFile = ts.createSourceFile(filename, text, ts.ScriptTarget.Latest, true, scriptKindFor(filename));
-  const entry: CachedFile = { bytes, lines: text.split(/\r?\n/), sourceFile };
+  const entry: CachedFile = { bytes, sourceFile };
   fileCache.set(filename, entry);
   return entry;
-}
-
-function nearestNonEmptyLine(lines: readonly string[], startIndex: number, step: -1 | 1): string {
-  for (let offset = 1; offset <= 5; offset++) {
-    const index = startIndex + offset * step;
-    if (index < 0 || index >= lines.length) return "";
-    const trimmed = lines[index]!.trim();
-    if (trimmed.length > 0) return trimmed;
-  }
-  return "";
 }
 
 function propertyNameLabel(name: ts.PropertyName): string {
@@ -95,15 +84,11 @@ function enclosingDeclarationPath(sourceFile: ts.SourceFile, offset: number): st
 
 function spanHash(fileCache: Map<string, CachedFile>, filename: string, span: Span | undefined): string {
   if (!span || span.offset < 0 || span.length <= 0) return "missing-span";
-  const { bytes, lines, sourceFile } = loadCachedFile(fileCache, filename);
-  const lineIndex = Math.max(0, span.line - 1);
+  const { bytes, sourceFile } = loadCachedFile(fileCache, filename);
   const utf16Offset = bytes.subarray(0, span.offset).toString("utf8").length;
   const enclosing = enclosingDeclarationPath(sourceFile, utf16Offset);
-  const prevLine = nearestNonEmptyLine(lines, lineIndex, -1);
-  const currentLine = lines[lineIndex]?.trim() ?? "";
-  const nextLine = nearestNonEmptyLine(lines, lineIndex, 1);
   return createHash("sha256")
-    .update(`${filename}\0${enclosing}\0${prevLine}\0${currentLine}\0${nextLine}\0`)
+    .update(`${filename}\0${enclosing}\0`)
     .update(bytes.subarray(span.offset, span.offset + span.length))
     .digest("hex")
     .slice(0, 16);
@@ -196,7 +181,14 @@ function collectAstNestedTernariesInFile(
       ts.forEachChild(node, child => visit(child, true));
       return;
     }
-    const nextInConditional = ts.isFunctionLike(node) || ts.isClassStaticBlockDeclaration(node) ? false : inConditional;
+    if (ts.isFunctionLike(node)) {
+      ts.forEachChild(node, child => {
+        const keep = child === node.name && ts.isComputedPropertyName(child);
+        visit(child, keep ? inConditional : false);
+      });
+      return;
+    }
+    const nextInConditional = ts.isClassStaticBlockDeclaration(node) ? false : inConditional;
     ts.forEachChild(node, child => visit(child, nextInConditional));
   };
   visit(sourceFile, false);
@@ -212,8 +204,83 @@ function collectAllNestedTernaries(fileCache: Map<string, CachedFile>): Diagnost
   return diagnostics;
 }
 
+function isErrorRuleLevel(value: unknown): boolean {
+  if (value === "error" || value === 2) return true;
+  if (!Array.isArray(value) || value.length === 0) return false;
+  return value[0] === "error" || value[0] === 2;
+}
+
+function isStrongMaxDepth(value: unknown): boolean {
+  if (!isErrorRuleLevel(value) || !Array.isArray(value) || value.length < 2) return false;
+  const opt = value[1];
+  if (typeof opt === "number") return opt <= 3;
+  return isObject(opt) && typeof opt.max === "number" && opt.max <= 3;
+}
+
+function isStrongNoElseReturn(value: unknown): boolean {
+  if (!isErrorRuleLevel(value) || !Array.isArray(value) || !isObject(value[1])) return false;
+  return value[1].allowElseIf === false;
+}
+
+function assertStrongOxlintRule(rules: Record<string, unknown>, rule: string, check: (value: unknown) => boolean): void {
+  for (const key of [rule, `eslint/${rule}`]) {
+    if (Object.hasOwn(rules, key) && !check(rules[key])) {
+      throw new Error(`oxlint config weakens required rule: ${rule}`);
+    }
+  }
+}
+
+function verifyOxlintOverrideRules(overrides: readonly unknown[], rootHasCycleGuard: boolean): void {
+  let hasCycleGuard = rootHasCycleGuard;
+  for (const item of overrides) {
+    if (!isObject(item)) continue;
+    const files = Array.isArray(item.files) ? item.files : [];
+    const rules = isObject(item.rules) ? item.rules : {};
+    assertStrongOxlintRule(rules, "no-nested-ternary", isErrorRuleLevel);
+    assertStrongOxlintRule(rules, "max-depth", isStrongMaxDepth);
+    assertStrongOxlintRule(rules, "no-else-return", isStrongNoElseReturn);
+    if (Object.hasOwn(rules, "import/no-cycle") && !isErrorRuleLevel(rules["import/no-cycle"])) {
+      throw new Error("oxlint config weakens required rule: import/no-cycle");
+    }
+    if (files.includes("src/**/*") && files.includes("web/src/**/*") && isErrorRuleLevel(rules["import/no-cycle"])) {
+      hasCycleGuard = true;
+    }
+  }
+  if (!hasCycleGuard) {
+    throw new Error("oxlint config weakens required rule: import/no-cycle");
+  }
+}
+
+function verifyOxlintConfig(): void {
+  const parsed: unknown = JSON.parse(readFileSync(resolve(root, ".oxlintrc.json"), "utf8"));
+  if (!isObject(parsed) || !isObject(parsed.rules)) {
+    throw new Error("oxlint config must define rules");
+  }
+  const plugins = Array.isArray(parsed.plugins) ? parsed.plugins : [];
+  if (!plugins.includes("import")) {
+    throw new Error("oxlint config must enable plugin: import");
+  }
+  const rules = parsed.rules;
+  if (!isErrorRuleLevel(rules["no-nested-ternary"])) {
+    throw new Error("oxlint config weakens required rule: no-nested-ternary");
+  }
+  if (!isStrongMaxDepth(rules["max-depth"])) {
+    throw new Error("oxlint config weakens required rule: max-depth");
+  }
+  if (!isStrongNoElseReturn(rules["no-else-return"])) {
+    throw new Error("oxlint config weakens required rule: no-else-return");
+  }
+  const rootHasCycleGuard = Object.hasOwn(rules, "import/no-cycle") && isErrorRuleLevel(rules["import/no-cycle"]);
+  if (Object.hasOwn(rules, "import/no-cycle") && !rootHasCycleGuard) {
+    throw new Error("oxlint config weakens required rule: import/no-cycle");
+  }
+  const overrides = Array.isArray(parsed.overrides) ? parsed.overrides : [];
+  verifyOxlintOverrideRules(overrides, rootHasCycleGuard);
+}
+
 function runOxlint(): Diagnostic[] {
   verifyNoNestedConfigs(oxlintConfigNames, "oxlint config");
+  verifyOxlintConfig();
   const oxlint = resolve(root, "node_modules/.bin/oxlint");
   const result = spawnSync(oxlint, ["--config", resolve(root, ".oxlintrc.json"), "--deny-warnings", "--format", "json"], {
     cwd: root,

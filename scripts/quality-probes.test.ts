@@ -43,6 +43,7 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
   });
   withProbe("src/quality-ternary-cond-probe.ts", "export const pickCond = (x: boolean, y: boolean) => (x ? y : false) ? 1 : 0;\n", () => rejectsGate("lint", "no-nested-ternary"));
   withProbe("src/quality-ternary-expr-probe.ts", "export const pickExpr = (x: boolean, y: boolean) => x ? 0 : 1 + (y ? 2 : 3);\n", () => rejectsGate("lint", "no-nested-ternary"));
+  withProbe("src/quality-ternary-computed-probe.ts", 'export const pickMethod = (enabled: boolean, choose: boolean) => enabled ? { [choose ? "left" : "right"]() {} } : {};\n', () => rejectsGate("lint", "no-nested-ternary"));
   const baselineFile = resolve(root, "src/engine-kind.ts");
   const original = readFileSync(baselineFile, "utf8");
   const grandfatheredBody = [
@@ -65,12 +66,20 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
       + `\nfunction qualityExtractedMemoryMax(bytes: Uint8Array): number | undefined {\n${grandfatheredBody}\n}\n`;
     writeFileSync(baselineFile, movedBody);
     rejectsGate("lint", "no-nested-ternary");
-    // Adding multi-byte UTF-8 text above an unchanged baseline ternary must not invalidate it.
-    writeFileSync(baselineFile, `// Café 🚀 non-ASCII comment\n${original}`);
+    // Adding multi-byte UTF-8 text or an adjacent statement before an unchanged baseline ternary must not invalidate it.
+    writeFileSync(baselineFile, `// Café 🚀 non-ASCII comment\n${original.replace("    const limits =", "    void size;\n    const limits =")}`);
     const unicodeResult = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
     expect(unicodeResult.status, unicodeResult.stdout + unicodeResult.stderr).toBe(0);
   } finally {
     writeFileSync(baselineFile, original);
+  }
+  const oxlintRcPath = resolve(root, ".oxlintrc.json");
+  const originalOxlintRc = readFileSync(oxlintRcPath, "utf8");
+  try {
+    writeFileSync(oxlintRcPath, originalOxlintRc.replace('"import/no-cycle": "error"', '"import/no-cycle": "off"'));
+    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
+  } finally {
+    writeFileSync(oxlintRcPath, originalOxlintRc);
   }
   const baselineJsonPath = resolve(root, ".oxlint-nested-ternary-baseline.json");
   const originalBaseline = readFileSync(baselineJsonPath, "utf8");
