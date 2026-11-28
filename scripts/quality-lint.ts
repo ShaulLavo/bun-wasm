@@ -307,72 +307,98 @@ const protectedInlineRulePattern = /(?:^|\/)(?:no-nested-ternary|no-else-return|
 const rustWhitespacePattern = /\p{White_Space}/u;
 const rustTrimStartPattern = /^\p{White_Space}+/u;
 const unusedDisableDirectiveMessagePattern = /^Unused (?:oxlint|eslint)-disable directive\b/;
-const escapedCallsiteBlanket = "oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.";
-const escapedCallsiteNextLine = "return e\\u0076al(code);";
-
-function nextLineAfter(text: string, offset: number): string {
-  const nl = text.indexOf("\n", offset);
-  if (nl === -1) return "";
-  const end = text.indexOf("\n", nl + 1);
-  return text.slice(nl + 1, end === -1 ? text.length : end).trim();
-}
+const unusedEnableDirectiveMessagePattern = /^Unused (?:oxlint|eslint)-enable directive\b/;
+// `tests/async-context-runtime/prepare-probe.ts` asserts this exact 5-line fixture contains
+// neither "eval", "await", nor "yield", so it cannot name `no-eval` in its comment.
+const escapedCallsiteExactText = [
+  "export function escapedCallsite(code, als) {",
+  "  void als;",
+  "  // oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.",
+  "  return e\\u0076al(code);",
+  "}",
+  "",
+].join("\n");
 
 function isRustWhitespace(ch: string | undefined): boolean {
   return ch !== undefined && rustWhitespacePattern.test(ch);
 }
 
-function stripCommentDelimiters(raw: string): string {
-  if (raw.startsWith("/*") && raw.endsWith("*/")) return raw.slice(2, -2).replace(rustTrimStartPattern, "");
-  if (raw.startsWith("//")) return raw.slice(2).replace(rustTrimStartPattern, "");
-  return raw.replace(rustTrimStartPattern, "");
+function stripCommentPrefix(raw: string): { body: string; bodyByteStart: number } {
+  const withoutClose = raw.startsWith("/*") && raw.endsWith("*/") ? raw.slice(0, -2) : raw;
+  const delimLen = raw.startsWith("/*") || raw.startsWith("//") ? 2 : 0;
+  const afterDelim = withoutClose.slice(delimLen);
+  const leadingWs = rustTrimStartPattern.exec(afterDelim)?.[0] ?? "";
+  return {
+    body: afterDelim.slice(leadingWs.length),
+    bodyByteStart: delimLen + Buffer.byteLength(leadingWs, "utf8"),
+  };
 }
 
 // Mirrors oxc_linter's match_directive + collect_rule_names (oxlint v1.88.0) so
 // whitespace (Rust char::is_whitespace = Unicode White_Space, excluding U+FEFF)
 // and description separators (`--` anywhere, or single `-` surrounded by White_Space)
 // match Oxlint's own parser identically.
-function matchOxlintDirectiveRest(body: string): string | undefined {
-  let rest: string | undefined;
-  if (body.startsWith("oxlint-")) rest = body.slice("oxlint-".length);
-  if (rest === undefined && body.startsWith("eslint-")) rest = body.slice("eslint-".length);
-  if (rest === undefined) return undefined;
-  let after: string | undefined;
+function matchOxlintDirectiveRest(body: string): { rest: string; restByteOffset: number; isEnable: boolean } | undefined {
+  let prefixLen = 0;
+  if (body.startsWith("oxlint-")) prefixLen = "oxlint-".length;
+  if (prefixLen === 0 && body.startsWith("eslint-")) prefixLen = "eslint-".length;
+  if (prefixLen === 0) return undefined;
+  const rest = body.slice(prefixLen);
+  let matchedKind: string | undefined;
   for (const kind of ["disable-next-line", "disable-line", "disable", "enable"]) {
     if (rest.startsWith(kind)) {
-      after = rest.slice(kind.length);
+      matchedKind = kind;
       break;
     }
   }
-  if (after === undefined) return undefined;
+  if (matchedKind === undefined) return undefined;
+  const after = rest.slice(matchedKind.length);
   if (after.length > 0 && !isRustWhitespace(Array.from(after)[0])) return undefined;
-  return after;
+  return { rest: after, restByteOffset: prefixLen + matchedKind.length, isEnable: matchedKind === "enable" };
 }
 
-function parseDirectiveRuleNames(rest: string): string[] {
+type ParsedDirectiveRule = {
+  readonly name: string;
+  readonly byteStart: number;
+  readonly byteEnd: number;
+};
+
+function parseDirectiveRuleNames(rest: string, baseByteOffset: number): ParsedDirectiveRule[] {
   const chars = Array.from(rest);
-  const rules: string[] = [];
+  const rules: ParsedDirectiveRule[] = [];
+  let bytePos = baseByteOffset;
   let ruleStart: number | undefined;
+  let ruleStartByte = baseByteOffset;
   let ruleEnd = chars.length;
+  let ruleEndByte = baseByteOffset;
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i]!;
+    const chBytes = Buffer.byteLength(ch, "utf8");
     const prev = i > 0 ? chars[i - 1] : undefined;
     const next = i + 1 < chars.length ? chars[i + 1] : undefined;
     const isDescStart = ch === "-" && (next === "-" || (isRustWhitespace(prev) && isRustWhitespace(next)));
     if (isDescStart) {
       ruleEnd = i;
+      ruleEndByte = bytePos;
       break;
     }
     if (ch === "," || isRustWhitespace(ch)) {
       if (ruleStart !== undefined) {
-        rules.push(chars.slice(ruleStart, i).join(""));
+        rules.push({ name: chars.slice(ruleStart, i).join(""), byteStart: ruleStartByte, byteEnd: bytePos });
         ruleStart = undefined;
       }
+      bytePos += chBytes;
       continue;
     }
-    if (ruleStart === undefined) ruleStart = i;
+    if (ruleStart === undefined) {
+      ruleStart = i;
+      ruleStartByte = bytePos;
+    }
+    bytePos += chBytes;
+    ruleEndByte = bytePos;
   }
   if (ruleStart !== undefined) {
-    rules.push(chars.slice(ruleStart, ruleEnd).join(""));
+    rules.push({ name: chars.slice(ruleStart, ruleEnd).join(""), byteStart: ruleStartByte, byteEnd: ruleEndByte });
   }
   return rules;
 }
@@ -381,26 +407,23 @@ function checkDisableDirectiveSpan(
   filename: string,
   bytes: Buffer,
   span: Span,
-  usedEscaped: Set<string>,
+  unmatchedEnableSpans: ReadonlySet<string>,
 ): string | undefined {
-  const raw = bytes.subarray(span.offset, span.offset + span.length).toString("utf8");
-  const body = stripCommentDelimiters(raw);
-  const directiveRest = matchOxlintDirectiveRest(body);
-  if (
-    filename === "tests/async-context-runtime/escaped-callsite.mjs"
-    && body.trimEnd() === escapedCallsiteBlanket
-    && !usedEscaped.has(filename)
-  ) {
-    const text = bytes.toString("utf8");
-    const endUtf16 = bytes.subarray(0, span.offset + span.length).toString("utf8").length;
-    if (nextLineAfter(text, endUtf16) === escapedCallsiteNextLine) {
-      usedEscaped.add(filename);
-      return undefined;
-    }
+  if (filename === "tests/async-context-runtime/escaped-callsite.mjs" && bytes.toString("utf8") === escapedCallsiteExactText) {
+    return undefined;
   }
-  const rules = directiveRest !== undefined ? parseDirectiveRuleNames(directiveRest) : [];
-  const hasProtected = rules.length === 0 || rules.some(rule => protectedInlineRulePattern.test(rule));
-  if (directiveRest === undefined || hasProtected) {
+  const raw = bytes.subarray(span.offset, span.offset + span.length).toString("utf8");
+  const { body, bodyByteStart } = stripCommentPrefix(raw);
+  const matched = matchOxlintDirectiveRest(body);
+  if (!matched) {
+    return `${filename}: disallowed inline lint suppression (${body.split(/\r?\n/)[0]!.trim()})`;
+  }
+  const parsed = parseDirectiveRuleNames(matched.rest, span.offset + bodyByteStart + matched.restByteOffset);
+  const rules = matched.isEnable
+    ? parsed.filter(rule => !unmatchedEnableSpans.has(`${rule.byteStart}:${rule.byteEnd}`))
+    : parsed;
+  const hasProtected = rules.length === 0 || rules.some(rule => protectedInlineRulePattern.test(rule.name));
+  if (hasProtected) {
     return `${filename}: disallowed inline lint suppression (${body.split(/\r?\n/)[0]!.trim()})`;
   }
   return undefined;
@@ -408,7 +431,19 @@ function checkDisableDirectiveSpan(
 
 function collectDirectiveFailures(diagnostics: readonly Diagnostic[]): string[] {
   const bytesCache = new Map<string, Buffer>();
-  const usedEscaped = new Set<string>();
+  const unmatchedByFile = new Map<string, Set<string>>();
+  for (const diagnostic of diagnostics) {
+    if (!unusedEnableDirectiveMessagePattern.test(diagnostic.message)) continue;
+    const span = diagnostic.labels?.[0]?.span;
+    if (!span || span.offset < 0 || span.length <= 0) continue;
+    let spans = unmatchedByFile.get(diagnostic.filename);
+    if (!spans) {
+      spans = new Set<string>();
+      unmatchedByFile.set(diagnostic.filename, spans);
+    }
+    spans.add(`${span.offset}:${span.offset + span.length}`);
+  }
+  const emptySpans = new Set<string>();
   const failures: string[] = [];
   for (const diagnostic of diagnostics) {
     if (!unusedDisableDirectiveMessagePattern.test(diagnostic.message)) continue;
@@ -422,7 +457,12 @@ function collectDirectiveFailures(diagnostics: readonly Diagnostic[]): string[] 
       bytes = readFileSync(resolve(root, diagnostic.filename));
       bytesCache.set(diagnostic.filename, bytes);
     }
-    const err = checkDisableDirectiveSpan(diagnostic.filename, bytes, span, usedEscaped);
+    const err = checkDisableDirectiveSpan(
+      diagnostic.filename,
+      bytes,
+      span,
+      unmatchedByFile.get(diagnostic.filename) ?? emptySpans,
+    );
     if (err) failures.push(err);
   }
   return failures;

@@ -87,12 +87,26 @@ test("lint rejects new nested ternaries, component violations, ignore overrides,
   );
   withProbe(
     "src/quality-inline-single-hyphen-probe.ts",
-    "// oxlint-disable-next-line no-unused-vars - fixture rationale\nconst reviewUnused = 1;\n// oxlint-disable-next-line no-unused-vars-- The text no-nested-ternary is in the description.\nconst reviewUnused2 = 2;\n/* eslint-disable no-unused-vars */\nconst reviewUnused3 = 3;\n/* eslint-enable no-unused-vars, no-console */\nexport const reviewUsed = 4;\n",
+    "// oxlint-disable-next-line no-unused-vars - fixture rationale\nconst reviewUnused = 1;\n// oxlint-disable-next-line no-unused-vars-- The text no-nested-ternary is in the description.\nconst reviewUnused2 = 2;\n/* eslint-disable no-unused-vars */\nconst reviewUnused3 = 3;\n/* eslint-enable no-unused-vars, no-console, no-nested-ternary */\nexport const reviewUsed = 4;\n",
     () => {
       const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
       expect(ok.status, ok.stdout + ok.stderr).toBe(0);
     },
   );
+  const escapedFixture = resolve(root, "tests/async-context-runtime/escaped-callsite.mjs");
+  const originalEscaped = readFileSync(escapedFixture, "utf8");
+  try {
+    writeFileSync(
+      escapedFixture,
+      originalEscaped.replace(
+        "// oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.",
+        "/* oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression. */ globalThis.console.log(als ? 1 : code ? 2 : 3);",
+      ),
+    );
+    rejectsGate("lint", "disallowed inline lint suppression");
+  } finally {
+    writeFileSync(escapedFixture, originalEscaped);
+  }
   withProbe(
     "src/quality-inline-trailing-space-blanket-probe.ts",
     "/* oxlint-disable - */\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
