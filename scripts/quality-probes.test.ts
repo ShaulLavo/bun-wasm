@@ -89,6 +89,15 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
       originalOxlintRc.replace('"import/no-cycle": "error"', '"import/no-cycle": ["error", { "maxDepth": 1 }]'),
     );
     rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
+    const withExclude = JSON.parse(originalOxlintRc) as { overrides: Record<string, unknown>[] };
+    withExclude.overrides[0]!.excludeFiles = ["src/review-cycle-a.ts", "web/src/review-cycle-b.ts"];
+    writeFileSync(oxlintRcPath, JSON.stringify(withExclude, null, 2));
+    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
+    writeFileSync(
+      oxlintRcPath,
+      originalOxlintRc.replace('"web/src/**/*"', '"web/src/**/*", "!src/review-cycle-a.ts"'),
+    );
+    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
     writeFileSync(
       oxlintRcPath,
       originalOxlintRc.replace('"**/node_modules/**",', '"**/node_modules/**",\n    "src/quality-ignore-probe.ts",'),

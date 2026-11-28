@@ -310,7 +310,8 @@ function verifyOxlintIgnorePatternsNotExpanded(currentPatterns: readonly unknown
 }
 
 function verifyOxlintOverrideRules(overrides: readonly unknown[], rootHasCycleGuard: boolean): void {
-  let hasCycleGuard = rootHasCycleGuard;
+  let hasSrcCycleGuard = rootHasCycleGuard;
+  let hasWebSrcCycleGuard = rootHasCycleGuard;
   for (const item of overrides) {
     if (!isObject(item)) continue;
     if (Object.hasOwn(item, "plugins")) {
@@ -322,11 +323,15 @@ function verifyOxlintOverrideRules(overrides: readonly unknown[], rootHasCycleGu
     const files = Array.isArray(item.files) ? item.files : [];
     const rules = isObject(item.rules) ? item.rules : {};
     const status = assertNoWeakProtectedRules(rules);
-    if (files.includes("src/**/*") && files.includes("web/src/**/*") && status.hasImportCycle) {
-      hasCycleGuard = true;
+    const hasExclude = Object.hasOwn(item, "excludeFiles")
+      && (!Array.isArray(item.excludeFiles) || item.excludeFiles.length > 0);
+    const hasNegatedFile = files.some(file => typeof file !== "string" || file.startsWith("!"));
+    if (status.hasImportCycle && !hasExclude && !hasNegatedFile) {
+      if (files.includes("src/**/*")) hasSrcCycleGuard = true;
+      if (files.includes("web/src/**/*")) hasWebSrcCycleGuard = true;
     }
   }
-  if (!hasCycleGuard) {
+  if (!hasSrcCycleGuard || !hasWebSrcCycleGuard) {
     throw new Error("oxlint config weakens required rule: import/no-cycle");
   }
 }
