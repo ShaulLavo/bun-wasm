@@ -61,8 +61,16 @@ test("lint rejects new nested ternaries (including moved copies and baseline gro
   );
   withProbe(
     "sandbox/template-vite-vue/src/QualityVueTernaryProbe.vue",
-    '<script setup lang="ts">const pick = (x: boolean, y: boolean) => x ? { value: y ? "a" : "b" } : undefined; globalThis.console.log(pick(true, false));</script>\n',
+    '<script setup lang="ts">const id = <T>(value: T) => value; const pick = (x: boolean, y: boolean) => x ? { value: y ? "a" : "b" } : undefined; globalThis.console.log(id(pick(true, false)));</script>\n',
     () => rejectsGate("lint", "no-nested-ternary"),
+  );
+  withProbe(
+    "sandbox/template-vite-vue/src/QualityVueCommentProbe.vue",
+    '<!-- <script setup lang="ts">const ignored = true ? (false ? 1 : 2) : 3;</script> -->\n<script setup lang="ts">export const ok = 1;</script>\n',
+    () => {
+      const commentResult = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
+      expect(commentResult.status, commentResult.stdout + commentResult.stderr).toBe(0);
+    },
   );
   withProbe(".eslintignore", "src/**\n", () => rejectsGate("lint", "unexpected oxlint config or ignore file: .eslintignore"));
   const baselineFile = resolve(root, "src/engine-kind.ts");

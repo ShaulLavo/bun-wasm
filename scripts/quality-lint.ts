@@ -189,6 +189,7 @@ type ScriptSlice = {
   readonly code: string;
   readonly byteOffset: number;
   readonly lineOffset: number;
+  readonly scriptKind: ts.ScriptKind;
 };
 
 function lineOffsetAt(text: string, utf16Index: number): number {
@@ -199,8 +200,18 @@ function lineOffsetAt(text: string, utf16Index: number): number {
   return lines;
 }
 
+function componentScriptKind(filename: string, openTag: string): ts.ScriptKind {
+  const langMatch = /\blang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(openTag);
+  const lang = (langMatch?.[1] ?? langMatch?.[2] ?? langMatch?.[3] ?? "").toLowerCase();
+  if (lang === "tsx") return ts.ScriptKind.TSX;
+  if (lang === "jsx") return ts.ScriptKind.JSX;
+  if (lang === "ts" || (lang === "" && extname(filename).toLowerCase() === ".astro")) return ts.ScriptKind.TS;
+  return ts.ScriptKind.JS;
+}
+
 function extractComponentScriptSlices(filename: string, text: string): ScriptSlice[] {
   const slices: ScriptSlice[] = [];
+  let scanOffset = 0;
   if (extname(filename).toLowerCase() === ".astro") {
     const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---(?=[ \t]*(?:\r?\n|$))/.exec(text);
     if (frontmatter) {
@@ -210,18 +221,23 @@ function extractComponentScriptSlices(filename: string, text: string): ScriptSli
         code,
         byteOffset: Buffer.byteLength(text.slice(0, startIndex), "utf8"),
         lineOffset: lineOffsetAt(text, startIndex),
+        scriptKind: ts.ScriptKind.TS,
       });
+      scanOffset = frontmatter[0].length;
     }
   }
-  const scriptPattern = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
-  for (const match of text.matchAll(scriptPattern)) {
-    const code = match[1]!;
-    const fullStart = match.index ?? 0;
-    const startIndex = fullStart + match[0].indexOf(">") + 1;
+  const tokenPattern = /<!--[\s\S]*?-->|(<script\b[^>]*>)([\s\S]*?)<\/script>/gi;
+  tokenPattern.lastIndex = scanOffset;
+  let match: RegExpExecArray | null;
+  while ((match = tokenPattern.exec(text)) !== null) {
+    const openTag = match[1];
+    if (!openTag) continue;
+    const startIndex = match.index + openTag.length;
     slices.push({
-      code,
+      code: match[2]!,
       byteOffset: Buffer.byteLength(text.slice(0, startIndex), "utf8"),
       lineOffset: lineOffsetAt(text, startIndex),
+      scriptKind: componentScriptKind(filename, openTag),
     });
   }
   return slices;
@@ -272,7 +288,7 @@ function collectAstNestedTernariesInFile(
   if (!astLintableExtensions.has(extname(filename).toLowerCase())) {
     for (const slice of extractComponentScriptSlices(filename, raw)) {
       if (!slice.code.includes("?")) continue;
-      const sf = ts.createSourceFile(filename, slice.code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const sf = ts.createSourceFile(filename, slice.code, ts.ScriptTarget.Latest, true, slice.scriptKind);
       collectAstNestedTernariesInSourceFile(filename, sf, slice.byteOffset, slice.lineOffset, out);
     }
     return;
