@@ -156,33 +156,49 @@ const BUILD_FLAGS_WITH_VALUE: &[&str] = &[
     "--asset-naming",
 ];
 
-fn requests_help(argv: &[String]) -> bool {
+fn scan_help(argv: &[String]) -> Result<bool, String> {
+    let mut saw_help = false;
     let mut index = 0;
     while let Some(arg) = argv.get(index) {
         if arg == "--" {
-            return false;
+            break;
         }
-        if matches!(arg.as_str(), "-h" | "--help") || arg.starts_with("--help=") {
-            return true;
+        if arg.starts_with("--help=") {
+            return Err("--help does not take a value".into());
         }
-        index += if BUILD_FLAGS_WITH_VALUE.contains(&arg.as_str()) {
-            2
-        } else {
-            1
-        };
+        if matches!(arg.as_str(), "-h" | "--help") {
+            saw_help = true;
+            index += 1;
+            continue;
+        }
+        if BUILD_FLAGS_WITH_VALUE.contains(&arg.as_str()) {
+            if argv.get(index + 1).is_none() {
+                let name = if arg == "-e" {
+                    "--external"
+                } else {
+                    arg.as_str()
+                };
+                return Err(format!("{name} needs a value"));
+            }
+            index += 2;
+            continue;
+        }
+        index += 1;
     }
-    false
+    Ok(saw_help)
 }
 
 /// Parse the build command's operands, without its executable or subcommand.
-/// `None` requests help. Like native Bun, `--help` wins regardless of earlier
-/// options and only the last `--cwd` is validated and applied once parsing succeeds.
+/// `None` requests help. Like native Bun, `--help` bypasses semantic validation
+/// (such as invalid enum values or a missing `--cwd`), while still rejecting
+/// `--help=<val>` and missing required flag values; only the last `--cwd` is
+/// validated and applied once parsing succeeds.
 pub fn parse_build_args(
     argv: impl IntoIterator<Item = String>,
     entrypoint: BuildEntrypoint,
 ) -> Result<Option<BuildArgs>, String> {
     let argv: Vec<String> = argv.into_iter().collect();
-    if requests_help(&argv) {
+    if scan_help(&argv)? {
         return Ok(None);
     }
     let mut args = BuildArgs::default();

@@ -64,7 +64,7 @@
     const path = parseRoute(value.route);
     if (typeof value.envGroup !== "string" || !Array.isArray(value.argv) || !value.argv.every(arg => typeof arg === "string") || !Array.isArray(value.execArgv) || !value.execArgv.every(arg => typeof arg === "string")) throw new TypeError("Invalid worker initialization");
     return { route: path, envGroup: value.envGroup, argv: value.argv, execArgv: value.execArgv,
-      graph: value.graph, resourceLimits: limits(value.resourceLimits), web: webOptions(value.web), lanes: laneInit(value.lanes) };
+      graph: value.graph, resourceLimits: limits(value.resourceLimits), web: webOptions(value.web), lanes: laneInit(value.lanes), fromTest: value.fromTest === true };
   }
   function laneInit(value: unknown) {
     if (value === undefined) return null;
@@ -1427,7 +1427,8 @@
       const group = options.env === SHARE_ENV ? envGroup : routeKey(this.#path);
       // The group's ledger exists before the first worker is reserved; every descendant inherits it.
       const lanes = cell && groupLanes ? { ledger: groupLanes.ledger(), cell } : undefined;
-      env.BUNWASM_WORKER_INIT = JSON.stringify({ route: this.#path, envGroup: group, argv: [process.execPath, target.name].concat(argv), execArgv: exec.argv, graph, resourceLimits: this.resourceLimits, web, lanes });
+      const fromTest = (typeof native.argv === "function" && native.argv()[1] === "test") || Boolean(internal.fromTestRunner);
+      env.BUNWASM_WORKER_INIT = JSON.stringify({ route: this.#path, envGroup: group, argv: [process.execPath, target.name].concat(argv), execArgv: exec.argv, graph, resourceLimits: this.resourceLimits, web, lanes, fromTest });
       const memoryLimitMb = (this.resourceLimits.maxOldGenerationSizeMb || 0) + (this.resourceLimits.maxYoungGenerationSizeMb || 0);
       let child: BunWasm.WorkerChild;
       try { child = internal.require("spawn").spawnWorker([process.execPath].concat(exec.conditions, target.argv, argv), {
@@ -1566,6 +1567,7 @@
     if (!config || initialized) return;
     const exec = execArguments(config.execArgv);
     initialized = true;
+    if (config.fromTest) internal.fromTestRunner = true;
     delete process.env.BUNWASM_WORKER_INIT;
     delete process.env.BUNWASM_WORKER_CONTROL;
     // The parent bound its two control pipe ends and published their numbers in the environment.

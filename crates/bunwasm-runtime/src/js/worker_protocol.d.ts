@@ -327,6 +327,8 @@ declare namespace BunWasm {
     fallbackIntlLoaded?: (intl: unknown) => void;
     sharedObjects?: SharedObjects;
     workerStartup?: { readonly ready: Promise<void>; cancel(): void };
+    /** True when this worker was spawned directly or transitively under `bun test`. */
+    fromTestRunner?: boolean;
     clonePorts?: (value: unknown, options: unknown) => unknown;
     isMessagePort?: (value: unknown) => boolean;
     isProxy?: (value: unknown) => boolean;

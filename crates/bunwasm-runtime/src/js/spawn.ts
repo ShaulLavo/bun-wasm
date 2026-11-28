@@ -315,7 +315,8 @@
     explicitEnv: Record<string, unknown> | undefined,
   ): void {
     if (explicitEnv !== undefined) return;
-    if (typeof native.argv !== "function" || native.argv()[1] !== "test") return;
+    const inTestRunner = (typeof native.argv === "function" && native.argv()[1] === "test") || Boolean(internal.fromTestRunner);
+    if (!inTestRunner) return;
     const exe = argv[0]!;
     const isExecPath = typeof native.execPath === "function" && exe === native.execPath();
     if (!isExecPath && !isBunExecutableName(exe)) return;

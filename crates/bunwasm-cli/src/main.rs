@@ -861,7 +861,7 @@ fn extract_subcommand_cwd(
     let mut rest = args;
     let mut kept = Vec::new();
     while let Some(arg) = rest.next() {
-        if stop_at_help && (matches!(arg.as_str(), "-h" | "--help") || arg.starts_with("--help=")) {
+        if stop_at_help && matches!(arg.as_str(), "-h" | "--help") {
             kept.push(arg);
             kept.extend(rest);
             return Ok((None, kept));
@@ -908,8 +908,8 @@ fn parse_command(args: Vec<String>, run_file: bool) -> Command {
 #[allow(clippy::too_many_arguments)]
 fn parse_command_with_flags(
     args: Vec<String>,
-    run_file: bool,
-    after_run: bool,
+    mut run_file: bool,
+    mut after_run: bool,
     conditions: Vec<String>,
     exec_argv: Vec<String>,
     cwd: Option<String>,
@@ -958,6 +958,13 @@ fn parse_command_with_flags(
             cwd = Some(dir.clone());
             exec_argv.push(arg);
             exec_argv.push(dir);
+            if !run_file {
+                // Like upstream `Command::which` (vendor/bun/src/runtime/cli/mod.rs:766),
+                // a separated `--cwd <dir>` puts a non-flag token before any subcommand,
+                // so dispatch falls through to `AutoCommand` (`bun run`).
+                run_file = true;
+                after_run = true;
+            }
             continue;
         }
         if (!run_file || after_run)
@@ -1581,8 +1588,7 @@ mod tests {
 
         let Command::InDir(cwd, inner) = parse(
             vec![
-                "--cwd".into(),
-                "first".into(),
+                "--cwd=first".into(),
                 "run".into(),
                 "--cwd=second".into(),
                 "index.ts".into(),
@@ -1592,7 +1598,45 @@ mod tests {
             panic!("expected repeated --cwd flags to keep the last directory");
         };
         assert_eq!(cwd, "second");
-        assert!(matches!(*inner, Command::Run(Entry::File(_), _, _, _, _)));
+        let Command::Run(Entry::File(file), _, _, exec_argv, _) = *inner else {
+            panic!("expected Run inside InDir");
+        };
+        assert_eq!(file, "index.ts");
+        assert_eq!(exec_argv, ["--cwd=first", "--cwd=second"]);
+
+        // Separated `--cwd app test` / `bun --cwd app build` routes to AutoCommand (`bun run`),
+        // while inline `--cwd=app test` / `bun --cwd=app build` selects the built-in subcommand.
+        let Command::InDir(cwd, inner) =
+            parse(vec!["--cwd".into(), "app".into(), "test".into()], "bun")
+        else {
+            panic!("expected separated --cwd app test to wrap in InDir");
+        };
+        assert_eq!(cwd, "app");
+        assert!(matches!(*inner, Command::Run(Entry::File(ref f), _, _, _, _) if f == "test"));
+
+        let Command::InDir(cwd, inner) = parse(vec!["--cwd=app".into(), "test".into()], "bun")
+        else {
+            panic!("expected inline --cwd=app test to wrap in InDir");
+        };
+        assert_eq!(cwd, "app");
+        assert!(matches!(*inner, Command::Run(Entry::Test(_), _, _, _, _)));
+
+        let Command::InDir(cwd, inner) =
+            parse(vec!["--cwd".into(), "app".into(), "build".into()], "bun")
+        else {
+            panic!("expected separated --cwd app build to wrap in InDir");
+        };
+        assert_eq!(cwd, "app");
+        assert!(matches!(*inner, Command::Run(Entry::File(ref f), _, _, _, _) if f == "build"));
+
+        let Command::InDir(cwd, inner) = parse(
+            vec!["--cwd=app".into(), "build".into(), "entry.ts".into()],
+            "bun",
+        ) else {
+            panic!("expected inline --cwd=app build to wrap in InDir");
+        };
+        assert_eq!(cwd, "app");
+        assert!(matches!(*inner, Command::Build(ref a) if a == &["entry.ts"]));
 
         let Command::InDir(cwd, inner) = parse(
             vec![
@@ -1613,8 +1657,7 @@ mod tests {
 
         let Command::InDir(cwd, inner) = parse(
             vec![
-                "--cwd".into(),
-                "first".into(),
+                "--cwd=first".into(),
                 "test".into(),
                 "--cwd=second".into(),
                 "--".into(),
@@ -1623,7 +1666,7 @@ mod tests {
             ],
             "bun",
         ) else {
-            panic!("expected bun --cwd first test --cwd=second to keep last cwd");
+            panic!("expected bun --cwd=first test --cwd=second to keep last cwd");
         };
         assert_eq!(cwd, "second");
         let Command::Run(Entry::Test(test_args), _, _, _, _) = *inner else {

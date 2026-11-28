@@ -164,7 +164,21 @@ fn cases(usage: &str) -> Vec<(Vec<&'static str>, Expected)> {
             })),
         ),
         (vec!["-h"], Ok(None)),
-        (vec!["--help=ignored", "--invalid"], Ok(None)),
+        (
+            vec!["--help=ignored", "--invalid"],
+            Err("--help does not take a value".into()),
+        ),
+        (
+            vec!["--format=bogus", "--help=false"],
+            Err("--help does not take a value".into()),
+        ),
+        (
+            vec!["--help", "--format"],
+            Err("--format needs a value".into()),
+        ),
+        (vec!["--format=bogus", "--help"], Ok(None)),
+        (vec!["--invalid", "--help"], Ok(None)),
+        (vec!["--help", "--invalid"], Ok(None)),
         (
             vec!["--react-fast-refresh", "entry.tsx", "--help"],
             Ok(None),
