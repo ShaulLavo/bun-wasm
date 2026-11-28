@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import ts from "typescript-api";
 import { resolveBaseRef } from "./quality-duplicates";
@@ -115,7 +115,7 @@ function formatDiagnostic(diagnostic: Diagnostic): string {
   return `${location} ${diagnostic.code ?? "oxlint"}: ${diagnostic.message}`;
 }
 
-const skippedNestedDirs = new Set([".git", "node_modules", "target", "vendor", "dist"]);
+const skippedNestedDirs = new Set([".git", ".ci-bun-cache", "node_modules", "target", "vendor", "dist"]);
 const oxlintConfigNames = new Set([
   ".oxlintrc.json",
   ".oxlintrc.jsonc",
@@ -131,7 +131,8 @@ export function verifyNoNestedConfigs(filenames: ReadonlySet<string>, label: str
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const entryPath = resolve(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!skippedNestedDirs.has(entry.name)) verifyNoNestedConfigs(filenames, label, entryPath);
+      if (skippedNestedDirs.has(entry.name) || (dir === root && entry.name.startsWith("target-"))) continue;
+      verifyNoNestedConfigs(filenames, label, entryPath);
       continue;
     }
     if (dir !== root && filenames.has(entry.name)) {
@@ -150,24 +151,22 @@ function loadOxlintIgnoreMatchers(): readonly Bun.Glob[] {
   return patterns.map(pattern => new Bun.Glob(pattern));
 }
 
-function collectLintableFiles(
-  ignoreMatchers: readonly Bun.Glob[],
-  dir: string,
-  out: string[],
-): void {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const entryPath = resolve(dir, entry.name);
-    const relPath = relative(root, entryPath).replaceAll("\\", "/");
-    if (entry.isDirectory()) {
-      if (skippedNestedDirs.has(entry.name)) continue;
-      if (ignoreMatchers.some(glob => glob.match(`${relPath}/`) || glob.match(relPath))) continue;
-      collectLintableFiles(ignoreMatchers, entryPath, out);
-      continue;
-    }
-    if (!lintableExtensions.has(extname(entry.name).toLowerCase())) continue;
+function collectLintableFiles(ignoreMatchers: readonly Bun.Glob[]): string[] {
+  const output = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const out: string[] = [];
+  for (const relPath of output.split("\0")) {
+    if (!relPath) continue;
+    if (!lintableExtensions.has(extname(relPath).toLowerCase())) continue;
     if (ignoreMatchers.some(glob => glob.match(relPath))) continue;
+    if (!existsSync(resolve(root, relPath))) continue;
     out.push(relPath);
   }
+  out.sort();
+  return out;
 }
 
 function collectAstNestedTernariesInFile(
@@ -205,9 +204,7 @@ function collectAstNestedTernariesInFile(
 
 function collectAllNestedTernaries(fileCache: Map<string, CachedFile>): Diagnostic[] {
   const ignoreMatchers = loadOxlintIgnoreMatchers();
-  const files: string[] = [];
-  collectLintableFiles(ignoreMatchers, root, files);
-  files.sort();
+  const files = collectLintableFiles(ignoreMatchers);
   const diagnostics: Diagnostic[] = [];
   for (const filename of files) {
     collectAstNestedTernariesInFile(fileCache, filename, diagnostics);

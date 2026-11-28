@@ -861,7 +861,7 @@ fn extract_subcommand_cwd(
     let mut rest = args;
     let mut kept = Vec::new();
     while let Some(arg) = rest.next() {
-        if stop_at_help && matches!(arg.as_str(), "-h" | "--help") {
+        if stop_at_help && (matches!(arg.as_str(), "-h" | "--help") || arg.starts_with("--help=")) {
             kept.push(arg);
             kept.extend(rest);
             return Ok((None, kept));

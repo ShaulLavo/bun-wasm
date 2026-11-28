@@ -135,13 +135,56 @@ impl BuildEntrypoint {
     }
 }
 
+const BUILD_FLAGS_WITH_VALUE: &[&str] = &[
+    "--outdir",
+    "--outfile",
+    "--root",
+    "--cwd",
+    "--format",
+    "--target",
+    "--packages",
+    "-e",
+    "--external",
+    "--define",
+    "--drop",
+    "--conditions",
+    "--public-path",
+    "--banner",
+    "--footer",
+    "--entry-naming",
+    "--chunk-naming",
+    "--asset-naming",
+];
+
+fn requests_help(argv: &[String]) -> bool {
+    let mut index = 0;
+    while let Some(arg) = argv.get(index) {
+        if arg == "--" {
+            return false;
+        }
+        if matches!(arg.as_str(), "-h" | "--help") || arg.starts_with("--help=") {
+            return true;
+        }
+        index += if BUILD_FLAGS_WITH_VALUE.contains(&arg.as_str()) {
+            2
+        } else {
+            1
+        };
+    }
+    false
+}
+
 /// Parse the build command's operands, without its executable or subcommand.
-/// `None` requests help. Like native Bun, `--help` wins before applying `--cwd`
-/// and only the last `--cwd` is validated and applied once parsing succeeds.
+/// `None` requests help. Like native Bun, `--help` wins regardless of earlier
+/// options and only the last `--cwd` is validated and applied once parsing succeeds.
 pub fn parse_build_args(
     argv: impl IntoIterator<Item = String>,
     entrypoint: BuildEntrypoint,
 ) -> Result<Option<BuildArgs>, String> {
+    let argv: Vec<String> = argv.into_iter().collect();
+    if requests_help(&argv) {
+        return Ok(None);
+    }
     let mut args = BuildArgs::default();
     let mut last_cwd: Option<String> = None;
     let mut argv = argv.into_iter();
@@ -150,9 +193,6 @@ pub fn parse_build_args(
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
             _ => (arg.as_str(), None),
         };
-        if matches!(flag, "-h" | "--help") {
-            return Ok(None);
-        }
         parse_argument(
             &mut args,
             &mut last_cwd,

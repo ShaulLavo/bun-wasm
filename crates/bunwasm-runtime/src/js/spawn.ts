@@ -1382,6 +1382,9 @@
         }
         if (flag.startsWith("--cwd=")) continue;
         kept.push(flag);
+        if (bunFlagNeedsNext(flag) && index + 1 < flags.length) {
+          kept.push(flags[++index]!);
+        }
       }
       return kept;
     }

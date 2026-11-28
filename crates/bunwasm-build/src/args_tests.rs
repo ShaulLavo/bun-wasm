@@ -319,7 +319,7 @@ fn cwd_ordering() {
 fn check_cwd_ordering(entrypoint: BuildEntrypoint, root: &std::path::Path) {
     std::env::set_current_dir(root).unwrap();
     let result = parse_build_args(
-        ["--cwd", "missing", "--help", "--bad"].map(String::from),
+        ["--cwd", "missing", "--format=bogus", "--help", "--bad"].map(String::from),
         entrypoint,
     );
     assert!(matches!(result, Ok(None)));
