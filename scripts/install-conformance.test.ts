@@ -1242,6 +1242,55 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     assert.match(defaultRunOut, /helper-ok:/);
     await runPm(target, defaultCacheBunxDir, ["pm", "cache", "rm"], unsetCacheEnv);
     await runPm(target, defaultCacheBunxDir, ["x", "--no-install", "ver-helper-pkg@1.0.0"], unsetCacheEnv, 1);
+
+    // Relative `XDG_CONFIG_HOME` must participate in the `bun x` cache key just as in the delegated install.
+    const xdgRelRegA = await createRegistry([
+      packageFixture("rel-xdg-tool", "1.0.0", { bin: { "rel-xdg-tool": "cli.js" } }, "module.exports = 1;\n", [
+        tarEntry("package/cli.js", '#!/usr/bin/env bun\nconsole.log("xdg-rel:A");\n'),
+      ]),
+    ]);
+    const xdgRelRegB = await createRegistry([
+      packageFixture("rel-xdg-tool", "2.0.0", { bin: { "rel-xdg-tool": "cli.js" } }, "module.exports = 2;\n", [
+        tarEntry("package/cli.js", '#!/usr/bin/env bun\nconsole.log("xdg-rel:B");\n'),
+      ]),
+    ]);
+    try {
+      const xdgRelDir = join(directory, "bunx-rel-xdg");
+      mkdirSync(join(xdgRelDir, "config"), { recursive: true });
+      writeFileSync(join(xdgRelDir, "config/.npmrc"), `registry=${xdgRelRegA.base}\n`);
+      const outA = await runPm(target, xdgRelDir, ["x", "rel-xdg-tool"], {
+        XDG_CONFIG_HOME: "config",
+        BUN_INSTALL_CACHE_DIR: "/rel-xdg-cache",
+      });
+      assert.equal(outA.trim(), "xdg-rel:A");
+      writeFileSync(join(xdgRelDir, "config/.npmrc"), `registry=${xdgRelRegB.base}\n`);
+      const outB = await runPm(target, xdgRelDir, ["x", "rel-xdg-tool"], {
+        XDG_CONFIG_HOME: "config",
+        BUN_INSTALL_CACHE_DIR: "/rel-xdg-cache",
+      });
+      assert.equal(outB.trim(), "xdg-rel:B");
+    } finally {
+      await xdgRelRegA.close();
+      await xdgRelRegB.close();
+    }
+
+    // `bun init --minimal -y` must honor project `[install] frozenLockfile = true` rather than bypassing it.
+    const typesBunReg = await createRegistry([
+      packageFixture("@types/bun", "1.0.0", {}),
+    ]);
+    try {
+      const frozenInitDir = join(directory, "init-frozen-bunfig");
+      mkdirSync(frozenInitDir, { recursive: true });
+      writeFileSync(
+        join(frozenInitDir, "bunfig.toml"),
+        `[install]\nfrozenLockfile = true\nregistry = "${typesBunReg.base}"\n`,
+      );
+      await runPm(target, frozenInitDir, ["init", "--minimal", "-y"], {}, 1);
+      assert.equal(existsSync(join(frozenInitDir, "bun.lock")), false);
+      assert.equal(existsSync(join(frozenInitDir, "node_modules/@types/bun")), false);
+    } finally {
+      await typesBunReg.close();
+    }
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });

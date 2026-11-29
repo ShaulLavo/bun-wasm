@@ -60,7 +60,7 @@ fn find_ancestor_file(cwd: &Path, filename: &str) -> Option<PathBuf> {
 /// Spawns `<current-bun> install` in `cwd` (routed by the host to `bun-pm.wasm`)
 /// and waits for completion.
 pub fn run_bun_install(cwd: &Path, silent: bool, config_path: Option<&Path>) -> i32 {
-    run_bun_install_with_cache(cwd, silent, config_path, None, None)
+    run_bun_install_with_cache(cwd, silent, config_path, None, None, false)
 }
 
 fn run_bun_install_with_cache(
@@ -69,6 +69,7 @@ fn run_bun_install_with_cache(
     config_path: Option<&Path>,
     project_npmrc: Option<&Path>,
     cache_dir: Option<&Path>,
+    bunx_staging: bool,
 ) -> i32 {
     let (executable, argv0) = resolve_install_executable();
     let mut argv = vec![argv0, "install".to_owned()];
@@ -114,7 +115,11 @@ fn run_bun_install_with_cache(
         }
     }
     env.insert("PWD".to_owned(), cwd_str.clone());
-    env.insert("BUN_WASM_BUNX_INSTALL".to_owned(), "1".to_owned());
+    if bunx_staging {
+        env.insert("BUN_WASM_BUNX_INSTALL".to_owned(), "1".to_owned());
+    } else {
+        env.remove("BUN_WASM_BUNX_INSTALL");
+    }
     if let Some(cache) = cache_dir
         && !env
             .get("BUN_INSTALL_CACHE_DIR")
@@ -357,7 +362,9 @@ fn cache_dir(cwd: &Path, bunfig: Option<&Path>) -> PathBuf {
     let configured = bunfig
         .and_then(|path| fs::read(path).ok())
         .and_then(|bytes| parse_bunfig_cache_dir(&bytes))
-        .or_else(|| user_bunfig_bytes(bunfig).and_then(|bytes| parse_bunfig_cache_dir(&bytes)));
+        .or_else(|| {
+            user_bunfig_bytes(cwd, bunfig).and_then(|bytes| parse_bunfig_cache_dir(&bytes))
+        });
     resolve_cache_dir_with(cwd, configured.as_deref(), |name| std::env::var(name).ok())
 }
 
@@ -484,11 +491,9 @@ fn env_config_path(cwd: &Path, keys: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn user_bunfig_bytes(exclude: Option<&Path>) -> Option<Vec<u8>> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && Path::new(&xdg).is_absolute()
-    {
-        let candidate = PathBuf::from(xdg).join(".bunfig.toml");
+fn user_bunfig_bytes(cwd: &Path, exclude: Option<&Path>) -> Option<Vec<u8>> {
+    if let Some(xdg) = env_config_path(cwd, &["XDG_CONFIG_HOME"]) {
+        let candidate = xdg.join(".bunfig.toml");
         if exclude.is_none_or(|path| path != candidate)
             && let Ok(bytes) = fs::read(candidate)
         {
@@ -512,10 +517,8 @@ fn user_npmrc_bytes(cwd: &Path, exclude: Option<&Path>) -> Option<Vec<u8>> {
     {
         return read_distinct_file(Some(userconfig.as_path()), exclude);
     }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && Path::new(&xdg).is_absolute()
-    {
-        let candidate = PathBuf::from(xdg).join(".npmrc");
+    if let Some(xdg) = env_config_path(cwd, &["XDG_CONFIG_HOME"]) {
+        let candidate = xdg.join(".npmrc");
         if candidate.exists() {
             return read_distinct_file(Some(candidate.as_path()), exclude);
         }
@@ -532,7 +535,7 @@ fn bunx_cache_hash(
 ) -> String {
     let bunfig_bytes = bunfig.and_then(|path| fs::read(path).ok());
     let npmrc_bytes = npmrc.and_then(|path| fs::read(path).ok());
-    let home_bunfig = user_bunfig_bytes(bunfig);
+    let home_bunfig = user_bunfig_bytes(cwd, bunfig);
     let user_npmrc = user_npmrc_bytes(cwd, npmrc);
     let globalconfig_path =
         env_config_path(cwd, &["NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig"]);
@@ -658,7 +661,7 @@ fn install_into_staging(
 ) -> Result<PathBuf> {
     let manifest = json!({ "dependencies": { name: range } }).to_string();
     fs::write(staging.join("package.json"), manifest).map_err(|e| e.to_string())?;
-    let code = run_bun_install_with_cache(staging, true, bunfig, npmrc, Some(cache_root));
+    let code = run_bun_install_with_cache(staging, true, bunfig, npmrc, Some(cache_root), true);
     if code != 0 {
         return Err(format!("Failed to install {name}@{range} (exit {code})"));
     }
