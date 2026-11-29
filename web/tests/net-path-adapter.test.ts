@@ -5,7 +5,7 @@ import { NetHost as RuntimeNetHost } from "waffle/browser/net/host";
 import { NetNamespace } from "waffle/browser/net/helper";
 
 import { NetHost } from "../src/net/host";
-import { NetHelper, createBunNetworkHelper, dispatchBunNetwork } from "../src/net/helper";
+import { NetHelper, createBunNetworkHelper, dispatchBunNetwork, disposeBunNetworkHelper } from "../src/net/helper";
 import { trampolineModule } from "../src/net/trampoline";
 import { createRing } from "../src/net/ring";
 
@@ -126,4 +126,54 @@ test("Bun forwards the trusted guest scope without putting it in guest requests"
     expect(createBunNetworkHelper(network, ring, { pathScope })).toBe(helper);
     expect(captured).toMatchObject({ pathScope });
   } finally { try { helper.dispose(); } finally { namespace.dispose(); } }
+});
+
+test("bunx abstract leases use origin-wide Web Locks across independent network helpers", async () => {
+  const held = new Set<string>();
+  const fakeLocks = {
+    async request(name: string, _opts: { ifAvailable?: boolean }, cb: (lock: { name: string } | null) => unknown) {
+      if (held.has(name)) return cb(null);
+      held.add(name);
+      try { return await cb({ name }); }
+      finally { held.delete(name); }
+    },
+  };
+  const savedLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: fakeLocks });
+  const nsA = await NetNamespace.create();
+  const nsB = await NetNamespace.create();
+  const helperA = new NetHelper(createRing(), nsA);
+  const helperB = new NetHelper(createRing(), nsB);
+  const netA: RuntimeNetwork = { lookup: () => [], createHelper: () => helperA };
+  const netB: RuntimeNetwork = { lookup: () => [], createHelper: () => helperB };
+  const bunA = createBunNetworkHelper(netA, createRing());
+  const bunB = createBunNetworkHelper(netB, createRing());
+  const sendAndWait = async (target: typeof bunA, req: Record<string, unknown>) => {
+    const reply = new SharedArrayBuffer(12);
+    const cells = new Int32Array(reply);
+    dispatchBunNetwork(target, { type: "net", req: { ...req, reply } });
+    for (let i = 0; i < 50 && Atomics.load(cells, 0) === 0; i++) await Promise.resolve();
+    return [Atomics.load(cells, 1), Atomics.load(cells, 2)] as const;
+  };
+  try {
+    const path = "\0bunx-lease-deadbeefcafebabe";
+    // Helper A acquires the lease; helper B (a separate tab/namespace) sees EADDRINUSE (3).
+    expect(await sendAndWait(bunA, { type: "unix-listen", id: 1, path, unlinkOnClose: false })).toEqual([0, 0]);
+    expect(await sendAndWait(bunB, { type: "unix-listen", id: 1, path, unlinkOnClose: false })).toEqual([-1, 3]);
+    // Closing on helper A releases the lock before the reply completes so helper B can bind immediately.
+    expect(await sendAndWait(bunA, { type: "unix-close", id: 1 })).toEqual([0, 0]);
+    expect(await sendAndWait(bunB, { type: "unix-listen", id: 2, path, unlinkOnClose: false })).toEqual([0, 0]);
+    // Disposing helper B releases its active lease so helper A can bind again.
+    disposeBunNetworkHelper(bunB);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(await sendAndWait(bunA, { type: "unix-listen", id: 2, path, unlinkOnClose: false })).toEqual([0, 0]);
+  } finally {
+    disposeBunNetworkHelper(bunA);
+    disposeBunNetworkHelper(bunB);
+    nsA.dispose();
+    nsB.dispose();
+    if (savedLocks) Object.defineProperty(navigator, "locks", savedLocks);
+    else Reflect.deleteProperty(navigator, "locks");
+  }
 });

@@ -9,7 +9,7 @@ import { programMetadata } from "../../src/assets.js";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
 import { createPmLoader, createToolsLoader, loadEngineProgram, MODULE_SCOPE } from "./engine-loader";
 import { verifyMemoryProfile, type ProgramMemoryProfile } from "./program-profile";
-import { createBunNetworkHelper, dispatchBunNetwork, type BunNetworkOptions, type RuntimeNetworkHelper } from "./net/helper";
+import { createBunNetworkHelper, dispatchBunNetwork, disposeBunNetworkHelper, type BunNetworkOptions, type RuntimeNetworkHelper } from "./net/helper";
 import { createRing } from "./net/ring";
 import { SubprocessBroker, type ExecutableRegistration } from "./subprocess-broker";
 import { siblingWorkerUrl, type Preview1LauncherOptions } from "./bun-launcher.js";
@@ -269,7 +269,7 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
     lookupChannel?.port2.close();
     disposeLookup?.();
     releaseNotifications(notifications);
-    try { helper?.dispose(); }
+    try { if (helper) disposeBunNetworkHelper(helper); }
     finally {
       try { networkOwner?.dispose(); }
       finally {
@@ -494,7 +494,7 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
           connect: options.network?.connect ?? relay?.connect,
           pathScope: { filesystem: request.filesystem, directory: root.handle },
         });
-        if (workerStopped) { helper.dispose(); socketRoot?.release(); socketRoot = undefined; return; }
+        if (workerStopped) { disposeBunNetworkHelper(helper); socketRoot?.release(); socketRoot = undefined; return; }
       }
       if (preparationStopped()) return;
     }

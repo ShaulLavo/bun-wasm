@@ -1,5 +1,6 @@
 import { browserType } from "./browser-type.ts";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { createRegistry, packageFixture, tarEntry } from "../../tests/install/registry.mjs";
 import { ready, run, session, writeFile } from "./playground.mjs";
 import { navigateTestPage } from "./navigate-test-page.ts";
@@ -103,6 +104,96 @@ async function check(browserName: string, engine: string, url: string) {
   }
 }
 
+async function createMutableHoldRegistry() {
+  const packages = ["1.0.0", "2.0.0", "3.0.0"].map(ver =>
+    packageFixture("rv-hold-cli", ver, { bin: { "rv-hold-cli": "cli.js" } }, `module.exports = ${JSON.stringify(ver)};\n`, [
+      tarEntry("package/payload.txt", `payload:${ver}\n`),
+      tarEntry("package/cli.js", [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        "const [goPath, readyPath] = process.argv.slice(2);",
+        "if (readyPath) fs.writeFileSync(readyPath, 'ready');",
+        'const printPayload = () => console.log(fs.readFileSync(path.join(__dirname, "payload.txt"), "utf8").trim());',
+        "if (!goPath) { printPayload(); } else {",
+        "  const timer = setInterval(() => { if (fs.existsSync(goPath)) { clearInterval(timer); printPayload(); } }, 25);",
+        "}",
+      ].join("\n")),
+    ]),
+  );
+  let latest = "1.0.0";
+  let base = "";
+  const cors = { "access-control-allow-origin": "*", "cache-control": "no-store" };
+  const server = createServer((req, res) => {
+    const archive = packages.find(p => `/tarballs/${p.manifest.name}-${p.manifest.version}.tgz` === req.url);
+    if (archive) {
+      res.writeHead(200, cors);
+      res.end(archive.archive);
+      return;
+    }
+    if (req.url !== "/rv-hold-cli") {
+      res.writeHead(404, cors);
+      res.end();
+      return;
+    }
+    const versions = Object.fromEntries(packages.map(p => [
+      p.manifest.version,
+      { ...p.manifest, dist: { tarball: `${base}/tarballs/${p.manifest.name}-${p.manifest.version}.tgz`, integrity: p.integrity } },
+    ]));
+    res.writeHead(200, { ...cors, "content-type": "application/json" });
+    res.end(JSON.stringify({ name: "rv-hold-cli", "dist-tags": { latest }, versions }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  return {
+    base,
+    setLatest(ver: string) { latest = ver; },
+    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+  };
+}
+
+async function checkCrossTabLease(browserName: string, url: string) {
+  const holdReg = await createMutableHoldRegistry();
+  const browser = await task.launch(browserType(browserName));
+  try {
+    const context = await browser.newContext();
+    const tab1 = await context.newPage();
+    const tab2 = await context.newPage();
+    await navigateTestPage(tab1, `${url}?engine=browser&prompt=off`);
+    assert.match(await ready(tab1), /ready/);
+    await writeFile(tab1, "/home/user/bunfig.toml", `[install]\nregistry = ${JSON.stringify(holdReg.base)}\n`);
+    await navigateTestPage(tab2, `${url}?engine=quickjs&prompt=off`);
+    assert.match(await ready(tab2), /ready/);
+
+    const runTab2 = async (cmd: string) => {
+      const result = await run(tab2, cmd);
+      assert.equal(result.code, 0, `${cmd}\n${result.output}`);
+      return result.output;
+    };
+    await runTab2("rm -f /home/user/ready.txt /home/user/go.txt");
+    const tab1Hold = run(tab1, "bun x rv-hold-cli@latest /home/user/go.txt /home/user/ready.txt");
+    const deadline = Date.now() + 60_000;
+    while (true) {
+      const probe = await run(tab2, "test -f /home/user/ready.txt");
+      if (probe.code === 0) break;
+      assert.ok(Date.now() < deadline, "timed out waiting for tab1 rv-hold-cli@latest to start");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    holdReg.setLatest("2.0.0");
+    assert.match(await runTab2("bun x rv-hold-cli@latest"), /payload:2\.0\.0/);
+    holdReg.setLatest("3.0.0");
+    assert.match(await runTab2("bun x rv-hold-cli@latest"), /payload:3\.0\.0/);
+    await runTab2("echo go > /home/user/go.txt");
+    const heldResult = await tab1Hold;
+    assert.equal(heldResult.code, 0, `tab1 hold failed\n${heldResult.output}`);
+    assert.match(heldResult.output, /payload:1\.0\.0/);
+    console.log(`ok ${browserName}/cross-tab-lease: browser-tab bunx tree preserved through two quickjs-tab refreshes`);
+  } finally {
+    await browser.close();
+    await holdReg.close();
+  }
+}
+
 try {
   const cli = packageFixture("@fixture/cli", "1.0.0", { bin: { cli: "cli.ts", "fixture-tool": "cli.ts" } }, undefined, [
     tarEntry("package/cli.ts", 'console.log("page-cli", process.argv.slice(2).join("|")); console.log("entry", process.argv[1], import.meta.main, import.meta.dir);'),
@@ -111,17 +202,24 @@ try {
   const url = await task.serve();
   const browsers = process.argv.slice(2).length ? process.argv.slice(2) : ["chromium", "webkit"];
   const engines = (process.env.ENGINES ?? "browser,quickjs,jsc").split(",");
+  let total = 0;
   for (const browser of browsers) {
     const checkInstallerCase = async () => {
     for (const engine of engines) {
+      total++;
       try { await check(browser, engine, url); }
       catch (error) { failures.push(`${browser}/${engine}`); console.error(`FAIL ${browser}/${engine}`, error); }
+    }
+    if (engines.includes("browser") && engines.includes("quickjs")) {
+      total++;
+      try { await checkCrossTabLease(browser, url); }
+      catch (error) { failures.push(`${browser}/cross-tab-lease`); console.error(`FAIL ${browser}/cross-tab-lease`, error); }
     }
 
     };
     await checkInstallerCase();
   }
-  console.log(`${browsers.length * engines.length - failures.length} passed, ${failures.length} failed`);
+  console.log(`${total - failures.length} passed, ${failures.length} failed`);
 } finally {
   await registry?.close();
   await task.cleanup();

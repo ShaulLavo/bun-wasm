@@ -72,10 +72,13 @@ async function launchBunProcess(engine: Engine, options: BunLauncherOptions, con
   let disposeLookup: (() => void) | undefined;
   let released = false;
   let sharedRoute: SharedObjectRoute | undefined;
+  let releaseHelper: ((owned: RuntimeNetworkHelper) => void) | undefined;
   const releaseNetwork = () => {
     const owned = helper;
     helper = undefined;
-    owned?.dispose();
+    if (!owned) return;
+    if (releaseHelper) releaseHelper(owned);
+    else owned.dispose();
   };
   const unregister = context.registerRevocation(() => {
     revoked = true;
@@ -128,9 +131,10 @@ async function launchBunProcess(engine: Engine, options: BunLauncherOptions, con
       module = await options.loadPm();
     }
     if (!active()) throw new Error("Bun process launch was revoked");
-    const [{ createRing }, { createBunNetworkHelper, dispatchBunNetwork }, network] = await Promise.all([
+    const [{ createRing }, { createBunNetworkHelper, dispatchBunNetwork, disposeBunNetworkHelper }, network] = await Promise.all([
       import("./net/ring.js"), import("./net/helper.js"), options.runtime.network(),
     ]);
+    releaseHelper = disposeBunNetworkHelper;
     if (!active()) throw new Error("Bun process launch was revoked");
     const ring = createRing();
     socketRoot = await options.runtime.filesystem.directoryHandle("/");

@@ -66,7 +66,83 @@ function tagPackageFetch(request: NetRequest, packagePolicyToken: string): NetRe
   return { ...request, headers: markPackageFetchHeaders(request.headers.slice(), packagePolicyToken) };
 }
 
+const BUNX_LEASE_PREFIX = "\0bunx-lease-";
+const UNIX_EADDRINUSE = 3;
+const UNIX_EBADF = 8;
+const UNIX_ECANCELED = 11;
+const UNIX_ENOTSUP = 58;
+
+interface BunxLeaseEntry {
+  readonly release: () => void;
+  readonly done: Promise<void>;
+}
+
+interface BunxLeaseState {
+  disposed: boolean;
+  readonly active: Map<number, BunxLeaseEntry>;
+}
+
 const packagePolicyTokens = new WeakMap<RuntimeNetworkHelper, string>();
+const bunxLeaseStates = new WeakMap<RuntimeNetworkHelper, BunxLeaseState>();
+
+function replySync(reply: SharedArrayBuffer, status: number, value = 0): void {
+  const cells = new Int32Array(reply);
+  Atomics.store(cells, 1, status);
+  Atomics.store(cells, 2, value);
+  Atomics.store(cells, 0, 1);
+  Atomics.notify(cells, 0);
+}
+
+function releaseBunxLeases(state: BunxLeaseState): void {
+  state.disposed = true;
+  for (const entry of state.active.values()) entry.release();
+  state.active.clear();
+}
+
+function handleBunxLeaseListen(state: BunxLeaseState, id: number, path: string, reply: SharedArrayBuffer): void {
+  if (state.disposed || state.active.has(id)) {
+    replySync(reply, -1, UNIX_EBADF);
+    return;
+  }
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks) {
+    replySync(reply, -1, UNIX_ENOTSUP);
+    return;
+  }
+  const lockName = `bun-wasm:${path.slice(1)}`;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let markDone!: () => void;
+  const done = new Promise<void>(resolve => { markDone = resolve; });
+  let replied = false;
+  void locks.request(lockName, { ifAvailable: true }, (lock) => {
+    if (!lock) {
+      replied = true;
+      replySync(reply, -1, UNIX_EADDRINUSE);
+      return;
+    }
+    if (state.disposed) {
+      replied = true;
+      replySync(reply, -1, UNIX_EBADF);
+      return;
+    }
+    state.active.set(id, { release, done });
+    replied = true;
+    replySync(reply, 0, 0);
+    return held;
+  }).catch(() => {
+    if (!replied) replySync(reply, -1, UNIX_ECANCELED);
+  }).finally(markDone);
+}
+
+function handleBunxLeaseClose(state: BunxLeaseState, id: number, reply: SharedArrayBuffer): boolean {
+  const entry = state.active.get(id);
+  if (!entry) return false;
+  state.active.delete(id);
+  entry.release();
+  void entry.done.finally(() => replySync(reply, 0, 0));
+  return true;
+}
 
 export function createBunNetworkHelper(
   network: RuntimeNetwork,
@@ -83,8 +159,16 @@ export function createBunNetworkHelper(
     listening: port => listening?.(port, helper),
     stopped: port => stopped?.(port, helper),
   } });
+  bunxLeaseStates.set(helper, { disposed: false, active: new Map() });
   if (packagePolicyToken !== undefined) packagePolicyTokens.set(helper, packagePolicyToken);
   return helper;
+}
+
+/** Releases cross-tab bunx leases held for `helper`, then disposes Waffle's network helper. */
+export function disposeBunNetworkHelper(helper: RuntimeNetworkHelper): void {
+  const state = bunxLeaseStates.get(helper);
+  if (state) releaseBunxLeases(state);
+  helper.dispose();
 }
 
 function isNetRequest(value: unknown): value is NetRequest {
@@ -133,6 +217,13 @@ function validFetch(value: object): boolean {
 export function dispatchBunNetwork(helper: RuntimeNetworkHelper, message: unknown): void {
   if (!message || typeof message !== "object" || !("type" in message) || message.type !== "net") return;
   if (!("req" in message) || !isNetRequest(message.req)) throw new TypeError("Invalid Bun network request");
+  const req = message.req;
+  const leases = bunxLeaseStates.get(helper);
+  if (leases && req.type === "unix-listen" && req.path.startsWith(BUNX_LEASE_PREFIX)) {
+    handleBunxLeaseListen(leases, req.id, req.path, req.reply);
+    return;
+  }
+  if (leases && req.type === "unix-close" && handleBunxLeaseClose(leases, req.id, req.reply)) return;
   const token = packagePolicyTokens.get(helper);
-  helper.handle(token === undefined ? message.req : tagPackageFetch(message.req, token));
+  helper.handle(token === undefined ? req : tagPackageFetch(req, token));
 }
