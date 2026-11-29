@@ -283,17 +283,24 @@ impl Runtime {
     pub fn module_for<'a>(
         &'a self,
         argv: &[String],
+        env: &[(String, String)],
         base: &'a wasmtime::Module,
     ) -> anyhow::Result<&'a wasmtime::Module> {
         let executable = argv.first().map_or("", String::as_str);
         if crate::tool_args::is_non_bun(executable) {
             return Ok(base);
         }
-        let rest = argv.get(1..).unwrap_or_default();
-        if crate::tool_args::before_command(rest).is_some() {
+        let bun_options_env = env
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "BUN_OPTIONS")
+            .map(|(_, value)| value.as_str());
+        let rest =
+            crate::tool_args::with_bun_options(argv.get(1..).unwrap_or_default(), bun_options_env);
+        if crate::tool_args::before_command(&rest).is_some() {
             return load_auxiliary_module(&self.engine, &self.tools, &self.tools_path, "tools");
         }
-        if crate::tool_args::is_pm_command(rest) {
+        if crate::tool_args::is_pm_command(&rest) {
             return load_auxiliary_module(&self.engine, &self.pm, &self.pm_path, "pm");
         }
         Ok(base)

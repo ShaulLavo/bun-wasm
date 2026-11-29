@@ -34,8 +34,13 @@ function shortValue(flag: string): { letter: string; next: boolean } | undefined
   return undefined;
 }
 
+function longFlagName(flag: string): string {
+  const match = /[= \t\n\f\r]/.exec(flag);
+  return match ? flag.slice(0, match.index) : flag;
+}
+
 function evaluates(flag: string): boolean {
-  const name = flag.split("=", 1)[0];
+  const name = longFlagName(flag);
   const letter = shortValue(flag)?.letter;
   return name === "--eval" || name === "--print" || letter === "e" || letter === "p";
 }
@@ -66,12 +71,74 @@ function matchesSubcommand(
   return false;
 }
 
+function isAsciiWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\f" || ch === "\r";
+}
+
+function optionArgument(env: string, start: number): [string, number] {
+  let j = start;
+  while (j < env.length && !isAsciiWhitespace(env[j]!) && env[j] !== "=") j++;
+  const endOfFlag = j;
+  const foundEquals = j < env.length && env[j] === "=";
+  if (foundEquals) j++;
+  while (!foundEquals && j < env.length && isAsciiWhitespace(env[j]!)) j++;
+  if (j < env.length && (env[j] === "'" || env[j] === '"')) {
+    const quote = env[j]!;
+    j++;
+    while (j < env.length && env[j] !== quote) j++;
+    j = Math.min(j + 1, env.length);
+  } else if (foundEquals) {
+    while (j < env.length && !isAsciiWhitespace(env[j]!)) j++;
+  } else {
+    j = endOfFlag;
+  }
+  return [env.slice(start, j), j];
+}
+
+function plainArgument(env: string, start: number): [string, number] {
+  let out = "";
+  let quote: string | undefined;
+  let escape = false;
+  let i = start;
+  while (i < env.length) {
+    const ch = env[i]!;
+    if (!escape && quote === undefined && isAsciiWhitespace(ch)) break;
+    i++;
+    if (escape) { out += ch; escape = false; }
+    else if (ch === "\\") { escape = true; }
+    else if (quote === ch) { quote = undefined; }
+    else if (quote === undefined && (ch === "'" || ch === '"')) { quote = ch; }
+    else { out += ch; }
+  }
+  return [out, i];
+}
+
+/** Splits `BUN_OPTIONS` into arguments matching `crates/bunwasm-cli/src/tool_args.rs::bun_options`. */
+export function splitBunOptions(env: string | undefined): string[] {
+  if (!env) return [];
+  const args: string[] = [];
+  let i = 0;
+  while (i < env.length) {
+    if (isAsciiWhitespace(env[i]!)) { i++; continue; }
+    const [arg, end] = env.startsWith("--", i) ? optionArgument(env, i) : plainArgument(env, i);
+    args.push(arg);
+    i = end;
+  }
+  return args;
+}
+
+function effectiveArgs(args: readonly string[], bunOptions?: string): readonly string[] {
+  if (!bunOptions) return args;
+  const extra = splitBunOptions(bunOptions);
+  return extra.length ? extra.concat(args) : args;
+}
+
 /** `args` follows the executable; `executable` is argv[0]. */
-export function isToolCommand(args: readonly string[], executable = "bun"): boolean {
-  return matchesSubcommand(args, executable, toolWords, true, true);
+export function isToolCommand(args: readonly string[], executable = "bun", bunOptions?: string): boolean {
+  return matchesSubcommand(effectiveArgs(args, bunOptions), executable, toolWords, true, true);
 }
 
 /** Whether `bun <args>` runs in `bun-pm.wasm`. */
-export function isPmCommand(args: readonly string[], executable = "bun"): boolean {
-  return matchesSubcommand(args, executable, pmWords, false, false);
+export function isPmCommand(args: readonly string[], executable = "bun", bunOptions?: string): boolean {
+  return matchesSubcommand(effectiveArgs(args, bunOptions), executable, pmWords, false, false);
 }

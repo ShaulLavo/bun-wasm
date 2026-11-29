@@ -1,5 +1,6 @@
 import { readOutcome } from "waffle/proc/outcome";
 import { closeSync, constants, fdatasyncSync, fstatSync, fsyncSync, ftruncateSync, futimesSync, openSync, readSync, writeSync } from "node:fs";
+import { threadId } from "node:worker_threads";
 import { DescriptorTable, OpenDescription, type Stream } from "waffle/core/descriptors";
 import { installNodeWasiDescriptors, nodeWasiDescriptor, type NodeWasiImports } from "waffle/proc/node-wasi";
 import { ProcessErrno, ProcessError } from "waffle/proc/types";
@@ -171,12 +172,28 @@ function findInheritedFileSlot(resources: readonly unknown[], inherited: Int32Ar
   return -1;
 }
 
+const FILE_LOCK_OWNER = threadId + 1;
+
+export function releaseNodeFileLock(token: NodeFileToken, owner: number): void {
+  if (owner <= 0) return;
+  const ctrl = new Int32Array(token.state, 0, 8);
+  if (Atomics.compareExchange(ctrl, 1, owner, 0) === owner) {
+    Atomics.notify(ctrl, 1, 1);
+  }
+}
+
 function withFileLock<T>(ctrl: Int32Array, fn: () => T): T {
-  while (Atomics.compareExchange(ctrl, 1, 0, 1) !== 0) {
-    // Held only across one synchronous fs syscall.
+  for (;;) {
+    const holder = Atomics.compareExchange(ctrl, 1, 0, FILE_LOCK_OWNER);
+    if (holder === 0) break;
+    Atomics.wait(ctrl, 1, holder, 1);
   }
   try { return fn(); }
-  finally { Atomics.store(ctrl, 1, 0); }
+  finally {
+    if (Atomics.compareExchange(ctrl, 1, FILE_LOCK_OWNER, 0) === FILE_LOCK_OWNER) {
+      Atomics.notify(ctrl, 1, 1);
+    }
+  }
 }
 
 function seekBase(whence: number, pos: BigInt64Array, osFd: number): bigint | undefined {

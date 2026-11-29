@@ -20,6 +20,7 @@ import {
   isNodeFileToken,
   nodeStdioCodec,
   releaseNodeFile,
+  releaseNodeFileLock,
   type NodeFileHoldMessage,
   type NodeFileToken,
 } from "./node-process.ts";
@@ -204,6 +205,15 @@ interface WorkerFileTracker {
   inherited: Int32Array;
   resources: readonly unknown[];
   holds: Array<{ token: NodeFileToken; held: Int32Array }>;
+  lockOwner: number;
+}
+
+function unlockTrackerTokens(tracker: WorkerFileTracker, owner: number): void {
+  if (owner <= 0) return;
+  for (const entry of tracker.holds) releaseNodeFileLock(entry.token, owner);
+  for (const resource of tracker.resources) {
+    if (isNodeFileToken(resource)) releaseNodeFileLock(resource, owner);
+  }
 }
 
 /** Responsive main-thread controller. No WASM guest runs on this thread. */
@@ -334,10 +344,13 @@ export class NodeProcessBroker {
       } catch (error) { completion.reject(error); }
       return stopping;
     };
+    const lockOwner = worker.threadId > 0 ? worker.threadId + 1 : 0;
+    const tracker = this.workerFiles.get(transport);
+    if (tracker && lockOwner > 0) tracker.lockOwner = lockOwner;
     this.workers.set(pid, worker);
     worker.on("message", (message: WorkerProcessMessage | NodeFileHoldMessage) => {
       if (isNodeFileHoldMessage(message)) {
-        this.recordWorkerFileHold(transport, message);
+        this.recordWorkerFileHold(transport, message, lockOwner);
         return;
       }
       if (current() && message?.type === "runtime-proc") void this.broker.handle(message, pid);
@@ -356,7 +369,7 @@ export class NodeProcessBroker {
       this.supervisor.exit(pid, 126);
     });
     worker.on("exit", code => {
-      this.releaseWorkerFiles(transport);
+      this.releaseWorkerFiles(transport, lockOwner);
       if (current()) {
         this.supervisor.exit(pid, code);
         this.broker.pump(); this.pipes.pump();
@@ -374,12 +387,14 @@ export class NodeProcessBroker {
       inherited: new Int32Array(inheritedBuf),
       resources: transport.resources,
       holds: [],
+      lockOwner: 0,
     });
   }
-  private recordWorkerFileHold(transport: WorkerProcessTransport, message: NodeFileHoldMessage): void {
+  private recordWorkerFileHold(transport: WorkerProcessTransport, message: NodeFileHoldMessage, lockOwner: number): void {
     const tracker = this.workerFiles.get(transport);
     const held = new Int32Array(message.held, 0, 1);
     if (!tracker) {
+      releaseNodeFileLock(message.token, lockOwner);
       if (Atomics.compareExchange(held, 0, 1, 0) === 1) releaseNodeFile(message.token);
       return;
     }
@@ -388,8 +403,15 @@ export class NodeProcessBroker {
     }
     if (Atomics.load(held, 0) === 1) tracker.holds.push({ token: message.token, held });
   }
-  private releaseWorkerFiles(transport: WorkerProcessTransport): void {
+  private releaseWorkerFiles(transport: WorkerProcessTransport, explicitLockOwner = 0): void {
     const tracker = this.workerFiles.get(transport);
+    const owner = explicitLockOwner > 0 ? explicitLockOwner : (tracker?.lockOwner ?? 0);
+    if (owner > 0) {
+      for (const resource of transport.resources) {
+        if (isNodeFileToken(resource)) releaseNodeFileLock(resource, owner);
+      }
+      for (const active of this.workerFiles.values()) unlockTrackerTokens(active, owner);
+    }
     if (!tracker) return;
     this.workerFiles.delete(transport);
     for (const entry of tracker.holds) {
@@ -443,8 +465,8 @@ function compileAuxiliary(wasmPath: string, name: string): Promise<WebAssembly.M
   return pending;
 }
 
-export async function nodeModule(options: { args: readonly string[]; executable?: string; baseModule: WebAssembly.Module; wasmPath: string }): Promise<WebAssembly.Module> {
-  if (isToolCommand(options.args, options.executable)) return compileAuxiliary(options.wasmPath, "bun-tools.wasm");
-  if (isPmCommand(options.args, options.executable)) return compileAuxiliary(options.wasmPath, "bun-pm.wasm");
+export async function nodeModule(options: { args: readonly string[]; executable?: string; bunOptions?: string; baseModule: WebAssembly.Module; wasmPath: string }): Promise<WebAssembly.Module> {
+  if (isToolCommand(options.args, options.executable, options.bunOptions)) return compileAuxiliary(options.wasmPath, "bun-tools.wasm");
+  if (isPmCommand(options.args, options.executable, options.bunOptions)) return compileAuxiliary(options.wasmPath, "bun-pm.wasm");
   return options.baseModule;
 }

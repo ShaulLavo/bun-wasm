@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isPmCommand, isToolCommand } from "../src/tool-command";
+import { isPmCommand, isToolCommand, splitBunOptions } from "../src/tool-command";
 
 test("only a CLI lint, fmt or check subcommand selects the tools artifact", () => {
   for (const args of [["lint"], ["fmt", "x.ts"], ["--cwd", "lint", "fmt"], ["--cwd=project", "lint"], ["--config=custom.toml", "--silent", "fmt"],
@@ -36,4 +36,23 @@ test("node and non-bun executables run files, never subcommands", () => {
   }
   expect(isToolCommand(["check"], "/bin/bun")).toBe(true);
   expect(isPmCommand(["install"], "/bin/bun")).toBe(true);
+});
+
+test("BUN_OPTIONS participates in tool and package-manager routing", () => {
+  expect(splitBunOptions("--disable-warning=DEP2")).toEqual(["--disable-warning=DEP2"]);
+  expect(splitBunOptions("  --a --b=c  bare ")).toEqual(["--a", "--b=c", "bare"]);
+  expect(splitBunOptions("--flag value")).toEqual(["--flag", "value"]);
+  expect(splitBunOptions("--title \"two words\" --x='y z'")).toEqual(["--title \"two words\"", "--x='y z'"]);
+  expect(splitBunOptions("'single quoted' \"double\\\" quote\" a\\ b")).toEqual(["single quoted", "double\" quote", "a b"]);
+  expect(splitBunOptions("")).toEqual([]);
+
+  expect(isPmCommand(["install"], "/bin/bun", "--")).toBe(false);
+  expect(isToolCommand(["install"], "/bin/bun", "--")).toBe(false);
+  expect(isPmCommand([], "/bin/bun", "install")).toBe(true);
+  expect(isPmCommand([], "/bin/bun", "--conditions=dev install")).toBe(true);
+  expect(isPmCommand(["install"], "/bin/bun", "--eval 1")).toBe(false);
+  expect(isPmCommand(["install"], "/bin/bun", "--eval '1+1'")).toBe(false);
+  expect(isToolCommand([], "/bin/bun", "lint")).toBe(true);
+  expect(isToolCommand(["lint"], "/bin/bun", "--eval 1")).toBe(false);
+  expect(isToolCommand(["lint"], "/bin/bun", "--eval '1+1'")).toBe(false);
 });

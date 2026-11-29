@@ -3,17 +3,18 @@ import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, r
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WASI } from "node:wasi";
-import { isMainThread, parentPort, workerData } from "node:worker_threads";
+import { isMainThread, parentPort, threadId, workerData } from "node:worker_threads";
 import { createNodeWorker } from "../../scripts/node-worker.ts";
 import { NodeProcessBroker } from "../../scripts/node-spawn.ts";
-import { createNodeProcess, releaseNodeFile, type NodeFileHoldMessage, type NodeFileToken, type NodeWasiImports } from "../../scripts/node-process.ts";
+import { createNodeProcess, nodeStdioCodec, releaseNodeFile, type NodeFileHoldMessage, type NodeFileToken, type NodeWasiImports } from "../../scripts/node-process.ts";
 import { createWorkerProcessTransport, type WorkerProcessTransport } from "waffle/proc/worker-client";
 
 interface ProbeData {
-  mode: "reuse-on-exit" | "terminate-opened" | "terminate-inherited";
+  mode: "reuse-on-exit" | "terminate-opened" | "terminate-inherited" | "lock-and-hold" | "read-shared-token";
   fileA: string;
   fileB?: string;
   slot?: number;
+  token?: NodeFileToken;
   transport: WorkerProcessTransport;
   gate: SharedArrayBuffer;
 }
@@ -140,6 +141,15 @@ function assertClosed(fd: number): void {
 }
 
 function runWorker(data: ProbeData): void {
+  if (data.mode === "read-shared-token") {
+    const desc = nodeStdioCodec.import(data.token!, 2);
+    desc.retain();
+    const buf = new Uint8Array(1);
+    const n = desc.resource.kind === "pipe" ? desc.resource.read([buf]) : -1;
+    desc.drop();
+    parentPort!.postMessage({ type: "read", n, byte: buf[0] });
+    return;
+  }
   const transportData = data.transport.data as { nodeFilePending: SharedArrayBuffer; nodeFileInherited: SharedArrayBuffer };
   const pending = new Int32Array(transportData.nodeFilePending);
   const inherited = new Int32Array(transportData.nodeFileInherited);
@@ -171,6 +181,14 @@ function runWorker(data: ProbeData): void {
     const fdPending = openSync(data.fileB!, constants.O_RDONLY);
     pending[1] = fdPending;
     parentPort!.postMessage({ type: "ready", fds: [fdTracked, fdPending] });
+    Atomics.wait(gate, 0, 0);
+    return;
+  }
+  if (data.mode === "lock-and-hold") {
+    const ctrl = new Int32Array(data.token!.state, 0, 8);
+    assert.equal(Atomics.compareExchange(ctrl, 1, 0, threadId + 1), 0);
+    Atomics.store(inherited, data.slot!, 1);
+    parentPort!.postMessage({ type: "locked" });
     Atomics.wait(gate, 0, 0);
     return;
   }
@@ -297,6 +315,50 @@ async function runMain(): Promise<void> {
       assertClosed(inheritedFd);
     } finally {
       await broker3.dispose();
+    }
+
+    // 4. Forceful worker.terminate() while holding a shared file lock unblocks surviving workers.
+    const broker4 = new NodeProcessBroker({ module, launch() { throw new Error("unused"); } });
+    try {
+      const lockedFd = openSync(fileC, constants.O_RDONLY);
+      const token = makeToken(lockedFd, 3);
+      const slot = broker4.root.resources.push(token) - 1;
+      const inheritedBuf = new SharedArrayBuffer(broker4.root.resources.length * 4);
+      (broker4.root.data as Record<string, unknown>).nodeFileInherited = inheritedBuf;
+      (broker4 as unknown as { workerFiles: Map<WorkerProcessTransport, { inherited: Int32Array }> }).workerFiles.get(broker4.root)!.inherited = new Int32Array(inheritedBuf);
+      const gate = new SharedArrayBuffer(4);
+      const holder = createNodeWorker(new URL(import.meta.url), {
+        workerData: { mode: "lock-and-hold", fileA: fileC, slot, token, transport: broker4.root, gate } satisfies ProbeData,
+      }, 16);
+      broker4.attach(holder, broker4.root);
+      await new Promise<void>(resolve => {
+        holder.on("message", (msg: { type?: string }) => {
+          if (msg?.type === "locked") resolve();
+        });
+      });
+      const ctrl = new Int32Array(token.state, 0, 8);
+      assert.equal(Atomics.load(ctrl, 1), holder.threadId + 1);
+      const reader = createNodeWorker(new URL(import.meta.url), {
+        workerData: { mode: "read-shared-token", fileA: fileC, token, transport: createWorkerProcessTransport(), gate } satisfies ProbeData,
+      }, 16);
+      const readResult = new Promise<{ n: number; byte: number }>((resolve, reject) => {
+        reader.on("message", (msg: { type?: string; n?: number; byte?: number }) => {
+          if (msg?.type === "read") resolve({ n: msg.n!, byte: msg.byte! });
+        });
+        reader.once("error", reject);
+      });
+      const holderExited = new Promise<void>(resolve => holder.once("exit", () => resolve()));
+      await holder.terminate();
+      await holderExited;
+      const got = await readResult;
+      await new Promise<void>(resolve => reader.once("exit", () => resolve()));
+      assert.equal(got.n, 1);
+      assert.equal(got.byte, 0x43); // 'C'
+      assert.equal(Atomics.load(ctrl, 1), 0);
+      releaseNodeFile(token);
+      assertClosed(lockedFd);
+    } finally {
+      await broker4.dispose();
     }
 
     testWasiRightsAndAppendClear(scratch);

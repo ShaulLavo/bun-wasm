@@ -131,22 +131,28 @@ fn dispatch_command_for(word: &str, args: &[String]) -> Option<DispatchCommand> 
     }
 }
 
-fn install_normalized_argv(argv0: &str, normalized: &[String]) {
-    let mut cstrings: Vec<std::ffi::CString> = Vec::with_capacity(normalized.len() + 1);
-    cstrings.push(
-        std::ffi::CString::new(argv0.replace('\0', "")).unwrap_or_else(|_| c"bun".to_owned()),
-    );
-    for arg in normalized {
-        if let Ok(cs) = std::ffi::CString::new(arg.as_str()) {
-            cstrings.push(cs);
+fn leak_zstr(bytes: &[u8]) -> &'static bun_core::ZStr {
+    let mut v = Vec::with_capacity(bytes.len() + 1);
+    for &b in bytes {
+        if b != 0 {
+            v.push(b);
         }
     }
-    let leaked: &'static [std::ffi::CString] = Box::leak(cstrings.into_boxed_slice());
-    let ptrs: Vec<*const core::ffi::c_char> = leaked.iter().map(|s| s.as_ptr()).collect();
-    let leaked_ptrs: &'static [*const core::ffi::c_char] = Box::leak(ptrs.into_boxed_slice());
-    // SAFETY: `leaked_ptrs` and every CString it points to are leaked for process lifetime.
+    v.push(0);
+    bun_core::ZStr::from_slice_with_nul(v.leak())
+}
+
+fn install_normalized_argv(argv0: &str, normalized: &[String]) {
+    let mut view = Vec::with_capacity(normalized.len() + 1);
+    view.push(leak_zstr(argv0.as_bytes()));
+    for arg in normalized {
+        view.push(leak_zstr(arg.as_bytes()));
+    }
+    let interned = bun_core::util::intern_argv(view);
+    // SAFETY: called once during single-threaded startup after `bun_core::argv()` init;
+    // `interned` and every leaked `ZStr` live for the process.
     unsafe {
-        bun_core::util::init_argv(leaked_ptrs.len() as core::ffi::c_int, leaked_ptrs.as_ptr());
+        bun_core::util::set_argv(interned);
     }
 }
 
@@ -265,10 +271,18 @@ fn main() {
     }
     let _ephemeral_cache = EphemeralCacheGuard::maybe_enter();
 
-    let raw_args: Vec<String> = std::env::args().collect();
-    let argv0 = raw_args.first().map_or("bun", String::as_str);
-    let args = raw_args.get(1..).unwrap_or_default();
-    let Some((word, normalized)) = tool_args::normalize_pm_args(args) else {
+    // `bun_core::argv()` splices `BUN_OPTIONS` after `argv[0]` once via upstream `argv_view_init`.
+    let raw_argv = bun_core::argv();
+    let argv0 = raw_argv
+        .get(0)
+        .and_then(|z| core::str::from_utf8(z.as_bytes()).ok())
+        .unwrap_or("bun");
+    let args: Vec<String> = raw_argv
+        .iter()
+        .skip(1)
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        .collect();
+    let Some((word, normalized)) = tool_args::normalize_pm_args(&args) else {
         eprintln!("error: unsupported package-manager subcommand");
         std::process::exit(2);
     };
@@ -276,7 +290,7 @@ fn main() {
         eprintln!("error: unsupported package-manager subcommand");
         std::process::exit(2);
     };
-    if normalized.as_slice() != args {
+    if normalized.as_slice() != args.as_slice() {
         install_normalized_argv(argv0, &normalized);
     }
 

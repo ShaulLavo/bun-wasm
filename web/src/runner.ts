@@ -457,7 +457,7 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
     worker.onerror = onError;
     const { port: _port, ...filesystem } = request.filesystem;
     transport.data = { ...(transport.data as object | undefined), filesystem };
-    const commandModule = await selectRootCommandModule(options.adapter, options.args, loadTools, loadPm);
+    const commandModule = await selectRootCommandModule(options.adapter, options.args, options.env.BUN_OPTIONS, loadTools, loadPm);
     if (commandModule) {
       request.module = commandModule;
       Object.assign(request, programMetadata(request.module));
@@ -557,11 +557,12 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
 async function selectRootCommandModule(
   adapter: RunOptions["adapter"],
   args: readonly string[],
+  bunOptions: string | undefined,
   loadTools: () => Promise<WebAssembly.Module>,
   loadPm: () => Promise<WebAssembly.Module>,
 ): Promise<WebAssembly.Module | undefined> {
   if (adapter === "preview1") return undefined;
-  if (isToolCommand(args)) return loadTools();
-  if (isPmCommand(args)) return loadPm();
+  if (isToolCommand(args, "bun", bunOptions)) return loadTools();
+  if (isPmCommand(args, "bun", bunOptions)) return loadPm();
   return undefined;
 }

@@ -600,6 +600,16 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     const sepOutput = await runPm(target, directory, ["--", "install"]);
     assert.match(sepOutput, /file-install-ran/);
 
+    // `BUN_OPTIONS=--` prepends `--` before `install`, routing to the core guest to run `./install`.
+    const envDashOutput = await runPm(target, directory, ["install"], { BUN_OPTIONS: "--" });
+    assert.match(envDashOutput, /file-install-ran/);
+
+    // `BUN_OPTIONS=install` (and leading runtime flags in `BUN_OPTIONS`) route empty argv to `bun-pm.wasm`.
+    const envInstallOutput = await runPm(target, directory, [], { BUN_OPTIONS: "install" });
+    assert.match(envInstallOutput, /bun install/);
+    const envCondInstallOutput = await runPm(target, directory, [], { BUN_OPTIONS: "--conditions=dev install" });
+    assert.match(envCondInstallOutput, /bun install/);
+
     // Leading `--conditions development` before `install` strips runtime flags and runs `bun install`.
     const condOutput = await runPm(target, directory, ["--conditions", "development", "install", "--ignore-scripts"]);
     assert.match(condOutput, /bun install/);

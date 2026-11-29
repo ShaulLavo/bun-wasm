@@ -121,9 +121,10 @@ async function launchBunProcess(engine: Engine, options: BunLauncherOptions, con
     let module = context.module;
     const commandArgs = context.request.argv.slice(1);
     const executable = context.request.argv[0];
-    if (options.loadTools && isToolCommand(commandArgs, executable)) {
+    const bunOptions = context.request.env.BUN_OPTIONS;
+    if (options.loadTools && isToolCommand(commandArgs, executable, bunOptions)) {
       module = await options.loadTools();
-    } else if (options.loadPm && isPmCommand(commandArgs, executable)) {
+    } else if (options.loadPm && isPmCommand(commandArgs, executable, bunOptions)) {
       module = await options.loadPm();
     }
     if (!active()) throw new Error("Bun process launch was revoked");

@@ -65,6 +65,96 @@ const SHORT_WITH_VALUE: &[u8] = b"deFlpru";
 /// Bun's short flags without one, which a chain like `-be` may continue after.
 const SHORT_WITHOUT_VALUE: &[u8] = b"bhv";
 
+/// Splits `BUN_OPTIONS` into arguments the way Bun's `append_options_env`
+/// (src/bun_core/util.rs) does: `--flag=value`, `--flag "quoted"` and `--flag='quoted'`
+/// stay one argument with their quotes, and bare words lose quotes and backslashes.
+/// docs/bun-patches/bun-options-env.md records the port.
+#[allow(dead_code)]
+pub fn bun_options(env: &str) -> Vec<String> {
+    let env = env.as_bytes();
+    let mut args = Vec::new();
+    let mut i = 0;
+    while i < env.len() {
+        if env[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let (arg, end) = if env[i..].starts_with(b"--") {
+            option_argument(env, i)
+        } else {
+            plain_argument(env, i)
+        };
+        args.push(arg);
+        i = end;
+    }
+    args
+}
+
+/// Prepend `BUN_OPTIONS` tokens before CLI arguments, matching Bun's `argv_view_init`.
+#[allow(dead_code)]
+pub fn with_bun_options(args: &[String], env: Option<&str>) -> Vec<String> {
+    let mut combined = env.map(bun_options).unwrap_or_default();
+    combined.extend(args.iter().cloned());
+    combined
+}
+
+fn option_argument(env: &[u8], start: usize) -> (String, usize) {
+    let mut j = start;
+    while j < env.len() && !env[j].is_ascii_whitespace() && env[j] != b'=' {
+        j += 1;
+    }
+    let end_of_flag = j;
+    let found_equals = j < env.len() && env[j] == b'=';
+    if found_equals {
+        j += 1;
+    }
+    while !found_equals && j < env.len() && env[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    if j < env.len() && (env[j] == b'\'' || env[j] == b'"') {
+        let quote = env[j];
+        j += 1;
+        while j < env.len() && env[j] != quote {
+            j += 1;
+        }
+        j = (j + 1).min(env.len());
+    } else if found_equals {
+        while j < env.len() && !env[j].is_ascii_whitespace() {
+            j += 1;
+        }
+    } else {
+        // `--flag value`: the value becomes an argument of its own.
+        j = end_of_flag;
+    }
+    (String::from_utf8_lossy(&env[start..j]).into_owned(), j)
+}
+
+fn plain_argument(env: &[u8], start: usize) -> (String, usize) {
+    let mut buf = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut escape = false;
+    let mut i = start;
+    while let Some(&ch) = env.get(i) {
+        if !escape && quote.is_none() && ch.is_ascii_whitespace() {
+            break;
+        }
+        i += 1;
+        if escape {
+            buf.push(ch);
+            escape = false;
+        } else if ch == b'\\' {
+            escape = true;
+        } else if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && (ch == b'\'' || ch == b'"') {
+            quote = Some(ch);
+        } else {
+            buf.push(ch);
+        }
+    }
+    (String::from_utf8_lossy(&buf).into_owned(), i)
+}
+
 /// `node` and `nodejs` run files and have no subcommands.
 #[allow(dead_code)]
 pub fn is_node(executable: &str) -> bool {
@@ -101,9 +191,14 @@ fn short_with_value(flag: &str) -> Option<(u8, bool)> {
     None
 }
 
+fn long_flag_name(flag: &str) -> &str {
+    flag.split_once(|ch: char| ch == '=' || ch.is_ascii_whitespace())
+        .map_or(flag, |(name, _)| name)
+}
+
 fn evaluates(flag: &str) -> bool {
-    let name = flag.split_once('=').map_or(flag, |(name, _)| name);
-    matches!(name, "--eval" | "--print") || matches!(short_with_value(flag), Some((b'e' | b'p', _)))
+    matches!(long_flag_name(flag), "--eval" | "--print")
+        || matches!(short_with_value(flag), Some((b'e' | b'p', _)))
 }
 
 /// Whether `flag` is one of Bun's whose value is the next argument.
@@ -172,7 +267,7 @@ pub fn is_pm_command(args: &[String]) -> bool {
 
 #[allow(dead_code)]
 fn is_pm_runtime_only_long(flag: &str) -> bool {
-    let name = flag.split_once('=').map_or(flag, |(name, _)| name);
+    let name = long_flag_name(flag);
     name != "--filter" && LONG_WITH_VALUE.contains(&name)
 }
 
@@ -200,7 +295,8 @@ pub fn normalize_pm_args(args: &[String]) -> Option<(&str, Vec<String>)> {
             continue;
         }
         if is_pm_runtime_only_long(arg) {
-            at += if arg.contains('=') { 1 } else { 2 };
+            let embedded = arg.contains('=') || arg.bytes().any(|b| b.is_ascii_whitespace());
+            at += if embedded { 1 } else { 2 };
             continue;
         }
         if is_pm_runtime_only_short(arg) {
@@ -478,5 +574,32 @@ mod forwarding_tests {
         let (cmd, normalized) = super::normalize_pm_args(&with_cwd).unwrap();
         assert_eq!(cmd, "install");
         assert_eq!(normalized, ["--cwd", "/sub", "install"]);
+    }
+
+    #[test]
+    fn routes_with_bun_options_env() {
+        let mk = |items: &[&str]| items.iter().map(|s| String::from(*s)).collect::<Vec<_>>();
+        let dashed = super::with_bun_options(&mk(&["install"]), Some("--"));
+        assert!(!super::is_pm_command(&dashed));
+        assert!(super::before_command(&dashed).is_none());
+
+        let env_install = super::with_bun_options(&[], Some("install"));
+        assert!(super::is_pm_command(&env_install));
+        let (cmd, normalized) = super::normalize_pm_args(&env_install).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["install"]);
+
+        let env_cond_install = super::with_bun_options(&[], Some("--conditions=dev install"));
+        assert!(super::is_pm_command(&env_cond_install));
+        let (cmd, normalized) = super::normalize_pm_args(&env_cond_install).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["install"]);
+
+        let env_eval = super::with_bun_options(&mk(&["install"]), Some("--eval '1+1'"));
+        assert!(!super::is_pm_command(&env_eval));
+
+        let env_lint = super::with_bun_options(&[], Some("lint"));
+        let (tool, _, _) = super::before_command(&env_lint).unwrap();
+        assert_eq!(tool, "lint");
     }
 }

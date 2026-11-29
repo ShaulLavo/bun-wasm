@@ -383,7 +383,7 @@ fn run_module_instance(
         wasi.preopened_dir(host, guest, dir_perms, file_perms)
             .with_context(|| format!("preopening {}", host.display()))?;
     }
-    let selected = runtime.module_for(&argv, module)?;
+    let selected = runtime.module_for(&argv, &env, module)?;
     let member = runtime.linked.member(
         selected,
         process_admission.execution_id().get() as u32,
