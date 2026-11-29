@@ -268,7 +268,7 @@ pub fn is_pm_command(args: &[String]) -> bool {
 #[allow(dead_code)]
 fn is_pm_runtime_only_long(flag: &str) -> bool {
     let name = long_flag_name(flag);
-    name != "--filter" && LONG_WITH_VALUE.contains(&name)
+    !matches!(name, "--filter" | "--env-file") && LONG_WITH_VALUE.contains(&name)
 }
 
 #[allow(dead_code)]
@@ -286,7 +286,7 @@ pub fn normalize_pm_args(args: &[String]) -> Option<(&str, Vec<String>)> {
     let mut at = 0;
     while at < cmd_at {
         let arg = args[at].as_str();
-        if arg == "--cwd" {
+        if matches!(arg, "--cwd" | "--env-file" | "--filter" | "-F") {
             normalized.push(args[at].clone());
             if let Some(val) = args.get(at + 1) {
                 normalized.push(val.clone());
@@ -574,6 +574,16 @@ mod forwarding_tests {
         let (cmd, normalized) = super::normalize_pm_args(&with_cwd).unwrap();
         assert_eq!(cmd, "install");
         assert_eq!(normalized, ["--cwd", "/sub", "install"]);
+
+        let with_env_eq = mk(&["--env-file=.env.custom", "install"]);
+        let (cmd, normalized) = super::normalize_pm_args(&with_env_eq).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["--env-file=.env.custom", "install"]);
+
+        let with_env_sep = mk(&["--env-file", ".env.custom", "--conditions=dev", "install"]);
+        let (cmd, normalized) = super::normalize_pm_args(&with_env_sep).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["--env-file", ".env.custom", "install"]);
     }
 
     #[test]

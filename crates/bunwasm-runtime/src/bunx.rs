@@ -2,10 +2,8 @@
 //! `bun-pm.wasm` via `runtime_proc`.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -288,9 +286,9 @@ fn ensure_bunx_install(
     let hash = bunx_cache_hash(name, range, bunfig.as_deref(), npmrc.as_deref());
     let cache_root = cache_dir(cwd);
     let cache = cache_root.join("bunx");
-    let destination = cache.join(hash);
-    if is_bunx_ready(&destination, name) {
-        return Ok(destination);
+    let bucket = cache.join(hash);
+    if let Some(ready) = find_ready_entry(&bucket, name) {
+        return Ok(ready);
     }
     if no_install {
         return Err(format!("Executable not found: {bin_name}"));
@@ -302,7 +300,7 @@ fn ensure_bunx_install(
     fs::create_dir(&staging).map_err(|e| e.to_string())?;
     let install_result = install_into_staging(
         &staging,
-        &destination,
+        &bucket,
         &cache_root,
         name,
         range,
@@ -312,134 +310,65 @@ fn ensure_bunx_install(
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
-    install_result?;
-    Ok(destination)
+    install_result
 }
 
-const BUNX_LOCK_ATTEMPTS: usize = 200;
-const BUNX_LOCK_WAIT: Duration = Duration::from_millis(10);
-const BUNX_LOCK_STALE: Duration = Duration::from_secs(30);
+const BUNX_ENTRY_PREFIX: &str = "ready-";
 
-struct PublishLock {
-    path: PathBuf,
-}
-
-impl Drop for PublishLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+fn find_ready_entry(bucket: &Path, name: &str) -> Option<PathBuf> {
+    if is_bunx_ready(bucket, name) {
+        return Some(bucket.to_path_buf());
     }
-}
-
-fn lock_path_for(destination: &Path) -> Result<PathBuf> {
-    let parent = destination
-        .parent()
-        .ok_or_else(|| format!("bunx destination has no parent: {}", destination.display()))?;
-    let name = destination
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| {
-            format!(
-                "bunx destination has no file name: {}",
-                destination.display()
-            )
-        })?;
-    Ok(parent.join(format!(".{name}.lock")))
-}
-
-fn is_lock_stale(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    let Ok(modified) = meta.modified() else {
-        return false;
-    };
-    SystemTime::now()
-        .duration_since(modified)
-        .is_ok_and(|age| age >= BUNX_LOCK_STALE)
-}
-
-fn try_open_lock(path: &Path) -> Result<Option<PublishLock>> {
-    match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(_) => Ok(Some(PublishLock {
-            path: path.to_path_buf(),
-        })),
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-fn acquire_publish_lock(destination: &Path, name: &str) -> Result<Option<PublishLock>> {
-    let lock_path = lock_path_for(destination)?;
-    for _ in 0..BUNX_LOCK_ATTEMPTS {
-        if is_bunx_ready(destination, name) {
-            return Ok(None);
-        }
-        if let Some(lock) = try_open_lock(&lock_path)? {
-            return Ok(Some(lock));
-        }
-        if is_lock_stale(&lock_path) {
-            let _ = fs::remove_file(&lock_path);
+    let entries = fs::read_dir(bucket).ok()?;
+    let mut best: Option<(String, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !file_name.starts_with(BUNX_ENTRY_PREFIX) {
             continue;
         }
-        std::thread::sleep(BUNX_LOCK_WAIT);
+        let path = entry.path();
+        if !is_bunx_ready(&path, name) {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(current, _)| file_name < *current)
+        {
+            best = Some((file_name, path));
+        }
     }
-    if is_bunx_ready(destination, name) {
-        return Ok(None);
-    }
-    Err(format!(
-        "Timed out waiting for bunx cache lock {}",
-        lock_path.display()
-    ))
+    best.map(|(_, path)| path)
 }
 
-fn move_corrupt_destination(destination: &Path) -> Result<Option<PathBuf>> {
-    let parent = destination
-        .parent()
-        .ok_or_else(|| format!("bunx destination has no parent: {}", destination.display()))?;
+/// Publish a finished staging directory as a uniquely named, immutable child under `bucket`.
+/// Because ready entries are never moved, overwritten, or deleted, concurrent publishers and
+/// corrupt pre-existing bucket contents require no lockfiles and cannot disrupt active callers.
+fn publish_staging(staging: &Path, bucket: &Path, name: &str) -> Result<PathBuf> {
+    if let Some(ready) = find_ready_entry(bucket, name) {
+        return Ok(ready);
+    }
+    fs::create_dir_all(bucket).map_err(|e| e.to_string())?;
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-    let stale = parent.join(format!(".stale-{:x}", u64::from_le_bytes(random)));
-    match fs::rename(destination, &stale) {
-        Ok(()) => Ok(Some(stale)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-fn publish_staging(staging: &Path, destination: &Path, name: &str) -> Result<()> {
-    if is_bunx_ready(destination, name) {
-        return Ok(());
-    }
-    let Some(lock) = acquire_publish_lock(destination, name)? else {
-        return Ok(());
-    };
-    if is_bunx_ready(destination, name) {
-        return Ok(());
-    }
-    let stale = match fs::rename(staging, destination) {
-        Ok(()) => None,
-        Err(_) => {
-            let moved = move_corrupt_destination(destination)?;
-            fs::rename(staging, destination).map_err(|e| e.to_string())?;
-            moved
-        }
-    };
-    drop(lock);
-    if let Some(stale) = stale {
-        let _ = fs::remove_dir_all(&stale);
-    }
-    Ok(())
+    let target = bucket.join(format!(
+        "{BUNX_ENTRY_PREFIX}{:x}",
+        u64::from_le_bytes(random)
+    ));
+    fs::rename(staging, &target).map_err(|e| e.to_string())?;
+    Ok(target)
 }
 
 fn install_into_staging(
     staging: &Path,
-    destination: &Path,
+    bucket: &Path,
     cache_root: &Path,
     name: &str,
     range: &str,
     bunfig: Option<&Path>,
     npmrc: Option<&Path>,
-) -> Result<()> {
+) -> Result<PathBuf> {
     let manifest = json!({ "dependencies": { name: range } }).to_string();
     fs::write(staging.join("package.json"), manifest).map_err(|e| e.to_string())?;
     let staged_npmrc = staging.join(".npmrc");
@@ -461,7 +390,7 @@ fn install_into_staging(
         ));
     }
     fs::write(staging.join(BUNX_READY_MARKER), b"").map_err(|e| e.to_string())?;
-    publish_staging(staging, destination, name)
+    publish_staging(staging, bucket, name)
 }
 
 fn read_json(path: &Path, parser: &dyn Transpiler) -> Result<Value> {
@@ -555,43 +484,51 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
 
-        // 1. Existing completed destination (concurrent winner) must never be deleted or overwritten.
-        let dest = root.join("dest-ready");
-        make_staged(&dest, "demo", "winner");
+        // 1. Existing completed entry (concurrent winner) must never be deleted or overwritten.
+        let bucket = root.join("bucket-ready");
+        let existing = bucket.join("ready-winner");
+        make_staged(&existing, "demo", "winner");
         let loser = root.join(".staging-loser");
         make_staged(&loser, "demo", "loser");
-        publish_staging(&loser, &dest, "demo").unwrap();
-        let kept = fs::read_to_string(dest.join("node_modules/demo/package.json")).unwrap();
+        let returned = publish_staging(&loser, &bucket, "demo").unwrap();
+        assert_eq!(returned, existing);
+        let kept = fs::read_to_string(existing.join("node_modules/demo/package.json")).unwrap();
         assert!(kept.contains("winner"));
 
-        // 2. Corrupt/incomplete destination (missing package.json) is replaced cleanly.
-        let corrupt = root.join("dest-corrupt");
-        fs::create_dir_all(&corrupt).unwrap();
+        // 2. Corrupt/incomplete bucket contents (missing package.json + broken ready-* subdir)
+        // are skipped cleanly and a fresh immutable entry is published beside them.
+        let corrupt = root.join("bucket-corrupt");
+        fs::create_dir_all(corrupt.join("ready-broken")).unwrap();
         fs::write(corrupt.join("package.json"), "{}").unwrap();
+        fs::write(corrupt.join("ready-broken/package.json"), "{}").unwrap();
         let fresh = root.join(".staging-fresh");
         make_staged(&fresh, "demo", "fresh");
-        publish_staging(&fresh, &corrupt, "demo").unwrap();
-        let replaced = fs::read_to_string(corrupt.join("node_modules/demo/package.json")).unwrap();
+        let published = publish_staging(&fresh, &corrupt, "demo").unwrap();
+        let replaced =
+            fs::read_to_string(published.join("node_modules/demo/package.json")).unwrap();
         assert!(replaced.contains("fresh"));
-        assert!(is_bunx_ready(&corrupt, "demo"));
+        assert_eq!(
+            find_ready_entry(&corrupt, "demo").as_deref(),
+            Some(published.as_path())
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
 
-    fn watch_ready_entry(dest: &Path, done: &std::sync::atomic::AtomicBool) {
-        let mut saw_ready = false;
+    fn watch_ready_entry(bucket: &Path, done: &std::sync::atomic::AtomicBool) {
+        let mut observed: Option<PathBuf> = None;
         while !done.load(std::sync::atomic::Ordering::Acquire) {
-            if !saw_ready && is_bunx_ready(dest, "demo") {
-                saw_ready = true;
+            if observed.is_none() {
+                observed = find_ready_entry(bucket, "demo");
             }
-            if !saw_ready {
+            let Some(entry) = observed.as_deref() else {
                 continue;
-            }
+            };
             assert!(
-                is_bunx_ready(dest, "demo"),
+                is_bunx_ready(entry, "demo"),
                 "ready bunx entry disappeared during concurrent recovery"
             );
-            let manifest = fs::read_to_string(dest.join("node_modules/demo/package.json"))
+            let manifest = fs::read_to_string(entry.join("node_modules/demo/package.json"))
                 .expect("ready bunx manifest unreadable during concurrent recovery");
             assert!(manifest.contains("publisher-"));
         }
@@ -601,44 +538,52 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Barrier};
 
-        let dest = round_dir.join("entry");
-        fs::create_dir_all(&dest).unwrap();
-        fs::write(dest.join("package.json"), "{}").unwrap();
+        let bucket = round_dir.join("entry");
+        fs::create_dir_all(bucket.join("ready-corrupt")).unwrap();
+        fs::write(bucket.join("package.json"), "{}").unwrap();
+        fs::write(bucket.join("ready-corrupt/package.json"), "{}").unwrap();
 
         let publishers = 4;
         let barrier = Arc::new(Barrier::new(publishers + 1));
         let done = Arc::new(AtomicBool::new(false));
 
-        let reader_dest = dest.clone();
+        let reader_bucket = bucket.clone();
         let reader_barrier = Arc::clone(&barrier);
         let reader_done = Arc::clone(&done);
         let reader = std::thread::spawn(move || {
             reader_barrier.wait();
-            watch_ready_entry(&reader_dest, &reader_done);
+            watch_ready_entry(&reader_bucket, &reader_done);
         });
 
         let mut handles = Vec::with_capacity(publishers);
         for id in 0..publishers {
             let staging = round_dir.join(format!(".staging-{id}"));
             make_staged(&staging, "demo", &format!("publisher-{id}"));
-            let target = dest.clone();
+            let target = bucket.clone();
             let start = Arc::clone(&barrier);
             handles.push(std::thread::spawn(move || {
                 start.wait();
-                publish_staging(&staging, &target, "demo").unwrap();
+                let published = publish_staging(&staging, &target, "demo").unwrap();
                 if staging.exists() {
                     let _ = fs::remove_dir_all(&staging);
                 }
+                published
             }));
         }
 
+        let mut published_entries = Vec::with_capacity(publishers);
         for handle in handles {
-            handle.join().unwrap();
+            published_entries.push(handle.join().unwrap());
         }
         done.store(true, Ordering::Release);
         reader.join().unwrap();
-        assert!(is_bunx_ready(&dest, "demo"));
-        assert!(!lock_path_for(&dest).unwrap().exists());
+        for entry in &published_entries {
+            assert!(is_bunx_ready(entry, "demo"));
+            let manifest =
+                fs::read_to_string(entry.join("node_modules/demo/package.json")).unwrap();
+            assert!(manifest.contains("publisher-"));
+        }
+        assert!(find_ready_entry(&bucket, "demo").is_some());
     }
 
     #[test]

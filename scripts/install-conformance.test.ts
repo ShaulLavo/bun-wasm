@@ -914,6 +914,24 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     for (const pkg of ["conc-a", "conc-b", "conc-c", "versioned"]) {
       assert.equal(readVersion(join(concDir, "node_modules", pkg, "package.json")), "1.0.0");
     }
+
+    // `--env-file` must be preserved both before and after `install` and passed through to lifecycle scripts.
+    const envFileDir = join(directory, "env-file-install");
+    mkdirSync(envFileDir, { recursive: true });
+    writeFileSync(join(envFileDir, ".env.custom"), "CUSTOM_ENV_VAR=from-custom-file\n");
+    writeFileSync(join(envFileDir, "package.json"), JSON.stringify({
+      name: "env-file-install-test",
+      scripts: { postinstall: 'printf "%s" "$CUSTOM_ENV_VAR" > seen.txt' },
+    }, null, 2));
+    for (const argv of [
+      ["--env-file=.env.custom", "install"],
+      ["--env-file", ".env.custom", "install"],
+      ["install", "--env-file=.env.custom"],
+    ]) {
+      rmSync(join(envFileDir, "seen.txt"), { force: true });
+      await runPm(target, envFileDir, argv, { NPM_CONFIG_REGISTRY: registry.base });
+      assert.equal(readFileSync(join(envFileDir, "seen.txt"), "utf8"), "from-custom-file", `argv=${argv.join(" ")}`);
+    }
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
