@@ -33,9 +33,10 @@ browser and embedded-engine guests while running upstream `bun_install` on deman
   without JavaScriptCore or a native runtime.
 - `crates/bunwasm-runtime/src/bunx.rs`: thin `bun x` / `bunx` launcher that installs into
   the bunx cache by delegating `install` to the active `BUNWASM_EXEC_PATH` (resolving
-  `bunx`/`node`/`nodejs` aliases to sibling `bun`, defaulting to `/bin/bun`, and forwarding
-  project `bunfig.toml` via `--config=<path>` and `.npmrc` into staging) through
-  `runtime_proc` instead of linking an installer into `bunwasm-runtime`.
+  `bunx`/`node`/`nodejs` aliases to sibling `bun`, defaulting to `/bin/bun`, forwarding
+  project `bunfig.toml` via `--config=<path>` and `.npmrc` by path via `BUN_WASM_PROJECT_NPMRC`
+  without copying credentials into staging) through `runtime_proc` instead of linking an
+  installer into `bunwasm-runtime`.
 - `src/assets.ts`, `src/bun-adapter.ts`, `scripts/guest-artifact.ts`, `scripts/publish-guest.ts`,
   `scripts/guest-acceptance.ts`, `web/src/tool-command.ts`, `web/src/engine-loader.ts`,
   `web/src/bun-launcher.ts`, `web/src/runner.ts`, `web/scripts/node-spawn.ts`, and

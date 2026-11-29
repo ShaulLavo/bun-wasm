@@ -1,15 +1,16 @@
-From 822bee150f8dbe3bedda60e6edd48ceb8ab584b0 Mon Sep 17 00:00:00 2001
+From e9b0d2b98db5ae40608efbbe4afdd1ac1c6df057 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 29 Nov 2026 16:06:04 +0200
-Subject: [PATCH 35/35] wasm: keep isolated store project-local with ephemeral
- cache and ignore missing temp dir in pm cache rm
+Subject: [PATCH] wasm: keep isolated store project-local with ephemeral cache
+ and ignore missing temp dir in pm cache rm
 
 ---
  src/install/PackageInstall.rs              | 11 ++++++++++-
+ src/install/PackageManager.rs              | 23 ++++++++++++++++------
  src/install/isolated_install.rs            |  7 ++++++-
  src/install/wasi_platform.rs               |  7 +++++++
  src/runtime/cli/package_manager_command.rs |  2 ++
- 4 files changed, 25 insertions(+), 2 deletions(-)
+ 5 files changed, 42 insertions(+), 8 deletions(-)
 
 diff --git a/src/install/PackageInstall.rs b/src/install/PackageInstall.rs
 index 2ee8de04..16d15e1f 100644
@@ -33,6 +34,44 @@ index 2ee8de04..16d15e1f 100644
          }
      }
  }
+diff --git a/src/install/PackageManager.rs b/src/install/PackageManager.rs
+index cbbadad1..19cfe2c9 100644
+--- a/src/install/PackageManager.rs
++++ b/src/install/PackageManager.rs
+@@ -2717,16 +2717,27 @@ pub fn init(
+             .take()
+             .map_or_else(Api::BunInstall::default, |b| *b);
+         let mut npmrc_local = bun_paths::path_buffer_pool::get();
++        let local_npmrc = resolve_path::join_abs_string_buf_z_checked::<platform::Auto>(
++            fs.top_level_dir(),
++            &mut npmrc_local,
++            &[b".npmrc".as_slice()],
++        );
++        #[cfg(target_os = "wasi")]
++        let extra_project_npmrc = env
++            .get(b"BUN_WASM_PROJECT_NPMRC")
++            .filter(|p| !p.is_empty())
++            .map(bun_core::ZBox::from_bytes);
++        #[cfg(target_os = "wasi")]
++        let mut project_npmrcs = local_npmrc
++            .into_iter()
++            .chain(extra_project_npmrc.as_deref());
++        #[cfg(not(target_os = "wasi"))]
++        let mut project_npmrcs = local_npmrc.into_iter();
+         let mut install = load_npmrc_files(
+             &bunfig_install,
+             env,
+             bun_paths::fs::FileSystem::instance().initial_top_level_dir(),
+-            &mut resolve_path::join_abs_string_buf_z_checked::<platform::Auto>(
+-                fs.top_level_dir(),
+-                &mut npmrc_local,
+-                &[b".npmrc".as_slice()],
+-            )
+-            .into_iter(),
++            &mut project_npmrcs,
+             ini::NpmrcDiagnostics::Print,
+         );
+ 
 diff --git a/src/install/isolated_install.rs b/src/install/isolated_install.rs
 index 236b626d..ba86b76f 100644
 --- a/src/install/isolated_install.rs

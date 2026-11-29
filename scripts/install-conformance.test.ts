@@ -725,6 +725,9 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
         PWD: "/bunx-npmrc-switch",
       });
       assert.match(fromSecond, /fixture-cli-alt-registry/);
+      const cachedFiles = readdirSync(join(directory, "bunx-switch-cache"), { recursive: true })
+        .map(entry => String(entry));
+      assert.equal(cachedFiles.some(entry => entry.endsWith(".npmrc")), false, `bunx cache leaked .npmrc: ${cachedFiles.join(", ")}`);
 
       // `bun x` with `NPM_CONFIG_USERCONFIG` must also separate cache entries when the config file's contents change.
       const userConfigDir = join(directory, "bunx-userconfig-switch");
@@ -1146,6 +1149,13 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     mkdirSync(join(cacheRmNoTmpDir, "tmp"), { recursive: true });
     writeFileSync(join(cacheRmNoTmpDir, "configured-cache/stale-nocache.txt"), "remove-me-too");
     await runPm(target, cacheRmNoTmpDir, ["pm", "cache", "rm"], {
+      BUN_INSTALL_CACHE_DIR: "/configured-cache",
+      BUN_WASM_INSTALL_CACHE: "off",
+    });
+    assert.deepEqual(readdirSync(join(cacheRmNoTmpDir, "configured-cache")), []);
+
+    writeFileSync(join(cacheRmNoTmpDir, "configured-cache/stale-leading-cwd.txt"), "remove-me-leading-cwd");
+    await runPm(target, cacheRmNoTmpDir, ["--cwd", "/", "pm", "cache", "rm"], {
       BUN_INSTALL_CACHE_DIR: "/configured-cache",
       BUN_WASM_INSTALL_CACHE: "off",
     });

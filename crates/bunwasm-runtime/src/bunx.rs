@@ -60,13 +60,14 @@ fn find_ancestor_file(cwd: &Path, filename: &str) -> Option<PathBuf> {
 /// Spawns `<current-bun> install` in `cwd` (routed by the host to `bun-pm.wasm`)
 /// and waits for completion.
 pub fn run_bun_install(cwd: &Path, silent: bool, config_path: Option<&Path>) -> i32 {
-    run_bun_install_with_cache(cwd, silent, config_path, None)
+    run_bun_install_with_cache(cwd, silent, config_path, None, None)
 }
 
 fn run_bun_install_with_cache(
     cwd: &Path,
     silent: bool,
     config_path: Option<&Path>,
+    project_npmrc: Option<&Path>,
     cache_dir: Option<&Path>,
 ) -> i32 {
     let (executable, argv0) = resolve_install_executable();
@@ -80,6 +81,17 @@ fn run_bun_install_with_cache(
     let cwd_str = cwd.to_string_lossy().into_owned();
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
     env.remove("BUN_OPTIONS");
+    match project_npmrc {
+        Some(path) => {
+            env.insert(
+                "BUN_WASM_PROJECT_NPMRC".to_owned(),
+                path.to_string_lossy().into_owned(),
+            );
+        }
+        None => {
+            env.remove("BUN_WASM_PROJECT_NPMRC");
+        }
+    }
     if let Ok(caller_cwd) = std::env::current_dir() {
         for key in [
             "NPM_CONFIG_USERCONFIG",
@@ -537,14 +549,7 @@ fn install_into_staging(
 ) -> Result<PathBuf> {
     let manifest = json!({ "dependencies": { name: range } }).to_string();
     fs::write(staging.join("package.json"), manifest).map_err(|e| e.to_string())?;
-    let staged_npmrc = staging.join(".npmrc");
-    if let Some(src_npmrc) = npmrc
-        && let Ok(bytes) = fs::read(src_npmrc)
-    {
-        fs::write(&staged_npmrc, bytes).map_err(|e| e.to_string())?;
-    }
-    let code = run_bun_install_with_cache(staging, true, bunfig, Some(cache_root));
-    let _ = fs::remove_file(&staged_npmrc);
+    let code = run_bun_install_with_cache(staging, true, bunfig, npmrc, Some(cache_root));
     if code != 0 {
         return Err(format!("Failed to install {name}@{range} (exit {code})"));
     }

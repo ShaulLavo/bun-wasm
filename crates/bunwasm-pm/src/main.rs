@@ -201,7 +201,8 @@ fn is_cache_management_command(cmd: DispatchCommand, normalized: &[String]) -> b
         return false;
     }
     let mut skip_next = false;
-    for arg in normalized.iter().skip(1) {
+    let mut seen_pm = false;
+    for arg in normalized {
         if skip_next {
             skip_next = false;
             continue;
@@ -211,12 +212,29 @@ fn is_cache_management_command(cmd: DispatchCommand, normalized: &[String]) -> b
         }
         if matches!(
             arg.as_str(),
-            "-c" | "--config" | "--cwd" | "--cache-dir" | "--env-file" | "--backend" | "--linker"
+            "-c" | "--config"
+                | "--cwd"
+                | "--cache-dir"
+                | "--env-file"
+                | "--backend"
+                | "--linker"
+                | "--filter"
+                | "-F"
+                | "--registry"
+                | "--os"
+                | "--cpu"
+                | "--libc"
+                | "--minimum-release-age"
+                | "--network-concurrency"
         ) {
             skip_next = true;
             continue;
         }
         if arg.starts_with('-') {
+            continue;
+        }
+        if !seen_pm {
+            seen_pm = true;
             continue;
         }
         return arg == "cache";
@@ -411,7 +429,19 @@ mod ephemeral_cache_tests {
         ));
         assert!(is_cache_management_command(
             DispatchCommand::Pm,
+            &to_vec(&["--cwd", "/", "pm", "cache", "rm"])
+        ));
+        assert!(is_cache_management_command(
+            DispatchCommand::Pm,
+            &to_vec(&["-c", "bunfig.toml", "pm", "--cwd", "/app", "cache", "rm"])
+        ));
+        assert!(is_cache_management_command(
+            DispatchCommand::Pm,
             &to_vec(&["pm", "cache"])
+        ));
+        assert!(!is_cache_management_command(
+            DispatchCommand::Pm,
+            &to_vec(&["--cwd", "/", "pm", "ls"])
         ));
         assert!(!is_cache_management_command(
             DispatchCommand::Pm,
