@@ -38,6 +38,17 @@ try {
   } finally {
     fs.closeSync(roFd);
   }
+
+  // Positioned write on an O_APPEND descriptor appends rather than overwriting offset 0.
+  const appendPath = join(root, "append-pwrite.txt");
+  fs.writeFileSync(appendPath, "abc");
+  const appendFd = fs.openSync(appendPath, "a+");
+  try {
+    fs.writeSync(appendFd, Buffer.from("X"), 0, 1, 0);
+  } finally {
+    fs.closeSync(appendFd);
+  }
+  assert.equal(fs.readFileSync(appendPath, "utf8"), "abcX");
   const roHandle = await fs.promises.open(syncPath, "r");
   try {
     await roHandle.datasync();

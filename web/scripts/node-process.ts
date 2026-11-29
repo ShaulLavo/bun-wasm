@@ -47,7 +47,7 @@ function nativeStdio(fd: number): NativeStdio {
   };
 }
 
-interface NodeFileToken {
+export interface NodeFileToken {
   kind: "node-file";
   osFd: number;
   /** Layout: i32[0]=refCount, i32[1]=spinlock, i32[2]=closed, i32[3]=appendFlag, i64[2]=shared file offset. */
@@ -55,6 +55,29 @@ interface NodeFileToken {
   readable: boolean;
   writable: boolean;
   append: boolean;
+}
+export interface NodeFileHoldMessage {
+  type: "node-file-hold";
+  slot: number;
+  token: NodeFileToken;
+  held: SharedArrayBuffer;
+}
+export const NODE_FILE_PENDING_SLOTS = 1024;
+export function createNodeFilePendingBuffer(): SharedArrayBuffer {
+  return new SharedArrayBuffer(NODE_FILE_PENDING_SLOTS * 4);
+}
+export function createNodeFileInheritedBuffer(resourceCount: number): SharedArrayBuffer {
+  return new SharedArrayBuffer(Math.max(1, resourceCount) * 4);
+}
+export function isNodeFileHoldMessage(value: unknown): value is NodeFileHoldMessage {
+  if (typeof value !== "object" || value === null) return false;
+  const msg = value as Partial<NodeFileHoldMessage>;
+  return msg.type === "node-file-hold"
+    && typeof msg.slot === "number"
+    && Number.isInteger(msg.slot)
+    && isNodeFileToken(msg.token)
+    && msg.held instanceof SharedArrayBuffer
+    && msg.held.byteLength >= 4;
 }
 interface NativeFileOps {
   seek(offset: bigint, whence: number): bigint | number;
@@ -77,7 +100,7 @@ interface NativeFile extends Stream {
 /** Tokens already adopted by `import` or released by `discard` in this thread (e.g. broker dispose). */
 const settledFileTokens = new WeakSet<object>();
 
-function isNodeFileToken(value: unknown): value is NodeFileToken {
+export function isNodeFileToken(value: unknown): value is NodeFileToken {
   if (typeof value !== "object" || value === null) return false;
   const token = value as Partial<NodeFileToken>;
   return token.kind === "node-file"
@@ -108,11 +131,28 @@ function retainNodeFile(token: NodeFileToken): boolean {
   }
 }
 
-function releaseNodeFile(token: NodeFileToken): void {
+export function releaseNodeFile(token: NodeFileToken): void {
   const ctrl = new Int32Array(token.state, 0, 4);
   if (Atomics.sub(ctrl, 0, 1) !== 1) return;
   if (Atomics.compareExchange(ctrl, 2, 0, 1) !== 0) return;
   try { closeSync(token.osFd); } catch {}
+}
+
+function claimPendingFdSlot(pending: Int32Array | undefined, osFd: number): number {
+  if (!pending) return -1;
+  for (let i = 0; i < pending.length; i++) {
+    if (Atomics.compareExchange(pending, i, 0, osFd) === 0) return i;
+  }
+  return -1;
+}
+
+function findInheritedFileSlot(resources: readonly unknown[], inherited: Int32Array | undefined, token: NodeFileToken): number {
+  if (!inherited) return -1;
+  for (let i = 0; i < resources.length && i < inherited.length; i++) {
+    const entry = resources[i];
+    if (isNodeFileToken(entry) && entry.state === token.state && Atomics.load(inherited, i) === 0) return i;
+  }
+  return -1;
 }
 
 function withFileLock<T>(ctrl: Int32Array, fn: () => T): T {
@@ -149,7 +189,7 @@ function nodeFsErrno(error: unknown): number {
   return NODE_FS_ERRNOS[code] ?? 29;
 }
 
-function sharedNodeFile(token: NodeFileToken): OpenDescription {
+function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescription {
   const ctrl = new Int32Array(token.state, 0, 4);
   const pos = new BigInt64Array(token.state, 16, 1);
   const closed = (): boolean => Atomics.load(ctrl, 2) !== 0;
@@ -218,8 +258,16 @@ function sharedNodeFile(token: NodeFileToken): OpenDescription {
       if (closed()) return -8;
       const bytes = chunks.find(chunk => chunk.length);
       if (!bytes) return 0;
-      try { return writeSync(token.osFd, bytes, 0, bytes.length, Number(offset)); }
-      catch { return -29; }
+      try {
+        if (Atomics.load(ctrl, 3) !== 0) {
+          return withFileLock(ctrl, () => {
+            if (closed()) return -8;
+            const end = fstatSync(token.osFd).size;
+            return writeSync(token.osFd, bytes, 0, bytes.length, end);
+          });
+        }
+        return writeSync(token.osFd, bytes, 0, bytes.length, Number(offset));
+      } catch { return -29; }
     },
     filestat(view, at) {
       if (closed()) return 8;
@@ -290,7 +338,7 @@ function sharedNodeFile(token: NodeFileToken): OpenDescription {
     tryWrite: write,
     readiness: () => ({ readable: token.readable, writable: token.writable, hangup: false }),
   };
-  return new OpenDescription(resource, () => releaseNodeFile(token));
+  return new OpenDescription(resource, onRelease ?? (() => releaseNodeFile(token)));
 }
 
 function nativeFileResource(resource: OpenDescription["resource"] | undefined): NativeFile | undefined {
@@ -363,6 +411,7 @@ export interface NodeProcessOptions {
   registry?: PipePublicationRegistryHandle;
   isSignalPending?(): boolean;
   postMessage(message: WorkerProcessMessage): void;
+  postFileHold?(message: NodeFileHoldMessage): void;
   finish(code: number, signal?: number): never;
 }
 
@@ -370,6 +419,9 @@ export interface NodeProcessOptions {
 export function createNodeProcess(options: NodeProcessOptions) {
   const preopenCount = options.preopenCount ?? 0;
   const { transport, env } = childControls(options.transport, options.env ?? {}, preopenCount);
+  const transportData = transport.data as { nodeFilePending?: SharedArrayBuffer; nodeFileInherited?: SharedArrayBuffer } | undefined;
+  const pendingFds = transportData?.nodeFilePending ? new Int32Array(transportData.nodeFilePending) : undefined;
+  const inheritedFds = transportData?.nodeFileInherited ? new Int32Array(transportData.nodeFileInherited) : undefined;
   const descriptors = new DescriptorTable();
   const adoptNativeFile = (links: NodeLinks | undefined, guestFd: number): void => {
     const entry = descriptors.get(guestFd);
@@ -379,6 +431,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
     if (!file) return;
     let osFd: number;
     try { osFd = openSync(file.host, nodeFileFlags({ readable: file.readable, writable: file.writable, append: false })); } catch { return; }
+    const slot = claimPendingFdSlot(pendingFds, osFd);
     const state = new SharedArrayBuffer(24);
     new Int32Array(state, 0, 4).set([1, 0, 0, file.append ? 1 : 0]);
     new BigInt64Array(state, 16, 1)[0] = 0n;
@@ -390,7 +443,14 @@ export function createNodeProcess(options: NodeProcessOptions) {
       writable: file.writable,
       append: file.append,
     };
-    const promoted = sharedNodeFile(token);
+    const heldBuf = new SharedArrayBuffer(4);
+    const held = new Int32Array(heldBuf, 0, 1);
+    Atomics.store(held, 0, 1);
+    if (pendingFds) options.postFileHold?.({ type: "node-file-hold", slot, token, held: heldBuf });
+    const promoted = sharedNodeFile(token, () => {
+      if (pendingFds && slot >= 0) Atomics.compareExchange(pendingFds, slot, token.osFd, 0);
+      if (Atomics.compareExchange(held, 0, 1, 0) === 1) releaseNodeFile(token);
+    });
     descriptors.inherit(guestFd, {
       description: promoted,
       resource: promoted.resource,
@@ -404,7 +464,14 @@ export function createNodeProcess(options: NodeProcessOptions) {
     },
     import(value, pid) {
       if (isNodeFileToken(value)) {
+        const slot = findInheritedFileSlot(transport.resources, inheritedFds, value);
         if (!retainNodeFile(value)) throw new ProcessError(ProcessErrno.BADF, "closed Node file descriptor");
+        if (inheritedFds && slot >= 0) {
+          Atomics.store(inheritedFds, slot, 1);
+          return sharedNodeFile(value, () => {
+            if (Atomics.compareExchange(inheritedFds, slot, 1, 0) === 1) releaseNodeFile(value);
+          });
+        }
         return sharedNodeFile(value);
       }
       return nodeStdioCodec.import(value, pid);

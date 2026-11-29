@@ -3,7 +3,11 @@ import { writeSync } from "node:fs";
 
 export function createNodeWorker(url: string | URL, options: WorkerOptions, stackMb: number): Worker {
   const limits = options.resourceLimits;
+  // Shared regular-file FDs cross worker boundaries and are owned by NodeProcessBroker's
+  // atomic refcount + exit/termination sweeper. Leaving trackUnmanagedFds enabled makes a
+  // worker blindly close(fd) on exit even after another thread closed it and the OS reused it.
   const worker = new Worker(url, {
+    trackUnmanagedFds: false,
     ...options,
     resourceLimits: { maxOldGenerationSizeMb: 512, ...limits, stackSizeMb: Math.max(stackMb, limits?.stackSizeMb ?? 0) },
   });

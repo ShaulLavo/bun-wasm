@@ -1,4 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
 import { service, load, loadExit, type ProcessExit } from "./spawn-runtime-proc-fixture.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
@@ -1265,4 +1267,10 @@ test("Node stdout data delivers before exit when a fast child writes and exits i
   expect(events).toEqual(["spawn", "data", "exit:0", "close"]);
   expect(seenAtExit).toBe('child ran ["-b"] ["x"]\n');
   expect(fake.open()).toBe(0);
+});
+
+test("NodeProcessBroker owns shared regular-file FDs across worker exit, FD reuse, and termination", () => {
+  const fixture = resolve(import.meta.dir, "../web/tests/fixtures/node-file-ownership.ts");
+  const out = execFileSync("node", ["--no-warnings", fixture], { encoding: "utf8" });
+  expect(out.trim()).toBe("node file ownership ok");
 });

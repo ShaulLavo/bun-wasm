@@ -13,7 +13,16 @@ import type { ProcessContext } from "waffle/proc/types";
 import { startStatus } from "waffle/proc/outcome";
 import { captureNativeReturn, captureProcessObserver } from "waffle/proc/observation";
 import { PipeController, PipePublicationRegistry } from "waffle/proc/pipes";
-import { nodeStdioCodec } from "./node-process.ts";
+import {
+  createNodeFileInheritedBuffer,
+  createNodeFilePendingBuffer,
+  isNodeFileHoldMessage,
+  isNodeFileToken,
+  nodeStdioCodec,
+  releaseNodeFile,
+  type NodeFileHoldMessage,
+  type NodeFileToken,
+} from "./node-process.ts";
 import { drainDiagnostic } from "waffle/browser/diagnostic";
 import { ProcessErrno, ProcessError } from "waffle/proc/types";
 
@@ -190,6 +199,13 @@ export function validateNodeCwd(preopens: Record<string, string>, cwd: string): 
   if (!statSync(directory).isDirectory()) throw new Error(`spawn: cwd is not a directory: ${path}`);
 }
 
+interface WorkerFileTracker {
+  pending: Int32Array;
+  inherited: Int32Array;
+  resources: readonly unknown[];
+  holds: Array<{ token: NodeFileToken; held: Int32Array }>;
+}
+
 /** Responsive main-thread controller. No WASM guest runs on this thread. */
 export class NodeProcessBroker {
   readonly root = createWorkerProcessTransport();
@@ -201,6 +217,7 @@ export class NodeProcessBroker {
   private disposal?: Promise<void>;
   private readonly pipes = new WorkerPipeBroker();
   private readonly workers = new Map<number, Worker>();
+  private readonly workerFiles = new Map<WorkerProcessTransport, WorkerFileTracker>();
   private readonly timer: ReturnType<typeof setInterval>;
   private readonly input: PipeController;
   private readonly inputWriter: ReturnType<PipeController["retain"]>;
@@ -223,6 +240,7 @@ export class NodeProcessBroker {
       launch: context => {
         const transport = this.broker.get(context.pid);
         if (!transport || transport.generation !== context.generation) throw new Error(`missing process image transport ${context.pid}`);
+        this.prepareWorkerFiles(transport);
         const worker = options.launch(context, transport);
         this.attach(worker, transport);
         return { terminate: () => worker.terminate().then(() => {}) };
@@ -249,6 +267,7 @@ export class NodeProcessBroker {
     const publications = new PipePublicationRegistry({ wake: state.wake });
     publications.registerProcess(state.pid);
     this.root.data = { registry: publications.handle() };
+    this.prepareWorkerFiles(this.root);
     this.input = new PipeController({ registry: publications, wake: state.wake, relay: "manual" });
     const inputReader = this.input.retain(state.pid, "read");
     this.inputWriter = this.input.retain(state.pid, "write");
@@ -316,7 +335,11 @@ export class NodeProcessBroker {
       return stopping;
     };
     this.workers.set(pid, worker);
-    worker.on("message", (message: WorkerProcessMessage) => {
+    worker.on("message", (message: WorkerProcessMessage | NodeFileHoldMessage) => {
+      if (isNodeFileHoldMessage(message)) {
+        this.recordWorkerFileHold(transport, message);
+        return;
+      }
       if (current() && message?.type === "runtime-proc") void this.broker.handle(message, pid);
     });
     worker.on("error", error => {
@@ -333,12 +356,55 @@ export class NodeProcessBroker {
       this.supervisor.exit(pid, 126);
     });
     worker.on("exit", code => {
+      this.releaseWorkerFiles(transport);
       if (current()) {
         this.supervisor.exit(pid, code);
         this.broker.pump(); this.pipes.pump();
       }
       if (!stopping) queueMicrotask(nativeReturned);
     });
+  }
+  private prepareWorkerFiles(transport: WorkerProcessTransport): void {
+    const pendingBuf = createNodeFilePendingBuffer();
+    const inheritedBuf = createNodeFileInheritedBuffer(transport.resources.length);
+    const existing = typeof transport.data === "object" && transport.data !== null ? transport.data as Record<string, unknown> : {};
+    transport.data = { ...existing, nodeFilePending: pendingBuf, nodeFileInherited: inheritedBuf };
+    this.workerFiles.set(transport, {
+      pending: new Int32Array(pendingBuf),
+      inherited: new Int32Array(inheritedBuf),
+      resources: transport.resources,
+      holds: [],
+    });
+  }
+  private recordWorkerFileHold(transport: WorkerProcessTransport, message: NodeFileHoldMessage): void {
+    const tracker = this.workerFiles.get(transport);
+    const held = new Int32Array(message.held, 0, 1);
+    if (!tracker) {
+      if (Atomics.compareExchange(held, 0, 1, 0) === 1) releaseNodeFile(message.token);
+      return;
+    }
+    if (message.slot >= 0 && message.slot < tracker.pending.length) {
+      Atomics.compareExchange(tracker.pending, message.slot, message.token.osFd, 0);
+    }
+    if (Atomics.load(held, 0) === 1) tracker.holds.push({ token: message.token, held });
+  }
+  private releaseWorkerFiles(transport: WorkerProcessTransport): void {
+    const tracker = this.workerFiles.get(transport);
+    if (!tracker) return;
+    this.workerFiles.delete(transport);
+    for (const entry of tracker.holds) {
+      if (Atomics.compareExchange(entry.held, 0, 1, 0) === 1) releaseNodeFile(entry.token);
+    }
+    for (let i = 0; i < tracker.resources.length && i < tracker.inherited.length; i++) {
+      const resource = tracker.resources[i];
+      if (isNodeFileToken(resource) && Atomics.compareExchange(tracker.inherited, i, 1, 0) === 1) releaseNodeFile(resource);
+    }
+    for (let i = 0; i < tracker.pending.length; i++) {
+      const fd = Atomics.exchange(tracker.pending, i, 0);
+      if (fd > 0) {
+        try { closeSync(fd); } catch {}
+      }
+    }
   }
   dispose(): Promise<void> {
     if (this.disposal) return this.disposal;
@@ -354,6 +420,7 @@ export class NodeProcessBroker {
     const stops = Array.from(this.workers.values(), worker => Promise.resolve().then(() => worker.terminate()));
     this.workers.clear();
     void Promise.allSettled(stops).then(results => {
+      for (const transport of Array.from(this.workerFiles.keys())) this.releaseWorkerFiles(transport);
       // Every stop has settled, so no worker of this broker still reads the executable files.
       this.files.dispose();
       const failures = results.filter(result => result.status === "rejected").map(result => result.reason);

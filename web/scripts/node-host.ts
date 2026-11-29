@@ -179,7 +179,9 @@ async function run(data: GuestData) {
       transport: data.transport, env, preopenCount: Object.keys(config.preopens).length, preopens: config.preopens,
       registry: (data.transport.data as { registry?: PipePublicationRegistryHandle } | undefined)?.registry,
       isSignalPending: () => signals.pending(),
-      postMessage: message => parentPort!.postMessage(message), finish,
+      postMessage: message => parentPort!.postMessage(message),
+      postFileHold: message => parentPort!.postMessage(message),
+      finish,
     });
     const wasi = new WASI({ version: "preview1", args: request?.argv ?? ["bun"].concat(args), env: processHost.env, preopens: config.preopens, returnOnExit: true });
     const imports: NodeWasiImports = { wasi_snapshot_preview1: wasi.wasiImport };

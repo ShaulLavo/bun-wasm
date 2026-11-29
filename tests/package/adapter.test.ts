@@ -484,6 +484,14 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
       options: { asset: BUN_WASM_ASSET! },
       expectedPmUrl: defaultExpectedPmUrl,
     },
+    {
+      label: "blob: wasmUrl with single asset registers cleanly without throwing on sibling PM derivation",
+      options: {
+        asset: { kind: "single" as const, core: { url: "/assets/bun-browser.wasm", bytes: wasmBytes.length, sha256 } },
+        wasmUrl: "blob:https://embed.test/550e8400-e29b-41d4-a716-446655440000",
+      },
+      expectedPmUrl: undefined,
+    },
   ];
   for (const item of cases) {
     const f = fixture();

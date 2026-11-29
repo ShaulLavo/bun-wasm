@@ -32,12 +32,17 @@ export interface BunAdapterOptions extends LoadBunWasmOptions {
   readonly pmUrl?: string | URL;
 }
 
-function siblingPmUrl(coreUrl: string | URL): string {
+function siblingPmUrl(coreUrl: string | URL): string | undefined {
   const raw = coreUrl.toString();
   const pmFile = raw.split(/[?#]/, 1)[0]!.endsWith(".gz") ? "bun-pm.wasm.gz" : "bun-pm.wasm";
   const base = typeof globalThis.location?.href === "string" ? globalThis.location.href : undefined;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) return new URL(pmFile, raw).href;
-  if (base) return new URL(pmFile, new URL(raw, base)).href;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
+    if (/^(?:blob|data):/i.test(raw)) return undefined;
+    try { return new URL(pmFile, raw).href; } catch { return undefined; }
+  }
+  if (base) {
+    try { return new URL(pmFile, new URL(raw, base)).href; } catch { return undefined; }
+  }
   const slash = raw.lastIndexOf("/");
   return slash >= 0 ? `${raw.slice(0, slash + 1)}${pmFile}` : pmFile;
 }
@@ -67,6 +72,7 @@ function pmLoader(options: BunAdapterOptions): (() => Promise<WebAssembly.Module
   const baseUrl = options.wasmUrl ?? selectedAsset?.core.url;
   if (!baseUrl) return undefined;
   const derivedUrl = siblingPmUrl(baseUrl);
+  if (!derivedUrl) return undefined;
   return onceLoader(() => loadBunPmWasm({ pmUrl: derivedUrl, fetch: options.fetch }));
 }
 
