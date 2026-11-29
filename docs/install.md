@@ -184,13 +184,17 @@ so they cannot be linked as independent parser/serializer libraries.
 
 ## Verification
 
-The native Rust installer tests cover locked and unlocked platform selection,
-required versus optional consumers, transitive dependencies, pinned metadata
-recovery, real archive extraction and frozen lock-byte preservation. Run them with
-`cargo test --locked --offline -p bunwasm-runtime --lib --no-default-features --features engine-host install::`.
-These source tests are not browser guest acceptance or proof of complete framework
-support; the unchanged application and lockfile must also pass against the built
-guest.
+Package-manager unit tests in `crates/bunwasm-pm` cover platform substitutions,
+Wasm binding promotion, archive extraction containment, and CLI argument
+normalization. Run them with `cargo test --locked --offline -p bunwasm-pm`.
+End-to-end guest conformance runs against both the native Wasmtime launcher
+(QuickJS) and the Node-hosted browser engine:
+
+```bash
+INSTALL_ENGINES=quickjs,browser bun test scripts/install-conformance.test.ts
+bun tests/install/security.ts
+bun tests/install/migration-review.ts
+```
 
 `tests/install/run.mjs` starts a local CORS registry with deterministic tarballs.
 It tests aliases, add/remove, all dev flags, exact versions, hoisting conflicts,
@@ -202,12 +206,6 @@ Tests never contact npm. `web/tests/browser-install.mjs` drives
 three engines. The headless Node host uses a separate fetch worker during synchronous
 Rust CLI startup, then keeps its existing asynchronous network adapter for JS.
 See [the fixture README](install-fixtures.md).
-
-`BUN_WASM_INSTALL_TRACE=1 bun install` prints where an install spent its wall time
-to stderr: network waits (`net-idle`), metadata and tarball downloads with their
-bytes, cache reads and writes, integrity checks, extraction split into inflating,
-directory creation and file writes, publication and binary links. Each row shows
-milliseconds, calls and KiB.
 
 The install subset is
 `cli/install` (113 files), run unchanged with `scripts/bun-suite.sh --network

@@ -10,7 +10,7 @@ Class **WASI port** and **Upstream bug fix**. Applies to `vendor/bun` on branch 
 - `vendor/bun/src/install/wasi_platform.rs`, `vendor/bun/src/install/PackageManager/PackageManagerOptions.rs`, `vendor/bun/src/install/PackageManager/PackageManagerEnqueue.rs`, and `vendor/bun/src/install/PackageManager/install_with_manager.rs`:
   - Track explicit `--frozen-lockfile` / `bun ci` (`Enable::EXPLICIT_FROZEN_LOCKFILE`) separately from `--production`, so `bun ci` / `--frozen-lockfile` reject a missing lockfile (`LoadResult::NotFound`) or an existing lockfile needing Wasm platform reconciliation, while `bun install --production` still succeeds on a fresh project with no lockfile.
   - Strip URL userinfo from existing `bun.lock` package URLs and force-save the sanitized lockfile.
-  - Apply only unconditional Wasm substitutions pre-resolution, and redirect major-filtered Wasm substitutions (`rollup@4` -> `@rollup/wasm-node`) in `get_or_put_resolved_package_with_find_result` as soon as the exact semver version is selected (before scheduling the native package's tarball download), with `reconcile_wasi_resolved_substitutions` covering existing lockfiles loaded from disk.
+  - Apply all Wasm package substitutions (`esbuild` -> `esbuild-wasm`, `lightningcss` -> `lightningcss-wasm`, `rollup@4` -> `@rollup/wasm-node`) strictly post-resolution in `get_or_put_resolved_package_with_find_result` after Bun resolves the requested package's own range or dist-tag to an exact semver version (before scheduling the native package's tarball download), requiring an exact-version Wasm companion; `reconcile_wasi_resolved_substitutions` covers existing lockfiles loaded from disk.
 
 ### Why
 

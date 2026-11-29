@@ -349,7 +349,20 @@ async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-rollup-ci-"));
   const rollup4 = packageFixture("rollup", "4.0.0", {});
   const rollupWasm4 = packageFixture("@rollup/wasm-node", "4.0.0", {});
-  const registry = await createRegistry([rollup4, rollupWasm4]);
+  const esbuild10 = packageFixture("esbuild", "1.0.0", {});
+  const esbuildWasm11 = packageFixture("esbuild-wasm", "1.1.0", {});
+  const lightning10 = packageFixture("lightningcss", "1.0.0", {});
+  const lightningWasm10 = packageFixture("lightningcss-wasm", "1.0.0", {});
+  const lightningWasm11 = packageFixture("lightningcss-wasm", "1.1.0", {});
+  const registry = await createRegistry([
+    rollup4,
+    rollupWasm4,
+    esbuild10,
+    esbuildWasm11,
+    lightning10,
+    lightningWasm10,
+    lightningWasm11,
+  ]);
   const rollup3Only = await createRegistry([packageFixture("rollup", "3.29.5", {})]);
   try {
     writeFileSync(join(directory, "package.json"), JSON.stringify({
@@ -435,6 +448,29 @@ async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget
     const installedRollup = JSON.parse(readFileSync(join(directory, "node_modules/rollup/package.json"), "utf8"));
     assert.equal(installedRollup.name, "@rollup/wasm-node", "rollup@latest must substitute @rollup/wasm-node");
     assert.equal(installedRollup.version, "4.0.0");
+
+    // Wasm substitutions must resolve the original package first and require an exact-version companion:
+    // `esbuild@^1.0.0` (only 1.0.0 published) must NOT install divergent `esbuild-wasm@1.1.0`.
+    const esbuildDivergentDir = join(directory, "esbuild-divergent");
+    mkdirSync(esbuildDivergentDir, { recursive: true });
+    writeFileSync(join(esbuildDivergentDir, "package.json"), JSON.stringify({
+      name: "conformance-esbuild-divergent",
+      dependencies: { esbuild: "^1.0.0" },
+    }, null, 2));
+    await runPm(target, esbuildDivergentDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base }, 1);
+    assert.equal(existsSync(join(esbuildDivergentDir, "node_modules/esbuild")), false);
+
+    // `lightningcss@latest` (1.0.0) must select exact `lightningcss-wasm@1.0.0` even when `lightningcss-wasm@latest` is 1.1.0.
+    const lightningTagDir = join(directory, "lightningcss-tag");
+    mkdirSync(lightningTagDir, { recursive: true });
+    writeFileSync(join(lightningTagDir, "package.json"), JSON.stringify({
+      name: "conformance-lightningcss-tag",
+      dependencies: { lightningcss: "latest" },
+    }, null, 2));
+    await runPm(target, lightningTagDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    const installedLightning = JSON.parse(readFileSync(join(lightningTagDir, "node_modules/lightningcss/package.json"), "utf8"));
+    assert.equal(installedLightning.name, "lightningcss-wasm");
+    assert.equal(installedLightning.version, "1.0.0");
   } finally {
     await rollup3Only.close();
     await registry.close();
@@ -519,6 +555,22 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
     rmSync(join(directory, "cd-sub/delayed.txt"), { force: true });
     rmSync(join(directory, "cd-sub/shared-in.txt"), { force: true });
     rmSync(join(directory, "cd-sub/output.txt"), { force: true });
+
+    // `bun x` with `BUN_OPTIONS=--cwd=/` must keep its delegated install in staging and publish a valid cache entry.
+    const bunxFirst = await runPm(target, directory, ["x", "fixture-cli@1.0.0"], {
+      NPM_CONFIG_REGISTRY: registry.base,
+      BUN_INSTALL_CACHE_DIR: "/bunx-env-cache",
+      PWD: "/cd-sub",
+      BUN_OPTIONS: "--cwd=/",
+    });
+    assert.match(bunxFirst, /fixture-cli-ran/);
+    assert.equal(existsSync(join(directory, "node_modules/fixture-cli")), false);
+    const bunxSecond = await runPm(target, directory, ["x", "fixture-cli@1.0.0"], {
+      NPM_CONFIG_REGISTRY: registry.base,
+      BUN_INSTALL_CACHE_DIR: "/bunx-env-cache",
+      PWD: "/cd-sub",
+    });
+    assert.match(bunxSecond, /fixture-cli-ran/);
 
     if (target.engine === "browser") return;
 

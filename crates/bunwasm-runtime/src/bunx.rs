@@ -16,8 +16,15 @@ const EAGAIN_NEG: i32 = -6;
 const DEFAULT_REGISTRY: &str = "https://registry.npmjs.org";
 const BUNX_READY_MARKER: &str = ".bunx-ready";
 
-fn is_bunx_ready(destination: &Path) -> bool {
-    destination.join(BUNX_READY_MARKER).exists() || destination.join("bun.lock").exists()
+fn is_bunx_ready(destination: &Path, name: &str) -> bool {
+    let marked =
+        destination.join(BUNX_READY_MARKER).exists() || destination.join("bun.lock").exists();
+    marked
+        && destination
+            .join("node_modules")
+            .join(name)
+            .join("package.json")
+            .is_file()
 }
 
 fn resolve_install_executable() -> (String, String) {
@@ -72,6 +79,7 @@ fn run_bun_install_with_cache(
     }
     let cwd_str = cwd.to_string_lossy().into_owned();
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    env.remove("BUN_OPTIONS");
     env.insert("PWD".to_owned(), cwd_str.clone());
     if let Some(cache) = cache_dir
         && !env
@@ -279,11 +287,14 @@ fn ensure_bunx_install(
     let cache_root = cache_dir(cwd);
     let cache = cache_root.join("bunx");
     let destination = cache.join(hash);
-    if is_bunx_ready(&destination) {
+    if is_bunx_ready(&destination, name) {
         return Ok(destination);
     }
     if no_install {
         return Err(format!("Executable not found: {bin_name}"));
+    }
+    if destination.exists() {
+        let _ = fs::remove_dir_all(&destination);
     }
     fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let mut random = [0u8; 16];
@@ -328,10 +339,17 @@ fn install_into_staging(
     if code != 0 {
         return Err(format!("Failed to install {name}@{range} (exit {code})"));
     }
+    let installed_manifest = staging.join("node_modules").join(name).join("package.json");
+    if !installed_manifest.is_file() {
+        return Err(format!(
+            "Failed to install {name}@{range}: missing {}",
+            installed_manifest.display()
+        ));
+    }
     fs::write(staging.join(BUNX_READY_MARKER), b"").map_err(|e| e.to_string())?;
     match fs::rename(staging, destination) {
         Ok(()) => Ok(()),
-        Err(_) if is_bunx_ready(destination) => Ok(()),
+        Err(_) if is_bunx_ready(destination, name) => Ok(()),
         Err(error) => Err(error.to_string()),
     }
 }
