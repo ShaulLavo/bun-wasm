@@ -13,7 +13,7 @@ type Manifest = Record<string, unknown> & {
   peerDependencies?: Record<string, string>;
 };
 type Fixture = Omit<ReturnType<typeof packageFixture>, "manifest"> & { manifest: Manifest & { name: string; version: string } };
-type Scenario = { name: string; manifest: Manifest; files: Record<string, string>; packages: Fixture[]; reject?: RegExp; unsupported?: RegExp; install?: boolean; env?: Record<string, string>; registry?: string; noArchives?: boolean; upstream?: string; stricter?: RegExp; preserveTransport?: string; missingArchive?: string; installReject?: boolean; sanitizeTransport?: boolean };
+type Scenario = { name: string; manifest: Manifest; files: Record<string, string>; packages: Fixture[]; reject?: RegExp; unsupported?: RegExp; install?: boolean; env?: Record<string, string>; registry?: string; noArchives?: boolean; upstream?: string; missingArchive?: string; installReject?: boolean; sanitizeTransport?: boolean };
 const root = resolve(import.meta.dir, "../..");
 const scratch = mkdtempSync("/work/tmp/bun-wasm-migration-review-");
 const evidence = process.env.MIGRATION_EVIDENCE;
@@ -92,38 +92,39 @@ function scenarios(): Scenario[] {
   const optionalFiles = berry(optionalManifest, [optional, dep]);
   const resolutionManifest = { name: "review", dependencies: { dep: "1.0.0", parent: "1.0.0" }, resolutions: { "parent/dep": "1.0.1" } };
   const parent = pkg("parent", "1.0.0", { dependencies: { dep: "^1.0.0" } });
+  const linkCredentialManifest = { name: "review", dependencies: { dep: "link:https://synthetic-user:synthetic-secret@other.invalid/dep" } };
   return [
     { name: "npm-workspace-nested", manifest: {}, files: {}, packages: [], upstream: "npm-arborist/workspaces-conflicting-versions-virtual", install: true },
     { name: "pnpm-nested-cycle", manifest: cycleManifest, files: pnpm(cycleManifest, cycle), packages: cycle, install: true },
     { name: "berry-nested-cycle", manifest: cycleManifest, files: berry(cycleManifest, cycle), packages: cycle, install: true },
     { name: "berry-workspace-semver", manifest: workspace, files: { ...berry(workspace, []), ...workspaceFiles }, packages: [], install: true },
-    { name: "berry-explicit-registry-workspace-conflict", manifest: workspace, files: { ...berry(workspace, [pkg("member", "1.0.0")], { "member@1.0.0": "^1.0.0" }), ...workspaceFiles, ".yarnrc.yml": "enableTransparentWorkspaces: false\n" }, packages: [pkg("member", "1.0.0")], unsupported: /root workspace.*not supported/i },
+    { name: "berry-explicit-registry-workspace-conflict", manifest: workspace, files: { ...berry(workspace, [pkg("member", "1.0.0")], { "member@1.0.0": "^1.0.0" }), ...workspaceFiles, ".yarnrc.yml": "enableTransparentWorkspaces: false\n" }, packages: [pkg("member", "1.0.0")], reject: /is a workspace.*not that workspace/i },
     { name: "pnpm-workspace-link", manifest: workspace, files: { "pnpm-lock.yaml": yaml({ lockfileVersion: "9.0", importers: { ".": { dependencies: { member: { specifier: "^1.0.0", version: "link:packages/member" } } }, "packages/member": {} }, packages: {}, snapshots: {} }), ...workspaceFiles }, packages: [], install: true },
     { name: "classic-workspace-semver", manifest: workspace, files: { "yarn.lock": "# yarn lockfile v1\n", ...workspaceFiles }, packages: [], install: true },
-    { name: "pnpm-incompatible-selected-version", manifest: { name: "review", dependencies: { dep: "^2.0.0" } }, files: pnpm({ dependencies: { dep: "^2.0.0" } }, [dep]), packages: [dep], stricter: /selected version.*specifier/i },
+    { name: "pnpm-incompatible-selected-version", manifest: { name: "review", dependencies: { dep: "^2.0.0" } }, files: pnpm({ dependencies: { dep: "^2.0.0" } }, [dep]), packages: [dep], installReject: true },
     { name: "pnpm-dangling-link", manifest, files: pnpm(manifest, [], { dep: { specifier: "1.0.0", version: "link:missing" } }), packages: [], reject: /(?:no package entry|non-existent)/i },
-    { name: "npm-custom-default-transport", manifest, files: npm(manifest, { "node_modules/dep": npmRow(dep, "https://registry.npmjs.org/custom/dep-1.0.0.tgz") }), packages: [dep], preserveTransport: "https://registry.npmjs.org/custom/dep-1.0.0.tgz" },
+    { name: "npm-custom-default-transport", manifest, files: npm(manifest, { "node_modules/dep": npmRow(dep, "https://registry.npmjs.org/custom/dep-1.0.0.tgz") }), packages: [dep] },
     { name: "npm-custom-registry-transport", manifest, files: npm(manifest, { "node_modules/dep": npmRow(dep) }), packages: [dep], install: true },
     { name: "npm-unverified-external", manifest, files: npm(manifest, { "node_modules/dep": { version: "1.0.0", resolved: String(external.url) + "dep.tgz" } }), packages: [], reject: /InvalidNPMLockfile/, noArchives: true },
     { name: "berry-registry-mismatch", manifest, files: { ...berry(manifest, [dep]), ".yarnrc.yml": `npmRegistryServer: ${JSON.stringify(String(external.url))}\n` }, packages: [dep], reject: /yarn fetches.*configured to fetch/i, noArchives: true },
     { name: "berry-registry-env-mismatch", manifest, files: berry(manifest, [dep]), packages: [dep], env: { YARN_NPM_REGISTRY_SERVER: String(external.url) }, reject: /yarn fetches.*configured to fetch/i, noArchives: true },
     { name: "berry-scoped-registry-mismatch", manifest: { name: "review", dependencies: { "@scope/dep": "1.0.0" } }, files: { ...berry({ dependencies: { "@scope/dep": "1.0.0" } }, [pkg("@scope/dep", "1.0.0")]), ".yarnrc.yml": 'npmScopes:\n  scope:\n    npmRegistryServer: "https://other.invalid"\n' }, packages: [pkg("@scope/dep", "1.0.0")], reject: /yarn fetches.*configured to fetch/i },
-    { name: "berry-parent-resolution", manifest: resolutionManifest, files: berry(resolutionManifest, [dep, dep2, parent]), packages: [dep, dep2, parent], unsupported: /(?:resolutions|selection).*not supported/i },
-    { name: "npm-overrides", manifest: { ...manifest, overrides: { dep: "1.0.0" } }, files: npm(manifest, { "node_modules/dep": npmRow(dep) }), packages: [dep], unsupported: /(?:overrides|selection).*not supported/i },
+    { name: "berry-parent-resolution", manifest: resolutionManifest, files: berry(resolutionManifest, [dep, dep2, parent]), packages: [dep, dep2, parent] },
+    { name: "npm-overrides", manifest: { ...manifest, overrides: { dep: "1.0.0" } }, files: npm(manifest, { "node_modules/dep": npmRow(dep) }), packages: [dep] },
     { name: "berry-optional", manifest: optionalManifest, files: optionalFiles, packages: [optional, dep], install: true },
     { name: "berry-optional-unavailable", manifest: optionalManifest, files: optionalFiles, packages: [optional, dep], install: true, missingArchive: "/dep/-/dep-1.0.0.tgz" },
     { name: "berry-optional-required-consumer", manifest: { ...optionalManifest, dependencies: { parent: "1.0.0", dep: "1.0.0" } }, files: berry({ ...optionalManifest, dependencies: { parent: "1.0.0", dep: "1.0.0" } }, [optional, dep]), packages: [optional, dep], install: true, missingArchive: "/dep/-/dep-1.0.0.tgz", installReject: true },
     { name: "pnpm-unsupported-schema", manifest, files: { "pnpm-lock.yaml": yaml({ lockfileVersion: "5.4", importers: { ".": {} } }) }, packages: [], reject: /(?=.*cannot migrate)(?=.*lockfileVersion 5[.]4)/ },
     { name: "berry-unsupported-schema", manifest, files: { "yarn.lock": berry(manifest, [dep])["yarn.lock"].replace("version: 8", "version: 99") }, packages: [dep], reject: /version.*not supported/i },
     { name: "npm-invalid-dependency-schema", manifest, files: npm(manifest, { "node_modules/dep": { ...npmRow(dep), dependencies: { child: 1 } } }), packages: [dep], reject: /InvalidNPMLockfile/ },
-    { name: "berry-extensions", manifest, files: { ...berry(manifest, [dep]), ".yarnrc.yml": 'packageExtensions:\n  "dep@*":\n    dependencies:\n      child: "1.0.0"\n' }, packages: [dep], unsupported: /packageExtensions.*not supported/i },
-    { name: "pnpm-patches", manifest, files: { "pnpm-lock.yaml": pnpm(manifest, [dep])["pnpm-lock.yaml"] + '\npatchedDependencies:\n  dep@1.0.0:\n    path: dep.patch\n    hash: abc\n' }, packages: [dep], unsupported: /patchedDependencies.*not supported/i },
-    { name: "npm-invalid-version", manifest, files: npm(manifest, { "node_modules/dep": { ...npmRow(dep), version: "not-a-version" } }), packages: [dep], stricter: /InvalidNPMLockfile/ },
+    { name: "berry-extensions", manifest, files: { ...berry(manifest, [dep]), ".yarnrc.yml": 'packageExtensions:\n  "dep@*":\n    dependencies:\n      child: "1.0.0"\n' }, packages: [dep], reject: /yarn\.lock missing.*child@1\.0\.0/i },
+    { name: "pnpm-patches", manifest, files: { "pnpm-lock.yaml": pnpm(manifest, [dep])["pnpm-lock.yaml"] + '\npatchedDependencies:\n  dep@1.0.0:\n    path: dep.patch\n    hash: abc\n' }, packages: [dep] },
+    { name: "npm-invalid-version", manifest, files: npm(manifest, { "node_modules/dep": { ...npmRow(dep), version: "not-a-version" } }), packages: [dep], installReject: true },
     { name: "berry-invalid-resolution-version", manifest, files: { "yarn.lock": berry(manifest, [dep])["yarn.lock"].replace('resolution: dep@npm:1.0.0', 'resolution: dep@npm:^1.0.0') }, packages: [dep], reject: /(?:version|resolution|semver)/i },
     { name: "npm-unsupported-schema", manifest, files: { "package-lock.json": json({ lockfileVersion: 99, packages: { "": manifest } }) }, packages: [], reject: /(?=.*cannot migrate)(?=.*lockfileVersion 99)/ },
-    { name: "pnpm-stale-importer", manifest: { name: "review", dependencies: { dep: "^2.0.0" } }, files: pnpm({ dependencies: { dep: "^1.0.0" } }, [dep]), packages: [dep], stricter: /(?:specifier|package.json|outdated|stale)/i },
+    { name: "pnpm-stale-importer", manifest: { name: "review", dependencies: { dep: "^2.0.0" } }, files: pnpm({ dependencies: { dep: "^1.0.0" } }, [dep]), packages: [dep], installReject: true },
     { name: "npm-credential-transport", manifest, files: npm(manifest, { "node_modules/dep": npmRow(dep, base.replace("://", "://synthetic-user:synthetic-secret@") + "/dep/-/dep-1.0.0.tgz") }), packages: [dep], sanitizeTransport: true },
-    { name: "npm-link-credential-diagnostic", manifest: { name: "review", dependencies: { dep: "link:https://synthetic-user:synthetic-secret@other.invalid/dep" } }, files: npm(manifest, {}), packages: [], unsupported: /Unsupported migrated resolution/ },
+    { name: "npm-link-credential-diagnostic", manifest: linkCredentialManifest, files: npm(linkCredentialManifest, { "node_modules/dep": { link: true, resolved: "https://synthetic-user:synthetic-secret@other.invalid/dep" }, "https://synthetic-user:synthetic-secret@other.invalid/dep": { version: "1.0.0" } }), packages: [], unsupported: /Unsupported migrated resolution/ },
     { name: "berry-credential-diagnostic", manifest: { name: "review", dependencies: { dep: "https://synthetic-user:synthetic-secret@other.invalid/dep.tgz" } }, files: berry(manifest, [dep]), packages: [], reject: /(?:missing|no entry|resolution|pin|protocol)/i },
     { name: "berry-missing-root-schema", manifest, files: { "yarn.lock": "__metadata:\n  version: 8\ndep@npm:1.0.0:\n  version: 1.0.0\n  resolution: dep@npm:1.0.0\n" }, packages: [dep], reject: /no root workspace entry/ },
     { name: "npm-transport-query-credential", manifest, files: npm(manifest, { "node_modules/dep": npmRow(dep, base + "/dep/-/dep-1.0.0.tgz?authToken=synthetic-secret") }), packages: [dep], unsupported: /Credential-bearing URL query/ },
@@ -180,9 +181,8 @@ async function check(scenario: Scenario) {
     if (guestLock) writeFileSync(join(evidence, `${scenario.name}-guest.lock`), guestLock);
   }
   assert.doesNotMatch(actual.output + (guestLock ?? ""), /synthetic-secret|synthetic-user/);
-  if (scenario.stricter || ["berry-parent-resolution", "npm-overrides"].includes(scenario.name)) assert.equal(native.code, 0, `native control changed: ${native.output}`);
   if (scenario.noArchives) { assert.equal(externalRequests, 0); assert.equal(requests.some(path => path.endsWith(".tgz")), false); }
-  const rejection = scenario.reject ?? scenario.unsupported ?? scenario.stricter;
+  const rejection = scenario.reject ?? scenario.unsupported;
   if (rejection) {
     if (scenario.reject) { assert.notEqual(native.code, 0, `native accepted ${scenario.name}`); assert.match(native.output, scenario.reject); }
     assert.notEqual(actual.code, 0, actual.output); assert.match(actual.output, rejection); assert.equal(guestLock, undefined);
@@ -195,9 +195,7 @@ async function check(scenario: Scenario) {
   assert.equal(native.code, 0, native.output); assert.equal(actual.code, 0, actual.output);
   assert.ok(typeof nativeLock === "string");
   assert.ok(typeof guestLock === "string");
-  const sanitizedNative = scenario.sanitizeTransport ? nativeLock.replaceAll("synthetic-user:synthetic-secret@", "") : nativeLock;
-  const expected = scenario.preserveTransport ? sanitizedNative.replace('["dep@1.0.0", ""', `["dep@1.0.0", ${JSON.stringify(scenario.preserveTransport)}`) : sanitizedNative;
-  if (scenario.preserveTransport) assert.notEqual(expected, nativeLock, "native normalization behavior changed");
+  const expected = scenario.sanitizeTransport ? nativeLock.replaceAll("synthetic-user:synthetic-secret@", "") : nativeLock;
   assert.equal(guestLock, expected, `${scenario.name} native byte mismatch`);
   if (scenario.install && !scenario.missingArchive) {
     const installed = await run(reference, true, scenario, "install", "--frozen-lockfile");
@@ -206,7 +204,15 @@ async function check(scenario: Scenario) {
   }
   if (scenario.missingArchive) missingArchives.add(scenario.missingArchive);
   const frozen = await run(guest, false, scenario, "install", "--frozen-lockfile", ...(scenario.install ? [] : ["--lockfile-only"]));
-  if (scenario.installReject) { assert.notEqual(frozen.code, 0, frozen.output); console.log(`PASS ${scenario.name}: required archive failure remains fatal`); return; }
+  if (scenario.installReject) {
+    if (!scenario.missingArchive) {
+      const nativeFrozen = await run(reference, true, scenario, "install", "--frozen-lockfile", "--lockfile-only");
+      assert.notEqual(nativeFrozen.code, 0, `native accepted frozen install for ${scenario.name}`);
+    }
+    assert.notEqual(frozen.code, 0, frozen.output);
+    console.log(`PASS ${scenario.name}: native bytes and frozen rejection parity`);
+    return;
+  }
   assert.equal(frozen.code, 0, frozen.output); assert.equal(readFileSync(join(guest, "bun.lock"), "utf8"), expected);
   if (scenario.upstream) {
     const pins: readonly (readonly [string, string])[] = [["node_modules/abbrev", "1.1.1"], ["packages/a/node_modules/abbrev", "1.0.4"], ["packages/b/node_modules/abbrev", "1.1.0"]];
@@ -220,7 +226,7 @@ async function check(scenario: Scenario) {
     const name = Object.keys(scenario.manifest.dependencies ?? {})[0];
     const imported = await run(guest, false, scenario, "-e", `console.log(require(${JSON.stringify(name)}))`); assert.equal(imported.code, 0, imported.output);
   }
-  console.log(`PASS ${scenario.name}: ${scenario.preserveTransport ? "preserved transport versus native normalization" : scenario.sanitizeTransport ? "credential-free transport versus native userinfo" : "native bytes"} and ${scenario.install ? "actual frozen install" : "frozen lock writer"}`);
+  console.log(`PASS ${scenario.name}: ${scenario.sanitizeTransport ? "credential-free transport versus native userinfo" : "native bytes"} and ${scenario.install ? "actual frozen install" : "frozen lock writer"}`);
 }
 try {
   for (const scenario of scenarios()) {

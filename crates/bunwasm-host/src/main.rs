@@ -44,7 +44,7 @@ with networking. Launcher options must come before the bun arguments:
   --shell PATH        register bash-web's shell guest at /bin/sh and /bin/bash
   --env-utility PATH  register bash-web's env utility at /bin/env and /usr/bin/env
   --dir HOST[::GUEST] preopen a directory (repeatable); without any --dir
-                      the current directory is preopened at its own path
+                      the current directory is preopened at / and its own path
   --env K=V           set a guest environment variable (repeatable)
   --inherit-env       pass the whole host environment to the guest
   --launcher-help     show this help
@@ -237,7 +237,12 @@ fn run(options: Options) -> Result<i32> {
 
     let cwd = std::env::current_dir().context("reading the current directory")?;
     let dirs = if options.dirs.is_empty() {
-        vec![(cwd.clone(), cwd.to_string_lossy().into_owned())]
+        let cwd_guest = cwd.to_string_lossy().into_owned();
+        if cwd == Path::new("/") {
+            vec![(cwd.clone(), "/".into())]
+        } else {
+            vec![(cwd.clone(), "/".into()), (cwd.clone(), cwd_guest)]
+        }
     } else {
         options.dirs.clone()
     };

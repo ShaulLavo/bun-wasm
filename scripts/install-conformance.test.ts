@@ -381,7 +381,7 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
   const runDefault = async (args: string[]) => {
     const child = spawn(
       launcher,
-      ["--wasm", target.wasm, "--dir", `${directory}::/`, "--env", "PWD=/", "--"].concat(args),
+      ["--wasm", target.wasm, "--"].concat(args),
       { cwd: directory, stdio: ["ignore", "pipe", "pipe"] },
     );
     let output = "";
