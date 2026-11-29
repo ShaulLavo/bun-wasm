@@ -195,6 +195,10 @@ mod bun_transpiler {
             bunwasm_transpiler::parse_npmrc_cache_dir(path)
         }
 
+        fn fingerprint_npmrc(&self, paths: &[&std::path::Path]) -> Vec<u8> {
+            bunwasm_transpiler::fingerprint_npmrc(paths)
+        }
+
         fn transpile(&self, source: &str, path: &str, loader: Loader) -> Result<String, String> {
             self.transpile_with_map(source, path, loader)
                 .map(|out| out.code)

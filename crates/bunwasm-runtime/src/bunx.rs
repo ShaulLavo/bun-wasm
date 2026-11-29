@@ -1,6 +1,7 @@
 //! `bun x` / `bunx` binary resolution and delegation of package installation to
 //! `bun-pm.wasm` via `runtime_proc`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -355,11 +356,67 @@ fn graph_object_get<'a>(nodes: &'a [Value], val: &'a Value, target: &str) -> Opt
     None
 }
 
+/// Strip UTF-8 BOM or convert UTF-16LE / UTF-16BE BOM text to UTF-8, matching
+/// upstream `bun_ast::ToSourceOptions { convert_bom: true }`.
+fn decode_utf_bom(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return Cow::Borrowed(rest);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect();
+        return Cow::Owned(String::from_utf16_lossy(&units).into_bytes());
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_be_bytes(pair))
+            .collect();
+        return Cow::Owned(String::from_utf16_lossy(&units).into_bytes());
+    }
+    Cow::Borrowed(bytes)
+}
+
+fn collect_graph_strings(val: &Value, out: &mut Vec<u8>) {
+    if let Some(text) = decode_graph_string(val) {
+        out.extend_from_slice(text.as_bytes());
+        out.push(b'\n');
+        return;
+    }
+    let Some(items) = val.as_array() else {
+        return;
+    };
+    for item in items {
+        collect_graph_strings(item, out);
+    }
+}
+
+fn bunfig_decoded_strings(bytes: &[u8], parser: &dyn Transpiler) -> Vec<u8> {
+    let decoded = decode_utf_bom(bytes);
+    let Ok(raw) = parser.parse_data(&decoded, "TOML") else {
+        return decoded.into_owned();
+    };
+    let Ok(graph) = serde_json::from_str::<Value>(&raw) else {
+        return decoded.into_owned();
+    };
+    let mut out = Vec::new();
+    if let Some(nodes) = graph.get("nodes") {
+        collect_graph_strings(nodes, &mut out);
+    }
+    out
+}
+
 /// Extract `[install.cache] dir`, `[install] cache = { dir = ... }`, or `[install] cache = "..."`
 /// using Bun's upstream TOML parser via `Transpiler::parse_data`.
 fn parse_bunfig_cache_dir(bytes: &[u8], parser: &dyn Transpiler) -> Option<String> {
-    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let raw = parser.parse_data(trimmed, "TOML").ok()?;
+    let decoded = decode_utf_bom(bytes);
+    let raw = parser.parse_data(&decoded, "TOML").ok()?;
     let graph: Value = serde_json::from_str(&raw).ok()?;
     let root = graph.get("root")?;
     let nodes = graph.get("nodes")?.as_array()?;
@@ -641,28 +698,48 @@ where
     Some(normalize_with_base(&home, Path::new(".npmrc")))
 }
 
-fn user_npmrc_bytes(cwd: &Path, exclude: Option<&Path>) -> Option<Vec<u8>> {
-    let candidate = user_npmrc_path_with(cwd, &|key| std::env::var(key).ok(), &Path::exists)?;
-    read_distinct_file(Some(candidate.as_path()), exclude)
-}
-
 fn bunx_cache_hash(
     cwd: &Path,
     name: &str,
     range: &str,
     bunfig: Option<&Path>,
     npmrc: Option<&Path>,
+    parser: &dyn Transpiler,
 ) -> String {
     let bunfig_bytes = bunfig.and_then(|path| fs::read(path).ok());
     let npmrc_bytes = npmrc.and_then(|path| fs::read(path).ok());
     let home_bunfig = user_bunfig_bytes(bunfig);
-    let user_npmrc = user_npmrc_bytes(cwd, npmrc);
+    let user_npmrc_path = user_npmrc_path_with(cwd, &|key| std::env::var(key).ok(), &Path::exists);
+    let user_npmrc = read_distinct_file(user_npmrc_path.as_deref(), npmrc);
     let globalconfig_path =
         env_config_path(cwd, &["NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig"]);
     let globalconfig_bytes = read_distinct_file(globalconfig_path.as_deref(), npmrc);
+    let bunfig_decoded = bunfig_bytes
+        .as_deref()
+        .map(|bytes| bunfig_decoded_strings(bytes, parser));
+    let home_bunfig_decoded = home_bunfig
+        .as_deref()
+        .map(|bytes| bunfig_decoded_strings(bytes, parser));
+    let mut npmrc_paths: Vec<&Path> = Vec::new();
+    for path in [
+        user_npmrc_path.as_deref(),
+        npmrc,
+        globalconfig_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !npmrc_paths.contains(&path) {
+            npmrc_paths.push(path);
+        }
+    }
+    let npmrc_resolved = parser.fingerprint_npmrc(&npmrc_paths);
     let mut configs: Vec<(&[u8], &[u8])> = Vec::new();
     if let Some(bytes) = bunfig_bytes.as_deref() {
         configs.push((b"\0bunfig\0", bytes));
+    }
+    if let Some(bytes) = bunfig_decoded.as_deref() {
+        configs.push((b"\0bunfig-decoded\0", bytes));
     }
     if let Some(bytes) = npmrc_bytes.as_deref() {
         configs.push((b"\0npmrc\0", bytes));
@@ -670,11 +747,17 @@ fn bunx_cache_hash(
     if let Some(bytes) = home_bunfig.as_deref() {
         configs.push((b"\0home-bunfig\0", bytes));
     }
+    if let Some(bytes) = home_bunfig_decoded.as_deref() {
+        configs.push((b"\0home-bunfig-decoded\0", bytes));
+    }
     if let Some(bytes) = user_npmrc.as_deref() {
         configs.push((b"\0user-npmrc\0", bytes));
     }
     if let Some(bytes) = globalconfig_bytes.as_deref() {
         configs.push((b"\0globalconfig\0", bytes));
+    }
+    if !npmrc_resolved.is_empty() {
+        configs.push((b"\0npmrc-resolved\0", &npmrc_resolved));
     }
     let config_env: BTreeMap<String, String> = std::env::vars()
         .filter(|(key, _)| is_registry_config_env(key))
@@ -694,7 +777,14 @@ fn ensure_bunx_install(
 ) -> Result<PathBuf> {
     let bunfig = find_ancestor_file(cwd, "bunfig.toml");
     let npmrc = find_ancestor_file(cwd, ".npmrc");
-    let hash = bunx_cache_hash(cwd, name, range, bunfig.as_deref(), npmrc.as_deref());
+    let hash = bunx_cache_hash(
+        cwd,
+        name,
+        range,
+        bunfig.as_deref(),
+        npmrc.as_deref(),
+        parser,
+    );
     let cache_root = cache_dir(cwd, parser);
     let cache = cache_root.join("bunx");
     let bucket = cache.join(hash);

@@ -124,6 +124,12 @@ pub trait Transpiler {
         None
     }
 
+    /// Parse `.npmrc` files with Bun's upstream INI loader and return a
+    /// deterministic fingerprint of the resolved `BunInstall` configuration.
+    fn fingerprint_npmrc(&self, _paths: &[&std::path::Path]) -> Vec<u8> {
+        Vec::new()
+    }
+
     fn transpile(&self, source: &str, path: &str, loader: Loader) -> Result<String, String>;
 
     /// Like [`Transpiler::transpile`], plus the source map v3 `mappings`

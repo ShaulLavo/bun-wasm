@@ -1362,25 +1362,45 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
       assert.equal(existsSync(join(npmrcCacheDir, "home/npmrc-cache/bunx")), true);
       assert.equal(existsSync(join(npmrcCacheDir, "home/.bun/install/cache")), false);
 
-      // Dotted env var names in `.npmrc` (`${REVIEW_REGISTRY.URL}`) must enter the `bun x` cache hash.
-      const dottedEnvDir = join(directory, "bunx-dotted-env");
-      mkdirSync(join(dottedEnvDir, "home"), { recursive: true });
-      mkdirSync(join(dottedEnvDir, "project"), { recursive: true });
-      writeFileSync(join(dottedEnvDir, "home/.npmrc"), "registry=${REVIEW_REGISTRY.URL}\n");
-      const dottedOutA = await runPm(target, dottedEnvDir, ["x", "rel-xdg-tool"], {
-        HOME: "/home",
-        PWD: "/project",
-        BUN_INSTALL_CACHE_DIR: "/dotted-cache",
-        "REVIEW_REGISTRY.URL": xdgRelRegA.base,
-      });
-      assert.equal(dottedOutA.trim(), "xdg-rel:A");
-      const dottedOutB = await runPm(target, dottedEnvDir, ["x", "rel-xdg-tool"], {
-        HOME: "/home",
-        PWD: "/project",
-        BUN_INSTALL_CACHE_DIR: "/dotted-cache",
-        "REVIEW_REGISTRY.URL": xdgRelRegB.base,
-      });
-      assert.equal(dottedOutB.trim(), "xdg-rel:B");
+      // Dotted env var names in `.npmrc` (`${REVIEW_REGISTRY.URL}`), JSON-escaped quoted values
+      // (`"${REVIEW_REGISTRY\u002eURL}"`), UTF-16LE BOM `.npmrc`, and escaped `bunfig.toml`
+      // (`"$REVIEW_REGISTRY\u002eURL"`) must all invalidate the warm `bun x` cache when the env var changes.
+      const utf16leWithBom = (text: string): Uint8Array => {
+        const out = new Uint8Array(2 + text.length * 2);
+        out[0] = 0xff;
+        out[1] = 0xfe;
+        for (let i = 0; i < text.length; i += 1) {
+          const code = text.charCodeAt(i);
+          out[2 + i * 2] = code & 0xff;
+          out[2 + i * 2 + 1] = code >> 8;
+        }
+        return out;
+      };
+      for (const [label, file, content] of [
+        ["dotted-raw", "home/.npmrc", Buffer.from("registry=${REVIEW_REGISTRY.URL}\n")],
+        ["dotted-escaped", "home/.npmrc", Buffer.from('registry="${REVIEW_REGISTRY\\u002eURL}"\n')],
+        ["dotted-utf16le", "home/.npmrc", utf16leWithBom("registry=${REVIEW_REGISTRY.URL}\n")],
+        ["dotted-bunfig", "project/bunfig.toml", Buffer.from('[install]\nregistry = "$REVIEW_REGISTRY\\u002eURL"\n')],
+      ] as const) {
+        const dottedEnvDir = join(directory, `bunx-${label}`);
+        mkdirSync(join(dottedEnvDir, "home"), { recursive: true });
+        mkdirSync(join(dottedEnvDir, "project"), { recursive: true });
+        writeFileSync(join(dottedEnvDir, file), content);
+        const dottedOutA = await runPm(target, dottedEnvDir, ["x", "rel-xdg-tool"], {
+          HOME: "/home",
+          PWD: "/project",
+          BUN_INSTALL_CACHE_DIR: `/${label}-cache`,
+          "REVIEW_REGISTRY.URL": xdgRelRegA.base,
+        });
+        assert.equal(dottedOutA.trim(), "xdg-rel:A");
+        const dottedOutB = await runPm(target, dottedEnvDir, ["x", "rel-xdg-tool"], {
+          HOME: "/home",
+          PWD: "/project",
+          BUN_INSTALL_CACHE_DIR: `/${label}-cache`,
+          "REVIEW_REGISTRY.URL": xdgRelRegB.base,
+        });
+        assert.equal(dottedOutB.trim(), "xdg-rel:B");
+      }
 
       // Escaped `cache=\${CACHE_NAME}` and quoted `"cache"=literal-cache` in `$HOME/.npmrc` must match
       // `bun pm cache` because `bun x` parses `.npmrc` with upstream `bun_ini::load_npmrc_config`.
