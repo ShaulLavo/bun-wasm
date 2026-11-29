@@ -63,6 +63,7 @@ pub struct Listener {
 struct ListenerShared {
     pending: Mutex<VecDeque<Conn>>,
     closed: AtomicBool,
+    discard: AtomicBool,
 }
 
 impl Listener {
@@ -113,6 +114,7 @@ impl Listener {
         let shared = Arc::new(ListenerShared {
             pending: Mutex::new(VecDeque::new()),
             closed: AtomicBool::new(false),
+            discard: AtomicBool::new(false),
         });
         let accept_shared = shared.clone();
         let thread = spawn("bun-wasm-accept", move || {
@@ -138,6 +140,14 @@ impl Listener {
 
     pub fn accept(&self) -> Option<Conn> {
         self.shared.pending.lock().unwrap().pop_front()
+    }
+
+    /// Close incoming connections immediately on accept without spawning per-connection threads.
+    pub fn discard_accepted(&self) {
+        self.shared.discard.store(true, Ordering::SeqCst);
+        for conn in self.shared.pending.lock().unwrap().drain(..) {
+            conn.close();
+        }
     }
 
     /// Stops accepting and frees the port before returning, so the guest
@@ -167,6 +177,11 @@ fn accept_loop(listener: TcpListener, shared: Arc<ListenerShared>, notify: Arc<N
         }
         match accepted {
             Ok((stream, _)) => {
+                if shared.discard.load(Ordering::SeqCst) {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    drop(stream);
+                    continue;
+                }
                 let conn = Conn::accepted(stream, notify.clone());
                 shared.pending.lock().unwrap().push_back(conn);
                 notify.bump();
@@ -518,6 +533,7 @@ mod close_tests {
         let shared = Arc::new(ListenerShared {
             pending: Mutex::new(VecDeque::new()),
             closed: AtomicBool::new(true),
+            discard: AtomicBool::new(false),
         });
         accept_loop(listener, shared, Notify::new());
         assert_eq!(client.read(&mut [0u8; 1]).unwrap(), 0);

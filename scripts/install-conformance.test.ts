@@ -1737,15 +1737,34 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
       assert.ok(Date.now() < roDeadline, "timed out waiting for read-only-.leases hold-cli to start");
       await new Promise(resolveWait => setTimeout(resolveWait, 25));
     }
+    // Restoring 0755 on .leases while the caller is still running must still keep its tree intact.
+    chmodSync(leasesDir, 0o755);
     holdTags["hold-cli"] = "1.0.0";
     assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:1.0.0");
     holdTags["hold-cli"] = "2.0.0";
     assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:2.0.0");
     writeFileSync(join(killedDir, "go.txt"), "go");
     assert.equal((await roLeaseHold).trim(), "payload:3.0.0");
+
+    // Mode 0333 (writable but unreadable) on .leases must also preserve a running caller across refreshes.
+    rmSync(join(killedDir, "ready.txt"), { force: true });
+    rmSync(join(killedDir, "go.txt"), { force: true });
+    chmodSync(leasesDir, 0o333);
+    const writeOnlyHold = runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], killedEnv);
+    const woDeadline = Date.now() + 30_000;
+    while (!existsSync(join(killedDir, "ready.txt"))) {
+      assert.ok(Date.now() < woDeadline, "timed out waiting for 0333-.leases hold-cli to start");
+      await new Promise(resolveWait => setTimeout(resolveWait, 25));
+    }
+    holdTags["hold-cli"] = "3.0.0";
+    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:3.0.0");
+    holdTags["hold-cli"] = "1.0.0";
+    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:1.0.0");
+    writeFileSync(join(killedDir, "go.txt"), "go");
+    assert.equal((await writeOnlyHold).trim(), "payload:2.0.0");
   } finally {
-    chmodSync(bucketDir, 0o755);
-    chmodSync(newestReadyDir, 0o755);
+    if (existsSync(bucketDir)) chmodSync(bucketDir, 0o755);
+    if (existsSync(newestReadyDir)) chmodSync(newestReadyDir, 0o755);
     if (existsSync(leasesDir)) chmodSync(leasesDir, 0o755);
   }
 }

@@ -505,6 +505,23 @@ fn fetch_stream_follows_only_a_303_redirect() {
 }
 
 #[test]
+fn listener_shutdown_discards_accepted_connections_without_queuing() {
+    let mut net = Net::new();
+    let listener = net.listen("127.0.0.1", 0);
+    assert!(listener > 0);
+    let port = net.local_port(listener);
+    assert!(port > 0);
+    assert_eq!(net.shutdown(listener), 0);
+    for _ in 0..20 {
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+        let mut buf = [0u8; 1];
+        assert_eq!(std::io::Read::read(&mut client, &mut buf).unwrap(), 0);
+    }
+    assert_eq!(net.accept(listener), AGAIN);
+    assert_eq!(net.close(listener), 0);
+}
+
+#[test]
 fn fetch_sends_no_fragment_and_reads_header_bytes_as_latin1() {
     let response = b"HTTP/1.1 200 OK\r\nX-Name: caf\xc3\xa9 \xe9\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     let (port, server) = recording_server(|bytes| bytes.ends_with(b"\r\n\r\n"), response);

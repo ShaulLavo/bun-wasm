@@ -1139,6 +1139,9 @@ fn open_tcp_lease_listener() -> Option<(i32, u16)> {
     if listener < 0 {
         return None;
     }
+    if host::provided(12) {
+        let _ = host::shutdown(listener);
+    }
     let port = host::local_port(listener);
     if let Ok(port) = u16::try_from(port)
         && port > 0
@@ -1190,9 +1193,35 @@ fn lease_is_live(path: &Path) -> bool {
     trimmed == "marker"
 }
 
+fn fallback_tmp_leases_dir() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("TMPDIR") {
+        let dir = PathBuf::from(raw);
+        if dir.is_absolute() && dir.is_dir() {
+            return Some(dir.join(".bunx-leases"));
+        }
+    }
+    let tmp = Path::new("/tmp");
+    tmp.is_dir().then(|| tmp.join(".bunx-leases"))
+}
+
+fn lease_locations(bucket: &Path, entry_name: &str) -> Vec<(PathBuf, String)> {
+    let mut locations = vec![(bucket.join(BUNX_LEASES_DIR), format!("{entry_name}--"))];
+    let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
+        return locations;
+    };
+    let scoped_prefix = format!("{bucket_name}--{entry_name}--");
+    if let Some(parent) = bucket.parent() {
+        locations.push((parent.join(BUNX_LEASES_DIR), scoped_prefix.clone()));
+    }
+    if let Some(tmp_dir) = fallback_tmp_leases_dir() {
+        locations.push((tmp_dir, scoped_prefix));
+    }
+    locations
+}
+
 fn leases_dir_writable(bucket: &Path) -> bool {
     let leases_dir = bucket.join(BUNX_LEASES_DIR);
-    if fs::create_dir_all(&leases_dir).is_err() {
+    if fs::create_dir_all(&leases_dir).is_err() || fs::read_dir(&leases_dir).is_err() {
         return false;
     }
     let mut random = [0u8; 8];
@@ -1207,18 +1236,18 @@ fn leases_dir_writable(bucket: &Path) -> bool {
     true
 }
 
-fn has_active_lease_locked(bucket: &Path, entry_name: &str) -> bool {
-    let leases_dir = bucket.join(BUNX_LEASES_DIR);
-    let Ok(entries) = fs::read_dir(&leases_dir) else {
-        return false;
+fn dir_has_live_lease(dir: &Path, prefix: &str) -> bool {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
     };
-    let prefix = format!("{entry_name}--");
     let mut live = false;
     for entry in entries.flatten() {
         let Ok(file_name) = entry.file_name().into_string() else {
             continue;
         };
-        if !file_name.starts_with(&prefix) {
+        if !file_name.starts_with(prefix) {
             continue;
         }
         let path = entry.path();
@@ -1231,6 +1260,29 @@ fn has_active_lease_locked(bucket: &Path, entry_name: &str) -> bool {
     live
 }
 
+fn has_active_lease_locked(bucket: &Path, entry_name: &str) -> bool {
+    let mut live = false;
+    for (dir, prefix) in lease_locations(bucket, entry_name) {
+        if dir_has_live_lease(&dir, &prefix) {
+            live = true;
+        }
+    }
+    live
+}
+
+fn try_write_lease_in_dir(dir: &Path, prefix: &str, payload: &[u8]) -> Option<PathBuf> {
+    if fs::create_dir_all(dir).is_err() || fs::read_dir(dir).is_err() {
+        return None;
+    }
+    let mut random = [0u8; 8];
+    if getrandom::fill(&mut random).is_err() {
+        return None;
+    }
+    let lease_path = dir.join(format!("{prefix}{:016x}", u64::from_le_bytes(random)));
+    fs::write(&lease_path, payload).ok()?;
+    Some(lease_path)
+}
+
 fn lease_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -> Result<()> {
     let Some(entry_name) = entry.file_name().and_then(|n| n.to_str()) else {
         return Ok(());
@@ -1238,30 +1290,20 @@ fn lease_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -> Result<()>
     if !entry_name.starts_with(BUNX_ENTRY_PREFIX) {
         return Ok(());
     }
-    let leases_dir = bucket.join(BUNX_LEASES_DIR);
-    if let Err(err) = fs::create_dir_all(&leases_dir) {
-        if is_read_only_error(&err) {
-            return Ok(());
-        }
-        return Err(err.to_string());
-    }
-    let mut random = [0u8; 8];
-    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-    let lease_path = leases_dir.join(format!("{entry_name}--{:016x}", u64::from_le_bytes(random)));
     let tcp = open_tcp_lease_listener();
     let payload = match tcp {
         Some((_, port)) => format!("tcp:{port}\n"),
         None => "marker\n".to_owned(),
     };
-    if let Err(err) = fs::write(&lease_path, payload.as_bytes()) {
+    let written = lease_locations(bucket, entry_name)
+        .into_iter()
+        .find_map(|(dir, prefix)| try_write_lease_in_dir(&dir, &prefix, payload.as_bytes()));
+    let Some(lease_path) = written else {
         if let Some((listener, _)) = tcp {
             let _ = host::close(listener);
         }
-        if is_read_only_error(&err) {
-            return Ok(());
-        }
-        return Err(err.to_string());
-    }
+        return Ok(());
+    };
     let previous = ACTIVE_BUNX_LEASE.lock().unwrap().replace(ActiveBunxLease {
         lease_path,
         bucket: bucket.to_path_buf(),
@@ -1278,14 +1320,18 @@ fn lease_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -> Result<()>
 }
 
 fn find_and_lease_ready_entry(bucket: &Path, name: &str) -> Result<Option<PathBuf>> {
-    let lock = try_lock_bucket(bucket, false)?;
-    let Some(ready) = find_ready_entry(bucket, name) else {
-        return Ok(None);
-    };
-    if lock.is_some() {
+    for _ in 0..2 {
+        let lock = try_lock_bucket(bucket, false)?;
+        let Some(ready) = find_ready_entry(bucket, name) else {
+            return Ok(None);
+        };
         lease_entry_under_lock(bucket, &ready, name)?;
+        if lock.is_some() || is_bunx_ready(&ready, name) {
+            return Ok(Some(ready));
+        }
+        release_active_lease();
     }
-    Ok(Some(ready))
+    Ok(None)
 }
 
 fn drop_active_lease(lease: ActiveBunxLease) {
