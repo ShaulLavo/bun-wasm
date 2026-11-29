@@ -115,6 +115,8 @@ for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").spl
       expect(result.bunxAlias.stdout.trim()).toBe("review-tool-ok");
       expect(result.bunfigBunx.exitCode, result.bunfigBunx.stderr).toBe(0);
       expect(result.bunfigBunx.stdout.trim()).toBe("review-tool-ok");
+      expect(result.bunfigBunxRepeat.exitCode, result.bunfigBunxRepeat.stderr).toBe(0);
+      expect(result.bunfigBunxRepeat.stdout.trim()).toBe("review-tool-ok");
       expect(result.stdin).toEqual({ exitCode: 0, stdout: "piped input\n", stderr: "", stopped: false, chunks: "piped input\n" });
       expect(result.killed.stopped).toBe(true);
       expect(result.killed.stdout).toBe("running\n");

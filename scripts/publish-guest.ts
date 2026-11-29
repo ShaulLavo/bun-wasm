@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   GUEST_BUCKET, GUEST_CACHE_CONTROL, GUEST_ORIGIN,
   assertStandaloneArtifactModule, decodeGuest, parseGuestDescriptor, parseGuestFileDescriptor,
-  readArtifactFile, readGuestArtifact, validateArtifactName, verifyGuest, writeGuestDescriptor,
+  readArtifactFile, readGuestArtifact, readPmArtifactFile, validateArtifactName, verifyGuest, writeGuestDescriptor,
 } from "./guest-artifact.ts";
 import type { GuestArtifact, GuestDescriptor, GuestFile, GuestFileDescriptor } from "./guest-artifact.ts";
 
@@ -188,7 +188,7 @@ async function runCliPublish(context: CliPublishContext): Promise<void> {
   const distDir = resolve(context.dist);
   const distPmPath = join(distDir, "bun-pm.wasm");
   if (!requested.pm && existsSync(distPmPath)) {
-    const pmFile = await readArtifactFile(distPmPath, context.origin, "bun-pm.wasm");
+    const pmFile = await readPmArtifactFile(distPmPath, context.origin);
     requested = { ...requested, pm: pmFile.descriptor };
   }
   const artifact = await acceptGuestPublication(distDir, requested, context.signal);

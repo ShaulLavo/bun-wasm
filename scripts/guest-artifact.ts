@@ -134,6 +134,15 @@ export async function readArtifactFile(path: string, origin = GUEST_ORIGIN, name
   return prepareArtifact(bytes, origin, name);
 }
 
+/** Reads and validates the `bun-pm.wasm` Bun guest binary (which exports `bun_wasm_host_slots`). */
+export async function readPmArtifactFile(path: string, origin = GUEST_ORIGIN): Promise<GuestFile> {
+  const bytes = decodeGuest(await readFile(path));
+  if (programKind(new WebAssembly.Module(Uint8Array.from(bytes))) !== "single") {
+    throw new Error("Package-manager guest must be a standalone single-module WASM file");
+  }
+  return prepareArtifact(bytes, origin, "bun-pm.wasm");
+}
+
 export async function readGuestArtifact(path: string, origin = GUEST_ORIGIN): Promise<GuestArtifact> {
   const core = decodeGuest(await readFile(path));
   const kind = programKind(new WebAssembly.Module(Uint8Array.from(core)));

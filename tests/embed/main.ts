@@ -118,8 +118,14 @@ async function scenarios() {
     env: { NPM_CONFIG_REGISTRY: `${location.origin}/registry` },
   });
   await bunxRuntime.filesystem.mkdirp("/bunfig-app");
-  await bunxRuntime.filesystem.writeFile("/bunfig-app/bunfig.toml", `[install]\nregistry = ${JSON.stringify(`${location.origin}/registry`)}\n`);
+  await bunxRuntime.filesystem.writeFile(
+    "/bunfig-app/bunfig.toml",
+    `[install]\nregistry = ${JSON.stringify(`${location.origin}/registry`)}\n[install.lockfile]\nsave = false\n`,
+  );
   const bunfigBunx = await runBun(bunxRuntime, ["x", "review-tool@1.0.0"], {
+    cwd: "/bunfig-app",
+  });
+  const bunfigBunxRepeat = await runBun(bunxRuntime, ["x", "review-tool@1.0.0"], {
     cwd: "/bunfig-app",
   });
   await bunxRuntime.dispose();
@@ -135,6 +141,7 @@ async function scenarios() {
     customBunx: summary(customBunx),
     bunxAlias: summary(bunxAlias),
     bunfigBunx: summary(bunfigBunx),
+    bunfigBunxRepeat: summary(bunfigBunxRepeat),
     stdin: { ...summary(stdin), chunks: chunks.join("") },
     killed: summary(killed),
     refused,

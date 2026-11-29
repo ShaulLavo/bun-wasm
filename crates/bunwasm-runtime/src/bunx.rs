@@ -14,6 +14,11 @@ type Result<T> = std::result::Result<T, String>;
 
 const EAGAIN_NEG: i32 = -6;
 const DEFAULT_REGISTRY: &str = "https://registry.npmjs.org";
+const BUNX_READY_MARKER: &str = ".bunx-ready";
+
+fn is_bunx_ready(destination: &Path) -> bool {
+    destination.join(BUNX_READY_MARKER).exists() || destination.join("bun.lock").exists()
+}
 
 fn resolve_install_executable() -> (String, String) {
     let raw = std::env::var("BUNWASM_EXEC_PATH")
@@ -254,7 +259,7 @@ fn ensure_bunx_install(
     let hash = bunx_cache_hash(name, range, bunfig.as_deref(), npmrc.as_deref());
     let cache = cwd.join(cache_dir()).join("bunx");
     let destination = cache.join(hash);
-    if destination.join("bun.lock").exists() {
+    if is_bunx_ready(&destination) {
         return Ok(destination);
     }
     if no_install {
@@ -301,9 +306,10 @@ fn install_into_staging(
     if code != 0 {
         return Err(format!("Failed to install {name}@{range} (exit {code})"));
     }
+    fs::write(staging.join(BUNX_READY_MARKER), b"").map_err(|e| e.to_string())?;
     match fs::rename(staging, destination) {
         Ok(()) => Ok(()),
-        Err(_) if destination.join("bun.lock").exists() => Ok(()),
+        Err(_) if is_bunx_ready(destination) => Ok(()),
         Err(error) => Err(error.to_string()),
     }
 }

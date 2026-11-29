@@ -459,6 +459,11 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
       options: {},
       expectedPmUrl: defaultExpectedPmUrl,
     },
+    {
+      label: "explicit BUN_WASM_ASSET without pm",
+      options: { asset: BUN_WASM_ASSET! },
+      expectedPmUrl: defaultExpectedPmUrl,
+    },
   ];
   for (const item of cases) {
     const f = fixture();

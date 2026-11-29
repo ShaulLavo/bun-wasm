@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import {
   parseGuestDescriptor, parseGuestFileDescriptor, describeGuest, GUEST_CACHE_CONTROL, GUEST_ORIGIN,
-  prepareArtifact, prepareGuest, readArtifactFile, validateArtifactName, verifyGuest, writeGuestDescriptor,
+  prepareArtifact, prepareGuest, readArtifactFile, readPmArtifactFile, validateArtifactName, verifyGuest, writeGuestDescriptor,
 } from "../../scripts/guest-artifact.ts";
 import { createR2Publisher, publishArtifact, publishGuest, verifyPublicGuest } from "../../scripts/publish-guest.ts";
 import type { GuestFile } from "../../scripts/guest-artifact.ts";
@@ -90,6 +90,28 @@ test("publication uploads and verifies bundled bun-pm.wasm alongside the core gu
   };
   expect(await publishGuest(withPm, store)).toEqual(withPm.descriptor);
   expect(uploads.map(file => file.key)).toEqual([withPm.files.pm!.key, withPm.files.core.key]);
+});
+
+test("readPmArtifactFile admits bun-pm.wasm exporting bun_wasm_host_slots", async () => {
+  const scratch = await mkdtemp(join(scratchRoot, "bun-wasm-pm-artifact-"));
+  // Minimal valid WASM exporting a global `bun_wasm_host_slots` (i32 0).
+  const pmGuest = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x06, 0x06, 0x01, 0x7f, 0x00, 0x41, 0x00, 0x0b,
+    0x07, 0x17, 0x01, 0x13,
+    ...new TextEncoder().encode("bun_wasm_host_slots"),
+    0x03, 0x00,
+  ]);
+  const pmPath = join(scratch, "bun-pm.wasm");
+  try {
+    await writeFile(pmPath, pmGuest);
+    await expect(readArtifactFile(pmPath, GUEST_ORIGIN, "bun-pm.wasm")).rejects.toThrow("default Bun guest publication path");
+    const file = await readPmArtifactFile(pmPath, GUEST_ORIGIN);
+    expect(file.descriptor.bytes).toBe(pmGuest.length);
+    expect(file.key).toBe(`${file.descriptor.sha256}/bun-pm.wasm.gz`);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 });
 
 test("publication snapshots caller bytes, key and descriptor before storage callbacks", async () => {
