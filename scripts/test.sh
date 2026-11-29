@@ -191,6 +191,8 @@ if [[ $build == 1 && $update == 0 ]]; then
     (cd "$root" && cargo build -j "${JOBS:-12}" --release -p bunwasm-host >"$scratch/host-build.log" 2>&1) ||
     { tail -30 "$scratch/host-build.log"; echo "launcher build failed"; exit 1; }
   fi
+  "$root/scripts/build-bun-pm.sh" >"$scratch/pm-build.log" 2>&1 ||
+    { tail -30 "$scratch/pm-build.log"; echo "bun-pm build failed"; exit 1; }
   "$root/scripts/build-bash-web-shell.sh" >"$scratch/shell-build.log" 2>&1 ||
     { tail -30 "$scratch/shell-build.log"; echo "bash-web shell build failed"; exit 1; }
 fi

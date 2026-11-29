@@ -152,7 +152,7 @@ pub fn pm_command_index(args: &[String]) -> Option<usize> {
     while let Some(arg) = args.get(at) {
         match arg.as_str() {
             word if is_pm_word(word) => return Some(at),
-            "--" | "-" | "-v" | "--version" | "--revision" | "--hot" => return None,
+            "--" | "-" | "-v" | "--version" | "--revision" | "--hot" | "--watch" => return None,
             "--cwd" => at += 1,
             flag if evaluates(flag) => return None,
             flag if takes_next_argument(flag) => at += 1,
@@ -462,6 +462,7 @@ mod forwarding_tests {
         let mk = |items: &[&str]| items.iter().map(|s| String::from(*s)).collect::<Vec<_>>();
         assert!(!super::is_pm_command(&mk(&["--", "install"])));
         assert!(!super::is_pm_command(&mk(&["--hot", "install"])));
+        assert!(!super::is_pm_command(&mk(&["--watch", "install"])));
         assert!(super::is_pm_command(&mk(&[
             "--conditions",
             "development",

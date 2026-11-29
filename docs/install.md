@@ -72,11 +72,10 @@ A dependency or root string override can name an HTTP or HTTPS tarball directly:
 }
 ```
 
-The archive's package.json supplies the version and dependency graph. Its name
-must match the requested package. An explicit npm alias such as
-`alias: "npm:actual@https://packages.example/releases/opaque.tgz"` permits a
-renamed install. Filenames do not determine package identity or version. The
-same safe extraction and platform checks apply as for registry packages.
+The archive's package.json supplies the version and dependency graph, and the
+dependency key determines its installed name in `node_modules` (matching native
+Bun). Filenames do not determine package identity or version. The same safe
+extraction and platform checks apply as for registry packages.
 URL queries, fragments and embedded credentials are unsupported.
 
 The first resolution, including `--lockfile-only`, downloads the archive and

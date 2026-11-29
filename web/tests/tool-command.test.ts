@@ -23,7 +23,7 @@ test("only a CLI package-manager subcommand selects the pm artifact", () => {
   }
   for (const args of [
     [], ["run", "install"], ["test", "add"], ["build", "pm"], ["x", "install"], ["init"], ["-e", "install"], ["--eval", "add"], ["-p", "pm"],
-    ["--", "install"], ["--hot", "install"], ["--cwd", "install"], ["--conditions", "install", "run", "./entry.ts"], ["-r", "install", "entry.ts"], ["-", "install"], ["index.ts", "install"],
+    ["--", "install"], ["--hot", "install"], ["--watch", "install"], ["--cwd", "install"], ["--conditions", "install", "run", "./entry.ts"], ["-r", "install", "entry.ts"], ["-", "install"], ["index.ts", "install"],
   ]) {
     expect(isPmCommand(args)).toBe(false);
   }

@@ -86,12 +86,14 @@ const cases: Record<string, () => Promise<void>> = {
     check(JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).dependencies["fixture-cli"] === "1.0.0", "workspace add changed root");
   },
   async registry() {
+    latest = "1.1.0";
     const cwd = project("registry", { "package.json": { dependencies: { "fixture-cli": "^1.0.0" } } });
     checkAccept = true;
     try { await run(cwd, "install"); } finally { checkAccept = false; }
     check(JSON.parse(readFileSync(join(cwd, "node_modules/fixture-cli/package.json"), "utf8")).version === "1.1.0", "registry install");
   },
   async binaries() {
+    latest = "1.1.0";
     const cwd = project("binary", { "package.json": { dependencies: { "fixture-cli": "^1.0.0" } } });
     await run(cwd, "install");
     check(existsSync(join(cwd, "node_modules/.bin/fixture-cli")), "binary link missing");

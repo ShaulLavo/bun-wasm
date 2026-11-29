@@ -53,7 +53,7 @@ function matchesSubcommand(
     if (words.has(arg)) return true;
     // What follows `--` is a tool subcommand for tools, or always a file for PM routing.
     if (arg === "--") return allowAfterDoubleDash && words.has(args[at + 1] ?? "");
-    if (!allowAfterDoubleDash && arg === "--hot") return false;
+    if (!allowAfterDoubleDash && (arg === "--hot" || arg === "--watch")) return false;
     // `bun -` runs standard input: `bun - check` passes it `check`.
     if (arg === "-") return false;
     // `bun -ptsconfig.json check`: before `check`, `-p` is its `--project`, as upstream.

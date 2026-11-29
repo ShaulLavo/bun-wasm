@@ -424,6 +424,15 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     const condOutput = await runPm(target, directory, ["--conditions", "development", "install", "--ignore-scripts"]);
     assert.match(condOutput, /bun install/);
 
+    // Unsupported core runtime flag `--watch` before `install` is rejected by core without writing to disk.
+    const watchDir = join(directory, "watch-rejected");
+    mkdirSync(watchDir, { recursive: true });
+    writeFileSync(join(watchDir, "package.json"), JSON.stringify({ name: "watch-test", dependencies: { "is-number": "7.0.0" } }, null, 2));
+    const watchOut = await runPm(target, watchDir, ["--watch", "install"], { NPM_CONFIG_REGISTRY: registry.base }, 1);
+    assert.match(watchOut, /--watch/);
+    assert.equal(existsSync(join(watchDir, "bun.lock")), false);
+    assert.equal(existsSync(join(watchDir, "node_modules")), false);
+
     // Required dependencies with mismatched `os`/`cpu` match upstream native Bun: warn and exit 0.
     const nativeDir = join(directory, "native-platform");
     const guestDir = join(directory, "guest-platform");
