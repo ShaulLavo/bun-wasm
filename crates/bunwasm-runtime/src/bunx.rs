@@ -205,9 +205,18 @@ pub fn prepare_x(args: Vec<String>, parser: &dyn Transpiler) -> Result<(String, 
         parser,
     )?;
     let base = destination.join("node_modules").join(&name);
-    let meta = read_json(&base.join("package.json"), parser)?;
-    let file = package_binary(&meta, &base, bin_name, explicit_package)?
-        .ok_or_else(|| format!("Could not determine executable for package {name}"))?;
+    let resolve_bin = || -> Result<PathBuf> {
+        let meta = read_json(&base.join("package.json"), parser)?;
+        package_binary(&meta, &base, bin_name, explicit_package)?
+            .ok_or_else(|| format!("Could not determine executable for package {name}"))
+    };
+    let file = match resolve_bin() {
+        Ok(file) => file,
+        Err(error) => {
+            release_active_lease();
+            return Err(error);
+        }
+    };
     Ok((file.to_string_lossy().into_owned(), parsed.rest))
 }
 
@@ -904,7 +913,7 @@ fn ensure_bunx_install(
     let cache = cache_root.join("bunx");
     let bucket = cache.join(hash);
     let force_fresh = !no_install && explicit_version && parser.is_dependency_dist_tag(range);
-    if !force_fresh && let Some(ready) = find_ready_entry(&bucket, name) {
+    if !force_fresh && let Some(ready) = find_and_lease_ready_entry(&bucket, name)? {
         return Ok(ready);
     }
     if no_install {
@@ -928,7 +937,14 @@ fn ensure_bunx_install(
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
-    install_result
+    let published = install_result?;
+    if acquire_active_lease(&published, &bucket, name)? {
+        return Ok(published);
+    }
+    if let Some(ready) = find_and_lease_ready_entry(&bucket, name)? {
+        return Ok(ready);
+    }
+    Ok(published)
 }
 
 const BUNX_ENTRY_PREFIX: &str = "ready-";
@@ -994,33 +1010,199 @@ fn next_ready_generation(bucket: &Path) -> u64 {
 }
 
 const MAX_RETAINED_BUNX_ENTRIES: usize = 2;
+const BUNX_ACTIVE_DIR: &str = ".bunx-active";
+const MAX_FINGERPRINT_ENTRIES: usize = 4096;
+const MAX_FINGERPRINT_BYTES: u64 = 16 * 1024 * 1024;
+
+struct ActiveBunxLease {
+    lease_path: PathBuf,
+    entry: PathBuf,
+    bucket: PathBuf,
+    name: String,
+}
+
+static ACTIVE_BUNX_LEASE: std::sync::Mutex<Option<ActiveBunxLease>> = std::sync::Mutex::new(None);
+
+fn has_active_lease(entry: &Path) -> bool {
+    let Ok(mut entries) = fs::read_dir(entry.join(BUNX_ACTIVE_DIR)) else {
+        return false;
+    };
+    entries.any(|item| item.is_ok())
+}
+
+fn acquire_active_lease(entry: &Path, bucket: &Path, name: &str) -> Result<bool> {
+    let active_dir = entry.join(BUNX_ACTIVE_DIR);
+    if fs::create_dir_all(&active_dir).is_err() {
+        return Ok(false);
+    }
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let lease_path = active_dir.join(format!("lease-{:016x}", u64::from_le_bytes(random)));
+    if fs::write(&lease_path, b"").is_err() {
+        return Ok(false);
+    }
+    if !is_bunx_ready(entry, name) {
+        let _ = fs::remove_file(&lease_path);
+        let _ = fs::remove_dir(&active_dir);
+        return Ok(false);
+    }
+    let previous = ACTIVE_BUNX_LEASE.lock().unwrap().replace(ActiveBunxLease {
+        lease_path,
+        entry: entry.to_path_buf(),
+        bucket: bucket.to_path_buf(),
+        name: name.to_owned(),
+    });
+    if let Some(prev) = previous {
+        drop_active_lease(prev);
+    }
+    Ok(true)
+}
+
+fn find_and_lease_ready_entry(bucket: &Path, name: &str) -> Result<Option<PathBuf>> {
+    for _ in 0..2 {
+        let Some(ready) = find_ready_entry(bucket, name) else {
+            return Ok(None);
+        };
+        if acquire_active_lease(&ready, bucket, name)? {
+            return Ok(Some(ready));
+        }
+    }
+    Ok(None)
+}
+
+fn drop_active_lease(lease: ActiveBunxLease) {
+    let _ = fs::remove_file(&lease.lease_path);
+    let _ = fs::remove_dir(lease.entry.join(BUNX_ACTIVE_DIR));
+    prune_old_ready_entries(&lease.bucket, &lease.name, MAX_RETAINED_BUNX_ENTRIES);
+}
+
+/// Release any active `bun x` cache-entry lease held by this process and prune
+/// superseded entries that are no longer referenced by live callers.
+pub fn release_active_lease() {
+    let lease = ACTIVE_BUNX_LEASE.lock().unwrap().take();
+    if let Some(lease) = lease {
+        drop_active_lease(lease);
+    }
+}
 
 fn read_ready_fingerprint(entry: &Path) -> Option<Vec<u8>> {
     let bytes = fs::read(entry.join(BUNX_READY_MARKER)).ok()?;
     (!bytes.is_empty()).then_some(bytes)
 }
 
-fn resolved_install_fingerprint(staging: &Path, name: &str) -> Result<String> {
+struct TreeHashBudget {
+    entries: usize,
+    bytes: u64,
+}
+
+fn hash_installed_entry(
+    hasher: &mut Sha256,
+    staging: &Path,
+    path: &Path,
+    rel: &str,
+    budget: &mut TreeHashBudget,
+) -> Result<bool> {
+    budget.entries += 1;
+    if budget.entries > MAX_FINGERPRINT_ENTRIES {
+        return Ok(false);
+    }
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(path).map_err(|e| e.to_string())?;
+        let normalized = target.strip_prefix(staging).unwrap_or(&target);
+        let target_str = normalized.to_string_lossy();
+        hasher.update(b"L\0");
+        hasher.update((rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update((target_str.len() as u64).to_le_bytes());
+        hasher.update(target_str.as_bytes());
+        return Ok(true);
+    }
+    if meta.is_dir() {
+        hasher.update(b"D\0");
+        hasher.update((rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        return hash_installed_dir(hasher, staging, path, rel, budget);
+    }
+    budget.bytes = budget.bytes.saturating_add(meta.len());
+    if budget.bytes > MAX_FINGERPRINT_BYTES {
+        return Ok(false);
+    }
+    let contents = fs::read(path).map_err(|e| e.to_string())?;
+    hasher.update(b"F\0");
+    hasher.update((rel.len() as u64).to_le_bytes());
+    hasher.update(rel.as_bytes());
+    hasher.update((contents.len() as u64).to_le_bytes());
+    hasher.update(&contents);
+    Ok(true)
+}
+
+fn hash_installed_dir(
+    hasher: &mut Sha256,
+    staging: &Path,
+    dir: &Path,
+    prefix: &str,
+    budget: &mut TreeHashBudget,
+) -> Result<bool> {
+    let mut children: Vec<(String, PathBuf)> = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            )
+        })
+        .collect();
+    children.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (name, child_path) in children {
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if !hash_installed_entry(hasher, staging, &child_path, &rel, budget)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn sha256_hex(hasher: Sha256) -> String {
     use std::fmt::Write as _;
 
-    let mut hasher = Sha256::new();
-    hasher.update(b"bunx-resolved-v1\0");
-    if let Ok(lock) = fs::read(staging.join("bun.lock")) {
-        hasher.update(b"lock\0");
-        hasher.update((lock.len() as u64).to_le_bytes());
-        hasher.update(&lock);
-    }
-    let manifest_path = staging.join("node_modules").join(name).join("package.json");
-    let manifest = fs::read(&manifest_path).map_err(|e| e.to_string())?;
-    hasher.update(b"pkg\0");
-    hasher.update((manifest.len() as u64).to_le_bytes());
-    hasher.update(&manifest);
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
         let _ = write!(&mut hex, "{byte:02x}");
     }
-    Ok(hex)
+    hex
+}
+
+fn resolved_install_fingerprint(staging: &Path, name: &str) -> Result<Option<String>> {
+    if let Ok(lock) = fs::read(staging.join("bun.lock")) {
+        let manifest_path = staging.join("node_modules").join(name).join("package.json");
+        let manifest = fs::read(&manifest_path).map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"bunx-resolved-lock-v2\0");
+        hasher.update((lock.len() as u64).to_le_bytes());
+        hasher.update(&lock);
+        hasher.update(b"\0pkg\0");
+        hasher.update((manifest.len() as u64).to_le_bytes());
+        hasher.update(&manifest);
+        return Ok(Some(sha256_hex(hasher)));
+    }
+    let node_modules = staging.join("node_modules");
+    let mut hasher = Sha256::new();
+    hasher.update(b"bunx-resolved-tree-v2\0");
+    let mut budget = TreeHashBudget {
+        entries: 0,
+        bytes: 0,
+    };
+    if !hash_installed_dir(&mut hasher, staging, &node_modules, "", &mut budget)? {
+        return Ok(None);
+    }
+    Ok(Some(sha256_hex(hasher)))
 }
 
 fn prune_old_ready_entries(bucket: &Path, name: &str, keep: usize) {
@@ -1045,6 +1227,9 @@ fn prune_old_ready_entries(bucket: &Path, name: &str, keep: usize) {
     }
     ready_entries.sort_by(|(a, _), (b, _)| ready_entry_order(b).cmp(&ready_entry_order(a)));
     for (_, stale) in ready_entries.into_iter().skip(keep) {
+        if has_active_lease(&stale) {
+            continue;
+        }
         let _ = fs::remove_dir_all(stale);
     }
 }
@@ -1052,8 +1237,9 @@ fn prune_old_ready_entries(bucket: &Path, name: &str, keep: usize) {
 /// Publish a finished staging directory as a uniquely named, immutable child under `bucket`.
 /// Because ready entries are never moved or overwritten, concurrent publishers and corrupt
 /// pre-existing bucket contents require no lockfiles. Forced refreshes reuse the newest entry
-/// when the resolved install fingerprint is unchanged and keep the previous generation intact
-/// while pruning older entries beyond `MAX_RETAINED_BUNX_ENTRIES`.
+/// when the resolved install fingerprint is unchanged and keep the previous generation and
+/// any actively leased entries intact while pruning older unreferenced entries beyond
+/// `MAX_RETAINED_BUNX_ENTRIES`.
 fn publish_staging(
     staging: &Path,
     bucket: &Path,
@@ -1117,7 +1303,7 @@ fn install_into_staging(
             installed_manifest.display()
         ));
     }
-    let fingerprint = resolved_install_fingerprint(staging, name)?;
+    let fingerprint = resolved_install_fingerprint(staging, name)?.unwrap_or_default();
     fs::write(staging.join(BUNX_READY_MARKER), fingerprint.as_bytes())
         .map_err(|e| e.to_string())?;
     publish_staging(staging, bucket, name, force_fresh)
@@ -1263,7 +1449,7 @@ mod tests {
             format!(r#"{{"name":"{name}","marker":"{marker}"}}"#),
         )
         .unwrap();
-        let fingerprint = resolved_install_fingerprint(dir, name).unwrap();
+        let fingerprint = resolved_install_fingerprint(dir, name).unwrap().unwrap();
         fs::write(dir.join(BUNX_READY_MARKER), fingerprint.as_bytes()).unwrap();
     }
 
@@ -1343,6 +1529,51 @@ mod tests {
         assert!(pub_v3.is_dir());
         let newest = fs::read_to_string(pub_v3.join("node_modules/demo/package.json")).unwrap();
         assert!(newest.contains("v3"));
+
+        // 4. Active leases protect an older entry across multiple refreshes and prune it on release.
+        assert!(acquire_active_lease(&pub_v2, &bucket, "demo").unwrap());
+        let refresh_v4 = root.join(".staging-v4");
+        make_staged(&refresh_v4, "demo", "v4");
+        let pub_v4 = publish_staging(&refresh_v4, &bucket, "demo", true).unwrap();
+        let refresh_v5 = root.join(".staging-v5");
+        make_staged(&refresh_v5, "demo", "v5");
+        let pub_v5 = publish_staging(&refresh_v5, &bucket, "demo", true).unwrap();
+        assert!(
+            pub_v2.is_dir(),
+            "actively leased entry must survive pruning"
+        );
+        assert!(pub_v4.is_dir());
+        assert!(pub_v5.is_dir());
+        release_active_lease();
+        assert!(
+            !pub_v2.exists(),
+            "superseded entry must prune on lease release"
+        );
+
+        // 5. Without bun.lock, transitive dependency changes alter the resolved fingerprint.
+        let tree_a = root.join(".staging-tree-a");
+        make_staged(&tree_a, "demo", "v1");
+        fs::create_dir_all(tree_a.join("node_modules/leaf")).unwrap();
+        fs::write(
+            tree_a.join("node_modules/leaf/package.json"),
+            r#"{"version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let tree_b = root.join(".staging-tree-b");
+        make_staged(&tree_b, "demo", "v1");
+        fs::create_dir_all(tree_b.join("node_modules/leaf")).unwrap();
+        fs::write(
+            tree_b.join("node_modules/leaf/package.json"),
+            r#"{"version":"2.0.0"}"#,
+        )
+        .unwrap();
+        let fp_a = resolved_install_fingerprint(&tree_a, "demo")
+            .unwrap()
+            .unwrap();
+        let fp_b = resolved_install_fingerprint(&tree_b, "demo")
+            .unwrap()
+            .unwrap();
+        assert_ne!(fp_a, fp_b);
 
         let _ = fs::remove_dir_all(&root);
     }

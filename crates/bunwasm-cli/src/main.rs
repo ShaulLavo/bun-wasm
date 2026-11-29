@@ -1137,6 +1137,7 @@ fn main() {
     if code == 0 && bunwasm_runtime::host_engine_ready() {
         return;
     }
+    bunwasm_runtime::bunx::release_active_lease();
     std::process::exit(code);
 }
 

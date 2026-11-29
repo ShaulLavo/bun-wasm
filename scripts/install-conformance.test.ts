@@ -1612,6 +1612,7 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
         distTagServer.closeAllConnections();
         await new Promise<void>(resolveClose => distTagServer.close(() => resolveClose()));
       }
+      await bunxActiveLeaseAndTransitiveRefresh(target, directory);
 
       // Escaped `cache=\${CACHE_NAME}` and quoted `"cache"=literal-cache` in `$HOME/.npmrc` must match
       // `bun pm cache` because `bun x` parses `.npmrc` with upstream `bun_ini::load_npmrc_config`.
@@ -1664,6 +1665,137 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget, directory: string) {
+  const holdVersions = ["1.0.0", "2.0.0", "3.0.0"].map(ver =>
+    packageFixture(
+      "hold-cli",
+      ver,
+      { bin: { "hold-cli": "cli.js" } },
+      `module.exports = ${JSON.stringify(ver)};\n`,
+      [
+        tarEntry("package/payload.txt", `payload:${ver}\n`),
+        tarEntry(
+          "package/cli.js",
+          [
+            "#!/usr/bin/env bun",
+            'const fs = require("node:fs");',
+            'const path = require("node:path");',
+            "const signalFile = process.argv[2];",
+            "const readyFile = process.argv[3];",
+            "if (readyFile) fs.writeFileSync(readyFile, 'ready');",
+            "const finish = () => {",
+            '  console.log(fs.readFileSync(path.join(__dirname, "payload.txt"), "utf8").trim());',
+            "};",
+            "if (!signalFile) {",
+            "  finish();",
+            "} else {",
+            "  const timer = setInterval(() => {",
+            "    if (fs.existsSync(signalFile)) {",
+            "      clearInterval(timer);",
+            "      finish();",
+            "    }",
+            "  }, 25);",
+            "}",
+          ].join("\n"),
+        ),
+      ],
+    ),
+  );
+  const depLeafVersions = ["1.0.0", "2.0.0"].map(ver =>
+    packageFixture("dep-leaf", ver, {}, `module.exports = ${JSON.stringify(ver)};\n`),
+  );
+  const depCliPkg = packageFixture(
+    "dep-cli",
+    "1.0.0",
+    { bin: { "dep-cli": "cli.js" }, dependencies: { "dep-leaf": "latest" } },
+    "module.exports = 1;\n",
+    [tarEntry("package/cli.js", '#!/usr/bin/env bun\nconsole.log(require("dep-leaf"));\n')],
+  );
+  const holdTags: Record<string, string> = { "hold-cli": "1.0.0", "dep-leaf": "1.0.0", "dep-cli": "1.0.0" };
+  const holdPackages = holdVersions.concat(depLeafVersions, [depCliPkg]);
+  let holdBase = "";
+  const holdServer = createServer((req, res) => {
+    const archive = holdPackages.find(
+      p => `/tarballs/${p.manifest.name}-${p.manifest.version}.tgz` === req.url,
+    );
+    if (archive) {
+      res.writeHead(200);
+      res.end(archive.archive);
+      return;
+    }
+    const pkgName = (req.url ?? "").slice(1);
+    const matching = holdPackages.filter(p => p.manifest.name === pkgName);
+    if (matching.length === 0) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const versions = Object.fromEntries(
+      matching.map(p => [
+        p.manifest.version,
+        {
+          ...p.manifest,
+          dist: {
+            tarball: `${holdBase}/tarballs/${p.manifest.name}-${p.manifest.version}.tgz`,
+            integrity: p.integrity,
+          },
+        },
+      ]),
+    );
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ name: pkgName, "dist-tags": { latest: holdTags[pkgName] }, versions }));
+  });
+  await new Promise<void>(resolveListen => holdServer.listen(0, "127.0.0.1", resolveListen));
+  const holdAddr = holdServer.address();
+  holdBase = `http://127.0.0.1:${typeof holdAddr === "object" && holdAddr ? holdAddr.port : 0}`;
+  try {
+    const holdDir = join(directory, "bunx-active-lease");
+    mkdirSync(holdDir, { recursive: true });
+    const holdEnv = {
+      NPM_CONFIG_REGISTRY: holdBase,
+      BUN_INSTALL_CACHE_DIR: "/hold-cache",
+    };
+    const holdPromise = runPm(target, holdDir, ["x", "hold-cli@latest", "/go.txt", "/ready.txt"], holdEnv);
+    const deadline = Date.now() + 30_000;
+    while (!existsSync(join(holdDir, "ready.txt"))) {
+      assert.ok(Date.now() < deadline, "timed out waiting for hold-cli@latest to start");
+      await new Promise(resolveWait => setTimeout(resolveWait, 25));
+    }
+    holdTags["hold-cli"] = "2.0.0";
+    assert.equal((await runPm(target, holdDir, ["x", "hold-cli@latest"], holdEnv)).trim(), "payload:2.0.0");
+    holdTags["hold-cli"] = "3.0.0";
+    assert.equal((await runPm(target, holdDir, ["x", "hold-cli@latest"], holdEnv)).trim(), "payload:3.0.0");
+    writeFileSync(join(holdDir, "go.txt"), "go");
+    assert.equal((await holdPromise).trim(), "payload:1.0.0");
+    const holdBuckets = readdirSync(join(holdDir, "hold-cache/bunx"));
+    assert.equal(holdBuckets.length, 1);
+    const remainingHoldEntries = readdirSync(join(holdDir, "hold-cache/bunx", holdBuckets[0]!)).filter(n =>
+      n.startsWith("ready-"),
+    );
+    assert.equal(remainingHoldEntries.length, 2, "superseded leased tree must prune after caller exits");
+
+    for (const [label, bunfigBody] of [
+      ["lockb", "[install]\nsaveTextLockfile = false\n"],
+      ["nolock", "[install.lockfile]\nsave = false\n"],
+    ] as const) {
+      holdTags["dep-leaf"] = "1.0.0";
+      const depDir = join(directory, `bunx-transitive-${label}`);
+      mkdirSync(depDir, { recursive: true });
+      writeFileSync(join(depDir, "bunfig.toml"), bunfigBody);
+      const depEnv = {
+        NPM_CONFIG_REGISTRY: holdBase,
+        BUN_INSTALL_CACHE_DIR: `/dep-cache-${label}`,
+      };
+      assert.equal((await runPm(target, depDir, ["x", "dep-cli@latest"], depEnv)).trim(), "1.0.0");
+      holdTags["dep-leaf"] = "2.0.0";
+      assert.equal((await runPm(target, depDir, ["x", "dep-cli@latest"], depEnv)).trim(), "2.0.0");
+    }
+  } finally {
+    holdServer.closeAllConnections();
+    await new Promise<void>(resolveClose => holdServer.close(() => resolveClose()));
   }
 }
 
