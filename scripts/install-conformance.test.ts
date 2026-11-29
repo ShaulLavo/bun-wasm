@@ -322,6 +322,10 @@ async function nativeLockfileReconcilesWasmSubstitutions(target: InstallFixtureT
     assert.ok(!beforeLock.includes("esbuild-wasm"), "native bun.lock unexpectedly contained esbuild-wasm");
     assert.ok(!beforeLock.includes("@next/swc-wasm-nodejs"), "native bun.lock unexpectedly contained @next/swc-wasm-nodejs");
 
+    // Frozen install (`bun ci`) must refuse an incompatible native lockfile instead of installing native binaries.
+    await runPm(target, directory, ["ci"], { NPM_CONFIG_REGISTRY: registry.base }, 1);
+    assert.equal(existsSync(join(directory, "node_modules/esbuild")), false, "bun ci must not install native esbuild");
+
     await runPm(target, directory, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
 
     const installedEsbuild = JSON.parse(readFileSync(join(directory, "node_modules/esbuild/package.json"), "utf8"));
@@ -341,10 +345,40 @@ async function nativeLockfileReconcilesWasmSubstitutions(target: InstallFixtureT
   }
 }
 
+async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-rollup-ci-"));
+  const rollup4 = packageFixture("rollup", "4.0.0", {});
+  const rollupWasm4 = packageFixture("@rollup/wasm-node", "4.0.0", {});
+  const registry = await createRegistry([rollup4, rollupWasm4]);
+  try {
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-ci-missing",
+      dependencies: { "is-number": "7.0.0" },
+    }, null, 2));
+    // `bun ci` with no lockfile must fail rather than creating/installing from scratch.
+    await runPm(target, directory, ["ci"], { NPM_CONFIG_REGISTRY: registry.base }, 1);
+    assert.equal(existsSync(join(directory, "node_modules/is-number")), false);
+
+    // `rollup@latest` resolves dist-tag `latest` -> `4.0.0` and substitutes `@rollup/wasm-node@4.0.0`.
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-rollup-latest",
+      dependencies: { rollup: "latest" },
+    }, null, 2));
+    await runPm(target, directory, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    const installedRollup = JSON.parse(readFileSync(join(directory, "node_modules/rollup/package.json"), "utf8"));
+    assert.equal(installedRollup.name, "@rollup/wasm-node", "rollup@latest must substitute @rollup/wasm-node");
+    assert.equal(installedRollup.version, "4.0.0");
+  } finally {
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 for (const target of installFixtureTargets()) {
   test(`workspace $pkg overrides, catalogs, and isolated linker replay (${target.engine})`, () => workspaceIsolatedOverridesAndCatalogs(target), 120_000);
   test(`.npmrc scoped auth, 302 release tarballs, file:, and npm: aliases (${target.engine})`, () => npmrcRedirectAliasesAndLocalFiles(target), 120_000);
   test(`trusted lifecycle scripts, bin links, and bun pm subcommands (${target.engine})`, () => lifecycleBinsAndPmSubcommands(target), 120_000);
   test(`Next 16 WASM SWC companion and nocache failure cleanup (${target.engine})`, () => nextSwcWasmAndEphemeralCacheCleanup(target), 120_000);
   test(`existing native bun.lock replays with Wasm substitutions and companions (${target.engine})`, () => nativeLockfileReconcilesWasmSubstitutions(target), 120_000);
+  test(`bun ci rejects missing lockfile and rollup@latest substitutes @rollup/wasm-node (${target.engine})`, () => frozenMissingLockfileAndRollupLatest(target), 120_000);
 }

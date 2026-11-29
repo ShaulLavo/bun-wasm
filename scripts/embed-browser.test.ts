@@ -121,8 +121,9 @@ for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").spl
       expect(result.killed.exitCode).toBe(137);
       expect(result.refused).toContain("Command output callbacks must return undefined synchronously");
       // No asset: the published default guest downloads and must match this host.
-      expect(result.published.exitCode, result.published.stderr).toBe(0);
-      expect(result.published.stderr).toContain("1 pass");
+      expect(result.published.tests.exitCode, result.published.tests.stderr).toBe(0);
+      expect(result.published.tests.stderr).toContain("1 pass");
+      expect(result.published.install.exitCode, result.published.install.stderr).toBe(0);
       expect(errors).toEqual([]);
     } finally {
       await browser.close();

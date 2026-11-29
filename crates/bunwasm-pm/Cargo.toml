@@ -51,12 +51,12 @@ regex-automata = "0.4"
 serde_json = "1"
 strum = { version = "0.26", features = ["derive"] }
 tar = "0.4"
+url = "2"
 
 bunwasm-glue = { path = "../bunwasm-glue" }
 
 [target.'cfg(target_os = "wasi")'.dependencies]
 bunwasm-posix = { path = "../bunwasm-posix" }
-url = "2"
 
 # Used by upstream Bun CLI modules included via #[path] in src/cli.rs.
 [package.metadata.cargo-machete]

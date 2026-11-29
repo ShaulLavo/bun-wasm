@@ -423,8 +423,8 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
   expect(BUN_WASM_ASSET).not.toBeNull();
   const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
   const sha256 = new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex");
-  const defaultPmUrl = BUN_WASM_ASSET!.pm?.url ?? new URL("bun-pm.wasm.gz", BUN_WASM_ASSET!.core.url).href;
-  const cases: Array<{ label: string; options: FixtureOptions; expectedPmUrl: string }> = [
+  const defaultExpectedPmUrl = BUN_WASM_ASSET!.pm?.url;
+  const cases: Array<{ label: string; options: FixtureOptions; expectedPmUrl: string | undefined }> = [
     {
       label: "uncompressed asset URL",
       options: { asset: { kind: "single" as const, core: { url: "https://embed.test/assets/guest.wasm", bytes: wasmBytes.length, sha256 } } },
@@ -457,7 +457,7 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
     {
       label: "default BUN_WASM_ASSET without overrides",
       options: {},
-      expectedPmUrl: defaultPmUrl,
+      expectedPmUrl: defaultExpectedPmUrl,
     },
   ];
   for (const item of cases) {
@@ -487,9 +487,10 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
         request: { executable: "/bin/bun", argv: ["bun", "install"], env: { PATH: "/bin" }, cwd: "/" },
       };
       await launch(context as never, service as never);
-      expect(fetched, item.label).toEqual([item.expectedPmUrl]);
+      expect(fetched, item.label).toEqual(item.expectedPmUrl ? [item.expectedPmUrl] : []);
       expect(launches.at(-1)?.request.module, item.label).toBeInstanceOf(WebAssembly.Module);
-      expect(launches.at(-1)?.request.module, item.label).not.toBe(module);
+      if (item.expectedPmUrl) expect(launches.at(-1)?.request.module, item.label).not.toBe(module);
+      else expect(launches.at(-1)?.request.module, item.label).toBe(module);
     } finally {
       for (const launched of launches) launched.cleanup?.();
       installed.dispose();

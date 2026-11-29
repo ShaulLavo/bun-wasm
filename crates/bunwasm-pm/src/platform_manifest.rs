@@ -264,25 +264,153 @@ fn apply_version_pins(
     changed
 }
 
-pub fn adapt_packument_bytes(expected_name: &str, json_buffer: &[u8]) -> Option<Vec<u8>> {
-    if !should_adapt_packument(expected_name) {
-        return None;
+fn contains_embedded_npm_auth(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains(":_authtoken=")
+        || lower.contains(":_auth=")
+        || lower.contains(":_password=")
+        || lower.contains(":username=")
+        || lower.contains(":_username=")
+}
+
+fn value_contains_unsafe_text(value: &Value, secrets: &[&str]) -> bool {
+    match value {
+        Value::String(text) => {
+            contains_embedded_npm_auth(text) || secrets.iter().any(|secret| text.contains(secret))
+        }
+        Value::Array(items) => items
+            .iter()
+            .any(|item| value_contains_unsafe_text(item, secrets)),
+        Value::Object(map) => map.iter().any(|(key, item)| {
+            contains_embedded_npm_auth(key)
+                || secrets.iter().any(|secret| key.contains(secret))
+                || value_contains_unsafe_text(item, secrets)
+        }),
+        _ => false,
     }
-    let mut root: Value = serde_json::from_slice(json_buffer).ok()?;
-    let versions = root.get_mut("versions")?.as_object_mut()?;
+}
+
+fn sanitize_dist_tarball(meta: &mut Map<String, Value>) -> Result<bool, ()> {
+    let Some(dist) = meta.get_mut("dist").and_then(Value::as_object_mut) else {
+        return Ok(false);
+    };
+    let Some(raw) = dist.get("tarball").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    if contains_embedded_npm_auth(raw) {
+        return Err(());
+    }
+    let Ok(mut parsed) = url::Url::parse(raw) else {
+        return Ok(false);
+    };
+    if parsed.query().is_some() {
+        return Err(());
+    }
+    if parsed.username().is_empty() && parsed.password().is_none() {
+        return Ok(false);
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    dist.insert("tarball".to_owned(), Value::String(parsed.into()));
+    Ok(true)
+}
+
+fn validate_dependency_urls(meta: &Map<String, Value>) -> Result<(), ()> {
+    const DEP_FIELDS: [&str; 4] = [
+        "dependencies",
+        "optionalDependencies",
+        "devDependencies",
+        "peerDependencies",
+    ];
+    for field in DEP_FIELDS {
+        let Some(map) = meta.get(field).and_then(Value::as_object) else {
+            continue;
+        };
+        for value in map.values().filter_map(Value::as_str) {
+            if !value.starts_with("http://") && !value.starts_with("https://") {
+                continue;
+            }
+            if contains_embedded_npm_auth(value) {
+                return Err(());
+            }
+            let Ok(parsed) = url::Url::parse(value) else {
+                return Err(());
+            };
+            if !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+            {
+                return Err(());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_configured_secrets<'a>(token: &'a [u8], auth: &'a [u8], user: &'a [u8]) -> Vec<&'a str> {
+    let mut secrets = Vec::new();
+    for raw in [token, auth] {
+        if let Ok(text) = core::str::from_utf8(raw)
+            && !text.is_empty()
+        {
+            secrets.push(text);
+        }
+    }
+    if let Ok(user_str) = core::str::from_utf8(user)
+        && let Some((_, password)) = user_str.split_once(':')
+        && !password.is_empty()
+    {
+        secrets.push(password);
+    }
+    secrets
+}
+
+pub fn adapt_packument_with_secrets(
+    expected_name: &str,
+    json_buffer: &[u8],
+    secrets: &[&str],
+) -> Result<Option<Vec<u8>>, ()> {
+    let may_need_scan = should_adapt_packument(expected_name)
+        || !secrets.is_empty()
+        || json_buffer
+            .iter()
+            .any(|&b| matches!(b, b'@' | b'?' | b'\\' | b'='));
+    if !may_need_scan {
+        return Ok(None);
+    }
+    let Ok(mut root) = serde_json::from_slice::<Value>(json_buffer) else {
+        return Ok(None);
+    };
+    if value_contains_unsafe_text(&root, secrets) {
+        return Err(());
+    }
+    let Some(versions) = root.get_mut("versions").and_then(Value::as_object_mut) else {
+        return Ok(None);
+    };
     let mut changed = false;
     for (version_key, entry) in versions.iter_mut() {
         let Some(meta) = entry.as_object_mut() else {
             continue;
         };
-        changed |= apply_version_pins(expected_name, version_key, meta);
-        changed |= promote_wasm_binding(expected_name, version_key, meta);
-        changed |= promote_next_swc(expected_name, version_key, meta);
+        validate_dependency_urls(meta)?;
+        changed |= sanitize_dist_tarball(meta)?;
+        if should_adapt_packument(expected_name) {
+            changed |= apply_version_pins(expected_name, version_key, meta);
+            changed |= promote_wasm_binding(expected_name, version_key, meta);
+            changed |= promote_next_swc(expected_name, version_key, meta);
+        }
     }
     if !changed {
-        return None;
+        return Ok(None);
     }
-    serde_json::to_vec(&root).ok()
+    Ok(serde_json::to_vec(&root).ok())
+}
+
+#[cfg(test)]
+pub fn adapt_packument_bytes(expected_name: &str, json_buffer: &[u8]) -> Option<Vec<u8>> {
+    adapt_packument_with_secrets(expected_name, json_buffer, &[])
+        .ok()
+        .flatten()
 }
 
 #[unsafe(no_mangle)]
@@ -299,9 +427,15 @@ pub fn __bun_wasi_substitute_package(
 pub fn __bun_wasi_adapt_packument_json(
     expected_name: &[u8],
     json_buffer: &[u8],
-) -> Option<Vec<u8>> {
-    let name = core::str::from_utf8(expected_name).ok()?;
-    adapt_packument_bytes(name, json_buffer)
+    scope_token: &[u8],
+    scope_auth: &[u8],
+    scope_user: &[u8],
+) -> Result<Option<Vec<u8>>, ()> {
+    let Ok(name) = core::str::from_utf8(expected_name) else {
+        return Ok(None);
+    };
+    let secrets = collect_configured_secrets(scope_token, scope_auth, scope_user);
+    adapt_packument_with_secrets(name, json_buffer, &secrets)
 }
 
 /// Returns Wasm companion `(name, version)` dependencies that an existing

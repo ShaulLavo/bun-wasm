@@ -42,19 +42,40 @@ function siblingPmUrl(coreUrl: string | URL): string {
   return slash >= 0 ? `${raw.slice(0, slash + 1)}${pmFile}` : pmFile;
 }
 
+function isContentAddressedCoreUrl(coreUrl: string): boolean {
+  try {
+    return /^\/[a-f0-9]{64}\/[^/]+\.wasm(?:\.gz)?$/i.test(new URL(coreUrl).pathname);
+  } catch {
+    return false;
+  }
+}
+
 function pmLoader(options: BunAdapterOptions): (() => Promise<WebAssembly.Module>) | undefined {
   if (options.loadPm) return onceLoader(options.loadPm);
   if (options.pmAsset || options.pmUrl) {
     return onceLoader(() => loadBunPmWasm({ pmAsset: options.pmAsset, pmUrl: options.pmUrl, fetch: options.fetch }));
   }
-  const selectedAsset = options.asset ?? (options.module ? undefined : BUN_WASM_ASSET ?? undefined);
-  if (selectedAsset?.pm && !options.wasmUrl) {
-    const pmAsset = selectedAsset.pm;
+  if (options.wasmUrl) {
+    const derivedUrl = siblingPmUrl(options.wasmUrl);
+    return onceLoader(() => loadBunPmWasm({ pmUrl: derivedUrl, fetch: options.fetch }));
+  }
+  if (options.asset) {
+    if (options.asset.pm) {
+      const pmAsset = options.asset.pm;
+      return onceLoader(() => loadBunPmWasm({ pmAsset, fetch: options.fetch }));
+    }
+    const derivedUrl = siblingPmUrl(options.asset.core.url);
+    return onceLoader(() => loadBunPmWasm({ pmUrl: derivedUrl, fetch: options.fetch }));
+  }
+  if (options.module || !BUN_WASM_ASSET) return undefined;
+  if (BUN_WASM_ASSET.pm) {
+    const pmAsset = BUN_WASM_ASSET.pm;
     return onceLoader(() => loadBunPmWasm({ pmAsset, fetch: options.fetch }));
   }
-  const coreUrl = options.wasmUrl ?? selectedAsset?.core.url;
-  if (!coreUrl) return undefined;
-  const derivedUrl = siblingPmUrl(coreUrl);
+  // Pre-split published descriptors live at `/<core-sha256>/bun.wasm.gz` without a sibling
+  // `bun-pm.wasm.gz` and already include the installer inside the core guest.
+  if (isContentAddressedCoreUrl(BUN_WASM_ASSET.core.url)) return undefined;
+  const derivedUrl = siblingPmUrl(BUN_WASM_ASSET.core.url);
   return onceLoader(() => loadBunPmWasm({ pmUrl: derivedUrl, fetch: options.fetch }));
 }
 

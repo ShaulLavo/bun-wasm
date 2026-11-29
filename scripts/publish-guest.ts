@@ -184,8 +184,14 @@ async function runCliPublish(context: CliPublishContext): Promise<void> {
     console.log(JSON.stringify(descriptor, null, 2));
     return;
   }
-  const requested = (await readGuestArtifact(context.inputPath, context.origin)).descriptor;
-  const artifact = await acceptGuestPublication(resolve(context.dist), requested, context.signal);
+  let requested = (await readGuestArtifact(context.inputPath, context.origin)).descriptor;
+  const distDir = resolve(context.dist);
+  const distPmPath = join(distDir, "bun-pm.wasm");
+  if (!requested.pm && existsSync(distPmPath)) {
+    const pmFile = await readArtifactFile(distPmPath, context.origin, "bun-pm.wasm");
+    requested = { ...requested, pm: pmFile.descriptor };
+  }
+  const artifact = await acceptGuestPublication(distDir, requested, context.signal);
   // Resolve the site's lockfile-pinned Wrangler only after full acceptance.
   const r2 = createR2Publisher({ accountId: context.accountId, token: context.token, bucket: context.bucket, scratch: context.scratch, wrangler: resolveWrangler(), signal: context.signal });
   const descriptor = await publishGuest(artifact, r2);

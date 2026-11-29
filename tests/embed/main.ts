@@ -150,10 +150,12 @@ async function publishedDefault() {
   const runtime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
   await installBunAdapters(runtime, { workerUrl, notificationWorkerUrl });
   await runtime.filesystem.mkdirp("/app");
+  await runtime.filesystem.writeFile("/app/package.json", JSON.stringify({ name: "published-app" }));
   await runtime.filesystem.writeFile("/app/math.test.ts", "import { expect, test } from 'bun:test';\ntest('adds', () => { expect(1 + 2).toBe(3); });\n");
   const tests = await runBun(runtime, ["test"], { cwd: "/app" });
+  const install = await runBun(runtime, ["install"], { cwd: "/app" });
   await runtime.dispose();
-  return summary(tests);
+  return { tests: summary(tests), install: summary(install) };
 }
 
 try {
