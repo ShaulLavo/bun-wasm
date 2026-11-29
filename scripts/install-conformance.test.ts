@@ -406,7 +406,7 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
     mkdirSync(join(directory, "tmp"), { recursive: true });
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-root-postinstall",
-      scripts: { postinstall: "echo ran > marker" },
+      scripts: { postinstall: "bun -e \"require('fs').writeFileSync('marker', 'ran')\"" },
     }, null, 2));
     await runPm(target, directory, ["install"], { BUN_WASM_INSTALL_CACHE: "off" });
     await runPm(target, directory, ["install"], { BUN_WASM_INSTALL_CACHE: "off" });
@@ -422,6 +422,10 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
     assert.equal(cwdOut.trim(), `${directory} ${directory}`);
 
     // Default native launcher (no --dir) runs root postinstall and honors --ignore-scripts.
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-root-postinstall",
+      scripts: { postinstall: "echo ran > marker" },
+    }, null, 2));
     await runLauncher([], ["install", "--ignore-scripts"]);
     assert.equal(existsSync(join(directory, "marker")), false, "--ignore-scripts must skip root postinstall");
     await runLauncher([], ["install"]);

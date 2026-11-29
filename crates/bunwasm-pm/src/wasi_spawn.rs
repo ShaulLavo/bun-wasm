@@ -110,7 +110,8 @@ pub unsafe fn __bun_wasi_spawn_process(
     let Some(executable) = argv_vec.first().cloned() else {
         return Ok(Err(sys_err(SystemErrno::EINVAL)));
     };
-    let env_map = unsafe { read_env_map(envp) };
+    let mut env_map = unsafe { read_env_map(envp) };
+    ensure_bin_on_path(&mut env_map);
     let cwd = resolve_cwd(&options.cwd);
 
     let mut fds = Vec::new();
@@ -333,6 +334,18 @@ fn setup_stdio(
         }
         _ => Ok(None),
     }
+}
+
+fn ensure_bin_on_path(env: &mut BTreeMap<String, String>) {
+    let entry = env.entry("PATH".to_owned()).or_default();
+    if entry.split(':').any(|part| part == "/bin") {
+        return;
+    }
+    if entry.is_empty() {
+        *entry = "/bin".to_owned();
+        return;
+    }
+    entry.push_str(":/bin");
 }
 
 fn close_opt_fd(fd: Option<Fd>) {
