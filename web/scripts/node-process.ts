@@ -19,7 +19,19 @@ import type { EngineNet } from "../src/net/host.ts";
 export type { NodeWasiImports } from "waffle/proc/node-wasi";
 
 type HostCall = (slot: number, a: number, b: number, c: number, d: number) => number;
-const READ = 1n << 1n, WRITE = 1n << 6n, POLL = 1n << 27n;
+const RIGHT_FD_DATASYNC = 1n << 0n;
+const RIGHT_FD_READ = 1n << 1n;
+const RIGHT_FD_SEEK = 1n << 2n;
+const RIGHT_FD_FDSTAT_SET_FLAGS = 1n << 3n;
+const RIGHT_FD_SYNC = 1n << 4n;
+const RIGHT_FD_TELL = 1n << 5n;
+const RIGHT_FD_WRITE = 1n << 6n;
+const RIGHT_FD_ADVISE = 1n << 7n;
+const RIGHT_FD_ALLOCATE = 1n << 8n;
+const RIGHT_FD_FILESTAT_GET = 1n << 21n;
+const RIGHT_FD_FILESTAT_SET_SIZE = 1n << 22n;
+const RIGHT_FD_FILESTAT_SET_TIMES = 1n << 23n;
+const READ = RIGHT_FD_READ, WRITE = RIGHT_FD_WRITE, POLL = 1n << 27n;
 interface NativeStdio extends Stream { nativeFd: number }
 
 function nativeStdio(fd: number): NativeStdio {
@@ -50,7 +62,7 @@ function nativeStdio(fd: number): NativeStdio {
 export interface NodeFileToken {
   kind: "node-file";
   osFd: number;
-  /** Layout: i32[0]=refCount, i32[1]=spinlock, i32[2]=closed, i32[3]=appendFlag, i64[2]=shared file offset. */
+  /** Layout (32 B): i32[0]=refCount, i32[1]=spinlock, i32[2]=closed, i32[3]=appendFlag, i64[2]=fileOffset, i32[6]=altFd (-1 if unset). */
   state: SharedArrayBuffer;
   readable: boolean;
   writable: boolean;
@@ -108,7 +120,7 @@ export function isNodeFileToken(value: unknown): value is NodeFileToken {
     && Number.isInteger(token.osFd)
     && token.osFd >= 0
     && token.state instanceof SharedArrayBuffer
-    && token.state.byteLength >= 24
+    && token.state.byteLength >= 32
     && typeof token.readable === "boolean"
     && typeof token.writable === "boolean"
     && typeof token.append === "boolean"
@@ -123,7 +135,7 @@ function nodeFileFlags(file: Pick<NodeOpenedFile, "readable" | "writable" | "app
 }
 
 function retainNodeFile(token: NodeFileToken): boolean {
-  const ctrl = new Int32Array(token.state, 0, 4);
+  const ctrl = new Int32Array(token.state, 0, 8);
   for (;;) {
     const current = Atomics.load(ctrl, 0);
     if (current <= 0) return false;
@@ -132,10 +144,14 @@ function retainNodeFile(token: NodeFileToken): boolean {
 }
 
 export function releaseNodeFile(token: NodeFileToken): void {
-  const ctrl = new Int32Array(token.state, 0, 4);
+  const ctrl = new Int32Array(token.state, 0, 8);
   if (Atomics.sub(ctrl, 0, 1) !== 1) return;
   if (Atomics.compareExchange(ctrl, 2, 0, 1) !== 0) return;
+  const altFd = Atomics.exchange(ctrl, 6, -1);
   try { closeSync(token.osFd); } catch {}
+  if (altFd >= 0) {
+    try { closeSync(altFd); } catch {}
+  }
 }
 
 function claimPendingFdSlot(pending: Int32Array | undefined, osFd: number): number {
@@ -189,20 +205,32 @@ function nodeFsErrno(error: unknown): number {
   return NODE_FS_ERRNOS[code] ?? 29;
 }
 
-function appendWrite(osFd: number, bytes: Uint8Array, kernelAppend: boolean, pos?: BigInt64Array): number {
-  if (kernelAppend) {
-    const count = writeSync(osFd, bytes, 0, bytes.length, null);
-    if (pos) Atomics.store(pos, 0, BigInt(fstatSync(osFd).size));
-    return count;
+function ensureAltFd(token: NodeFileToken, ctrl: Int32Array, wantAppend: boolean): number | undefined {
+  const existing = Atomics.load(ctrl, 6);
+  if (existing >= 0) return existing;
+  try {
+    const fd = openSync(`/proc/self/fd/${token.osFd}`, nodeFileFlags({ readable: token.readable, writable: token.writable, append: wantAppend }));
+    Atomics.store(ctrl, 6, fd);
+    return fd;
+  } catch {
+    return undefined;
   }
-  const end = fstatSync(osFd).size;
-  const count = writeSync(osFd, bytes, 0, bytes.length, end);
-  if (pos) Atomics.store(pos, 0, BigInt(end + count));
+}
+
+function writeFdFor(token: NodeFileToken, ctrl: Int32Array, appendMode: boolean): number {
+  if (appendMode === token.append) return token.osFd;
+  const altFd = Atomics.load(ctrl, 6);
+  return altFd >= 0 ? altFd : token.osFd;
+}
+
+function appendWrite(osFd: number, bytes: Uint8Array, pos?: BigInt64Array): number {
+  const count = writeSync(osFd, bytes, 0, bytes.length, null);
+  if (pos) Atomics.store(pos, 0, BigInt(fstatSync(osFd).size));
   return count;
 }
 
 function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescription {
-  const ctrl = new Int32Array(token.state, 0, 4);
+  const ctrl = new Int32Array(token.state, 0, 8);
   const pos = new BigInt64Array(token.state, 16, 1);
   const closed = (): boolean => Atomics.load(ctrl, 2) !== 0;
   const read = (chunks: readonly Uint8Array[]): number => {
@@ -220,7 +248,7 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
       });
     } catch { return -29; }
   };
-  const write = (chunks: readonly Uint8Array[]): number => {
+  const writeChunks = (chunks: readonly Uint8Array[], explicitOffset?: bigint): number => {
     if (!token.writable) return -76;
     if (closed()) return -8;
     const bytes = chunks.find(chunk => chunk.length);
@@ -228,16 +256,18 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
     try {
       return withFileLock(ctrl, () => {
         if (closed()) return -8;
-        if (Atomics.load(ctrl, 3) !== 0) {
-          return appendWrite(token.osFd, bytes, token.append, pos);
-        }
+        const isAppend = Atomics.load(ctrl, 3) !== 0;
+        const fd = writeFdFor(token, ctrl, isAppend);
+        if (isAppend) return appendWrite(fd, bytes, explicitOffset === undefined ? pos : undefined);
+        if (explicitOffset !== undefined) return writeSync(fd, bytes, 0, bytes.length, Number(explicitOffset));
         const offset = Number(Atomics.load(pos, 0));
-        const count = writeSync(token.osFd, bytes, 0, bytes.length, offset);
+        const count = writeSync(fd, bytes, 0, bytes.length, offset);
         Atomics.store(pos, 0, BigInt(offset + count));
         return count;
       });
     } catch { return -29; }
   };
+  const write = (chunks: readonly Uint8Array[]): number => writeChunks(chunks);
   const nodeFileOps: NativeFileOps = {
     seek(offset, whence) {
       if (closed()) return 8;
@@ -262,21 +292,7 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
       try { return readSync(token.osFd, bytes, 0, bytes.length, Number(offset)); }
       catch { return -29; }
     },
-    pwrite(chunks, offset) {
-      if (!token.writable) return -76;
-      if (closed()) return -8;
-      const bytes = chunks.find(chunk => chunk.length);
-      if (!bytes) return 0;
-      try {
-        if (Atomics.load(ctrl, 3) !== 0) {
-          return withFileLock(ctrl, () => {
-            if (closed()) return -8;
-            return appendWrite(token.osFd, bytes, token.append);
-          });
-        }
-        return writeSync(token.osFd, bytes, 0, bytes.length, Number(offset));
-      } catch { return -29; }
-    },
+    pwrite: (chunks, offset) => writeChunks(chunks, offset),
     filestat(view, at) {
       if (closed()) return 8;
       try {
@@ -332,8 +348,13 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
     isAppend: () => Atomics.load(ctrl, 3) !== 0,
     setFlags(flags) {
       if (closed()) return 8;
-      Atomics.store(ctrl, 3, (flags & 1) !== 0 ? 1 : 0);
-      return 0;
+      const wantAppend = (flags & 1) !== 0;
+      return withFileLock(ctrl, () => {
+        if (closed()) return 8;
+        if (token.writable && wantAppend !== token.append && ensureAltFd(token, ctrl, wantAppend) === undefined) return 58;
+        Atomics.store(ctrl, 3, wantAppend ? 1 : 0);
+        return 0;
+      });
     },
   };
   const resource: NativeFile = {
@@ -440,8 +461,10 @@ export function createNodeProcess(options: NodeProcessOptions) {
     let osFd: number;
     try { osFd = openSync(file.host, nodeFileFlags(file)); } catch { return; }
     const slot = claimPendingFdSlot(pendingFds, osFd);
-    const state = new SharedArrayBuffer(24);
-    new Int32Array(state, 0, 4).set([1, 0, 0, file.append ? 1 : 0]);
+    const state = new SharedArrayBuffer(32);
+    const ctrl = new Int32Array(state, 0, 8);
+    ctrl.set([1, 0, 0, file.append ? 1 : 0]);
+    ctrl[6] = -1;
     new BigInt64Array(state, 16, 1)[0] = 0n;
     const token: NodeFileToken = {
       kind: "node-file",
@@ -605,7 +628,13 @@ function installSharedFileWasi(
   adoptFile: (guestFd: number) => void,
 ): void {
   const views = () => memoryViews(memory());
-  const fileAt = (fd: number) => nativeFileResource(descriptors.get(fd >>> 0)?.resource);
+  const fileWithRight = (fd: number, right: bigint): NativeFile | number | undefined => {
+    const entry = descriptors.get(fd >>> 0);
+    const file = nativeFileResource(entry?.resource);
+    if (!entry || !file) return undefined;
+    if ((entry.rightsBase & right) !== right) return 76;
+    return file;
+  };
   const origOpen = wasi.path_open;
   if (origOpen) {
     wasi.path_open = guard((...args) => {
@@ -616,8 +645,9 @@ function installSharedFileWasi(
   }
   const origSeek = wasi.fd_seek;
   wasi.fd_seek = guard((fd, offset, whence, out) => {
-    const file = fileAt(fd!);
-    if (!file) return origSeek ? origSeek(fd!, offset!, whence!, out!) : 8;
+    const file = fileWithRight(fd!, RIGHT_FD_SEEK);
+    if (file === undefined) return origSeek ? origSeek(fd!, offset!, whence!, out!) : 8;
+    if (typeof file === "number") return file;
     const result = file.nodeFileOps.seek(BigInt(offset!), whence!);
     if (typeof result === "number") return result;
     views().view().setBigUint64(out! >>> 0, result, true);
@@ -625,17 +655,20 @@ function installSharedFileWasi(
   });
   const origTell = wasi.fd_tell;
   wasi.fd_tell = guard((fd, out) => {
-    const file = fileAt(fd!);
-    if (!file) return origTell ? origTell(fd!, out!) : 8;
+    const file = fileWithRight(fd!, RIGHT_FD_TELL);
+    if (file === undefined) return origTell ? origTell(fd!, out!) : 8;
+    if (typeof file === "number") return file;
     views().view().setBigUint64(out! >>> 0, file.nodeFileOps.tell(), true);
     return 0;
   });
   for (const name of ["fd_pread", "fd_pwrite"] as const) {
     const orig = wasi[name];
     const isWrite = name === "fd_pwrite";
+    const right = (isWrite ? RIGHT_FD_WRITE : RIGHT_FD_READ) | RIGHT_FD_SEEK;
     wasi[name] = guard((fd, ptr, count, offset, out) => {
-      const file = fileAt(fd!);
-      if (!file) return orig ? orig(fd!, ptr!, count!, offset!, out!) : 8;
+      const file = fileWithRight(fd!, right);
+      if (file === undefined) return orig ? orig(fd!, ptr!, count!, offset!, out!) : 8;
+      if (typeof file === "number") return file;
       const view = views().view();
       const chunks = Array.from({ length: count! >>> 0 }, (_, index) =>
         views().range(view.getUint32((ptr! >>> 0) + index * 8, true), view.getUint32((ptr! >>> 0) + index * 8 + 4, true)));
@@ -661,48 +694,56 @@ function installSharedFileWasi(
   });
   const origSetFlags = wasi.fd_fdstat_set_flags;
   wasi.fd_fdstat_set_flags = guard((fd, flags) => {
-    const file = fileAt(fd!);
-    if (!file) return origSetFlags ? origSetFlags(fd!, flags!) : 8;
+    const file = fileWithRight(fd!, RIGHT_FD_FDSTAT_SET_FLAGS);
+    if (file === undefined) return origSetFlags ? origSetFlags(fd!, flags!) : 8;
+    if (typeof file === "number") return file;
     return file.nodeFileOps.setFlags(flags! >>> 0);
   });
   const origFilestat = wasi.fd_filestat_get;
   wasi.fd_filestat_get = guard((fd, ptr) => {
-    const file = fileAt(fd!);
-    if (!file) return origFilestat ? origFilestat(fd!, ptr!) : 8;
+    const file = fileWithRight(fd!, RIGHT_FD_FILESTAT_GET);
+    if (file === undefined) return origFilestat ? origFilestat(fd!, ptr!) : 8;
+    if (typeof file === "number") return file;
     const at = ptr! >>> 0;
     views().range(at, 64).fill(0);
     return file.nodeFileOps.filestat(views().view(), at);
   });
   const origSetSize = wasi.fd_filestat_set_size;
   wasi.fd_filestat_set_size = guard((fd, size) => {
-    const file = fileAt(fd!);
-    if (!file) return origSetSize ? origSetSize(fd!, size!) : 8;
+    const file = fileWithRight(fd!, RIGHT_FD_FILESTAT_SET_SIZE);
+    if (file === undefined) return origSetSize ? origSetSize(fd!, size!) : 8;
+    if (typeof file === "number") return file;
     return file.nodeFileOps.setSize(BigInt(size!));
   });
   const origSetTimes = wasi.fd_filestat_set_times;
   wasi.fd_filestat_set_times = guard((fd, atim, mtim, fstFlags) => {
-    const file = fileAt(fd!);
-    if (!file) return origSetTimes ? origSetTimes(fd!, atim!, mtim!, fstFlags!) : 8;
+    const file = fileWithRight(fd!, RIGHT_FD_FILESTAT_SET_TIMES);
+    if (file === undefined) return origSetTimes ? origSetTimes(fd!, atim!, mtim!, fstFlags!) : 8;
+    if (typeof file === "number") return file;
     return file.nodeFileOps.setTimes(BigInt(atim!), BigInt(mtim!), fstFlags! >>> 0);
   });
   const origAllocate = wasi.fd_allocate;
   wasi.fd_allocate = guard((fd, offset, len) => {
-    const file = fileAt(fd!);
-    if (!file) return origAllocate ? origAllocate(fd!, offset!, len!) : 8;
+    const file = fileWithRight(fd!, RIGHT_FD_ALLOCATE);
+    if (file === undefined) return origAllocate ? origAllocate(fd!, offset!, len!) : 8;
+    if (typeof file === "number") return file;
     return file.nodeFileOps.allocate(BigInt(offset!), BigInt(len!));
   });
   const origAdvise = wasi.fd_advise;
   wasi.fd_advise = guard((fd, offset, len, advice) => {
-    const file = fileAt(fd!);
-    if (!file) return origAdvise ? origAdvise(fd!, offset!, len!, advice!) : 8;
+    const file = fileWithRight(fd!, RIGHT_FD_ADVISE);
+    if (file === undefined) return origAdvise ? origAdvise(fd!, offset!, len!, advice!) : 8;
+    if (typeof file === "number") return file;
     return 0;
   });
   for (const name of ["fd_sync", "fd_datasync"] as const) {
     const orig = wasi[name];
     const dataOnly = name === "fd_datasync";
+    const right = dataOnly ? RIGHT_FD_DATASYNC : RIGHT_FD_SYNC;
     wasi[name] = guard(fd => {
-      const file = fileAt(fd!);
-      if (!file) return orig ? orig(fd!) : 8;
+      const file = fileWithRight(fd!, right);
+      if (file === undefined) return orig ? orig(fd!) : 8;
+      if (typeof file === "number") return file;
       return file.nodeFileOps.sync(dataOnly);
     });
   }

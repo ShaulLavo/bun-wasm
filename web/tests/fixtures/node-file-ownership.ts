@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { WASI } from "node:wasi";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import { createNodeWorker } from "../../scripts/node-worker.ts";
 import { NodeProcessBroker } from "../../scripts/node-spawn.ts";
-import { releaseNodeFile, type NodeFileHoldMessage, type NodeFileToken } from "../../scripts/node-process.ts";
-import type { WorkerProcessTransport } from "waffle/proc/worker-client";
+import { createNodeProcess, releaseNodeFile, type NodeFileHoldMessage, type NodeFileToken, type NodeWasiImports } from "../../scripts/node-process.ts";
+import { createWorkerProcessTransport, type WorkerProcessTransport } from "waffle/proc/worker-client";
 
 interface ProbeData {
   mode: "reuse-on-exit" | "terminate-opened" | "terminate-inherited";
@@ -18,10 +19,86 @@ interface ProbeData {
 }
 
 function makeToken(osFd: number, refs: number): NodeFileToken {
-  const state = new SharedArrayBuffer(24);
-  new Int32Array(state, 0, 4).set([refs, 0, 0, 0]);
+  const state = new SharedArrayBuffer(32);
+  const ctrl = new Int32Array(state, 0, 8);
+  ctrl.set([refs, 0, 0, 0]);
+  ctrl[6] = -1;
   new BigInt64Array(state, 16, 1)[0] = 0n;
   return { kind: "node-file", osFd, state, readable: true, writable: false, append: false };
+}
+
+function testWasiRightsAndAppendClear(scratch: string): void {
+  const guest = new WebAssembly.Module(Uint8Array.from([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    1, 4, 1, 96, 0, 0,
+    3, 2, 1, 0,
+    5, 3, 1, 0, 1,
+    7, 19, 2, 6, 109, 101, 109, 111, 114, 121, 2, 0, 6, 95, 115, 116, 97, 114, 116, 0, 0,
+    10, 4, 1, 2, 0, 11,
+  ]));
+  const proc = createNodeProcess({
+    transport: createWorkerProcessTransport(),
+    preopenCount: 1,
+    preopens: { "/": scratch },
+    postMessage() {},
+    finish(code): never { throw new Error(`unexpected exit ${code}`); },
+  });
+  try {
+    const wasi = new WASI({ version: "preview1", preopens: { "/": scratch }, env: {}, args: [], returnOnExit: true });
+    const imports = wasi.getImportObject() as NodeWasiImports;
+    let instance: WebAssembly.Instance | undefined;
+    proc.install(imports, () => instance!);
+    instance = new WebAssembly.Instance(guest, imports);
+    wasi.start(instance as Parameters<typeof wasi.start>[0]);
+    const memory = instance.exports.memory as WebAssembly.Memory;
+    const bytes = new Uint8Array(memory.buffer);
+    const view = new DataView(memory.buffer);
+    const preview1 = imports.wasi_snapshot_preview1;
+    assert.equal(preview1.fd_fdstat_get!(3, 512), 0);
+    const allRights = view.getBigUint64(528, true);
+    const writeRight = 1n << 6n;
+
+    const openAppend = (name: string): number => {
+      const encoded = new TextEncoder().encode(name);
+      bytes.set(encoded, 256);
+      // oflags = O_CREAT(1) | O_TRUNC(8) = 9, fdflags = APPEND(1)
+      const err = (preview1.path_open as (...args: unknown[]) => number)(3, 1, 256, encoded.length, 9, allRights, allRights, 1, 512);
+      assert.equal(err, 0);
+      return view.getUint32(512, true);
+    };
+
+    // 4a. Removing FD_WRITE via fd_fdstat_set_rights causes fd_pwrite to fail with ENOTCAPABLE (76).
+    const fdRights = openAppend("rights.txt");
+    bytes.set(new TextEncoder().encode("abc"), 1024);
+    view.setUint32(128, 1024, true);
+    view.setUint32(132, 3, true);
+    assert.equal(preview1.fd_write!(fdRights, 128, 1, 512), 0);
+    assert.equal(view.getUint32(512, true), 3);
+    assert.equal((preview1.fd_fdstat_set_rights as (...args: unknown[]) => number)(fdRights, allRights & ~writeRight, allRights), 0);
+    bytes[1024] = 0x58; // 'X'
+    view.setUint32(132, 1, true);
+    assert.equal((preview1.fd_pwrite as (...args: unknown[]) => number)(fdRights, 128, 1, 0n, 512), 76);
+    assert.equal(readFileSync(join(scratch, "rights.txt"), "utf8"), "abc");
+    assert.equal(preview1.fd_close!(fdRights), 0);
+
+    // 4b. Clearing O_APPEND via fd_fdstat_set_flags makes fd_pwrite at offset 0 overwrite "abc" -> "Xbc".
+    const fdAppend = openAppend("append-clear.txt");
+    bytes.set(new TextEncoder().encode("abc"), 1024);
+    view.setUint32(128, 1024, true);
+    view.setUint32(132, 3, true);
+    assert.equal(preview1.fd_write!(fdAppend, 128, 1, 512), 0);
+    assert.equal(preview1.fd_fdstat_set_flags!(fdAppend, 0), 0);
+    assert.equal(preview1.fd_fdstat_get!(fdAppend, 512), 0);
+    assert.equal(view.getUint16(514, true), 0);
+    bytes[1024] = 0x58; // 'X'
+    view.setUint32(132, 1, true);
+    assert.equal((preview1.fd_pwrite as (...args: unknown[]) => number)(fdAppend, 128, 1, 0n, 512), 0);
+    assert.equal(view.getUint32(512, true), 1);
+    assert.equal(readFileSync(join(scratch, "append-clear.txt"), "utf8"), "Xbc");
+    assert.equal(preview1.fd_close!(fdAppend), 0);
+  } finally {
+    proc.dispose();
+  }
 }
 
 function assertClosed(fd: number): void {
@@ -187,6 +264,8 @@ async function runMain(): Promise<void> {
     } finally {
       await broker3.dispose();
     }
+
+    testWasiRightsAndAppendClear(scratch);
 
     console.log("node file ownership ok");
   } finally {
