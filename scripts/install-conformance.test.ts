@@ -700,6 +700,36 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
     });
     assert.match(bunxSecond, /fixture-cli-ran/);
 
+    // `bun x` with `.npmrc` `registry=${FIXTURE_REGISTRY}` must separate cache entries when `FIXTURE_REGISTRY` changes.
+    const altCli = packageFixture(
+      "fixture-cli",
+      "1.0.0",
+      { bin: { "fixture-cli": "bin.js" } },
+      "module.exports = 1;\n",
+      [tarEntry("package/bin.js", 'console.log("fixture-cli-alt-registry");\n')],
+    );
+    const altRegistry = await createRegistry([altCli]);
+    const switchDir = join(directory, "bunx-npmrc-switch");
+    mkdirSync(switchDir, { recursive: true });
+    writeFileSync(join(switchDir, ".npmrc"), "registry=${FIXTURE_REGISTRY}\n");
+    try {
+      const fromFirst = await runPm(target, directory, ["x", "fixture-cli@1.0.0"], {
+        FIXTURE_REGISTRY: registry.base,
+        BUN_INSTALL_CACHE_DIR: "/bunx-switch-cache",
+        PWD: "/bunx-npmrc-switch",
+      });
+      assert.match(fromFirst, /fixture-cli-ran/);
+      const fromSecond = await runPm(target, directory, ["x", "fixture-cli@1.0.0"], {
+        FIXTURE_REGISTRY: altRegistry.base,
+        BUN_INSTALL_CACHE_DIR: "/bunx-switch-cache",
+        PWD: "/bunx-npmrc-switch",
+      });
+      assert.match(fromSecond, /fixture-cli-alt-registry/);
+    } finally {
+      await altRegistry.close();
+      rmSync(switchDir, { recursive: true, force: true });
+    }
+
     if (target.engine === "browser") return;
 
     // Default native launcher (no --dir) keeps host cwd for ordinary Bun commands.

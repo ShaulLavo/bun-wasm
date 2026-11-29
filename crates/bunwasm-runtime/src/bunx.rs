@@ -1,7 +1,7 @@
 //! `bun x` / `bunx` binary resolution and delegation of package installation to
 //! `bun-pm.wasm` via `runtime_proc`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -252,26 +252,126 @@ fn registry_key() -> String {
     DEFAULT_REGISTRY.to_owned()
 }
 
-fn bunx_cache_hash(name: &str, range: &str, bunfig: Option<&Path>, npmrc: Option<&Path>) -> String {
+fn read_ident(bytes: &[u8], start: usize) -> (&[u8], usize) {
+    let mut end = start;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
+    }
+    (&bytes[start..end], end)
+}
+
+fn collect_env_references(bytes: &[u8]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        let start = if bytes.get(i + 1) == Some(&b'{') {
+            i + 2
+        } else {
+            i + 1
+        };
+        let (ident, end) = read_ident(bytes, start);
+        if !ident.is_empty()
+            && let Ok(name) = core::str::from_utf8(ident)
+        {
+            names.insert(name.to_owned());
+        }
+        i = end.max(i + 1);
+    }
+    names
+}
+
+fn hash_config_bytes<F>(hasher: &mut Sha256, label: &[u8], bytes: &[u8], lookup_env: &F)
+where
+    F: Fn(&str) -> Option<String>,
+{
+    hasher.update(label);
+    hasher.update(bytes);
+    for var in collect_env_references(bytes) {
+        hasher.update(b"\0env\0");
+        hasher.update(var.as_bytes());
+        match lookup_env(&var) {
+            Some(val) => {
+                hasher.update(b"=1:");
+                hasher.update(val.as_bytes());
+            }
+            None => hasher.update(b"=0"),
+        }
+    }
+}
+
+fn is_registry_config_env(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.starts_with("npm_config_") || lower.starts_with("bun_config_")
+}
+
+fn home_config_bytes(filename: &str, exclude: Option<&Path>) -> Option<Vec<u8>> {
+    let home = std::env::var("HOME").ok()?;
+    if home.is_empty() {
+        return None;
+    }
+    let candidate = PathBuf::from(home).join(filename);
+    if exclude.is_some_and(|path| path == candidate) {
+        return None;
+    }
+    fs::read(candidate).ok()
+}
+
+fn bunx_cache_hash_with<F>(
+    name: &str,
+    range: &str,
+    configs: &[(&[u8], &[u8])],
+    config_env: &BTreeMap<String, String>,
+    lookup_env: F,
+) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
     let mut hasher = Sha256::new();
     hasher.update(registry_key().as_bytes());
     hasher.update(b"/");
     hasher.update(name.as_bytes());
     hasher.update(b"@");
     hasher.update(range.as_bytes());
-    if let Some(path) = bunfig
-        && let Ok(bytes) = fs::read(path)
-    {
-        hasher.update(b"\0bunfig\0");
-        hasher.update(&bytes);
+    for (key, value) in config_env {
+        hasher.update(b"\0cfg\0");
+        hasher.update(key.as_bytes());
+        hasher.update(b"=");
+        hasher.update(value.as_bytes());
     }
-    if let Some(path) = npmrc
-        && let Ok(bytes) = fs::read(path)
-    {
-        hasher.update(b"\0npmrc\0");
-        hasher.update(&bytes);
+    for (label, bytes) in configs {
+        hash_config_bytes(&mut hasher, label, bytes, &lookup_env);
     }
     format!("{:x}", hasher.finalize())
+}
+
+fn bunx_cache_hash(name: &str, range: &str, bunfig: Option<&Path>, npmrc: Option<&Path>) -> String {
+    let bunfig_bytes = bunfig.and_then(|path| fs::read(path).ok());
+    let npmrc_bytes = npmrc.and_then(|path| fs::read(path).ok());
+    let home_bunfig = home_config_bytes(".bunfig.toml", bunfig);
+    let home_npmrc = home_config_bytes(".npmrc", npmrc);
+    let mut configs: Vec<(&[u8], &[u8])> = Vec::new();
+    if let Some(bytes) = bunfig_bytes.as_deref() {
+        configs.push((b"\0bunfig\0", bytes));
+    }
+    if let Some(bytes) = npmrc_bytes.as_deref() {
+        configs.push((b"\0npmrc\0", bytes));
+    }
+    if let Some(bytes) = home_bunfig.as_deref() {
+        configs.push((b"\0home-bunfig\0", bytes));
+    }
+    if let Some(bytes) = home_npmrc.as_deref() {
+        configs.push((b"\0home-npmrc\0", bytes));
+    }
+    let config_env: BTreeMap<String, String> = std::env::vars()
+        .filter(|(key, _)| is_registry_config_env(key))
+        .collect();
+    bunx_cache_hash_with(name, range, &configs, &config_env, |var| {
+        std::env::var(var).ok()
+    })
 }
 
 fn ensure_bunx_install(
@@ -598,5 +698,30 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_hash_changes_when_env_referenced_in_npmrc_or_bunfig_changes() {
+        let empty = BTreeMap::new();
+        let npmrc: &[(&[u8], &[u8])] = &[(b"\0npmrc\0", b"registry=${FIXTURE_REGISTRY}\n")];
+        let hash_a = bunx_cache_hash_with("tool", "1.0.0", npmrc, &empty, |k| {
+            (k == "FIXTURE_REGISTRY").then(|| "http://127.0.0.1:1111".to_owned())
+        });
+        let hash_b = bunx_cache_hash_with("tool", "1.0.0", npmrc, &empty, |k| {
+            (k == "FIXTURE_REGISTRY").then(|| "http://127.0.0.1:2222".to_owned())
+        });
+        assert_ne!(hash_a, hash_b);
+
+        let bunfig: &[(&[u8], &[u8])] = &[(
+            b"\0bunfig\0",
+            b"[install]\nregistry = \"$FIXTURE_REGISTRY\"\n",
+        )];
+        let bunfig_a = bunx_cache_hash_with("tool", "1.0.0", bunfig, &empty, |k| {
+            (k == "FIXTURE_REGISTRY").then(|| "http://127.0.0.1:1111".to_owned())
+        });
+        let bunfig_b = bunx_cache_hash_with("tool", "1.0.0", bunfig, &empty, |k| {
+            (k == "FIXTURE_REGISTRY").then(|| "http://127.0.0.1:2222".to_owned())
+        });
+        assert_ne!(bunfig_a, bunfig_b);
     }
 }
