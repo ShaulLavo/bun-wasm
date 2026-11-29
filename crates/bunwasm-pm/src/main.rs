@@ -156,8 +156,17 @@ fn install_normalized_argv(argv0: &str, normalized: &[String]) {
 static EPHEMERAL_CACHE_DIR: std::sync::Mutex<Option<std::path::PathBuf>> =
     std::sync::Mutex::new(None);
 
+unsafe extern "C" {
+    fn Bun__onExit();
+}
+
 extern "C" fn cleanup_on_exit() {
     wasi_http::close_all();
+    // SAFETY: `Bun__onExit` is exported by `bun_core::Global` and idempotently
+    // drains all registered `Bun__atexit` callbacks (including `node-gyp` tempdirs).
+    unsafe {
+        Bun__onExit();
+    }
     if let Ok(mut slot) = EPHEMERAL_CACHE_DIR.lock()
         && let Some(dir) = slot.take()
     {
@@ -169,6 +178,12 @@ struct EphemeralCacheGuard;
 
 impl EphemeralCacheGuard {
     fn maybe_enter() -> Self {
+        // SAFETY: `cleanup_on_exit` is a valid C-ABI function that runs before
+        // process termination, including when upstream `Global::exit`/`crash`
+        // invokes `libc::exit` directly and bypasses Rust stack unwinding.
+        unsafe {
+            libc::atexit(cleanup_on_exit);
+        }
         let off = std::env::var("BUN_WASM_INSTALL_CACHE").is_ok_and(|v| {
             v.eq_ignore_ascii_case("off") || v == "0" || v.eq_ignore_ascii_case("false")
         });
@@ -189,11 +204,8 @@ impl EphemeralCacheGuard {
         if let Ok(mut slot) = EPHEMERAL_CACHE_DIR.lock() {
             *slot = Some(tmp.clone());
         }
-        // SAFETY: `cleanup_on_exit` is a valid C-ABI function that runs before
-        // process termination, including when upstream `Global::exit`/`crash`
-        // invokes `libc::exit` directly and bypasses Rust stack unwinding.
+        // SAFETY: single-threaded WASI startup before spawning any tasks.
         unsafe {
-            libc::atexit(cleanup_on_exit);
             std::env::set_var("BUN_INSTALL_CACHE_DIR", &tmp);
             std::env::set_var("BUN_CONFIG_NO_CACHE", "1");
         }

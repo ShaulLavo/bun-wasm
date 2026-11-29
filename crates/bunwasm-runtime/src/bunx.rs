@@ -53,6 +53,15 @@ fn find_ancestor_file(cwd: &Path, filename: &str) -> Option<PathBuf> {
 /// Spawns `<current-bun> install` in `cwd` (routed by the host to `bun-pm.wasm`)
 /// and waits for completion.
 pub fn run_bun_install(cwd: &Path, silent: bool, config_path: Option<&Path>) -> i32 {
+    run_bun_install_with_cache(cwd, silent, config_path, None)
+}
+
+fn run_bun_install_with_cache(
+    cwd: &Path,
+    silent: bool,
+    config_path: Option<&Path>,
+    cache_dir: Option<&Path>,
+) -> i32 {
     let (executable, argv0) = resolve_install_executable();
     let mut argv = vec![argv0, "install".to_owned()];
     if silent {
@@ -64,6 +73,16 @@ pub fn run_bun_install(cwd: &Path, silent: bool, config_path: Option<&Path>) -> 
     let cwd_str = cwd.to_string_lossy().into_owned();
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
     env.insert("PWD".to_owned(), cwd_str.clone());
+    if let Some(cache) = cache_dir
+        && !env
+            .get("BUN_INSTALL_CACHE_DIR")
+            .is_some_and(|v| !v.is_empty())
+    {
+        env.insert(
+            "BUN_INSTALL_CACHE_DIR".to_owned(),
+            cache.to_string_lossy().into_owned(),
+        );
+    }
     let fds = [
         json!({ "child": 0, "parent": 0 }),
         json!({ "child": 1, "parent": 1 }),
@@ -195,18 +214,18 @@ fn find_local_bin(
     Ok(None)
 }
 
-fn cache_dir() -> PathBuf {
+fn cache_dir(cwd: &Path) -> PathBuf {
     if let Ok(path) = std::env::var("BUN_INSTALL_CACHE_DIR")
         && !path.is_empty()
     {
-        return PathBuf::from(path);
+        return cwd.join(path);
     }
     if let Ok(home) = std::env::var("HOME")
         && !home.is_empty()
     {
-        return PathBuf::from(home).join(".bun/install/cache");
+        return cwd.join(home).join(".bun/install/cache");
     }
-    PathBuf::from("/.bun/install/cache")
+    cwd.join(".bun/install/cache")
 }
 
 fn registry_key() -> String {
@@ -257,7 +276,8 @@ fn ensure_bunx_install(
     let bunfig = find_ancestor_file(cwd, "bunfig.toml");
     let npmrc = find_ancestor_file(cwd, ".npmrc");
     let hash = bunx_cache_hash(name, range, bunfig.as_deref(), npmrc.as_deref());
-    let cache = cwd.join(cache_dir()).join("bunx");
+    let cache_root = cache_dir(cwd);
+    let cache = cache_root.join("bunx");
     let destination = cache.join(hash);
     if is_bunx_ready(&destination) {
         return Ok(destination);
@@ -273,6 +293,7 @@ fn ensure_bunx_install(
     let install_result = install_into_staging(
         &staging,
         &destination,
+        &cache_root,
         name,
         range,
         bunfig.as_deref(),
@@ -288,6 +309,7 @@ fn ensure_bunx_install(
 fn install_into_staging(
     staging: &Path,
     destination: &Path,
+    cache_root: &Path,
     name: &str,
     range: &str,
     bunfig: Option<&Path>,
@@ -301,7 +323,7 @@ fn install_into_staging(
     {
         fs::write(&staged_npmrc, bytes).map_err(|e| e.to_string())?;
     }
-    let code = run_bun_install(staging, true, bunfig);
+    let code = run_bun_install_with_cache(staging, true, bunfig, Some(cache_root));
     let _ = fs::remove_file(&staged_npmrc);
     if code != 0 {
         return Err(format!("Failed to install {name}@{range} (exit {code})"));

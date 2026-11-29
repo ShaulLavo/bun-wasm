@@ -375,13 +375,20 @@ async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget
 }
 
 async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget) {
-  if (target.engine === "browser") return;
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-root-postinstall-"));
+  const cli = packageFixture(
+    "fixture-cli",
+    "1.0.0",
+    { bin: { "fixture-cli": "bin.js" } },
+    "module.exports = 1;\n",
+    [tarEntry("package/bin.js", 'console.log("fixture-cli-ran");\n')],
+  );
+  const registry = await createRegistry([cli]);
   const launcher = process.env.BUN_WASM_LAUNCHER ?? join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/bun-wasm");
-  const runDefault = async (args: string[]) => {
+  const runLauncher = async (prefix: string[], args: string[]) => {
     const child = spawn(
       launcher,
-      ["--wasm", target.wasm, "--"].concat(args),
+      ["--wasm", target.wasm].concat(prefix, ["--"], args),
       { cwd: directory, stdio: ["ignore", "pipe", "pipe"] },
     );
     let output = "";
@@ -391,19 +398,53 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
       child.once("error", reject);
       child.once("close", resolveExit);
     });
-    assert.equal(code, 0, `${target.engine} default launcher bun ${args.join(" ")}\n${output}`);
+    assert.equal(code, 0, `${target.engine} launcher bun ${args.join(" ")}\n${output}`);
+    return output;
   };
   try {
+    // Running install twice with postinstall and BUN_WASM_INSTALL_CACHE=off must not leak node-gyp tempdirs.
+    mkdirSync(join(directory, "tmp"), { recursive: true });
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-root-postinstall",
       scripts: { postinstall: "echo ran > marker" },
     }, null, 2));
-    await runDefault(["install", "--ignore-scripts"]);
-    assert.equal(existsSync(join(directory, "marker")), false, "--ignore-scripts must skip root postinstall");
-
-    await runDefault(["install"]);
+    await runPm(target, directory, ["install"], { BUN_WASM_INSTALL_CACHE: "off" });
+    await runPm(target, directory, ["install"], { BUN_WASM_INSTALL_CACHE: "off" });
     assert.equal(readFileSync(join(directory, "marker"), "utf8").trim(), "ran");
+    const leaked = readdirSync(join(directory, "tmp")).filter(entry => entry.includes("node-gyp"));
+    assert.deepEqual(leaked, [], `leaked node-gyp tempdirs in /tmp: ${leaked.join(", ")}`);
+    rmSync(join(directory, "marker"), { force: true });
+
+    if (target.engine === "browser") return;
+
+    // Default native launcher (no --dir) keeps host cwd for ordinary Bun commands.
+    const cwdOut = await runLauncher([], ["-e", "console.log(process.cwd(), process.env.PWD)"]);
+    assert.equal(cwdOut.trim(), `${directory} ${directory}`);
+
+    // Default native launcher (no --dir) runs root postinstall and honors --ignore-scripts.
+    await runLauncher([], ["install", "--ignore-scripts"]);
+    assert.equal(existsSync(join(directory, "marker")), false, "--ignore-scripts must skip root postinstall");
+    await runLauncher([], ["install"]);
+    assert.equal(readFileSync(join(directory, "marker"), "utf8").trim(), "ran");
+
+    // Explicit non-root mount (--dir HOST::/project) runs postinstall (including nested bun) and bun x without HOME/BUN_INSTALL_CACHE_DIR.
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-project-mount",
+      scripts: {
+        postinstall: "echo ran > project-marker && bun -e 'require(\"fs\").writeFileSync(\"from-bun.txt\", process.cwd())'",
+      },
+    }, null, 2));
+    await runLauncher(["--dir", `${directory}::/project`], ["install"]);
+    assert.equal(readFileSync(join(directory, "project-marker"), "utf8").trim(), "ran");
+    assert.equal(readFileSync(join(directory, "from-bun.txt"), "utf8").trim(), "/project");
+
+    const bunxOut = await runLauncher(
+      ["--dir", `${directory}::/project`, "--env", `NPM_CONFIG_REGISTRY=${registry.base}`],
+      ["x", "fixture-cli@1.0.0"],
+    );
+    assert.match(bunxOut, /fixture-cli-ran/);
   } finally {
+    await registry.close();
     rmSync(directory, { recursive: true, force: true });
   }
 }

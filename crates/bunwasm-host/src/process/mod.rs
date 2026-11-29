@@ -182,6 +182,7 @@ impl ChildLaunch {
                 );
             }
         };
+        let is_shell = executables::SHELL_PATHS.contains(&resolved.path.as_str());
         let mut env = self.request.env;
         env.insert("BUNWASM_EXEC_PATH".into(), resolved.path);
         let stdio = Stdio {
@@ -196,6 +197,7 @@ impl ChildLaunch {
                 env.into_iter().collect(),
                 stdio,
                 self.memory_admission,
+                is_shell,
             )
         }))
         .unwrap_or_else(|_| Err(std::io::Error::other("child guest panicked").into()))
@@ -400,6 +402,8 @@ pub struct Processes {
     spawn_detail: String,
     /// The memory group this process is a member of; its workers join it.
     memory_group: Option<crate::shm::MemoryGroup>,
+    /// Original guest mount prefix when a shell child remapped its mount to `/`.
+    shell_root_prefix: Option<String>,
 }
 
 enum AccessState {
@@ -442,12 +446,40 @@ impl Processes {
             access: HashMap::new(),
             spawn_detail: String::new(),
             memory_group: None,
+            shell_root_prefix: None,
         }
     }
 
     /// Record the memory group this process joined, so the workers it spawns join it too.
     pub fn join_memory_group(&mut self, group: Option<crate::shm::MemoryGroup>) {
         self.memory_group = group;
+    }
+
+    /// Record the original guest mount prefix when a shell child remapped it to `/`.
+    pub fn set_shell_root_prefix(&mut self, prefix: String) {
+        self.shell_root_prefix = Some(prefix);
+    }
+
+    fn unmap_shell_cwd(&self, cwd: &str) -> String {
+        let Some(prefix) = &self.shell_root_prefix else {
+            return cwd.to_owned();
+        };
+        let path = std::path::Path::new(cwd);
+        if self
+            .runtime
+            .dirs
+            .iter()
+            .any(|(_, guest)| path.strip_prefix(guest).is_ok())
+        {
+            return cwd.to_owned();
+        }
+        if cwd == "/" {
+            return prefix.clone();
+        }
+        if cwd.starts_with('/') {
+            return format!("{}{cwd}", prefix.trim_end_matches('/'));
+        }
+        cwd.to_owned()
     }
 
     /// Native metadata work runs off the import stack, with caller-owned,
@@ -476,7 +508,7 @@ impl Processes {
         let id = id as i32;
         let request = Arc::new(Mutex::new(AccessState::Pending));
         let (slot, runtime, notify) = (request.clone(), self.runtime.clone(), self.notify.clone());
-        let (path, cwd) = (path.to_string(), cwd.to_string());
+        let (path, cwd) = (path.to_string(), self.unmap_shell_cwd(cwd));
         let thread = std::thread::Builder::new()
             .name("bun-wasm-access".into())
             .spawn(move || {
@@ -687,6 +719,7 @@ impl Processes {
                 descriptors::get(&self.fds, binding.parent)?.clone(),
             );
         }
+        request.cwd = self.unmap_shell_cwd(&request.cwd);
         let cwd = std::path::Path::new(&request.cwd);
         let mapped = self
             .runtime
