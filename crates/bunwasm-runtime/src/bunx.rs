@@ -293,9 +293,6 @@ fn ensure_bunx_install(
     if no_install {
         return Err(format!("Executable not found: {bin_name}"));
     }
-    if destination.exists() {
-        let _ = fs::remove_dir_all(&destination);
-    }
     fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
@@ -315,6 +312,36 @@ fn ensure_bunx_install(
     }
     install_result?;
     Ok(destination)
+}
+
+fn publish_staging(staging: &Path, destination: &Path, name: &str) -> Result<()> {
+    let err = match fs::rename(staging, destination) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    if is_bunx_ready(destination, name) {
+        return Ok(());
+    }
+    // Replace only a genuinely stale/incomplete directory by atomically moving it
+    // aside first so concurrent winners publishing `destination` are never deleted.
+    let Some(parent) = destination.parent() else {
+        return Err(err.to_string());
+    };
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let stale = parent.join(format!(".stale-{:x}", u64::from_le_bytes(random)));
+    if fs::rename(destination, &stale).is_ok() {
+        if is_bunx_ready(&stale, name) {
+            let _ = fs::rename(&stale, destination);
+            return Ok(());
+        }
+        let _ = fs::remove_dir_all(&stale);
+    }
+    match fs::rename(staging, destination) {
+        Ok(()) => Ok(()),
+        Err(_) if is_bunx_ready(destination, name) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn install_into_staging(
@@ -347,11 +374,7 @@ fn install_into_staging(
         ));
     }
     fs::write(staging.join(BUNX_READY_MARKER), b"").map_err(|e| e.to_string())?;
-    match fs::rename(staging, destination) {
-        Ok(()) => Ok(()),
-        Err(_) if is_bunx_ready(destination, name) => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
+    publish_staging(staging, destination, name)
 }
 
 fn read_json(path: &Path, parser: &dyn Transpiler) -> Result<Value> {
@@ -422,4 +445,49 @@ fn package_binary(meta: &Value, base: &Path, requested: Option<&str>) -> Result<
         .find(|(bin, file)| requested.is_none_or(|name| bin == name) && base.join(file).is_file())
         .map(|(_, file)| base.join(file))
         .filter(|file| file.is_file()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_staged(dir: &Path, name: &str, marker: &str) {
+        let pkg = dir.join("node_modules").join(name);
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(
+            pkg.join("package.json"),
+            format!(r#"{{"name":"{name}","marker":"{marker}"}}"#),
+        )
+        .unwrap();
+        fs::write(dir.join(BUNX_READY_MARKER), b"").unwrap();
+    }
+
+    #[test]
+    fn publish_staging_preserves_concurrent_winner_and_replaces_corrupt_entry() {
+        let root = std::env::temp_dir().join(format!("bunx-publish-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        // 1. Existing completed destination (concurrent winner) must never be deleted or overwritten.
+        let dest = root.join("dest-ready");
+        make_staged(&dest, "demo", "winner");
+        let loser = root.join(".staging-loser");
+        make_staged(&loser, "demo", "loser");
+        publish_staging(&loser, &dest, "demo").unwrap();
+        let kept = fs::read_to_string(dest.join("node_modules/demo/package.json")).unwrap();
+        assert!(kept.contains("winner"));
+
+        // 2. Corrupt/incomplete destination (missing package.json) is replaced cleanly.
+        let corrupt = root.join("dest-corrupt");
+        fs::create_dir_all(&corrupt).unwrap();
+        fs::write(corrupt.join("package.json"), "{}").unwrap();
+        let fresh = root.join(".staging-fresh");
+        make_staged(&fresh, "demo", "fresh");
+        publish_staging(&fresh, &corrupt, "demo").unwrap();
+        let replaced = fs::read_to_string(corrupt.join("node_modules/demo/package.json")).unwrap();
+        assert!(replaced.contains("fresh"));
+        assert!(is_bunx_ready(&corrupt, "demo"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

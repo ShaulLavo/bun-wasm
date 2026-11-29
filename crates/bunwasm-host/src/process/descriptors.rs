@@ -26,6 +26,9 @@ const RIGHT_WRITE: u64 = 1 << 6;
 const RIGHT_ALLOCATE: u64 = 1 << 8;
 const RIGHT_SET_SIZE: u64 = 1 << 22;
 const RIGHT_SET_TIMES: u64 = 1 << 23;
+const FDFLAG_APPEND: u16 = 1 << 0;
+const FDFLAG_NONBLOCK: u16 = 1 << 2;
+const MUTABLE_FDFLAGS: u16 = FDFLAG_APPEND | FDFLAG_NONBLOCK;
 
 struct SharedFile {
     file: Mutex<std::fs::File>,
@@ -38,18 +41,20 @@ struct FileRights {
     inheriting: u64,
 }
 
-fn set_fd_append(file: &std::fs::File, append: bool) -> bool {
+fn set_fd_status_flags(file: &std::fs::File, append: bool, nonblock: bool) -> bool {
     let raw = file.as_raw_fd();
     // SAFETY: `raw` is a live owned file descriptor held by `file`.
     let current = unsafe { libc::fcntl(raw, libc::F_GETFL) };
     if current < 0 {
         return false;
     }
-    let next = if append {
-        current | libc::O_APPEND
-    } else {
-        current & !libc::O_APPEND
-    };
+    let mut next = current & !(libc::O_APPEND | libc::O_NONBLOCK);
+    if append {
+        next |= libc::O_APPEND;
+    }
+    if nonblock {
+        next |= libc::O_NONBLOCK;
+    }
     // SAFETY: `raw` is a live owned file descriptor held by `file`.
     unsafe { libc::fcntl(raw, libc::F_SETFL, next) >= 0 }
 }
@@ -138,8 +143,10 @@ impl Endpoint {
         rights_inheriting: u64,
         fdflags: u16,
     ) -> Arc<Self> {
-        if (fdflags & 1) != 0 && (rights_base & RIGHT_WRITE) != 0 {
-            let _ = set_fd_append(&file, true);
+        let append = (fdflags & FDFLAG_APPEND) != 0 && (rights_base & RIGHT_WRITE) != 0;
+        let nonblock = (fdflags & FDFLAG_NONBLOCK) != 0;
+        if append || nonblock {
+            let _ = set_fd_status_flags(&file, append, nonblock);
         }
         Arc::new(Self {
             stream: Stream::File {
@@ -425,15 +432,16 @@ impl Endpoint {
         if rights.lock().unwrap().base & RIGHT_SET_FLAGS == 0 {
             return NOTCAPABLE;
         }
-        if flags & !1 != 0 {
+        if flags & !MUTABLE_FDFLAGS != 0 {
             return INVAL;
         }
         let mut fdflags = open.fdflags.lock().unwrap();
-        let append = (flags & 1) != 0;
-        if !set_fd_append(&open.file.lock().unwrap(), append) {
+        let append = (flags & FDFLAG_APPEND) != 0;
+        let nonblock = (flags & FDFLAG_NONBLOCK) != 0;
+        if !set_fd_status_flags(&open.file.lock().unwrap(), append, nonblock) {
             return IO;
         }
-        *fdflags = u16::from(append);
+        *fdflags = flags & MUTABLE_FDFLAGS;
         0
     }
 
@@ -804,11 +812,16 @@ mod tests {
         assert_eq!(orig.write(b"ab", &notify), 2);
         // Offset and status flags stay shared across the open file description.
         assert_eq!(dup.tell(), Ok(2));
-        // Unsupported flags (such as SYNC = 0x10) must fail with EINVAL without changing fdflags.
+        // Unsupported flags (such as SYNC = 0x10) must fail with EINVAL without changing fdflags;
+        // NONBLOCK (0x04) and APPEND (0x01) are supported and shared across duplicates.
         assert_eq!(dup.set_flags(0x10), INVAL);
         assert_eq!(orig.fdstat().1, 0);
-        assert_eq!(dup.set_flags(1), 0);
-        assert_eq!(orig.fdstat().1, 1);
+        assert_eq!(dup.set_flags(FDFLAG_NONBLOCK), 0);
+        assert_eq!(orig.fdstat().1, FDFLAG_NONBLOCK);
+        assert_eq!(dup.set_flags(FDFLAG_APPEND | FDFLAG_NONBLOCK), 0);
+        assert_eq!(orig.fdstat().1, FDFLAG_APPEND | FDFLAG_NONBLOCK);
+        assert_eq!(dup.set_flags(FDFLAG_APPEND), 0);
+        assert_eq!(orig.fdstat().1, FDFLAG_APPEND);
         assert_eq!(orig.write(b"cd", &notify), 2);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "abcd");
         let _ = std::fs::remove_file(&path);

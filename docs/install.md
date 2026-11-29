@@ -84,10 +84,15 @@ The first resolution, including `--lockfile-only`, downloads the archive and
 records its observed SHA-512 digest in the ordinary bun.lock integrity slot.
 There is no expected digest before that first resolution. Compare the generated
 integrity with the publisher's expected value before committing the lockfile.
-Later installs verify the locked digest, including cache hits, `--force` and
-`bun update` for an unchanged URL. Changing a URL records a new source and
-reinstalls it even when its name and version stay the same. Frozen installs
-reject lock changes before installation or writes.
+Matching upstream Bun, later installs reuse already-extracted packages from the
+cache on warm cache hits and verify the locked digest whenever an archive is
+downloaded (including cold-cache installs, `BUN_WASM_INSTALL_CACHE=off`, and
+`--frozen-lockfile` without a warm cache). Non-frozen `bun install --force` and
+`bun update` re-download direct remote tarball URL dependencies and re-pin their
+digest in `bun.lock` with a warning when the bytes change, while cached registry
+packages and transitive overrides reuse their extracted cache until the cache is
+cleared. Changing a URL records a new source and reinstalls it even when its name and version stay the same. Frozen
+installs reject lock changes before installation or writes.
 
 Matching upstream Bun, resolution and download failures on required URL
 dependencies and overrides fail the install without publishing `bun.lock`, while

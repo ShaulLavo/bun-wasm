@@ -102,7 +102,7 @@ interface NativeFileOps {
   setTimes(atim: bigint, mtim: bigint, fstFlags: number): number;
   allocate(offset: bigint, len: bigint): number;
   sync(dataOnly: boolean): number;
-  isAppend(): boolean;
+  fdFlags(): number;
   setFlags(flags: number): number;
 }
 interface NativeFile extends Stream {
@@ -305,7 +305,7 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
     try {
       return withFileLock(ctrl, () => {
         if (closed()) return -8;
-        const isAppend = Atomics.load(ctrl, 3) !== 0;
+        const isAppend = (Atomics.load(ctrl, 3) & 1) !== 0;
         const fd = writeFdFor(token, ctrl, isAppend);
         if (isAppend) return appendWrite(fd, bytes, explicitOffset === undefined ? pos : undefined);
         if (explicitOffset !== undefined) return writeSync(fd, bytes, 0, bytes.length, Number(explicitOffset));
@@ -393,15 +393,15 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
         return 0;
       } catch { return 29; }
     },
-    isAppend: () => Atomics.load(ctrl, 3) !== 0,
+    fdFlags: () => Atomics.load(ctrl, 3),
     setFlags(flags) {
       if (closed()) return 8;
-      if ((flags & ~1) !== 0) return 28;
+      if ((flags & ~5) !== 0) return 28;
       const wantAppend = (flags & 1) !== 0;
       return withFileLock(ctrl, () => {
         if (closed()) return 8;
         if (token.writable && wantAppend !== token.append && ensureAltFd(token, ctrl, wantAppend) === undefined) return 58;
-        Atomics.store(ctrl, 3, wantAppend ? 1 : 0);
+        Atomics.store(ctrl, 3, flags & 5);
         return 0;
       });
     },
@@ -736,7 +736,7 @@ function installSharedFileWasi(
     views().range(at, 24).fill(0);
     const view = views().view();
     view.setUint8(at, 4);
-    view.setUint16(at + 2, file.nodeFileOps.isAppend() ? 1 : 0, true);
+    view.setUint16(at + 2, file.nodeFileOps.fdFlags(), true);
     view.setBigUint64(at + 8, entry.rightsBase, true);
     view.setBigUint64(at + 16, entry.rightsInheriting, true);
     return 0;

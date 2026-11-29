@@ -92,6 +92,9 @@ function testWasiRightsAndAppendClear(scratch: string): void {
     assert.equal(preview1.fd_fdstat_set_flags!(fdAppend, 16), 28);
     assert.equal(preview1.fd_fdstat_get!(fdAppend, 512), 0);
     assert.equal(view.getUint16(514, true), 1);
+    assert.equal(preview1.fd_fdstat_set_flags!(fdAppend, 4), 0);
+    assert.equal(preview1.fd_fdstat_get!(fdAppend, 512), 0);
+    assert.equal(view.getUint16(514, true), 4);
     assert.equal(preview1.fd_fdstat_set_flags!(fdAppend, 0), 0);
     assert.equal(preview1.fd_fdstat_get!(fdAppend, 512), 0);
     assert.equal(view.getUint16(514, true), 0);

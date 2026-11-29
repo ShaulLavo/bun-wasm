@@ -63,10 +63,13 @@ async function remoteOverrides(target: InstallFixtureTarget) {
     await install(target, directory, base, ["--frozen-lockfile"]);
     assert.equal(requests.length, count, "warm URL cache was not reused");
     assert.equal(readFileSync(join(directory, "bun.lock"), "utf8"), text);
-    archive = packageFixture("@fixture/leaf", "1.2.3-custom.1", { tampered: true }).archive;
+    const tampered = packageFixture("@fixture/leaf", "1.2.3-custom.1", { tampered: true });
+    archive = tampered.archive;
+    // Matching upstream Bun, extracted packages reuse a warm cache on frozen installs;
+    // clearing the cache forces a download that must reject the tampered digest.
     rmSync(join(directory, "node_modules"), { recursive: true, force: true });
     rmSync(join(directory, "cache"), { recursive: true, force: true });
-    const failed = await install(target, directory, base, ["--frozen-lockfile", "--force"], 1);
+    const failed = await install(target, directory, base, ["--frozen-lockfile"], 1);
     assert.match(failed, /Integrity check failed/);
     assert.equal(readFileSync(join(directory, "bun.lock"), "utf8"), text);
   } finally {
@@ -79,10 +82,12 @@ async function remoteOverrides(target: InstallFixtureTarget) {
 async function restoreRegistrySource(target: InstallFixtureTarget) {
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-review-restore-"));
   const direct = packageFixture("tool", "1.2.3", { source: "direct" });
+  const directUpdated = packageFixture("tool", "1.2.3", { source: "direct-v2" });
   const registry = packageFixture("tool", "1.2.3", { source: "registry" });
+  let directArchive = direct.archive;
   let base = "";
   const server = createServer((request, response) => {
-    if (request.url === "/direct") { response.end(direct.archive); return; }
+    if (request.url === "/direct") { response.end(directArchive); return; }
     if (request.url === "/registry.tgz") { response.end(registry.archive); return; }
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({ versions: { "1.2.3": { ...registry.manifest, dist: { tarball: `${base}/registry.tgz`, integrity: registry.integrity } } } }));
@@ -95,6 +100,14 @@ async function restoreRegistrySource(target: InstallFixtureTarget) {
     writeFileSync(join(directory, "package.json"), JSON.stringify({ dependencies: { tool: `${base}/direct` } }));
     await install(target, directory, base);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "direct");
+    // Matching upstream Bun (`repins_tarball`), non-frozen `--force` re-downloads a changed
+    // direct remote tarball URL from a warm cache, warns about the digest change, and re-pins bun.lock.
+    const lockBeforeForce = readFileSync(join(directory, "bun.lock"), "utf8");
+    directArchive = directUpdated.archive;
+    const forced = await install(target, directory, base, ["--force"]);
+    assert.match(forced, /has changed/);
+    assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "direct-v2");
+    assert.notEqual(readFileSync(join(directory, "bun.lock"), "utf8"), lockBeforeForce);
     writeFileSync(join(directory, "package.json"), JSON.stringify({ dependencies: { tool: "^1" } }));
     await install(target, directory, base);
     assert.equal(lockedToolSource(directory), `${base}/registry.tgz`);
