@@ -1284,34 +1284,21 @@ fn lease_is_live(path: &Path) -> bool {
     trimmed == "marker"
 }
 
-fn bucket_lease_key(canonical_bucket: &Path) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"bunx-lease-bucket-v1\0");
-    hasher.update(canonical_bucket.to_string_lossy().as_bytes());
-    let hex = sha256_hex(hasher);
-    hex[..16].to_owned()
-}
-
-fn cache_fallback_leases_dir(canonical_bucket: &Path) -> Option<PathBuf> {
-    let parent = canonical_bucket.parent()?;
-    if parent.file_name().and_then(|n| n.to_str()) == Some("bunx")
-        && let Some(cache_root) = parent.parent()
-    {
-        return Some(cache_root.join(".bunx-leases"));
+fn cache_fallback_leases_dir(bucket: &Path) -> Option<PathBuf> {
+    let parent = bucket.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) != Some("bunx") {
+        return None;
     }
-    Some(parent.join(".bunx-leases"))
+    Some(parent.parent()?.join(".bunx-leases"))
 }
 
 fn lease_locations(bucket: &Path, entry_name: &str) -> Vec<(PathBuf, String)> {
-    let canonical = fs::canonicalize(bucket).unwrap_or_else(|_| bucket.to_path_buf());
     let mut locations = vec![(bucket.join(BUNX_LEASES_DIR), format!("{entry_name}--"))];
-    let scoped_prefix = format!("{}--{entry_name}--", bucket_lease_key(&canonical));
-    if let Some(cache_leases) = cache_fallback_leases_dir(&canonical) {
-        locations.push((cache_leases, scoped_prefix.clone()));
-    }
-    let tmp = Path::new("/tmp");
-    if tmp.is_dir() {
-        locations.push((tmp.join(".bunx-leases"), scoped_prefix));
+    let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
+        return locations;
+    };
+    if let Some(cache_leases) = cache_fallback_leases_dir(bucket) {
+        locations.push((cache_leases, format!("{bucket_name}--{entry_name}--")));
     }
     locations
 }
@@ -1411,38 +1398,49 @@ fn copy_tree_dir(src_root: &Path, dst_root: &Path, src: &Path, dst: &Path) -> Re
     Ok(())
 }
 
-fn snapshot_base_dir() -> Option<PathBuf> {
+fn snapshot_base_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
     if let Ok(raw) = std::env::var("TMPDIR") {
         let dir = PathBuf::from(raw);
         if dir.is_absolute() && dir.is_dir() {
-            return Some(dir);
+            dirs.push(dir);
         }
     }
     let tmp = Path::new("/tmp");
-    tmp.is_dir().then(|| tmp.to_path_buf())
+    if tmp.is_dir() && !dirs.iter().any(|existing| existing == tmp) {
+        dirs.push(tmp.to_path_buf());
+    }
+    dirs
 }
 
 fn snapshot_ready_entry(entry: &Path) -> Result<PathBuf> {
-    let Some(base) = snapshot_base_dir() else {
+    let bases = snapshot_base_dirs();
+    if bases.is_empty() {
         return Err(format!(
             "Failed to acquire bunx cache lease for {}: no writable lease or temporary directory",
             entry.display()
         ));
-    };
-    let mut random = [0u8; 8];
-    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-    let snapshot = base.join(format!(
-        ".bunx-snapshot-{:016x}",
-        u64::from_le_bytes(random)
-    ));
-    if let Err(err) = copy_tree_dir(entry, &snapshot, entry, &snapshot) {
-        let _ = fs::remove_dir_all(&snapshot);
-        return Err(format!(
-            "Failed to acquire bunx cache lease or snapshot {}: {err}",
-            entry.display()
-        ));
     }
-    Ok(snapshot)
+    let mut last_err = String::new();
+    for base in bases {
+        let mut random = [0u8; 8];
+        getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+        let snapshot = base.join(format!(
+            ".bunx-snapshot-{:016x}",
+            u64::from_le_bytes(random)
+        ));
+        match copy_tree_dir(entry, &snapshot, entry, &snapshot) {
+            Ok(()) => return Ok(snapshot),
+            Err(err) => {
+                let _ = fs::remove_dir_all(&snapshot);
+                last_err = err;
+            }
+        }
+    }
+    Err(format!(
+        "Failed to acquire bunx cache lease or snapshot {}: {last_err}",
+        entry.display()
+    ))
 }
 
 fn replace_active_lease(next: ActiveBunxLease) {
@@ -2474,25 +2472,22 @@ mod tests {
     }
 
     #[test]
-    fn lease_locations_are_deterministic_and_cache_scoped() {
+    fn lease_locations_stay_inside_cache_and_are_mount_independent() {
         let root = std::env::temp_dir().join(format!("bunx-lease-loc-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let bucket = root.join("cache").join("bunx").join("same-name");
-        let other = root.join("other-cache").join("bunx").join("same-name");
-        fs::create_dir_all(&bucket).unwrap();
-        fs::create_dir_all(&other).unwrap();
+        let bucket_a = root.join("cache-a").join("bunx").join("same-bucket");
+        let bucket_b = root.join("cache-b").join("bunx").join("same-bucket");
+        fs::create_dir_all(&bucket_a).unwrap();
+        fs::create_dir_all(&bucket_b).unwrap();
 
-        let locs_a = lease_locations(&bucket, "ready-0001");
-        let locs_b = lease_locations(&other, "ready-0001");
-        assert_eq!(locs_a[0].0, bucket.join(BUNX_LEASES_DIR));
-        assert_eq!(locs_a[1].0, root.join("cache").join(".bunx-leases"));
-        assert_eq!(locs_b[1].0, root.join("other-cache").join(".bunx-leases"));
-        // Shared fallback locations scope prefixes by canonical bucket path, never colliding across caches.
-        assert_ne!(locs_a[1].1, locs_b[1].1);
-        if locs_a.len() > 2 {
-            assert_eq!(locs_a[2].0, Path::new("/tmp").join(".bunx-leases"));
-            assert_ne!(locs_a[2].1, locs_b[2].1);
-        }
+        let locs_a = lease_locations(&bucket_a, "ready-0001");
+        let locs_b = lease_locations(&bucket_b, "ready-0001");
+        assert_eq!(locs_a.len(), 2);
+        assert_eq!(locs_a[0].0, bucket_a.join(BUNX_LEASES_DIR));
+        assert_eq!(locs_a[1].0, root.join("cache-a").join(".bunx-leases"));
+        // Prefix depends only on bucket leaf + entry name so two mount points of the same cache match.
+        assert_eq!(locs_a[1].1, "same-bucket--ready-0001--");
+        assert_eq!(locs_a[1].1, locs_b[1].1);
 
         let _ = fs::remove_dir_all(&root);
     }

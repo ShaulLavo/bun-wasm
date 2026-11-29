@@ -18,8 +18,9 @@ async function runPm(
   args: string[],
   envExtra: Record<string, string> = {},
   expected = 0,
+  extraDirs: string[] = [],
 ): Promise<string> {
-  const child = spawnPmChild(target, directory, args, envExtra);
+  const child = spawnPmChild(target, directory, args, envExtra, extraDirs);
   let output = "";
   child.stdout.on("data", bytes => { output += bytes; });
   child.stderr.on("data", bytes => { output += bytes; });
@@ -1658,17 +1659,20 @@ function spawnPmChild(
   directory: string,
   args: string[],
   envExtra: Record<string, string>,
+  extraDirs: string[] = [],
 ) {
   const launcher = process.env.BUN_WASM_LAUNCHER ?? join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/bun-wasm");
   const envFlags = Object.entries(envExtra).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
+  const dirFlags = extraDirs.flatMap(spec => ["--dir", spec]);
   const guest = [
     "--wasm", target.wasm,
     "--dir", `${directory}::/`,
+  ].concat(dirFlags, [
     "--env", "PWD=/",
     "--env", "HOME=/",
     "--env", "PATH=/bin:/usr/bin",
     "--env", "BUN_INSTALL_CACHE_DIR=/cache",
-  ].concat(envFlags, ["--"], args);
+  ], envFlags, ["--"], args);
   const shellFlags = ["--shell", resolve(root, "dist/bash-web-shell.wasm"), "--env-utility", resolve(root, "dist/bash-web-env.wasm")];
   const program = target.engine === "browser" ? "node" : launcher;
   const argv = target.engine === "browser"
@@ -1769,22 +1773,41 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     assert.equal((await noTmpHold).trim(), "payload:3.0.0");
     assert.deepEqual(readdirSync(callerTmp), [], "private bunx snapshot must be removed on exit");
 
-    // With `/tmp` present and both cache-local lease dirs read-only, differing guest TMPDIRs still share `/tmp/.bunx-leases`.
-    mkdirSync(guestTmp, { recursive: true });
-    rmSync(join(killedDir, "ready.txt"), { force: true });
-    rmSync(join(killedDir, "go.txt"), { force: true });
+    // Two separate guests with private `/tmp` preopens sharing one cache (even at different mount points):
+    // when both cache-local lease dirs are read-only, the reader snapshots into its private `/tmp` so
+    // the writer's refreshes cannot evict files out from under it.
+    const readerRoot = join(directory, "bunx-reader-root");
+    const writerRoot = join(directory, "bunx-writer-root");
+    mkdirSync(join(readerRoot, "tmp"), { recursive: true });
+    mkdirSync(join(writerRoot, "tmp"), { recursive: true });
+    const readerEnv = { NPM_CONFIG_REGISTRY: holdBase, BUN_INSTALL_CACHE_DIR: "/cache-reader" };
+    const writerEnv = { NPM_CONFIG_REGISTRY: holdBase, BUN_INSTALL_CACHE_DIR: "/cache-writer" };
     chmodSync(leasesDir, 0o555);
     chmodSync(cacheLeasesDir, 0o555);
-    const tmpLeaseHold = runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], callerEnv);
-    await waitForFile(join(killedDir, "ready.txt"), "with-/tmp read-only-.leases hold-cli to start");
+    const separateTmpHold = runPm(
+      target,
+      readerRoot,
+      ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"],
+      readerEnv,
+      0,
+      [`${cacheRootDir}::/cache-reader`],
+    );
+    await waitForFile(join(readerRoot, "ready.txt"), "separate-/tmp reader hold-cli to start");
     chmodSync(leasesDir, 0o755);
     chmodSync(cacheLeasesDir, 0o755);
     holdTags["hold-cli"] = "3.0.0";
-    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], refreshEnv)).trim(), "payload:3.0.0");
+    assert.equal(
+      (await runPm(target, writerRoot, ["x", "hold-cli@latest"], writerEnv, 0, [`${cacheRootDir}::/cache-writer`])).trim(),
+      "payload:3.0.0",
+    );
     holdTags["hold-cli"] = "1.0.0";
-    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], refreshEnv)).trim(), "payload:1.0.0");
-    writeFileSync(join(killedDir, "go.txt"), "go");
-    assert.equal((await tmpLeaseHold).trim(), "payload:2.0.0");
+    assert.equal(
+      (await runPm(target, writerRoot, ["x", "hold-cli@latest"], writerEnv, 0, [`${cacheRootDir}::/cache-writer`])).trim(),
+      "payload:1.0.0",
+    );
+    writeFileSync(join(readerRoot, "go.txt"), "go");
+    assert.equal((await separateTmpHold).trim(), "payload:2.0.0");
+    assert.deepEqual(readdirSync(join(readerRoot, "tmp")), [], "separate-/tmp snapshot must be removed on exit");
 
     // Mode 0333 (writable but unreadable) on .leases must also preserve a running caller across refreshes.
     rmSync(join(killedDir, "ready.txt"), { force: true });
