@@ -1773,9 +1773,11 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     assert.equal((await noTmpHold).trim(), "payload:3.0.0");
     assert.deepEqual(readdirSync(callerTmp), [], "private bunx snapshot must be removed on exit");
 
-    // An abruptly killed snapshot caller's `.bunx-snapshot-*` must be reclaimed on the next run.
+    // An abruptly killed snapshot caller's `.bunx-snapshot-*` (including a partial directory
+    // interrupted immediately after mkdir before any files were copied) must be reclaimed on the next run.
     rmSync(join(killedDir, "ready.txt"), { force: true });
     rmSync(join(killedDir, "go.txt"), { force: true });
+    mkdirSync(join(callerTmp, ".bunx-snapshot-tcp-1-deadbeef00000001"), { recursive: true });
     chmodSync(leasesDir, 0o555);
     chmodSync(cacheLeasesDir, 0o555);
     const killedSnap = spawnPmChild(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], callerEnv);
@@ -1785,7 +1787,7 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     await killedSnapExit;
     assert.equal(readdirSync(callerTmp).filter(n => n.startsWith(".bunx-snapshot-")).length, 1);
     assert.equal((await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], callerEnv)).trim(), "payload:2.0.0");
-    assert.deepEqual(readdirSync(callerTmp), [], "abandoned bunx snapshot must be reclaimed by subsequent run");
+    assert.deepEqual(readdirSync(callerTmp), [], "abandoned and partial bunx snapshots must be reclaimed by subsequent run");
     chmodSync(leasesDir, 0o755);
     chmodSync(cacheLeasesDir, 0o755);
 

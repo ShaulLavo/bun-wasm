@@ -191,20 +191,30 @@ async function checkCrossTabLease(browserName: string, engine: string, peerEngin
     assert.equal(heldResult.code, 0, `tab1 hold failed\n${heldResult.output}`);
     assert.match(heldResult.output, /payload:1\.0\.0/);
 
-    // When Web Locks are unavailable, closing a holding tab abruptly must not leave an
-    // immortal marker lease that prevents subsequent refreshes from enforcing retention.
+    // Abruptly closing a holding tab with Web Locks must allow subsequent refreshes to reclaim
+    // its lease and enforce the 2-entry cache retention limit with zero leftover snapshots.
     await runTab2("rm -f /home/user/ready.txt /home/user/go.txt");
-    await tab1.evaluate(() => {
-      Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
-    });
-    const noLocksHold = run(tab1, `${cacheEnv} bun x --no-install rv-hold-cli@latest /home/user/go.txt /home/user/ready.txt`).catch(() => null);
-    await waitReady("no-locks tab1 rv-hold-cli@latest to start");
+    const closedTabHold = run(tab1, `${cacheEnv} bun x --no-install rv-hold-cli@latest /home/user/go.txt /home/user/ready.txt`).catch(() => null);
+    await waitReady("closed-tab tab1 rv-hold-cli@latest to start");
     await tab1.close();
-    await noLocksHold;
+    await closedTabHold;
     holdReg.setLatest("1.0.0");
     assert.match(await runTab2(`${cacheEnv} bun x rv-hold-cli@latest`), /payload:1\.0\.0/);
     holdReg.setLatest("2.0.0");
     assert.match(await runTab2(`${cacheEnv} bun x rv-hold-cli@latest`), /payload:2\.0\.0/);
+
+    // When Web Locks are unavailable, cached bun x must fail closed without creating
+    // unowned leases or orphaned snapshots in persistent storage.
+    const tab3 = await context.newPage();
+    await navigateTestPage(tab3, `${url}?engine=${engine}&prompt=off`);
+    assert.match(await ready(tab3), /ready/);
+    await tab3.evaluate(() => {
+      Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    });
+    const noLocksResult = await run(tab3, `${cacheEnv} bun x --no-install rv-hold-cli@latest`);
+    assert.equal(noLocksResult.code, 1, `expected fail-closed exit without Web Locks\n${noLocksResult.output}`);
+    await tab3.close();
+
     await writeFile(tab2, "/home/user/check-retained.ts", [
       'import fs from "node:fs";',
       'const root = "/home/user/bunx-cross-tab-cache/bunx";',

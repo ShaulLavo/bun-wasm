@@ -1047,31 +1047,30 @@ fn lock_file_is_stale(lock_path: &Path) -> bool {
     age_secs >= BUCKET_LOCK_STALE_SECS
 }
 
-fn lock_payload_is_alive(text: &str) -> Option<bool> {
-    let trimmed = text.trim();
-    if let Some(rest) = trimmed.strip_prefix("unix:")
-        && let Some(id) = rest.split(':').next()
-        && !id.is_empty()
-    {
-        return Some(abstract_lease_is_alive(id));
+fn lease_token_is_alive(text: &str, sep: char, split_unix: bool) -> Option<bool> {
+    let (kind, rest) = text.trim().split_once(sep)?;
+    match kind {
+        "unix" => {
+            let id = if split_unix {
+                rest.split(sep).next().unwrap_or("")
+            } else {
+                rest
+            };
+            (!id.is_empty()).then(|| abstract_lease_is_alive(id))
+        }
+        "tcp" => {
+            let port = rest.split(sep).next()?.parse::<u16>().ok()?;
+            (port > 0).then(|| lease_socket_is_alive(port))
+        }
+        _ => None,
     }
-    if let Some(port_str) = trimmed.strip_prefix("tcp:")
-        && let Some(port) = port_str
-            .split(':')
-            .next()
-            .and_then(|s| s.parse::<u16>().ok())
-        && port > 0
-    {
-        return Some(lease_socket_is_alive(port));
-    }
-    None
 }
 
 fn lock_file_is_dead(lock_path: &Path) -> bool {
     match fs::read(lock_path) {
         Ok(bytes) => {
             if let Ok(text) = std::str::from_utf8(&bytes)
-                && let Some(alive) = lock_payload_is_alive(text)
+                && let Some(alive) = lease_token_is_alive(text, ':', true)
             {
                 return !alive;
             }
@@ -1301,7 +1300,7 @@ fn abstract_lease_is_alive(id: &str) -> bool {
     }
     let abstract_name = format!("\0{id}");
     // Flag 1 marks a liveness probe (never retained as a new lease) so browser hosts
-    // check both Web Locks and BroadcastChannel responders across tabs.
+    // check Web Locks across tabs without holding the lock.
     let probe = host::listen_path(&abstract_name, 1);
     if probe >= 0 {
         let _ = host::close(probe);
@@ -1341,17 +1340,7 @@ fn lease_is_live(path: &Path) -> bool {
     let Ok(text) = fs::read_to_string(path) else {
         return false;
     };
-    let trimmed = text.trim();
-    if let Some(id) = trimmed.strip_prefix("unix:") {
-        return !id.is_empty() && abstract_lease_is_alive(id);
-    }
-    if let Some(port_str) = trimmed.strip_prefix("tcp:") {
-        let Ok(port) = port_str.parse::<u16>() else {
-            return false;
-        };
-        return lease_socket_is_alive(port);
-    }
-    false
+    lease_token_is_alive(&text, ':', true).unwrap_or(false)
 }
 
 fn cache_fallback_leases_dir(bucket: &Path) -> Option<PathBuf> {
@@ -1484,7 +1473,18 @@ fn snapshot_base_dirs() -> Vec<PathBuf> {
 }
 
 const BUNX_SNAPSHOT_PREFIX: &str = ".bunx-snapshot-";
-const BUNX_SNAPSHOT_LEASE_FILE: &str = ".bunx-snapshot-lease";
+
+fn snapshot_dir_name(handle: &LeaseHandle, random: u64) -> String {
+    match handle {
+        LeaseHandle::Abstract(id) => format!("{BUNX_SNAPSHOT_PREFIX}unix-{id}"),
+        LeaseHandle::Tcp(port) => format!("{BUNX_SNAPSHOT_PREFIX}tcp-{port}-{random:016x}"),
+    }
+}
+
+fn snapshot_dir_lease_is_live(name: &str) -> Option<bool> {
+    let suffix = name.strip_prefix(BUNX_SNAPSHOT_PREFIX)?;
+    lease_token_is_alive(suffix, '-', false)
+}
 
 fn reclaim_abandoned_snapshots_in(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -1494,13 +1494,8 @@ fn reclaim_abandoned_snapshots_in(dir: &Path) {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if !name.starts_with(BUNX_SNAPSHOT_PREFIX) {
-            continue;
-        }
-        let path = entry.path();
-        let lease_file = path.join(BUNX_SNAPSHOT_LEASE_FILE);
-        if lease_file.is_file() && !lease_is_live(&lease_file) {
-            let _ = fs::remove_dir_all(&path);
+        if snapshot_dir_lease_is_live(&name) == Some(false) {
+            let _ = fs::remove_dir_all(entry.path());
         }
     }
 }
@@ -1511,7 +1506,7 @@ fn reclaim_abandoned_snapshots() {
     }
 }
 
-fn snapshot_ready_entry(entry: &Path, lease_payload: Option<&str>) -> Result<PathBuf> {
+fn snapshot_ready_entry(entry: &Path, handle: &LeaseHandle) -> Result<PathBuf> {
     reclaim_abandoned_snapshots();
     let bases = snapshot_base_dirs();
     if bases.is_empty() {
@@ -1524,18 +1519,10 @@ fn snapshot_ready_entry(entry: &Path, lease_payload: Option<&str>) -> Result<Pat
     for base in bases {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-        let snapshot = base.join(format!(
-            "{BUNX_SNAPSHOT_PREFIX}{:016x}",
-            u64::from_le_bytes(random)
-        ));
-        let copied = copy_tree_dir(entry, &snapshot, entry, &snapshot).and_then(|()| {
-            let Some(payload) = lease_payload else {
-                return Ok(());
-            };
-            fs::write(snapshot.join(BUNX_SNAPSHOT_LEASE_FILE), payload.as_bytes())
-                .map_err(|e| e.to_string())
-        });
-        match copied {
+        // Encode the live lease directly in the snapshot directory name so ownership is
+        // recoverable immediately upon `mkdir`, even if the caller is killed mid-copy.
+        let snapshot = base.join(snapshot_dir_name(handle, u64::from_le_bytes(random)));
+        match copy_tree_dir(entry, &snapshot, entry, &snapshot) {
             Ok(()) => return Ok(snapshot),
             Err(err) => {
                 let _ = fs::remove_dir_all(&snapshot);
@@ -1572,38 +1559,35 @@ fn lease_or_snapshot_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -
     if !entry_name.starts_with(BUNX_ENTRY_PREFIX) {
         return Ok(entry.to_path_buf());
     }
-    let lease = open_lease_listener();
-    let payload = match &lease {
-        Some((_, LeaseHandle::Abstract(id))) => Some(format!("unix:{id}\n")),
-        Some((_, LeaseHandle::Tcp(port))) => Some(format!("tcp:{port}\n")),
-        None => None,
+    let Some((listener, handle)) = open_lease_listener() else {
+        return Err(format!(
+            "Failed to acquire bunx cache lease for {}: process-lifetime lock support is unavailable",
+            entry.display()
+        ));
     };
-    if let Some(payload_text) = payload.as_deref() {
-        let written = lease_locations(bucket, entry_name)
-            .into_iter()
-            .find_map(|(dir, prefix)| {
-                try_write_lease_in_dir(&dir, &prefix, payload_text.as_bytes())
-            });
-        if let Some(lease_path) = written {
-            replace_active_lease(ActiveBunxLease {
-                lease_path: Some(lease_path),
-                snapshot_dir: None,
-                bucket: bucket.to_path_buf(),
-                name: name.to_owned(),
-                listener: lease.map(|(listener, _)| listener),
-            });
-            return Ok(entry.to_path_buf());
-        }
+    let payload = match &handle {
+        LeaseHandle::Abstract(id) => format!("unix:{id}\n"),
+        LeaseHandle::Tcp(port) => format!("tcp:{port}\n"),
+    };
+    let written = lease_locations(bucket, entry_name)
+        .into_iter()
+        .find_map(|(dir, prefix)| try_write_lease_in_dir(&dir, &prefix, payload.as_bytes()));
+    if let Some(lease_path) = written {
+        replace_active_lease(ActiveBunxLease {
+            lease_path: Some(lease_path),
+            snapshot_dir: None,
+            bucket: bucket.to_path_buf(),
+            name: name.to_owned(),
+            listener: Some(listener),
+        });
+        return Ok(entry.to_path_buf());
     }
-    // Either no process-lifetime lease mechanism is available or no shared lease directory
-    // is writable: isolate execution in a private snapshot, attaching our live lease handle
-    // when available so later runs reclaim abandoned snapshots after abrupt termination.
-    let snapshot = match snapshot_ready_entry(entry, payload.as_deref()) {
+    // No shared cache lease directory is writable: isolate execution in a private snapshot
+    // whose directory name encodes our live lease handle so later runs reclaim it if interrupted.
+    let snapshot = match snapshot_ready_entry(entry, &handle) {
         Ok(path) => path,
         Err(err) => {
-            if let Some((listener, _)) = lease {
-                let _ = host::close(listener);
-            }
+            let _ = host::close(listener);
             return Err(err);
         }
     };
@@ -1612,7 +1596,7 @@ fn lease_or_snapshot_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -
         snapshot_dir: Some(snapshot.clone()),
         bucket: bucket.to_path_buf(),
         name: name.to_owned(),
-        listener: lease.map(|(listener, _)| listener),
+        listener: Some(listener),
     });
     Ok(snapshot)
 }
@@ -2139,15 +2123,29 @@ mod tests {
         let newest = fs::read_to_string(pub_v3.join("node_modules/demo/package.json")).unwrap();
         assert!(newest.contains("v3"));
 
-        // 4. Without a process-lifetime host lease, callers snapshot outside the bucket (leaving
-        // zero immortal marker files), while a live lease file in `.leases` protects its tree
+        // 4. Without a process-lifetime host lease, acquisition fails closed (leaving zero
+        // unowned markers or snapshots), while a live lease file in `.leases` protects its tree
         // across refreshes and prunes once released.
-        let snapshot = {
+        {
             let _lock = try_lock_bucket(&bucket, false).unwrap();
-            lease_or_snapshot_entry_under_lock(&bucket, &pub_v2, "demo").unwrap()
-        };
-        assert_ne!(snapshot, pub_v2);
-        assert!(snapshot.join("node_modules/demo/package.json").is_file());
+            assert!(lease_or_snapshot_entry_under_lock(&bucket, &pub_v2, "demo").is_err());
+        }
+        assert_eq!(
+            snapshot_dir_name(&LeaseHandle::Abstract("bunx-lease-abcd".to_owned()), 0),
+            ".bunx-snapshot-unix-bunx-lease-abcd"
+        );
+        assert_eq!(
+            snapshot_dir_name(&LeaseHandle::Tcp(41234), 0x1234),
+            ".bunx-snapshot-tcp-41234-0000000000001234"
+        );
+        assert_eq!(
+            snapshot_dir_lease_is_live(".bunx-snapshot-unix-bunx-lease-abcd"),
+            Some(true)
+        );
+        assert_eq!(
+            snapshot_dir_lease_is_live(".bunx-snapshot-tcp-41234-0000000000001234"),
+            Some(true)
+        );
         let leases_dir = bucket.join(BUNX_LEASES_DIR);
         let pub_v2_name = pub_v2.file_name().unwrap().to_str().unwrap();
         let synthetic_lease = leases_dir.join(format!("{pub_v2_name}--live0001"));
@@ -2166,11 +2164,6 @@ mod tests {
         );
         assert!(pub_v4.is_dir());
         assert!(pub_v5.is_dir());
-        release_active_lease();
-        assert!(
-            !snapshot.exists(),
-            "private snapshot must be removed on release"
-        );
         let _ = fs::remove_file(&synthetic_lease);
         {
             let _lock = try_lock_bucket(&bucket, false).unwrap();

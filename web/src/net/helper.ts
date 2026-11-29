@@ -67,8 +67,6 @@ function tagPackageFetch(request: NetRequest, packagePolicyToken: string): NetRe
 }
 
 const BUNX_LEASE_PREFIX = "\0bunx-lease-";
-const BUNX_LEASE_CHANNEL = "bun-wasm:bunx-leases";
-const BUNX_BROADCAST_PROBE_MS = 100;
 const UNIX_EADDRINUSE = 3;
 const UNIX_EBADF = 8;
 const UNIX_ECANCELED = 11;
@@ -86,9 +84,6 @@ interface BunxLeaseState {
 
 const packagePolicyTokens = new WeakMap<RuntimeNetworkHelper, string>();
 const bunxLeaseStates = new WeakMap<RuntimeNetworkHelper, BunxLeaseState>();
-const localBunxLeases = new Set<string>();
-const pendingLeaseProbes = new Map<string, () => void>();
-let leaseChannel: BroadcastChannel | null = null;
 
 function replySync(reply: SharedArrayBuffer, status: number, value = 0): void {
   const cells = new Int32Array(reply);
@@ -98,120 +93,31 @@ function replySync(reply: SharedArrayBuffer, status: number, value = 0): void {
   Atomics.notify(cells, 0);
 }
 
-function ensureLeaseChannel(): BroadcastChannel | null {
-  if (typeof BroadcastChannel !== "function") return null;
-  if (leaseChannel) return leaseChannel;
-  const channel = new BroadcastChannel(BUNX_LEASE_CHANNEL);
-  channel.onmessage = (event: MessageEvent<unknown>) => {
-    const data = event.data;
-    if (!data || typeof data !== "object" || !("type" in data) || !("name" in data) || !("nonce" in data)) return;
-    if (typeof data.name !== "string" || typeof data.nonce !== "string") return;
-    if (data.type === "ping" && localBunxLeases.has(data.name)) {
-      channel.postMessage({ type: "alive", name: data.name, nonce: data.nonce });
-      return;
-    }
-    if (data.type === "alive") pendingLeaseProbes.get(data.nonce)?.();
-  };
-  leaseChannel = channel;
-  return channel;
-}
-
-function maybeCloseLeaseChannel(): void {
-  if (!leaseChannel || localBunxLeases.size > 0 || pendingLeaseProbes.size > 0) return;
-  leaseChannel.close();
-  leaseChannel = null;
-}
-
-function probeLeaseViaBroadcast(lockName: string): Promise<boolean> {
-  if (localBunxLeases.has(lockName)) return Promise.resolve(true);
-  const channel = ensureLeaseChannel();
-  if (!channel) return Promise.resolve(false);
-  return new Promise<boolean>((resolve) => {
-    const nonce = crypto.randomUUID();
-    const finish = (alive: boolean) => {
-      if (!pendingLeaseProbes.delete(nonce)) return;
-      clearTimeout(timer);
-      maybeCloseLeaseChannel();
-      resolve(alive);
-    };
-    const timer = setTimeout(() => finish(false), BUNX_BROADCAST_PROBE_MS);
-    pendingLeaseProbes.set(nonce, () => finish(true));
-    channel.postMessage({ type: "ping", name: lockName, nonce });
-  });
-}
-
 function releaseBunxLeases(state: BunxLeaseState): void {
   state.disposed = true;
   for (const entry of state.active.values()) entry.release();
   state.active.clear();
 }
 
-function completeDeadProbe(state: BunxLeaseState, id: number, reply: SharedArrayBuffer): void {
-  if (state.disposed) {
+function handleBunxLeaseListen(
+  state: BunxLeaseState,
+  id: number,
+  path: string,
+  probeOnly: boolean,
+  reply: SharedArrayBuffer,
+): void {
+  if (state.disposed || state.active.has(id)) {
     replySync(reply, -1, UNIX_EBADF);
     return;
   }
-  state.active.set(id, { release: () => {}, done: Promise.resolve() });
-  replySync(reply, 0, 0);
-}
-
-function handleBunxLeaseProbe(state: BunxLeaseState, id: number, lockName: string, reply: SharedArrayBuffer): void {
-  if (localBunxLeases.has(lockName)) {
-    replySync(reply, -1, UNIX_EADDRINUSE);
-    return;
-  }
-  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  const finishBroadcastProbe = () => {
-    void probeLeaseViaBroadcast(lockName).then((alive) => {
-      if (alive) {
-        replySync(reply, -1, UNIX_EADDRINUSE);
-        return;
-      }
-      completeDeadProbe(state, id, reply);
-    }, () => replySync(reply, -1, UNIX_ECANCELED));
-  };
-  if (!locks) {
-    if (typeof BroadcastChannel !== "function") {
-      replySync(reply, -1, UNIX_ENOTSUP);
-      return;
-    }
-    finishBroadcastProbe();
-    return;
-  }
-  void locks.request(lockName, { ifAvailable: true }, (lock) => {
-    if (!lock) {
-      replySync(reply, -1, UNIX_EADDRINUSE);
-      return;
-    }
-    finishBroadcastProbe();
-  }).catch(() => replySync(reply, -1, UNIX_ECANCELED));
-}
-
-function handleBunxLeaseAcquire(state: BunxLeaseState, id: number, lockName: string, reply: SharedArrayBuffer): void {
-  if (localBunxLeases.has(lockName)) {
-    replySync(reply, -1, UNIX_EADDRINUSE);
-    return;
-  }
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   if (!locks) {
-    if (typeof BroadcastChannel !== "function") {
-      replySync(reply, -1, UNIX_ENOTSUP);
-      return;
-    }
-    localBunxLeases.add(lockName);
-    ensureLeaseChannel();
-    state.active.set(id, {
-      release: () => {
-        localBunxLeases.delete(lockName);
-        maybeCloseLeaseChannel();
-      },
-      done: Promise.resolve(),
-    });
-    replySync(reply, 0, 0);
+    replySync(reply, -1, UNIX_ENOTSUP);
     return;
   }
-  let releaseLock!: () => void;
-  const held = new Promise<void>(resolve => { releaseLock = resolve; });
+  const lockName = `bun-wasm:${path.slice(1)}`;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
   let markDone!: () => void;
   const done = new Promise<void>(resolve => { markDone = resolve; });
   let replied = false;
@@ -226,41 +132,19 @@ function handleBunxLeaseAcquire(state: BunxLeaseState, id: number, lockName: str
       replySync(reply, -1, UNIX_EBADF);
       return;
     }
-    localBunxLeases.add(lockName);
-    ensureLeaseChannel();
-    state.active.set(id, {
-      release: () => {
-        localBunxLeases.delete(lockName);
-        maybeCloseLeaseChannel();
-        releaseLock();
-      },
-      done,
-    });
+    if (probeOnly) {
+      state.active.set(id, { release: () => {}, done });
+      replied = true;
+      replySync(reply, 0, 0);
+      return;
+    }
+    state.active.set(id, { release, done });
     replied = true;
     replySync(reply, 0, 0);
     return held;
   }).catch(() => {
     if (!replied) replySync(reply, -1, UNIX_ECANCELED);
   }).finally(markDone);
-}
-
-function handleBunxLeaseListen(
-  state: BunxLeaseState,
-  id: number,
-  path: string,
-  probeOnly: boolean,
-  reply: SharedArrayBuffer,
-): void {
-  if (state.disposed || state.active.has(id)) {
-    replySync(reply, -1, UNIX_EBADF);
-    return;
-  }
-  const lockName = `bun-wasm:${path.slice(1)}`;
-  if (probeOnly) {
-    handleBunxLeaseProbe(state, id, lockName, reply);
-    return;
-  }
-  handleBunxLeaseAcquire(state, id, lockName, reply);
 }
 
 function handleBunxLeaseClose(state: BunxLeaseState, id: number, reply: SharedArrayBuffer): boolean {

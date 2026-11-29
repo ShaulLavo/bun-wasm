@@ -170,12 +170,11 @@ test("bunx abstract leases use origin-wide Web Locks across independent network 
     await Promise.resolve();
     await Promise.resolve();
     expect(await sendAndWait(bunA, { type: "unix-listen", id: 2, path, unlinkOnClose: false })).toEqual([0, 0]);
-    // Even without Web Locks, BroadcastChannel fallback answers liveness probes and releases on close.
+    // Without Web Locks, return ENOTSUP (58) so the guest fails closed instead of using timeouts.
     Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
     const fallbackPath = "\0bunx-lease-feedfacecafebeef";
-    expect(await sendAndWait(bunA, { type: "unix-listen", id: 3, path: fallbackPath, unlinkOnClose: false })).toEqual([0, 0]);
-    expect(await sendAndWait(bunA, { type: "unix-listen", id: 4, path: fallbackPath, unlinkOnClose: true })).toEqual([-1, 3]);
-    expect(await sendAndWait(bunA, { type: "unix-close", id: 3 })).toEqual([0, 0]);
+    expect(await sendAndWait(bunA, { type: "unix-listen", id: 3, path: fallbackPath, unlinkOnClose: false })).toEqual([-1, 58]);
+    expect(await sendAndWait(bunA, { type: "unix-listen", id: 4, path: fallbackPath, unlinkOnClose: true })).toEqual([-1, 58]);
   } finally {
     disposeBunNetworkHelper(bunA);
     disposeBunNetworkHelper(bunB);
