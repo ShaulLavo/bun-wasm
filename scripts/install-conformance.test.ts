@@ -1773,6 +1773,22 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     assert.equal((await noTmpHold).trim(), "payload:3.0.0");
     assert.deepEqual(readdirSync(callerTmp), [], "private bunx snapshot must be removed on exit");
 
+    // An abruptly killed snapshot caller's `.bunx-snapshot-*` must be reclaimed on the next run.
+    rmSync(join(killedDir, "ready.txt"), { force: true });
+    rmSync(join(killedDir, "go.txt"), { force: true });
+    chmodSync(leasesDir, 0o555);
+    chmodSync(cacheLeasesDir, 0o555);
+    const killedSnap = spawnPmChild(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], callerEnv);
+    const killedSnapExit = new Promise<void>(resolveExit => { killedSnap.once("close", () => resolveExit()); });
+    await waitForFile(join(killedDir, "ready.txt"), "killed snapshot hold-cli to start");
+    killedSnap.kill("SIGKILL");
+    await killedSnapExit;
+    assert.equal(readdirSync(callerTmp).filter(n => n.startsWith(".bunx-snapshot-")).length, 1);
+    assert.equal((await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], callerEnv)).trim(), "payload:2.0.0");
+    assert.deepEqual(readdirSync(callerTmp), [], "abandoned bunx snapshot must be reclaimed by subsequent run");
+    chmodSync(leasesDir, 0o755);
+    chmodSync(cacheLeasesDir, 0o755);
+
     // Two separate guests with private `/tmp` preopens sharing one cache (even at different mount points):
     // when both cache-local lease dirs are read-only, the reader snapshots into its private `/tmp` so
     // the writer's refreshes cannot evict files out from under it.

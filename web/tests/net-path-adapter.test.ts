@@ -158,10 +158,11 @@ test("bunx abstract leases use origin-wide Web Locks across independent network 
   };
   try {
     const path = "\0bunx-lease-deadbeefcafebabe";
-    // Helper A acquires the lease; helper B (a separate tab/namespace) sees EADDRINUSE (3).
+    // Helper A acquires the lease; helper B (a separate tab/namespace) sees EADDRINUSE (3) on both acquire and probe.
     expect(await sendAndWait(bunA, { type: "unix-listen", id: 1, path, unlinkOnClose: false })).toEqual([0, 0]);
     expect(await sendAndWait(bunB, { type: "unix-listen", id: 1, path, unlinkOnClose: false })).toEqual([-1, 3]);
-    // Closing on helper A releases the lock before the reply completes so helper B can bind immediately.
+    expect(await sendAndWait(bunB, { type: "unix-listen", id: 1, path, unlinkOnClose: true })).toEqual([-1, 3]);
+    // Closing on helper A releases the lock before the reply completes so helper B can probe dead and bind immediately.
     expect(await sendAndWait(bunA, { type: "unix-close", id: 1 })).toEqual([0, 0]);
     expect(await sendAndWait(bunB, { type: "unix-listen", id: 2, path, unlinkOnClose: false })).toEqual([0, 0]);
     // Disposing helper B releases its active lease so helper A can bind again.
@@ -169,6 +170,12 @@ test("bunx abstract leases use origin-wide Web Locks across independent network 
     await Promise.resolve();
     await Promise.resolve();
     expect(await sendAndWait(bunA, { type: "unix-listen", id: 2, path, unlinkOnClose: false })).toEqual([0, 0]);
+    // Even without Web Locks, BroadcastChannel fallback answers liveness probes and releases on close.
+    Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    const fallbackPath = "\0bunx-lease-feedfacecafebeef";
+    expect(await sendAndWait(bunA, { type: "unix-listen", id: 3, path: fallbackPath, unlinkOnClose: false })).toEqual([0, 0]);
+    expect(await sendAndWait(bunA, { type: "unix-listen", id: 4, path: fallbackPath, unlinkOnClose: true })).toEqual([-1, 3]);
+    expect(await sendAndWait(bunA, { type: "unix-close", id: 3 })).toEqual([0, 0]);
   } finally {
     disposeBunNetworkHelper(bunA);
     disposeBunNetworkHelper(bunB);

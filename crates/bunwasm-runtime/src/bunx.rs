@@ -1300,7 +1300,9 @@ fn abstract_lease_is_alive(id: &str) -> bool {
         return true;
     }
     let abstract_name = format!("\0{id}");
-    let probe = host::listen_path(&abstract_name, 0);
+    // Flag 1 marks a liveness probe (never retained as a new lease) so browser hosts
+    // check both Web Locks and BroadcastChannel responders across tabs.
+    let probe = host::listen_path(&abstract_name, 1);
     if probe >= 0 {
         let _ = host::close(probe);
         return false;
@@ -1481,7 +1483,36 @@ fn snapshot_base_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn snapshot_ready_entry(entry: &Path) -> Result<PathBuf> {
+const BUNX_SNAPSHOT_PREFIX: &str = ".bunx-snapshot-";
+const BUNX_SNAPSHOT_LEASE_FILE: &str = ".bunx-snapshot-lease";
+
+fn reclaim_abandoned_snapshots_in(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !name.starts_with(BUNX_SNAPSHOT_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let lease_file = path.join(BUNX_SNAPSHOT_LEASE_FILE);
+        if lease_file.is_file() && !lease_is_live(&lease_file) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+fn reclaim_abandoned_snapshots() {
+    for base in snapshot_base_dirs() {
+        reclaim_abandoned_snapshots_in(&base);
+    }
+}
+
+fn snapshot_ready_entry(entry: &Path, lease_payload: Option<&str>) -> Result<PathBuf> {
+    reclaim_abandoned_snapshots();
     let bases = snapshot_base_dirs();
     if bases.is_empty() {
         return Err(format!(
@@ -1494,10 +1525,17 @@ fn snapshot_ready_entry(entry: &Path) -> Result<PathBuf> {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).map_err(|e| e.to_string())?;
         let snapshot = base.join(format!(
-            ".bunx-snapshot-{:016x}",
+            "{BUNX_SNAPSHOT_PREFIX}{:016x}",
             u64::from_le_bytes(random)
         ));
-        match copy_tree_dir(entry, &snapshot, entry, &snapshot) {
+        let copied = copy_tree_dir(entry, &snapshot, entry, &snapshot).and_then(|()| {
+            let Some(payload) = lease_payload else {
+                return Ok(());
+            };
+            fs::write(snapshot.join(BUNX_SNAPSHOT_LEASE_FILE), payload.as_bytes())
+                .map_err(|e| e.to_string())
+        });
+        match copied {
             Ok(()) => return Ok(snapshot),
             Err(err) => {
                 let _ = fs::remove_dir_all(&snapshot);
@@ -1519,11 +1557,11 @@ fn replace_active_lease(next: ActiveBunxLease) {
     if let Some(lease_path) = prev.lease_path {
         let _ = fs::remove_file(&lease_path);
     }
-    if let Some(listener) = prev.listener {
-        let _ = host::close(listener);
-    }
     if let Some(snapshot_dir) = prev.snapshot_dir {
         let _ = fs::remove_dir_all(&snapshot_dir);
+    }
+    if let Some(listener) = prev.listener {
+        let _ = host::close(listener);
     }
 }
 
@@ -1540,10 +1578,12 @@ fn lease_or_snapshot_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -
         Some((_, LeaseHandle::Tcp(port))) => Some(format!("tcp:{port}\n")),
         None => None,
     };
-    if let Some(payload) = payload {
+    if let Some(payload_text) = payload.as_deref() {
         let written = lease_locations(bucket, entry_name)
             .into_iter()
-            .find_map(|(dir, prefix)| try_write_lease_in_dir(&dir, &prefix, payload.as_bytes()));
+            .find_map(|(dir, prefix)| {
+                try_write_lease_in_dir(&dir, &prefix, payload_text.as_bytes())
+            });
         if let Some(lease_path) = written {
             replace_active_lease(ActiveBunxLease {
                 lease_path: Some(lease_path),
@@ -1554,20 +1594,25 @@ fn lease_or_snapshot_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -
             });
             return Ok(entry.to_path_buf());
         }
-        if let Some((listener, _)) = lease {
-            let _ = host::close(listener);
-        }
     }
     // Either no process-lifetime lease mechanism is available or no shared lease directory
-    // is writable: isolate execution in a private snapshot rather than writing an immortal
-    // marker or running unleased on a cache entry that a later refresh may prune.
-    let snapshot = snapshot_ready_entry(entry)?;
+    // is writable: isolate execution in a private snapshot, attaching our live lease handle
+    // when available so later runs reclaim abandoned snapshots after abrupt termination.
+    let snapshot = match snapshot_ready_entry(entry, payload.as_deref()) {
+        Ok(path) => path,
+        Err(err) => {
+            if let Some((listener, _)) = lease {
+                let _ = host::close(listener);
+            }
+            return Err(err);
+        }
+    };
     replace_active_lease(ActiveBunxLease {
         lease_path: None,
         snapshot_dir: Some(snapshot.clone()),
         bucket: bucket.to_path_buf(),
         name: name.to_owned(),
-        listener: None,
+        listener: lease.map(|(listener, _)| listener),
     });
     Ok(snapshot)
 }
@@ -1741,6 +1786,7 @@ fn resolved_install_fingerprint(staging: &Path, name: &str) -> Result<Option<Str
 }
 
 fn prune_old_ready_entries_locked(bucket: &Path, name: &str, keep: usize) {
+    reclaim_abandoned_snapshots();
     if !leases_dir_writable(bucket) {
         return;
     }
