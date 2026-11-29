@@ -1482,6 +1482,44 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
       writeFileSync(join(traversalDir, "fixture-tool/bin.js"), 'console.log("escaped");\n');
       await runPm(target, traversalDir, ["x", "--no-install", "../fixture-tool"], {}, 1);
 
+      // `bun x` must accept UTF-8 BOM `package.json` manifests for both local and cached packages.
+      const bomLocalDir = join(directory, "bunx-bom-manifest");
+      mkdirSync(join(bomLocalDir, "node_modules/bom-tool"), { recursive: true });
+      const bomManifest = Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(JSON.stringify({ name: "bom-tool", version: "1.0.0", bin: { "bom-tool": "bin.js" } })),
+      ]);
+      writeFileSync(join(bomLocalDir, "node_modules/bom-tool/package.json"), bomManifest);
+      writeFileSync(join(bomLocalDir, "node_modules/bom-tool/bin.js"), 'console.log("bom-local-ok");\n');
+      const bomLocalOut = await runPm(target, bomLocalDir, ["x", "--no-install", "bom-tool"]);
+      assert.equal(bomLocalOut.trim(), "bom-local-ok");
+
+      const bomTarManifest = Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(JSON.stringify({ name: "bom-cached", version: "1.0.0", bin: { "bom-cached": "cli.js" } })),
+      ]);
+      const bomReg = await createRegistry([
+        packageFixture(
+          "bom-cached",
+          "1.0.0",
+          { bin: { "bom-cached": "cli.js" } },
+          "module.exports = 1;\n",
+          [
+            tarEntry("package/package.json", bomTarManifest),
+            tarEntry("package/cli.js", '#!/usr/bin/env bun\nconsole.log("bom-cached-ok");\n'),
+          ],
+        ),
+      ]);
+      try {
+        const bomCachedOut = await runPm(target, bomLocalDir, ["x", "bom-cached@1.0.0"], {
+          NPM_CONFIG_REGISTRY: bomReg.base,
+          BUN_INSTALL_CACHE_DIR: "/bom-cached-dir",
+        });
+        assert.equal(bomCachedOut.trim(), "bom-cached-ok");
+      } finally {
+        await bomReg.close();
+      }
+
       // Escaped `cache=\${CACHE_NAME}` and quoted `"cache"=literal-cache` in `$HOME/.npmrc` must match
       // `bun pm cache` because `bun x` parses `.npmrc` with upstream `bun_ini::load_npmrc_config`.
       for (const [label, line, expectedRel] of [

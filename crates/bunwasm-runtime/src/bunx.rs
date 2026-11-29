@@ -987,13 +987,58 @@ fn install_into_staging(
     publish_staging(staging, bucket, name)
 }
 
+fn decode_graph_value(value: &Value, nodes: &[Value], depth: usize) -> Result<Value> {
+    if depth > 128 {
+        return Err("Package manifest exceeds nesting limit".into());
+    }
+    match value[0].as_u64() {
+        Some(0) => Ok(value[1].clone()),
+        Some(4) => {
+            serde_json::from_str(value[1].as_str().unwrap_or("null")).map_err(|e| e.to_string())
+        }
+        Some(5) => decode_graph_string(value)
+            .map(Value::String)
+            .ok_or_else(|| "Invalid UTF-16 string in package manifest".into()),
+        Some(1) => {
+            let idx = value[1].as_u64().ok_or("Invalid data reference")? as usize;
+            let node = nodes.get(idx).ok_or("Out-of-bounds data reference")?;
+            decode_graph_node(node, nodes, depth + 1)
+        }
+        _ => Err("Unsupported value in package manifest".into()),
+    }
+}
+
+fn decode_graph_node(node: &Value, nodes: &[Value], depth: usize) -> Result<Value> {
+    let items = node[1]
+        .as_array()
+        .ok_or("Invalid parsed package manifest")?;
+    if node[0] == "array" {
+        return items
+            .iter()
+            .map(|item| decode_graph_value(item, nodes, depth))
+            .collect();
+    }
+    let mut object = serde_json::Map::new();
+    for item in items {
+        let key = decode_graph_value(&item[0], nodes, depth)?;
+        let key = key.as_str().ok_or("Invalid property name")?.to_owned();
+        object.insert(key, decode_graph_value(&item[1], nodes, depth)?);
+    }
+    Ok(Value::Object(object))
+}
+
 fn read_json(path: &Path, parser: &dyn Transpiler) -> Result<Value> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-    let normalized = parser
-        .transpile(&path.to_string_lossy(), &text, crate::Loader::Json)
-        .unwrap_or(text);
-    serde_json::from_str(&normalized).map_err(|e| format!("{}: {e}", path.display()))
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let decoded = decode_utf_bom(&bytes);
+    let graph_raw = parser
+        .parse_data(&decoded, "JSON")
+        .map_err(|e| format!("{}: {}", path.display(), e.message))?;
+    let graph: Value =
+        serde_json::from_str(&graph_raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    let nodes = graph["nodes"]
+        .as_array()
+        .ok_or_else(|| format!("{}: invalid parsed JSON graph", path.display()))?;
+    decode_graph_value(&graph["root"], nodes, 0).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn binary_entry(name: &str, file: &str) -> Option<(String, PathBuf)> {
