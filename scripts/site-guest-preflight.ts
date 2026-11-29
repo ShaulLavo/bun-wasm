@@ -14,6 +14,7 @@ const guests = [
   { build: "quickjs", variable: "BUN_WASM" },
   { build: "jsc", variable: "JSC_WASM" },
   { build: "tools", variable: "BUN_TOOLS_WASM" },
+  { build: "pm", variable: "BUN_PM_WASM" },
 ] as const;
 
 const runtimeDirectory = "crates/bunwasm-runtime/src/js";

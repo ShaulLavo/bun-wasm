@@ -22,7 +22,7 @@ afterEach(async () => {
 const runtime = "crates/bunwasm-runtime/src/js/worker_threads.ts";
 const embedded = [runtime, "crates/bunwasm-runtime/src/js/worker_codec.ts", "crates/bunwasm-runtime/build/polyfills.rs",
   "scripts/transpile-runtime.ts", "scripts/generate-bun-wrap.ts", "scripts/generate-direct-stream.ts", "web/src/native-direct-stream.ts"];
-const builds: readonly GuestBuild[] = ["browser", "quickjs", "jsc", "tools"];
+const builds: readonly GuestBuild[] = ["browser", "quickjs", "jsc", "tools", "pm"];
 
 async function put(root: string, path: string, content: string | Uint8Array): Promise<void> {
   await mkdir(dirname(join(root, path)), { recursive: true });
