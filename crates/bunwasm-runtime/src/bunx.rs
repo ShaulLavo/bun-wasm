@@ -283,15 +283,39 @@ fn expand_home_path(raw: &str, home: Option<&str>) -> PathBuf {
     PathBuf::from(raw)
 }
 
-/// Match upstream `Api::BunInstall::resolve_path(dir, path)`:
-/// expand leading `~` / `~/` against `HOME` when non-empty, then resolve relative
-/// paths against `base_dir` when `base_dir` is absolute.
+fn normalize_with_base(base_dir: &Path, path: &Path) -> PathBuf {
+    let path_bytes = path.as_os_str().as_encoded_bytes();
+    if path_bytes.is_empty() {
+        return PathBuf::new();
+    }
+    if !path.is_absolute() && !base_dir.is_absolute() {
+        return path.to_path_buf();
+    }
+    let base_bytes = if base_dir.is_absolute() {
+        base_dir.as_os_str().as_encoded_bytes()
+    } else {
+        b"/"
+    };
+    let mut buf = bun_paths::path_buffer_pool::get();
+    let joined = bun_paths::resolve_path::join_abs_string_buf_checked::<
+        bun_paths::resolve_path::platform::Auto,
+    >(base_bytes, &mut buf[..], &[path_bytes]);
+    match joined {
+        Some(normalized) => PathBuf::from(String::from_utf8_lossy(normalized).into_owned()),
+        None if path.is_absolute() => path.to_path_buf(),
+        None => base_dir.join(path),
+    }
+}
+
+/// Match upstream `Api::BunInstall::resolve_path(dir, path)` + `join_abs_string_buf_checked`:
+/// expand leading `~` / `~/` against `HOME` when non-empty, resolve relative paths against
+/// `base_dir` when `base_dir` is absolute, and lexically normalize `.` / `..`.
 fn resolve_config_path(base_dir: &Path, raw: &str, home: Option<&str>) -> PathBuf {
     let expanded = expand_home_path(raw, home);
-    if expanded.as_os_str().is_empty() || expanded.is_absolute() || !base_dir.is_absolute() {
+    if expanded.as_os_str().is_empty() {
         return expanded;
     }
-    base_dir.join(expanded)
+    normalize_with_base(base_dir, &expanded)
 }
 
 fn decode_graph_string(val: &Value) -> Option<String> {
@@ -346,8 +370,135 @@ fn parse_bunfig_cache_dir(bytes: &[u8], parser: &dyn Transpiler) -> Option<Strin
     (!dir.is_empty()).then_some(dir)
 }
 
+fn find_closing_brace(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut idx = start;
+    let mut depth: usize = 1;
+    while idx < bytes.len() && depth > 0 {
+        match bytes[idx] {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        if depth > 0 {
+            idx += 1;
+        }
+    }
+    (depth == 0).then_some(idx)
+}
+
+/// Match upstream `bun_ini::expand_env_vars`:
+/// `${VAR}` leaves literal text when unset; `${VAR?}` expands to empty when unset.
+fn expand_npmrc_env_vars<F>(val: &str, lookup_env: &F) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if !val.contains("${") {
+        return val.to_owned();
+    }
+    let bytes = val.as_bytes();
+    let mut out = String::with_capacity(val.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'$'
+            && bytes.get(idx + 1) == Some(&b'{')
+            && let Some(end) = find_closing_brace(bytes, idx + 2)
+        {
+            let raw_name = &val[idx + 2..end];
+            let (name, optional) = match raw_name.strip_suffix('?') {
+                Some(stripped) => (stripped, true),
+                None => (raw_name, false),
+            };
+            if let Some(expanded) = lookup_env(name) {
+                out.push_str(&expanded);
+            } else if !optional {
+                out.push_str(&val[idx..=end]);
+            }
+            idx = end + 1;
+            continue;
+        }
+        let ch = val[idx..].chars().next().unwrap();
+        out.push(ch);
+        idx += ch.len_utf8();
+    }
+    out
+}
+
+fn parse_npmrc_unquoted_value(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some(next @ ('\\' | ';' | '#' | '$')) => out.push(next),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            }
+            continue;
+        }
+        if ch == ';' || ch == '#' {
+            break;
+        }
+        out.push(ch);
+    }
+    let trimmed = out.trim_end();
+    if matches!(trimmed, "true" | "false" | "null") {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn parse_npmrc_value<F>(raw: &str, lookup_env: &F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let trimmed = raw.trim();
+    let unquoted = if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        serde_json::from_str::<String>(trimmed)
+            .unwrap_or_else(|_| trimmed[1..trimmed.len() - 1].to_owned())
+    } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else {
+        parse_npmrc_unquoted_value(trimmed)?
+    };
+    Some(expand_npmrc_env_vars(&unquoted, lookup_env))
+}
+
+/// Match upstream `bun_ini::load_npmrc_config` for top-level `cache=...`.
+fn parse_npmrc_cache_dir_with<F>(bytes: &[u8], lookup_env: &F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let text = core::str::from_utf8(trimmed).ok()?;
+    let mut in_section = false;
+    let mut cache_dir: Option<String> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_section = true;
+            continue;
+        }
+        if in_section {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "cache" {
+            cache_dir = parse_npmrc_value(value, lookup_env);
+        }
+    }
+    cache_dir.filter(|dir| !dir.is_empty())
+}
+
 /// Match upstream `PackageManagerDirectories::fetch_cache_directory_path`:
-/// `BUN_INSTALL_CACHE_DIR` > user `.bunfig.toml` `[install.cache] dir` > `$BUN_INSTALL/install/cache`
+/// `BUN_INSTALL_CACHE_DIR` > user `.bunfig.toml` / `.npmrc` cache > `$BUN_INSTALL/install/cache`
 /// > `($XDG_CACHE_HOME || $HOME)/.bun/install/cache` > `<cwd>/node_modules/.bun-cache`.
 fn resolve_cache_dir_with<F>(cwd: &Path, configured: Option<&Path>, lookup_env: F) -> PathBuf
 where
@@ -357,34 +508,42 @@ where
     let home = env_var("HOME");
     let home_ref = home.as_deref();
     if let Some(dir) = env_var("BUN_INSTALL_CACHE_DIR") {
-        return cwd.join(expand_home_path(&dir, home_ref));
+        return resolve_config_path(cwd, &dir, home_ref);
     }
     if let Some(dir) = configured.filter(|val| !val.as_os_str().is_empty()) {
-        return cwd.join(dir);
+        return normalize_with_base(cwd, dir);
     }
     if let Some(bun_install) = env_var("BUN_INSTALL") {
-        return cwd
-            .join(expand_home_path(&bun_install, home_ref))
-            .join("install/cache");
+        return resolve_config_path(cwd, &bun_install, home_ref).join("install/cache");
     }
     if let Some(base) = env_var("XDG_CACHE_HOME").or(home.clone()) {
-        return cwd
-            .join(expand_home_path(&base, home_ref))
-            .join(".bun/install/cache");
+        return resolve_config_path(cwd, &base, home_ref).join(".bun/install/cache");
     }
-    cwd.join("node_modules/.bun-cache")
+    normalize_with_base(cwd, Path::new("node_modules/.bun-cache"))
+}
+
+/// Match upstream `PackageManager::user_cache_directory`:
+/// prefer user `.bunfig.toml` `[install.cache] dir`, else user `.npmrc` `cache=...`.
+fn user_configured_cache_dir(cwd: &Path, parser: &dyn Transpiler) -> Option<PathBuf> {
+    let lookup_env = |name: &str| std::env::var(name).ok();
+    let home = lookup_env("HOME").filter(|h| !h.is_empty());
+    if let Some(config_path) = user_bunfig_path_with(&lookup_env)
+        && let Ok(bytes) = fs::read(&config_path)
+        && let Some(raw) = parse_bunfig_cache_dir(&bytes, parser)
+    {
+        let config_dir = config_path.parent().unwrap_or_else(|| Path::new(""));
+        return Some(resolve_config_path(config_dir, &raw, home.as_deref()));
+    }
+    let npmrc_path = user_npmrc_path_with(cwd, &lookup_env, &Path::exists)?;
+    let bytes = fs::read(&npmrc_path).ok()?;
+    let raw = parse_npmrc_cache_dir_with(&bytes, &lookup_env)?;
+    let npmrc_dir = npmrc_path.parent().unwrap_or_else(|| Path::new(""));
+    Some(resolve_config_path(npmrc_dir, &raw, home.as_deref()))
 }
 
 fn cache_dir(cwd: &Path, parser: &dyn Transpiler) -> PathBuf {
-    let lookup_env = |name: &str| std::env::var(name).ok();
-    let home = lookup_env("HOME").filter(|h| !h.is_empty());
-    let configured = user_bunfig_path_with(&lookup_env).and_then(|config_path| {
-        let bytes = fs::read(&config_path).ok()?;
-        let raw = parse_bunfig_cache_dir(&bytes, parser)?;
-        let config_dir = config_path.parent().unwrap_or_else(|| Path::new(""));
-        Some(resolve_config_path(config_dir, &raw, home.as_deref()))
-    });
-    resolve_cache_dir_with(cwd, configured.as_deref(), lookup_env)
+    let configured = user_configured_cache_dir(cwd, parser);
+    resolve_cache_dir_with(cwd, configured.as_deref(), |name| std::env::var(name).ok())
 }
 
 fn registry_key() -> String {
@@ -527,7 +686,7 @@ where
 {
     let dir = absolute_env_path_with("XDG_CONFIG_HOME", lookup_env)
         .or_else(|| absolute_env_path_with("HOME", lookup_env))?;
-    Some(dir.join(".bunfig.toml"))
+    Some(normalize_with_base(&dir, Path::new(".bunfig.toml")))
 }
 
 fn read_distinct_file(path: Option<&Path>, exclude: Option<&Path>) -> Option<Vec<u8>> {
@@ -559,13 +718,13 @@ where
         return Some(userconfig);
     }
     if let Some(xdg) = absolute_env_path_with("XDG_CONFIG_HOME", lookup_env) {
-        let candidate = xdg.join(".npmrc");
+        let candidate = normalize_with_base(&xdg, Path::new(".npmrc"));
         if exists(&candidate) {
             return Some(candidate);
         }
     }
     let home = absolute_env_path_with("HOME", lookup_env)?;
-    Some(home.join(".npmrc"))
+    Some(normalize_with_base(&home, Path::new(".npmrc")))
 }
 
 fn user_npmrc_bytes(cwd: &Path, exclude: Option<&Path>) -> Option<Vec<u8>> {
@@ -1108,6 +1267,32 @@ mod tests {
         assert_eq!(
             user_npmrc_path_with(cwd, &tilde_userconfig, &|_| true),
             Some(PathBuf::from("/home/u/custom.npmrc"))
+        );
+        // Dot-dot segments in config paths normalize lexically even when intermediate dirs do not exist.
+        let dotdot_userconfig = |k: &str| match k {
+            "NPM_CONFIG_USERCONFIG" => Some("~/unused/../custom.npmrc".to_owned()),
+            "HOME" => Some("/home/u".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            user_npmrc_path_with(cwd, &dotdot_userconfig, &|_| true),
+            Some(PathBuf::from("/home/u/custom.npmrc"))
+        );
+        assert_eq!(
+            parse_npmrc_cache_dir_with(b"cache=npmrc-cache # trailing comment\n", &|_| None)
+                .as_deref(),
+            Some("npmrc-cache")
+        );
+        assert_eq!(
+            parse_npmrc_cache_dir_with(b"cache=\"${MY_CACHE}/sub\"\n", &|k| {
+                (k == "MY_CACHE").then(|| "/opt/cache".to_owned())
+            })
+            .as_deref(),
+            Some("/opt/cache/sub")
+        );
+        assert_eq!(
+            parse_npmrc_cache_dir_with(b"cache=/first\ncache=false\n", &|_| None),
+            None
         );
     }
 }

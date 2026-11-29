@@ -1321,22 +1321,46 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
         await runPm(target, bunfigCacheDir, ["x", "--no-install", "rel-xdg-tool"], bunfigEnv, 1);
       }
 
-      // `NPM_CONFIG_USERCONFIG=~/custom.npmrc` must expand `~` in both the `bun x` cache key and delegated install.
+      // `NPM_CONFIG_USERCONFIG=~/custom.npmrc` and `~/unused/../custom.npmrc` (with no `unused` dir)
+      // must expand `~` and normalize `..` in both the `bun x` cache key and delegated install.
       const tildeCfgDir = join(directory, "bunx-tilde-userconfig");
       mkdirSync(join(tildeCfgDir, "home"), { recursive: true });
       mkdirSync(join(tildeCfgDir, "project"), { recursive: true });
-      writeFileSync(join(tildeCfgDir, "home/custom.npmrc"), `registry=${xdgRelRegA.base}\n`);
-      const tildeEnv = {
+      for (const userconfig of ["~/custom.npmrc", "~/unused/../custom.npmrc"]) {
+        writeFileSync(join(tildeCfgDir, "home/custom.npmrc"), `registry=${xdgRelRegA.base}\n`);
+        const tildeEnv = {
+          HOME: "/home",
+          PWD: "/project",
+          NPM_CONFIG_USERCONFIG: userconfig,
+          BUN_INSTALL_CACHE_DIR: userconfig.includes("unused") ? "/dotdot-cache" : "/tilde-cache",
+        };
+        const tildeOutA = await runPm(target, tildeCfgDir, ["x", "rel-xdg-tool"], tildeEnv);
+        assert.equal(tildeOutA.trim(), "xdg-rel:A");
+        writeFileSync(join(tildeCfgDir, "home/custom.npmrc"), `registry=${xdgRelRegB.base}\n`);
+        const tildeOutB = await runPm(target, tildeCfgDir, ["x", "rel-xdg-tool"], tildeEnv);
+        assert.equal(tildeOutB.trim(), "xdg-rel:B");
+      }
+
+      // User `$HOME/.npmrc` `cache=npmrc-cache` must be honored by `bun x` (matching `bun pm cache`)
+      // when neither `BUN_INSTALL_CACHE_DIR` nor user `.bunfig.toml` specifies a cache directory.
+      const npmrcCacheDir = join(directory, "bunx-npmrc-cache");
+      mkdirSync(join(npmrcCacheDir, "home"), { recursive: true });
+      mkdirSync(join(npmrcCacheDir, "project"), { recursive: true });
+      writeFileSync(join(npmrcCacheDir, "home/.npmrc"), `registry=${xdgRelRegA.base}\ncache=npmrc-cache\n`);
+      const npmrcCacheEnv = {
         HOME: "/home",
         PWD: "/project",
-        NPM_CONFIG_USERCONFIG: "~/custom.npmrc",
-        BUN_INSTALL_CACHE_DIR: "/tilde-cache",
+        XDG_CONFIG_HOME: "",
+        BUN_INSTALL_CACHE_DIR: "",
+        BUN_INSTALL: "",
+        XDG_CACHE_HOME: "",
       };
-      const tildeOutA = await runPm(target, tildeCfgDir, ["x", "rel-xdg-tool"], tildeEnv);
-      assert.equal(tildeOutA.trim(), "xdg-rel:A");
-      writeFileSync(join(tildeCfgDir, "home/custom.npmrc"), `registry=${xdgRelRegB.base}\n`);
-      const tildeOutB = await runPm(target, tildeCfgDir, ["x", "rel-xdg-tool"], tildeEnv);
-      assert.equal(tildeOutB.trim(), "xdg-rel:B");
+      const reportedCache = (await runPm(target, npmrcCacheDir, ["pm", "cache"], npmrcCacheEnv)).trim();
+      assert.equal(reportedCache, "/home/npmrc-cache");
+      const npmrcRunOut = await runPm(target, npmrcCacheDir, ["x", "rel-xdg-tool"], npmrcCacheEnv);
+      assert.equal(npmrcRunOut.trim(), "xdg-rel:A");
+      assert.equal(existsSync(join(npmrcCacheDir, "home/npmrc-cache/bunx")), true);
+      assert.equal(existsSync(join(npmrcCacheDir, "home/.bun/install/cache")), false);
     } finally {
       await xdgRelRegA.close();
       await xdgRelRegB.close();
