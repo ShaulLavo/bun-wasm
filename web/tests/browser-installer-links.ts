@@ -152,17 +152,17 @@ async function createMutableHoldRegistry() {
   };
 }
 
-async function checkCrossTabLease(browserName: string, url: string) {
+async function checkCrossTabLease(browserName: string, engine: string, peerEngine: string, url: string) {
   const holdReg = await createMutableHoldRegistry();
   const browser = await task.launch(browserType(browserName));
   try {
     const context = await browser.newContext();
     const tab1 = await context.newPage();
     const tab2 = await context.newPage();
-    await navigateTestPage(tab1, `${url}?engine=browser&prompt=off`);
+    await navigateTestPage(tab1, `${url}?engine=${engine}&prompt=off`);
     assert.match(await ready(tab1), /ready/);
     await writeFile(tab1, "/home/user/bunfig.toml", `[install]\nregistry = ${JSON.stringify(holdReg.base)}\n`);
-    await navigateTestPage(tab2, `${url}?engine=quickjs&prompt=off`);
+    await navigateTestPage(tab2, `${url}?engine=${peerEngine}&prompt=off`);
     assert.match(await ready(tab2), /ready/);
 
     const runTab2 = async (cmd: string) => {
@@ -170,24 +170,50 @@ async function checkCrossTabLease(browserName: string, url: string) {
       assert.equal(result.code, 0, `${cmd}\n${result.output}`);
       return result.output;
     };
-    await runTab2("rm -f /home/user/ready.txt /home/user/go.txt");
-    const tab1Hold = run(tab1, "bun x rv-hold-cli@latest /home/user/go.txt /home/user/ready.txt");
-    const deadline = Date.now() + 60_000;
-    while (true) {
-      const probe = await run(tab2, "test -f /home/user/ready.txt");
-      if (probe.code === 0) break;
-      assert.ok(Date.now() < deadline, "timed out waiting for tab1 rv-hold-cli@latest to start");
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    const waitReady = async (label: string) => {
+      const deadline = Date.now() + 60_000;
+      while (true) {
+        if ((await run(tab2, "test -f /home/user/ready.txt")).code === 0) return;
+        assert.ok(Date.now() < deadline, `timed out waiting for ${label}`);
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    };
+    const cacheEnv = "BUN_INSTALL_CACHE_DIR=/home/user/bunx-cross-tab-cache";
+    await runTab2("mkdir -p /tmp && rm -rf /home/user/bunx-cross-tab-cache /home/user/ready.txt /home/user/go.txt");
+    const tab1Hold = run(tab1, `${cacheEnv} bun x rv-hold-cli@latest /home/user/go.txt /home/user/ready.txt`);
+    await waitReady("tab1 rv-hold-cli@latest to start");
     holdReg.setLatest("2.0.0");
-    assert.match(await runTab2("bun x rv-hold-cli@latest"), /payload:2\.0\.0/);
+    assert.match(await runTab2(`${cacheEnv} bun x rv-hold-cli@latest`), /payload:2\.0\.0/);
     holdReg.setLatest("3.0.0");
-    assert.match(await runTab2("bun x rv-hold-cli@latest"), /payload:3\.0\.0/);
+    assert.match(await runTab2(`${cacheEnv} bun x rv-hold-cli@latest`), /payload:3\.0\.0/);
     await runTab2("echo go > /home/user/go.txt");
     const heldResult = await tab1Hold;
     assert.equal(heldResult.code, 0, `tab1 hold failed\n${heldResult.output}`);
     assert.match(heldResult.output, /payload:1\.0\.0/);
-    console.log(`ok ${browserName}/cross-tab-lease: browser-tab bunx tree preserved through two quickjs-tab refreshes`);
+
+    // When Web Locks are unavailable, closing a holding tab abruptly must not leave an
+    // immortal marker lease that prevents subsequent refreshes from enforcing retention.
+    await runTab2("rm -f /home/user/ready.txt /home/user/go.txt");
+    await tab1.evaluate(() => {
+      Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    });
+    const noLocksHold = run(tab1, `${cacheEnv} bun x --no-install rv-hold-cli@latest /home/user/go.txt /home/user/ready.txt`).catch(() => null);
+    await waitReady("no-locks tab1 rv-hold-cli@latest to start");
+    await tab1.close();
+    await noLocksHold;
+    holdReg.setLatest("1.0.0");
+    assert.match(await runTab2(`${cacheEnv} bun x rv-hold-cli@latest`), /payload:1\.0\.0/);
+    holdReg.setLatest("2.0.0");
+    assert.match(await runTab2(`${cacheEnv} bun x rv-hold-cli@latest`), /payload:2\.0\.0/);
+    await writeFile(tab2, "/home/user/check-retained.ts", [
+      'import fs from "node:fs";',
+      'const root = "/home/user/bunx-cross-tab-cache/bunx";',
+      "const buckets = fs.readdirSync(root);",
+      'const ready = fs.readdirSync(`${root}/${buckets[0]}`).filter(name => name.startsWith("ready-"));',
+      'console.log("retained:", buckets.length, ready.length);',
+    ].join("\n"));
+    assert.match(await runTab2("bun run /home/user/check-retained.ts"), /retained: 1 2/);
+    console.log(`ok ${browserName}/${engine}: cross-tab bunx lease`);
   } finally {
     await browser.close();
     await holdReg.close();
@@ -209,11 +235,10 @@ try {
       total++;
       try { await check(browser, engine, url); }
       catch (error) { failures.push(`${browser}/${engine}`); console.error(`FAIL ${browser}/${engine}`, error); }
-    }
-    if (engines.includes("browser") && engines.includes("quickjs")) {
       total++;
-      try { await checkCrossTabLease(browser, url); }
-      catch (error) { failures.push(`${browser}/cross-tab-lease`); console.error(`FAIL ${browser}/cross-tab-lease`, error); }
+      const peerEngine = engine === "browser" && engines.includes("quickjs") ? "quickjs" : engine;
+      try { await checkCrossTabLease(browser, engine, peerEngine, url); }
+      catch (error) { failures.push(`${browser}/${engine}/cross-tab-lease`); console.error(`FAIL ${browser}/${engine}/cross-tab-lease`, error); }
     }
 
     };

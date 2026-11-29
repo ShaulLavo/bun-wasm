@@ -153,6 +153,7 @@ test("bunx abstract leases use origin-wide Web Locks across independent network 
     const cells = new Int32Array(reply);
     dispatchBunNetwork(target, { type: "net", req: { ...req, reply } });
     for (let i = 0; i < 50 && Atomics.load(cells, 0) === 0; i++) await Promise.resolve();
+    expect(Atomics.load(cells, 0)).toBe(1);
     return [Atomics.load(cells, 1), Atomics.load(cells, 2)] as const;
   };
   try {

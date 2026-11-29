@@ -1349,7 +1349,7 @@ fn lease_is_live(path: &Path) -> bool {
         };
         return lease_socket_is_alive(port);
     }
-    trimmed == "marker"
+    false
 }
 
 fn cache_fallback_leases_dir(bucket: &Path) -> Option<PathBuf> {
@@ -1536,28 +1536,31 @@ fn lease_or_snapshot_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -
     }
     let lease = open_lease_listener();
     let payload = match &lease {
-        Some((_, LeaseHandle::Abstract(id))) => format!("unix:{id}\n"),
-        Some((_, LeaseHandle::Tcp(port))) => format!("tcp:{port}\n"),
-        None => "marker\n".to_owned(),
+        Some((_, LeaseHandle::Abstract(id))) => Some(format!("unix:{id}\n")),
+        Some((_, LeaseHandle::Tcp(port))) => Some(format!("tcp:{port}\n")),
+        None => None,
     };
-    let written = lease_locations(bucket, entry_name)
-        .into_iter()
-        .find_map(|(dir, prefix)| try_write_lease_in_dir(&dir, &prefix, payload.as_bytes()));
-    if let Some(lease_path) = written {
-        replace_active_lease(ActiveBunxLease {
-            lease_path: Some(lease_path),
-            snapshot_dir: None,
-            bucket: bucket.to_path_buf(),
-            name: name.to_owned(),
-            listener: lease.map(|(listener, _)| listener),
-        });
-        return Ok(entry.to_path_buf());
+    if let Some(payload) = payload {
+        let written = lease_locations(bucket, entry_name)
+            .into_iter()
+            .find_map(|(dir, prefix)| try_write_lease_in_dir(&dir, &prefix, payload.as_bytes()));
+        if let Some(lease_path) = written {
+            replace_active_lease(ActiveBunxLease {
+                lease_path: Some(lease_path),
+                snapshot_dir: None,
+                bucket: bucket.to_path_buf(),
+                name: name.to_owned(),
+                listener: lease.map(|(listener, _)| listener),
+            });
+            return Ok(entry.to_path_buf());
+        }
+        if let Some((listener, _)) = lease {
+            let _ = host::close(listener);
+        }
     }
-    if let Some((listener, _)) = lease {
-        let _ = host::close(listener);
-    }
-    // No shared lease directory is writable, so isolate execution in a private snapshot
-    // rather than running unleased on a cache entry that a later refresh may prune.
+    // Either no process-lifetime lease mechanism is available or no shared lease directory
+    // is writable: isolate execution in a private snapshot rather than writing an immortal
+    // marker or running unleased on a cache entry that a later refresh may prune.
     let snapshot = snapshot_ready_entry(entry)?;
     replace_active_lease(ActiveBunxLease {
         lease_path: None,
@@ -2090,12 +2093,21 @@ mod tests {
         let newest = fs::read_to_string(pub_v3.join("node_modules/demo/package.json")).unwrap();
         assert!(newest.contains("v3"));
 
-        // 4. Active leases protect an older entry across multiple refreshes and prune it on release.
-        {
+        // 4. Without a process-lifetime host lease, callers snapshot outside the bucket (leaving
+        // zero immortal marker files), while a live lease file in `.leases` protects its tree
+        // across refreshes and prunes once released.
+        let snapshot = {
             let _lock = try_lock_bucket(&bucket, false).unwrap();
-            let leased = lease_or_snapshot_entry_under_lock(&bucket, &pub_v2, "demo").unwrap();
-            assert_eq!(leased, pub_v2);
-        }
+            lease_or_snapshot_entry_under_lock(&bucket, &pub_v2, "demo").unwrap()
+        };
+        assert_ne!(snapshot, pub_v2);
+        assert!(snapshot.join("node_modules/demo/package.json").is_file());
+        let leases_dir = bucket.join(BUNX_LEASES_DIR);
+        let pub_v2_name = pub_v2.file_name().unwrap().to_str().unwrap();
+        let synthetic_lease = leases_dir.join(format!("{pub_v2_name}--live0001"));
+        fs::create_dir_all(&leases_dir).unwrap();
+        fs::write(&synthetic_lease, b"unix:unit-test-live\n").unwrap();
+
         let refresh_v4 = root.join(".staging-v4");
         make_staged(&refresh_v4, "demo", "v4");
         let pub_v4 = publish_staging(&refresh_v4, &bucket, "demo", true).unwrap();
@@ -2110,8 +2122,17 @@ mod tests {
         assert!(pub_v5.is_dir());
         release_active_lease();
         assert!(
+            !snapshot.exists(),
+            "private snapshot must be removed on release"
+        );
+        let _ = fs::remove_file(&synthetic_lease);
+        {
+            let _lock = try_lock_bucket(&bucket, false).unwrap();
+            prune_old_ready_entries_locked(&bucket, "demo", MAX_RETAINED_BUNX_ENTRIES);
+        }
+        assert!(
             !pub_v2.exists(),
-            "superseded entry must prune on lease release"
+            "superseded entry must prune once its lease is removed"
         );
 
         // 5. Without bun.lock, transitive dependency changes alter the resolved fingerprint.
