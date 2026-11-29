@@ -49,6 +49,11 @@ enum Stream {
         writer: Mutex<Writer>,
         terminal: bool,
     },
+    File {
+        file: Mutex<std::fs::File>,
+        readable: bool,
+        writable: bool,
+    },
 }
 
 pub struct Endpoint {
@@ -78,6 +83,17 @@ impl Endpoint {
         })
     }
 
+    pub fn file(file: std::fs::File, readable: bool, writable: bool) -> Arc<Self> {
+        Arc::new(Self {
+            stream: Stream::File {
+                file: Mutex::new(file),
+                readable,
+                writable,
+            },
+            pipe: None,
+        })
+    }
+
     pub fn pair(notify: Arc<Notify>) -> [Arc<Self>; 2] {
         let pipe = Pipe::new(notify);
         [
@@ -93,39 +109,70 @@ impl Endpoint {
     }
 
     pub fn read(&self, buf: &mut [u8], notify: &Arc<Notify>) -> i32 {
-        let Stream::Input(input) = &self.stream else {
-            return NOTCAPABLE;
-        };
-        if buf.is_empty() {
-            return 0;
-        }
-        let waker = Waker::from(notify.clone());
-        let mut input = input.clone();
-        let mut buffer = ReadBuf::new(buf);
-        match Pin::new(&mut input).poll_read(&mut Context::from_waker(&waker), &mut buffer) {
-            Poll::Pending => AGAIN,
-            Poll::Ready(Ok(())) => buffer.filled().len() as i32,
-            Poll::Ready(Err(_)) => IO,
+        match &self.stream {
+            Stream::Input(input) => {
+                if buf.is_empty() {
+                    return 0;
+                }
+                let waker = Waker::from(notify.clone());
+                let mut input = input.clone();
+                let mut buffer = ReadBuf::new(buf);
+                match Pin::new(&mut input).poll_read(&mut Context::from_waker(&waker), &mut buffer)
+                {
+                    Poll::Pending => AGAIN,
+                    Poll::Ready(Ok(())) => buffer.filled().len() as i32,
+                    Poll::Ready(Err(_)) => IO,
+                }
+            }
+            Stream::File {
+                file,
+                readable: true,
+                ..
+            } => {
+                if buf.is_empty() {
+                    return 0;
+                }
+                match io::Read::read(&mut *file.lock().unwrap(), buf) {
+                    Ok(count) => count as i32,
+                    Err(_) => IO,
+                }
+            }
+            _ => NOTCAPABLE,
         }
     }
 
     pub fn write(&self, bytes: &[u8], notify: &Arc<Notify>) -> i32 {
-        let Stream::Output { writer, .. } = &self.stream else {
-            return NOTCAPABLE;
-        };
-        if bytes.is_empty() {
-            return 0;
-        }
-        let waker = Waker::from(notify.clone());
-        match writer
-            .lock()
-            .unwrap()
-            .write(&mut Context::from_waker(&waker), bytes)
-        {
-            Poll::Pending => AGAIN,
-            Poll::Ready(Ok(count)) => count as i32,
-            Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::BrokenPipe => PIPE,
-            Poll::Ready(Err(_)) => IO,
+        match &self.stream {
+            Stream::Output { writer, .. } => {
+                if bytes.is_empty() {
+                    return 0;
+                }
+                let waker = Waker::from(notify.clone());
+                match writer
+                    .lock()
+                    .unwrap()
+                    .write(&mut Context::from_waker(&waker), bytes)
+                {
+                    Poll::Pending => AGAIN,
+                    Poll::Ready(Ok(count)) => count as i32,
+                    Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::BrokenPipe => PIPE,
+                    Poll::Ready(Err(_)) => IO,
+                }
+            }
+            Stream::File {
+                file,
+                writable: true,
+                ..
+            } => {
+                if bytes.is_empty() {
+                    return 0;
+                }
+                match io::Write::write(&mut *file.lock().unwrap(), bytes) {
+                    Ok(count) => count as i32,
+                    Err(_) => IO,
+                }
+            }
+            _ => NOTCAPABLE,
         }
     }
 
@@ -144,21 +191,49 @@ impl Endpoint {
                 .pipe
                 .as_ref()
                 .map_or((true, false), Pipe::write_readiness),
+            (Stream::File { readable: true, .. }, false)
+            | (Stream::File { writable: true, .. }, true) => (true, false),
             _ => (false, false),
         }
     }
 
-    pub fn fdstat(&self) -> (bool, u64) {
+    pub fn fdstat(&self) -> (u8, u64) {
         let io = match &self.stream {
             Stream::Input(_) => 1u64 << 1,
             Stream::Output { .. } => 1u64 << 6,
+            Stream::File {
+                readable, writable, ..
+            } => (if *readable { 1u64 << 1 } else { 0 }) | (if *writable { 1u64 << 6 } else { 0 }),
         };
-        (self.terminal(), io | (1u64 << 27))
+        (self.filetype(), io | (1u64 << 27))
+    }
+
+    pub fn filestat(&self) -> (u8, u64) {
+        let size = match &self.stream {
+            Stream::File { file, .. } => file
+                .lock()
+                .unwrap()
+                .metadata()
+                .map(|metadata| metadata.len())
+                .unwrap_or(0),
+            _ => 0,
+        };
+        (self.filetype(), size)
     }
 
     pub fn kind(&self) -> i32 {
         if self.pipe.is_some() {
             return 1;
+        }
+        if matches!(self.stream, Stream::File { .. }) {
+            return 3;
+        }
+        if self.terminal() { 2 } else { 0 }
+    }
+
+    fn filetype(&self) -> u8 {
+        if matches!(self.stream, Stream::File { .. }) {
+            return 4;
         }
         if self.terminal() { 2 } else { 0 }
     }
@@ -167,6 +242,7 @@ impl Endpoint {
         match &self.stream {
             Stream::Input(input) => input.terminal,
             Stream::Output { terminal, .. } => *terminal,
+            Stream::File { .. } => false,
         }
     }
 }
@@ -177,6 +253,7 @@ impl Drop for Endpoint {
             match &self.stream {
                 Stream::Input(_) => pipe.close_reader(),
                 Stream::Output { .. } => pipe.close_writer(),
+                Stream::File { .. } => {}
             }
         }
     }
@@ -205,6 +282,22 @@ impl StdioEndpoint {
             .ok_or(wasmtime_wasi::p2::StreamError::Closed)?;
         match &endpoint.stream {
             Stream::Input(input) => input.read(size),
+            Stream::File {
+                file,
+                readable: true,
+                ..
+            } => {
+                let mut buf = vec![0; size];
+                let count =
+                    io::Read::read(&mut *file.lock().unwrap(), &mut buf).map_err(|error| {
+                        wasmtime_wasi::p2::StreamError::LastOperationFailed(error.into())
+                    })?;
+                if count == 0 {
+                    return Err(wasmtime_wasi::p2::StreamError::Closed);
+                }
+                buf.truncate(count);
+                Ok(bytes::Bytes::from(buf))
+            }
             _ => Err(wasmtime_wasi::p2::StreamError::Closed),
         }
     }
@@ -236,10 +329,19 @@ impl AsyncRead for StdioEndpoint {
         let Some(endpoint) = self.0.upgrade() else {
             return Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)));
         };
-        let Stream::Input(input) = &endpoint.stream else {
-            return Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)));
-        };
-        Pin::new(&mut input.clone()).poll_read(cx, buf)
+        match &endpoint.stream {
+            Stream::Input(input) => Pin::new(&mut input.clone()).poll_read(cx, buf),
+            Stream::File {
+                file,
+                readable: true,
+                ..
+            } => {
+                let count = io::Read::read(&mut *file.lock().unwrap(), buf.initialize_unfilled())?;
+                buf.advance(count);
+                Poll::Ready(Ok(()))
+            }
+            _ => Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF))),
+        }
     }
 }
 impl AsyncWrite for StdioEndpoint {
@@ -251,19 +353,29 @@ impl AsyncWrite for StdioEndpoint {
         let Some(endpoint) = self.0.upgrade() else {
             return Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)));
         };
-        let Stream::Output { writer, .. } = &endpoint.stream else {
-            return Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)));
-        };
-        writer.lock().unwrap().write(cx, bytes)
+        match &endpoint.stream {
+            Stream::Output { writer, .. } => writer.lock().unwrap().write(cx, bytes),
+            Stream::File {
+                file,
+                writable: true,
+                ..
+            } => Poll::Ready(io::Write::write(&mut *file.lock().unwrap(), bytes)),
+            _ => Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF))),
+        }
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let Some(endpoint) = self.0.upgrade() else {
             return Poll::Ready(Ok(()));
         };
-        let Stream::Output { writer, .. } = &endpoint.stream else {
-            return Poll::Ready(Ok(()));
-        };
-        writer.lock().unwrap().flush(cx)
+        match &endpoint.stream {
+            Stream::Output { writer, .. } => writer.lock().unwrap().flush(cx),
+            Stream::File {
+                file,
+                writable: true,
+                ..
+            } => Poll::Ready(io::Write::flush(&mut *file.lock().unwrap())),
+            _ => Poll::Ready(Ok(())),
+        }
     }
     fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         // WASI dropping one stream does not close other descriptor references.

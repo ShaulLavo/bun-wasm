@@ -402,19 +402,21 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
     return output;
   };
   try {
-    // Running install twice with postinstall (including `cd`) and BUN_WASM_INSTALL_CACHE=off must succeed and not leak node-gyp tempdirs.
+    // Running install twice with postinstall (including `cd` and child stdout/stdin/append redirections) and BUN_WASM_INSTALL_CACHE=off must succeed and not leak node-gyp tempdirs.
     mkdirSync(join(directory, "tmp"), { recursive: true });
     mkdirSync(join(directory, "cd-sub"), { recursive: true });
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-root-postinstall",
-      scripts: { postinstall: "cd cd-sub && bun -e \"require('fs').writeFileSync('marker', 'ran')\"" },
+      scripts: {
+        postinstall: "cd cd-sub && bun -e \"console.log(42)\" > output.txt && bun -e \"console.log(require('fs').readFileSync(0, 'utf8').trim() + '-ok')\" < output.txt >> output.txt",
+      },
     }, null, 2));
     await runPm(target, directory, ["install"], { BUN_WASM_INSTALL_CACHE: "off" });
     await runPm(target, directory, ["install"], { BUN_WASM_INSTALL_CACHE: "off" });
-    assert.equal(readFileSync(join(directory, "cd-sub/marker"), "utf8").trim(), "ran");
+    assert.equal(readFileSync(join(directory, "cd-sub/output.txt"), "utf8").trim(), "42\n42-ok");
     const leaked = readdirSync(join(directory, "tmp")).filter(entry => entry.includes("node-gyp"));
     assert.deepEqual(leaked, [], `leaked node-gyp tempdirs in /tmp: ${leaked.join(", ")}`);
-    rmSync(join(directory, "cd-sub/marker"), { force: true });
+    rmSync(join(directory, "cd-sub/output.txt"), { force: true });
 
     if (target.engine === "browser") return;
 
@@ -422,37 +424,42 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
     const cwdOut = await runLauncher([], ["-e", "console.log(process.cwd(), process.env.PWD)"]);
     assert.equal(cwdOut.trim(), `${directory} ${directory}`);
 
-    // Default native launcher (no --dir) runs root postinstall (including cd, node "$PWD/a.js", literal argv, and nested sh "$PWD/lifecycle.sh") and honors --ignore-scripts.
+    // Default native launcher (no --dir) runs root postinstall (including cd, child redirections, node "$PWD/a.js", literal argv, and nested sh "$PWD/lifecycle.sh") and honors --ignore-scripts.
     mkdirSync(join(directory, "assets"), { recursive: true });
     writeFileSync(join(directory, "a.js"), 'require("fs").writeFileSync("from-a.txt", __filename);\n');
     writeFileSync(join(directory, "args.cjs"), 'require("fs").writeFileSync("from-args.txt", JSON.stringify(process.argv.slice(2)));\n');
     writeFileSync(join(directory, "lifecycle.sh"), "echo ran > shell-marker\n");
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-root-postinstall",
-      scripts: { postinstall: 'echo ran > marker && node "$PWD/a.js" && node ./args.cjs / --route=/assets/hero.svg && sh "$PWD/lifecycle.sh" && (cd cd-sub && echo ran > sub-marker)' },
+      scripts: { postinstall: 'echo ran > marker && bun -e "console.log(42)" > output.txt && bun -e "console.log(require(\'fs\').readFileSync(0, \'utf8\').trim())" < output.txt > echoed.txt && node "$PWD/a.js" && node ./args.cjs / --route=/assets/hero.svg && sh "$PWD/lifecycle.sh" && (cd cd-sub && echo ran > sub-marker)' },
     }, null, 2));
     await runLauncher([], ["install", "--ignore-scripts"]);
     assert.equal(existsSync(join(directory, "marker")), false, "--ignore-scripts must skip root postinstall");
     await runLauncher([], ["install"]);
     assert.equal(readFileSync(join(directory, "marker"), "utf8").trim(), "ran");
+    assert.equal(readFileSync(join(directory, "output.txt"), "utf8").trim(), "42");
+    assert.equal(readFileSync(join(directory, "echoed.txt"), "utf8").trim(), "42");
     assert.equal(readFileSync(join(directory, "cd-sub/sub-marker"), "utf8").trim(), "ran");
     assert.equal(readFileSync(join(directory, "from-a.txt"), "utf8").trim(), join(directory, "a.js"));
     assert.equal(readFileSync(join(directory, "from-args.txt"), "utf8").trim(), '["/","--route=/assets/hero.svg"]');
     assert.equal(readFileSync(join(directory, "shell-marker"), "utf8").trim(), "ran");
+    rmSync(join(directory, "output.txt"), { force: true });
+    rmSync(join(directory, "echoed.txt"), { force: true });
     rmSync(join(directory, "cd-sub/sub-marker"), { force: true });
     rmSync(join(directory, "from-a.txt"), { force: true });
     rmSync(join(directory, "from-args.txt"), { force: true });
     rmSync(join(directory, "shell-marker"), { force: true });
 
-    // Explicit non-root mount (--dir HOST::/project) runs postinstall (including cd, node "$PWD/a.js", literal argv, nested sh "$PWD/lifecycle.sh"), bun x without HOME/BUN_INSTALL_CACHE_DIR, and cleans up nocache with --cwd.
+    // Explicit non-root mount (--dir HOST::/project) runs postinstall (including cd, child redirections, node "$PWD/a.js", literal argv, nested sh "$PWD/lifecycle.sh"), bun x without HOME/BUN_INSTALL_CACHE_DIR, and cleans up nocache with --cwd.
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-project-mount",
       scripts: {
-        postinstall: 'echo ran > project-marker && node "$PWD/a.js" && node ./args.cjs / --route=/assets/hero.svg && sh "$PWD/lifecycle.sh" && (cd cd-sub && echo ran > sub-marker) && bun -e \'require("fs").writeFileSync("from-bun.txt", process.cwd())\'',
+        postinstall: 'echo ran > project-marker && bun -e "console.log(42)" > output.txt && node "$PWD/a.js" && node ./args.cjs / --route=/assets/hero.svg && sh "$PWD/lifecycle.sh" && (cd cd-sub && echo ran > sub-marker) && bun -e \'require("fs").writeFileSync("from-bun.txt", process.cwd())\'',
       },
     }, null, 2));
     await runLauncher(["--dir", `${directory}::/project`], ["install"]);
     assert.equal(readFileSync(join(directory, "project-marker"), "utf8").trim(), "ran");
+    assert.equal(readFileSync(join(directory, "output.txt"), "utf8").trim(), "42");
     assert.equal(readFileSync(join(directory, "cd-sub/sub-marker"), "utf8").trim(), "ran");
     assert.equal(readFileSync(join(directory, "from-a.txt"), "utf8").trim(), "/project/a.js");
     assert.equal(readFileSync(join(directory, "from-args.txt"), "utf8").trim(), '["/","--route=/assets/hero.svg"]');

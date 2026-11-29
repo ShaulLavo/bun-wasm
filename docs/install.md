@@ -2,7 +2,7 @@
 
 `bun install` (`bun i`, or `bun ci` for a frozen lockfile), `bun add` (`bun a`), `bun remove` (`bun rm`, `bun r`,
 `bun uninstall`), `bun update`, `bun x`, `bun pm`, `bun why`, `bun outdated`, `bun link`, `bun unlink`, `bun patch`,
-`bun patch-commit`, `bun dedupe` and `bun prune` run across all three engines via the lazy `bun-pm.wasm` binary, which
+`bun dedupe` and `bun prune` run across all three engines via the lazy `bun-pm.wasm` binary, which
 compiles upstream Bun's package manager (`vendor/bun/src/install`) to `wasm32-wasip1`. Core JS guests (`bun.wasm`,
 `bun-jsc.wasm`, `bun-browser.wasm`) do not carry installer code; the host loads `bun-pm.wasm` on demand when a
 package-manager command runs. The native launcher supplies network access; the playground and sandbox use their page
@@ -58,8 +58,10 @@ Root lifecycle scripts and scripts on packages listed in `trustedDependencies` r
 launcher lazily registers sibling `bash-web-shell.wasm` and `bash-web-env.wasm` when present beside `--wasm`, unless
 explicitly overridden with `--shell` / `--env-utility`). Untrusted dependency install scripts are blocked by default
 and report `Blocked N postinstalls`. Pass `--ignore-scripts` to skip all lifecycle scripts (including root scripts),
-for example in minimal hosts that do not register `/bin/sh`. Package patches, workspace members, catalogs, root
-overrides, and npm aliases follow upstream Bun's installer semantics.
+for example in minimal hosts that do not register `/bin/sh`. `bun patch <pkg>` prepares an unlinked package copy
+and `bun install` applies existing `patchedDependencies`, while `bun patch --commit` and `bun patch-commit` (like
+`git+` dependencies) require a guest `git` executable on `PATH`, which is not bundled in the default launcher or
+browser guest. Workspace members, catalogs, root overrides, and npm aliases follow upstream Bun's installer semantics.
 
 ## Remote tarball dependencies
 

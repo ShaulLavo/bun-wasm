@@ -15,7 +15,8 @@ type Preview1 = Record<string, (...args: never[]) => number>;
 type Call = (...args: unknown[]) => number;
 
 const BADF = 8, EXIST = 20, FAULT = 21, ILSEQ = 25, LOOP = 32, NAMETOOLONG = 37, NOENT = 44, NOTDIR = 54, PERM = 63;
-const O_CREAT = 1, O_EXCL = 4;
+const O_CREAT = 1, O_DIRECTORY = 2, O_EXCL = 4;
+const FD_READ = 1n << 1n, FD_WRITE = 1n << 6n, FD_APPEND = 1;
 const MAX_LINKS = 40;
 const PATH_LIMIT = 32 << 10;
 const ERRNO: Record<string, number> = {
@@ -228,9 +229,17 @@ export type NodeRealpath = (fd: number, path: string) => string | number;
  * `runtime_fs.path_permissions_get`, docs/host-abi.md): `[mode, modeSupported, access, accessSupported]` or a WASI errno. */
 export type NodePermissions = (fd: number, path: string) => readonly [number, number, number, number] | number;
 
+export interface NodeOpenedFile {
+  host: string;
+  readable: boolean;
+  writable: boolean;
+  append: boolean;
+}
+
 export interface NodeLinks {
   realpath: NodeRealpath;
   permissions: NodePermissions;
+  openedFile(fd: number): NodeOpenedFile | undefined;
 }
 
 /** Wrap uvwasi's path calls (taking Node WASI descriptors) to resolve in the guest namespace. */
@@ -238,6 +247,7 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   const namespace = new GuestNamespace(preopens);
   const guest = new Memory(memory);
   const paths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
+  const files = new Map<number, NodeOpenedFile>();
   const original = wasi as unknown as Record<string, Call>;
   for (const [name, op] of Object.entries(OPS)) {
     const call = original[name];
@@ -245,8 +255,8 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
     original[name] = (...args: unknown[]) => {
       const result = resolvedCall(namespace, guest, paths, op, call, args);
       if (typeof result === "number") return result;
-      if (name === "path_open") return recordOpen(guest, paths, args, result);
-      if (name === "path_rename") return recordRename(paths, result);
+      if (name === "path_open") return recordOpen(namespace, guest, paths, files, args, result);
+      if (name === "path_rename") return recordRename(namespace, paths, files, result);
       return result.errno;
     };
   }
@@ -255,12 +265,17 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   const close = original.fd_close;
   if (close) original.fd_close = (...args: unknown[]) => {
     const result = close(...args);
-    if (result === 0) paths.delete(args[0] as number);
+    if (result === 0) {
+      const fd = args[0] as number;
+      paths.delete(fd);
+      files.delete(fd);
+    }
     return result;
   };
   return {
     realpath: (fd, path) => realpath(namespace, paths, fd, path),
     permissions: (fd, path) => permissions(namespace, paths, fd, path),
+    openedFile: fd => files.get(fd),
   };
 }
 
@@ -344,21 +359,59 @@ function resolvedCall(namespace: GuestNamespace, guest: Memory, paths: Map<numbe
   return { errno, guests };
 }
 
-function recordOpen(guest: Memory, paths: Map<number, string>, args: unknown[], outcome: Outcome): number {
+function recordOpenedFile(
+  files: Map<number, NodeOpenedFile>,
+  fd: number,
+  host: string,
+  args: unknown[],
+): void {
+  if ((Number(args[4]) & O_DIRECTORY) !== 0) return;
+  let isFile = false;
+  try { isFile = lstatSync(host, { throwIfNoEntry: false })?.isFile() === true; } catch { return; }
+  if (!isFile) return;
+  const rights = BigInt(args[5] as bigint | number);
+  const readable = (rights & FD_READ) !== 0n;
+  const writable = (rights & FD_WRITE) !== 0n;
+  if (!readable && !writable) return;
+  const append = writable && ((Number(args[7]) & FD_APPEND) !== 0 || !readable);
+  files.set(fd, { host, readable, writable, append });
+}
+
+function recordOpen(
+  namespace: GuestNamespace,
+  guest: Memory,
+  paths: Map<number, string>,
+  files: Map<number, NodeOpenedFile>,
+  args: unknown[],
+  outcome: Outcome,
+): number {
   const opened = outcome.guests?.[0];
   if (outcome.errno !== 0 || opened === undefined) return outcome.errno;
   const out = args[8] as number;
   const fd = new DataView(guest.bytes().buffer, out, 4).getUint32(0, true);
   paths.set(fd, opened);
+  files.delete(fd);
+  const host = namespace.host(opened);
+  if (host !== undefined) recordOpenedFile(files, fd, host, args);
   return 0;
 }
 
 /** A renamed directory moves this process's open descriptors under it, as on Linux. */
-function recordRename(paths: Map<number, string>, outcome: Outcome): number {
+function recordRename(
+  namespace: GuestNamespace,
+  paths: Map<number, string>,
+  files: Map<number, NodeOpenedFile>,
+  outcome: Outcome,
+): number {
   const [from, to] = outcome.guests ?? [];
   if (outcome.errno !== 0 || from === undefined || to === undefined) return outcome.errno;
   for (const [fd, path] of paths) {
-    if (path === from || path.startsWith(from + "/")) paths.set(fd, to + path.slice(from.length));
+    if (path !== from && !path.startsWith(from + "/")) continue;
+    const moved = to + path.slice(from.length);
+    paths.set(fd, moved);
+    const file = files.get(fd);
+    const host = file ? namespace.host(moved) : undefined;
+    if (file && host !== undefined) files.set(fd, { ...file, host });
   }
   return 0;
 }

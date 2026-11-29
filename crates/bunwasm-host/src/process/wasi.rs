@@ -1,6 +1,6 @@
 //! Preview1 and runtime_proc use the same effective descriptor namespace. The
-//! process-owned streams are intercepted here; filesystem descriptors remain
-//! owned by Wasmtime and are deliberately not transferable through spawn.
+//! process-owned streams are intercepted here; regular files opened through
+//! preview1 can be inherited by spawned children, while directories stay private.
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -442,6 +442,10 @@ struct Namespace {
     preopens: HashSet<i32>,
     /// Each file's guest path as opened, where a guest-namespace retry starts (`links`).
     paths: HashMap<i32, String>,
+    /// `(rights, fdflags)` recorded for non-directory `path_open` handles so child spawn can inherit them.
+    open_flags: HashMap<i32, (i64, i32)>,
+    /// Lazily opened shared file endpoints for preview1 regular files handed to child processes.
+    file_endpoints: HashMap<i32, Arc<super::descriptors::Endpoint>>,
     roots: links::Roots,
     /// Actual Wasmtime descriptor of a synthetic read-only `/` preopen for shell children.
     virtual_root: Option<i32>,
@@ -461,9 +465,23 @@ impl Namespace {
             paths: (3..)
                 .zip(dirs.iter().map(|(_, guest)| guest.clone()))
                 .collect(),
+            open_flags: HashMap::new(),
+            file_endpoints: HashMap::new(),
             roots: links::Roots::new(dirs),
             virtual_root,
         }
+    }
+    fn open_file_endpoint(&mut self, fd: i32) -> Option<Arc<super::descriptors::Endpoint>> {
+        if let Some(endpoint) = self.file_endpoints.get(&fd) {
+            return Some(endpoint.clone());
+        }
+        let &(rights, fdflags) = self.open_flags.get(&fd)?;
+        let guest = self.paths.get(&fd)?.clone();
+        let endpoint = self
+            .roots
+            .open_regular_file(&guest, rights, fdflags, self.virtual_root)?;
+        self.file_endpoints.insert(fd, endpoint.clone());
+        Some(endpoint)
     }
     pub(super) fn is_virtual_root(&self, fd: i32) -> bool {
         self.virtual_root
@@ -507,6 +525,8 @@ impl Namespace {
         self.files.remove(&fd);
         self.preopens.remove(&fd);
         self.paths.remove(&fd);
+        self.open_flags.remove(&fd);
+        self.file_endpoints.remove(&fd);
     }
     fn close(&mut self, caller: &mut Caller<'_, Host>, fd: i32) -> Result<i32> {
         let Some(&actual) = self.files.get(&fd) else {
@@ -566,6 +586,26 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         },
     )?;
     linker.allow_shadowing(true);
+    let state = namespace.clone();
+    linker.func_wrap(
+        "runtime_proc",
+        "spawn",
+        move |mut caller: Caller<'_, Host>, ptr: i32, len: i32| -> Result<i32> {
+            let memory = memory(&mut caller)?;
+            let Some(at) = span(memory.len(&caller), ptr, len as u32 as usize) else {
+                return Ok(caller.data_mut().processes.spawn_fault());
+            };
+            let meta = memory
+                .read(&caller, at)
+                .context("validated spawn request")?;
+            let mut state = state.lock().unwrap();
+            state.initialize(&mut caller)?;
+            Ok(caller
+                .data_mut()
+                .processes
+                .spawn_with_files(&meta, |parent| state.open_file_endpoint(parent)))
+        },
+    )?;
     let kind_stat = original(linker, store, "fd_fdstat_get")?;
     let kind_memory = wasmtime::Memory::new(&mut *store, wasmtime::MemoryType::new(1, None))?;
     let state = namespace.clone();
@@ -807,6 +847,12 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             if let Some(path) = state.paths.remove(&from) {
                 state.paths.insert(to, path);
             }
+            if let Some(flags) = state.open_flags.remove(&from) {
+                state.open_flags.insert(to, flags);
+            }
+            if let Some(endpoint) = state.file_endpoints.remove(&from) {
+                state.file_endpoints.insert(to, endpoint);
+            }
             state.files.insert(to, actual);
             caller.data_mut().processes.reserve_file(to);
             if preopen {
@@ -887,6 +933,9 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             if let Some(guest) = guest {
                 state.paths.insert(external, guest);
             }
+            if flags & 2 == 0 {
+                state.open_flags.insert(external, (rights, fdflags));
+            }
             state.files.insert(external, opened);
             caller.data_mut().processes.reserve_file(external);
             store_word(&memory, &mut caller, output.start, external as u32)?;
@@ -942,7 +991,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         move |mut caller: Caller<'_, Host>, fd: i32, out: i32| -> Result<i32> {
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            let Some((terminal, rights)) = caller.data().processes.fdstat(fd) else {
+            let Some((filetype, rights)) = caller.data().processes.fdstat(fd) else {
                 return match state.files.get(&fd) {
                     Some(&actual) => call(&fdstat, &mut caller, &[actual, out]),
                     None => Ok(-BADF),
@@ -953,7 +1002,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                 return Ok(-FAULT);
             };
             let mut output = [0; 24];
-            output[0] = if terminal { 2 } else { 0 };
+            output[0] = filetype;
             output[8..16].copy_from_slice(&rights.to_le_bytes());
             memory
                 .write(&mut caller, at.start, &output)
@@ -968,7 +1017,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         move |mut caller: Caller<'_, Host>, fd: i32, out: i32| -> Result<i32> {
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            let Some((terminal, _)) = caller.data().processes.fdstat(fd) else {
+            let Some((filetype, size)) = caller.data().processes.filestat(fd) else {
                 return match state.files.get(&fd) {
                     Some(&actual) => call(&filestat, &mut caller, &[actual, out]),
                     None => Ok(-BADF),
@@ -979,8 +1028,9 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                 return Ok(-FAULT);
             };
             let mut output = [0; 64];
-            output[16] = if terminal { 2 } else { 0 };
+            output[16] = filetype;
             output[24..32].copy_from_slice(&1u64.to_le_bytes());
+            output[32..40].copy_from_slice(&size.to_le_bytes());
             memory
                 .write(&mut caller, at.start, &output)
                 .context("validated filestat")?;

@@ -632,8 +632,12 @@ impl Processes {
         self.fds.get(&fd).map_or(BADF, |endpoint| endpoint.kind())
     }
 
-    pub fn fdstat(&self, fd: i32) -> Option<(bool, u64)> {
+    pub fn fdstat(&self, fd: i32) -> Option<(u8, u64)> {
         self.fds.get(&fd).map(|endpoint| endpoint.fdstat())
+    }
+
+    pub fn filestat(&self, fd: i32) -> Option<(u8, u64)> {
+        self.fds.get(&fd).map(|endpoint| endpoint.filestat())
     }
 
     pub fn read(&self, fd: i32, bytes: &mut [u8]) -> i32 {
@@ -651,8 +655,16 @@ impl Processes {
     }
 
     pub fn spawn(&mut self, meta: &[u8]) -> i32 {
+        self.spawn_with_files(meta, |_| None)
+    }
+
+    pub fn spawn_with_files(
+        &mut self,
+        meta: &[u8],
+        resolve_file: impl FnMut(i32) -> Option<Arc<Endpoint>>,
+    ) -> i32 {
         self.spawn_detail.clear();
-        match self.start(meta) {
+        match self.start(meta, resolve_file) {
             Ok(pid) => pid,
             Err(error) => {
                 if self.spawn_detail.is_empty() {
@@ -697,7 +709,11 @@ impl Processes {
         FAULT
     }
 
-    fn start(&mut self, meta: &[u8]) -> Result<i32, i32> {
+    fn start(
+        &mut self,
+        meta: &[u8],
+        mut resolve_file: impl FnMut(i32) -> Option<Arc<Endpoint>>,
+    ) -> Result<i32, i32> {
         let mut request = Request::decode(meta)?;
         if request.job > i32::MAX as f64 {
             return Err(SRCH);
@@ -707,11 +723,14 @@ impl Processes {
             if fds.contains_key(&binding.child) {
                 return Err(INVAL);
             }
-            // Never drop an unhandable filesystem fd or substitute stdio.
-            fds.insert(
-                binding.child,
-                descriptors::get(&self.fds, binding.parent)?.clone(),
-            );
+            // Never drop an unhandable filesystem fd (such as a directory) or substitute stdio.
+            let endpoint = self
+                .fds
+                .get(&binding.parent)
+                .cloned()
+                .or_else(|| resolve_file(binding.parent))
+                .ok_or(BADF)?;
+            fds.insert(binding.child, endpoint);
         }
         let cwd = std::path::Path::new(&request.cwd);
         let mapped = self
