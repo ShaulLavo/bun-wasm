@@ -441,7 +441,7 @@ fn promoted_file_call(caller: &mut Caller<'_, Host>, name: &str, args: &[Val]) -
             args[3].unwrap_i64() as u64,
             args[4].unwrap_i32(),
         ),
-        "fd_advise" => Ok(0),
+        "fd_advise" => Ok(-caller.data().processes.advise(fd)),
         "fd_allocate" => Ok(-caller.data().processes.allocate(
             fd,
             args[1].unwrap_i64() as u64,
@@ -1233,11 +1233,15 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         move |mut caller: Caller<'_, Host>, fd: i32, out: i32| -> Result<i32> {
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            let Some(output) = caller.data().processes.filestat(fd) else {
+            let Some(result) = caller.data().processes.filestat(fd) else {
                 return match state.files.get(&fd) {
                     Some(&actual) => call(&filestat, &mut caller, &[actual, out]),
                     None => Ok(-BADF),
                 };
+            };
+            let output = match result {
+                Ok(output) => output,
+                Err(error) => return Ok(-error),
             };
             let memory = memory(&mut caller)?;
             let Some(at) = span(memory.len(&caller), out, 64) else {

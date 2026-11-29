@@ -80,6 +80,22 @@ fn run_bun_install_with_cache(
     let cwd_str = cwd.to_string_lossy().into_owned();
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
     env.remove("BUN_OPTIONS");
+    if let Ok(caller_cwd) = std::env::current_dir() {
+        for key in [
+            "NPM_CONFIG_USERCONFIG",
+            "npm_config_userconfig",
+            "NPM_CONFIG_GLOBALCONFIG",
+            "npm_config_globalconfig",
+        ] {
+            if let Some(val) = env.get(key)
+                && !val.is_empty()
+                && !Path::new(val).is_absolute()
+            {
+                let resolved = caller_cwd.join(val).to_string_lossy().into_owned();
+                env.insert(key.to_owned(), resolved);
+            }
+        }
+    }
     env.insert("PWD".to_owned(), cwd_str.clone());
     if let Some(cache) = cache_dir
         && !env
@@ -348,11 +364,55 @@ where
     format!("{:x}", hasher.finalize())
 }
 
-fn bunx_cache_hash(name: &str, range: &str, bunfig: Option<&Path>, npmrc: Option<&Path>) -> String {
+fn env_config_path(cwd: &Path, keys: &[&str]) -> Option<PathBuf> {
+    for key in keys {
+        if let Ok(val) = std::env::var(key)
+            && !val.is_empty()
+        {
+            return Some(cwd.join(val));
+        }
+    }
+    None
+}
+
+fn user_bunfig_bytes(exclude: Option<&Path>) -> Option<Vec<u8>> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && Path::new(&xdg).is_absolute()
+    {
+        let candidate = PathBuf::from(xdg).join(".bunfig.toml");
+        if exclude.is_none_or(|path| path != candidate)
+            && let Ok(bytes) = fs::read(candidate)
+        {
+            return Some(bytes);
+        }
+    }
+    home_config_bytes(".bunfig.toml", exclude)
+}
+
+fn read_distinct_file(path: Option<&Path>, exclude: Option<&Path>) -> Option<Vec<u8>> {
+    let path = path?;
+    if exclude.is_some_and(|other| other == path) {
+        return None;
+    }
+    fs::read(path).ok()
+}
+
+fn bunx_cache_hash(
+    cwd: &Path,
+    name: &str,
+    range: &str,
+    bunfig: Option<&Path>,
+    npmrc: Option<&Path>,
+) -> String {
     let bunfig_bytes = bunfig.and_then(|path| fs::read(path).ok());
     let npmrc_bytes = npmrc.and_then(|path| fs::read(path).ok());
-    let home_bunfig = home_config_bytes(".bunfig.toml", bunfig);
+    let home_bunfig = user_bunfig_bytes(bunfig);
     let home_npmrc = home_config_bytes(".npmrc", npmrc);
+    let userconfig_path = env_config_path(cwd, &["NPM_CONFIG_USERCONFIG", "npm_config_userconfig"]);
+    let globalconfig_path =
+        env_config_path(cwd, &["NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig"]);
+    let userconfig_bytes = read_distinct_file(userconfig_path.as_deref(), npmrc);
+    let globalconfig_bytes = read_distinct_file(globalconfig_path.as_deref(), npmrc);
     let mut configs: Vec<(&[u8], &[u8])> = Vec::new();
     if let Some(bytes) = bunfig_bytes.as_deref() {
         configs.push((b"\0bunfig\0", bytes));
@@ -365,6 +425,12 @@ fn bunx_cache_hash(name: &str, range: &str, bunfig: Option<&Path>, npmrc: Option
     }
     if let Some(bytes) = home_npmrc.as_deref() {
         configs.push((b"\0home-npmrc\0", bytes));
+    }
+    if let Some(bytes) = userconfig_bytes.as_deref() {
+        configs.push((b"\0userconfig\0", bytes));
+    }
+    if let Some(bytes) = globalconfig_bytes.as_deref() {
+        configs.push((b"\0globalconfig\0", bytes));
     }
     let config_env: BTreeMap<String, String> = std::env::vars()
         .filter(|(key, _)| is_registry_config_env(key))
@@ -383,7 +449,7 @@ fn ensure_bunx_install(
 ) -> Result<PathBuf> {
     let bunfig = find_ancestor_file(cwd, "bunfig.toml");
     let npmrc = find_ancestor_file(cwd, ".npmrc");
-    let hash = bunx_cache_hash(name, range, bunfig.as_deref(), npmrc.as_deref());
+    let hash = bunx_cache_hash(cwd, name, range, bunfig.as_deref(), npmrc.as_deref());
     let cache_root = cache_dir(cwd);
     let cache = cache_root.join("bunx");
     let bucket = cache.join(hash);

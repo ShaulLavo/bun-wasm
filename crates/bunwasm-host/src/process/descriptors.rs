@@ -18,12 +18,16 @@ use super::{AGAIN, BADF, INVAL, IO, NOTCAPABLE, PIPE, pipe::Pipe, stdin::SharedI
 use crate::net::Notify;
 
 const ESPIPE: i32 = -70;
+const RIGHT_DATASYNC: u64 = 1 << 0;
 const RIGHT_READ: u64 = 1 << 1;
 const RIGHT_SEEK: u64 = 1 << 2;
 const RIGHT_SET_FLAGS: u64 = 1 << 3;
+const RIGHT_SYNC: u64 = 1 << 4;
 const RIGHT_TELL: u64 = 1 << 5;
 const RIGHT_WRITE: u64 = 1 << 6;
+const RIGHT_ADVISE: u64 = 1 << 7;
 const RIGHT_ALLOCATE: u64 = 1 << 8;
+const RIGHT_FILESTAT_GET: u64 = 1 << 21;
 const RIGHT_SET_SIZE: u64 = 1 << 22;
 const RIGHT_SET_TIMES: u64 = 1 << 23;
 const FDFLAG_APPEND: u16 = 1 << 0;
@@ -344,42 +348,68 @@ impl Endpoint {
         open.file.lock().unwrap().stream_position().map_err(|_| IO)
     }
 
-    pub fn pread(&self, buf: &mut [u8], offset: u64) -> i32 {
+    fn file_with_rights(&self, required: u64) -> Result<&SharedFile, i32> {
         let Stream::File { open, rights } = &self.stream else {
-            return NOTCAPABLE;
+            return Err(NOTCAPABLE);
         };
-        if rights.lock().unwrap().base & RIGHT_READ == 0 {
-            return NOTCAPABLE;
+        if rights.lock().unwrap().base & required != required {
+            return Err(NOTCAPABLE);
         }
+        Ok(open)
+    }
+
+    pub fn pread(&self, buf: &mut [u8], offset: u64) -> i32 {
+        let open = match self.file_with_rights(RIGHT_READ | RIGHT_SEEK) {
+            Ok(open) => open,
+            Err(err) => return err,
+        };
         if buf.is_empty() {
             return 0;
         }
-        match open.file.lock().unwrap().read_at(buf, offset) {
-            Ok(count) => count as i32,
-            Err(_) => IO,
-        }
+        open.file
+            .lock()
+            .unwrap()
+            .read_at(buf, offset)
+            .map_or(IO, |count| count as i32)
     }
 
     pub fn pwrite(&self, bytes: &[u8], offset: u64) -> i32 {
-        let Stream::File { open, rights } = &self.stream else {
-            return NOTCAPABLE;
+        let open = match self.file_with_rights(RIGHT_WRITE | RIGHT_SEEK) {
+            Ok(open) => open,
+            Err(err) => return err,
         };
-        if rights.lock().unwrap().base & RIGHT_WRITE == 0 {
-            return NOTCAPABLE;
-        }
         if bytes.is_empty() {
             return 0;
         }
-        match open.file.lock().unwrap().write_at(bytes, offset) {
-            Ok(count) => count as i32,
-            Err(_) => IO,
+        open.file
+            .lock()
+            .unwrap()
+            .write_at(bytes, offset)
+            .map_or(IO, |count| count as i32)
+    }
+
+    pub fn advise(&self) -> i32 {
+        let Stream::File { rights, .. } = &self.stream else {
+            return 0;
+        };
+        if rights.lock().unwrap().base & RIGHT_ADVISE == 0 {
+            return NOTCAPABLE;
         }
+        0
     }
 
     pub fn sync(&self, data_only: bool) -> i32 {
-        let Stream::File { open, .. } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             return NOTCAPABLE;
         };
+        let required = if data_only {
+            RIGHT_DATASYNC
+        } else {
+            RIGHT_SYNC
+        };
+        if rights.lock().unwrap().base & required == 0 {
+            return NOTCAPABLE;
+        }
         let guard = open.file.lock().unwrap();
         let result = if data_only {
             guard.sync_data()
@@ -489,17 +519,20 @@ impl Endpoint {
         }
     }
 
-    pub fn filestat(&self) -> [u8; 64] {
+    pub fn filestat(&self) -> Result<[u8; 64], i32> {
         let mut output = [0; 64];
-        let Stream::File { open, .. } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             output[16] = self.filetype();
             output[24..32].copy_from_slice(&1u64.to_le_bytes());
-            return output;
+            return Ok(output);
         };
+        if rights.lock().unwrap().base & RIGHT_FILESTAT_GET == 0 {
+            return Err(NOTCAPABLE);
+        }
         output[16] = 4;
         output[24..32].copy_from_slice(&1u64.to_le_bytes());
         let Ok(meta) = open.file.lock().unwrap().metadata() else {
-            return output;
+            return Ok(output);
         };
         // Match wasmtime-wasi's preview1 `path_filestat_get`/`fd_filestat_get`: dev is always 1
         // and `ino` hashes `(st_dev, st_ino)` via `node_identity`.
@@ -510,7 +543,7 @@ impl Endpoint {
         output[40..48].copy_from_slice(&unix_ns(meta.atime(), meta.atime_nsec()).to_le_bytes());
         output[48..56].copy_from_slice(&unix_ns(meta.mtime(), meta.mtime_nsec()).to_le_bytes());
         output[56..64].copy_from_slice(&unix_ns(meta.ctime(), meta.ctime_nsec()).to_le_bytes());
-        output
+        Ok(output)
     }
 
     pub fn kind(&self) -> i32 {
@@ -824,6 +857,55 @@ mod tests {
         assert_eq!(orig.fdstat().1, FDFLAG_APPEND);
         assert_eq!(orig.write(b"cd", &notify), 2);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "abcd");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reduced_file_rights_are_enforced_across_sync_filestat_advise_and_pio() {
+        let path = std::env::temp_dir().join(format!(
+            "bunwasm-host-reduced-rights-{}.txt",
+            std::process::id()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let all = RIGHT_DATASYNC
+            | RIGHT_READ
+            | RIGHT_SEEK
+            | RIGHT_SYNC
+            | RIGHT_WRITE
+            | RIGHT_ADVISE
+            | RIGHT_FILESTAT_GET;
+        let orig = Endpoint::file(file, all, 0, 0);
+        let dup = orig.duplicate();
+
+        assert_eq!(orig.sync(false), 0);
+        assert_eq!(orig.sync(true), 0);
+        assert_eq!(orig.advise(), 0);
+        assert!(orig.filestat().is_ok());
+
+        // Drop SYNC, DATASYNC, FILESTAT_GET, ADVISE, and SEEK on dup only.
+        assert_eq!(dup.set_rights(RIGHT_READ | RIGHT_WRITE, 0), 0);
+        assert_eq!(dup.sync(false), NOTCAPABLE);
+        assert_eq!(dup.sync(true), NOTCAPABLE);
+        assert_eq!(dup.advise(), NOTCAPABLE);
+        assert_eq!(dup.filestat(), Err(NOTCAPABLE));
+        let mut buf = [0u8; 4];
+        assert_eq!(dup.pread(&mut buf, 0), NOTCAPABLE);
+        assert_eq!(dup.pwrite(b"hi", 0), NOTCAPABLE);
+
+        // Original descriptor still retains every right.
+        assert_eq!(orig.sync(false), 0);
+        assert_eq!(orig.sync(true), 0);
+        assert_eq!(orig.advise(), 0);
+        assert!(orig.filestat().is_ok());
+        assert_eq!(orig.pwrite(b"hi", 0), 2);
+        assert_eq!(orig.pread(&mut buf[..2], 0), 2);
+        assert_eq!(&buf[..2], b"hi");
         let _ = std::fs::remove_file(&path);
     }
 }

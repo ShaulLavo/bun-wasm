@@ -675,6 +675,13 @@ impl Processes {
         }
     }
 
+    pub fn advise(&self, fd: i32) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.advise(),
+            Err(error) => error,
+        }
+    }
+
     pub fn sync(&self, fd: i32, data_only: bool) -> i32 {
         match descriptors::get(&self.fds, fd) {
             Ok(endpoint) => endpoint.sync(data_only),
@@ -721,7 +728,7 @@ impl Processes {
         self.fds.get(&fd).map(|endpoint| endpoint.fdstat())
     }
 
-    pub fn filestat(&self, fd: i32) -> Option<[u8; 64]> {
+    pub fn filestat(&self, fd: i32) -> Option<Result<[u8; 64], i32>> {
         self.fds.get(&fd).map(|endpoint| endpoint.filestat())
     }
 

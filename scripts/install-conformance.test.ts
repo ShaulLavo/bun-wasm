@@ -725,6 +725,26 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
         PWD: "/bunx-npmrc-switch",
       });
       assert.match(fromSecond, /fixture-cli-alt-registry/);
+
+      // `bun x` with `NPM_CONFIG_USERCONFIG` must also separate cache entries when the config file's contents change.
+      const userConfigDir = join(directory, "bunx-userconfig-switch");
+      mkdirSync(userConfigDir, { recursive: true });
+      const userConfigFile = join(userConfigDir, "custom.npmrc");
+      writeFileSync(userConfigFile, `registry=${registry.base}\n`);
+      const fromUserCfg1 = await runPm(target, directory, ["x", "fixture-cli@1.0.0"], {
+        NPM_CONFIG_USERCONFIG: "/bunx-userconfig-switch/custom.npmrc",
+        BUN_INSTALL_CACHE_DIR: "/bunx-userconfig-cache",
+        PWD: "/bunx-userconfig-switch",
+      });
+      assert.match(fromUserCfg1, /fixture-cli-ran/);
+      writeFileSync(userConfigFile, `registry=${altRegistry.base}\n`);
+      const fromUserCfg2 = await runPm(target, directory, ["x", "fixture-cli@1.0.0"], {
+        NPM_CONFIG_USERCONFIG: "/bunx-userconfig-switch/custom.npmrc",
+        BUN_INSTALL_CACHE_DIR: "/bunx-userconfig-cache",
+        PWD: "/bunx-userconfig-switch",
+      });
+      assert.match(fromUserCfg2, /fixture-cli-alt-registry/);
+      rmSync(userConfigDir, { recursive: true, force: true });
     } finally {
       await altRegistry.close();
       rmSync(switchDir, { recursive: true, force: true });
