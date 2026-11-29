@@ -18,6 +18,7 @@ bun_js_parser = { path = "../../vendor/bun/src/js_parser" }
 bun_js_printer = { path = "../../vendor/bun/src/js_printer" }
 bun_options_types = { path = "../../vendor/bun/src/options_types" }
 bun_resolver = { path = "../../vendor/bun/src/resolver" }
+bun_semver = { path = "../../vendor/bun/src/semver" }
 bun_sourcemap = { path = "../../vendor/bun/src/sourcemap" }
 bun_sys = { path = "../../vendor/bun/src/sys" }
 bun_wyhash = { path = "../../vendor/bun/src/wyhash" }

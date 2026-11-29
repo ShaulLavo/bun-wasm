@@ -2029,6 +2029,7 @@ dependencies = [
  "bun_options_types",
  "bun_parsers",
  "bun_resolver",
+ "bun_semver",
  "bun_sourcemap",
  "bun_sys",
  "bun_wyhash",

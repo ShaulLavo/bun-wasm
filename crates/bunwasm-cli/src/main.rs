@@ -199,6 +199,10 @@ mod bun_transpiler {
             bunwasm_transpiler::fingerprint_npmrc(paths)
         }
 
+        fn is_dependency_dist_tag(&self, range: &str) -> bool {
+            bunwasm_transpiler::is_dependency_dist_tag(range)
+        }
+
         fn transpile(&self, source: &str, path: &str, loader: Loader) -> Result<String, String> {
             self.transpile_with_map(source, path, loader)
                 .map(|out| out.code)

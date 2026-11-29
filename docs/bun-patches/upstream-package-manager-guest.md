@@ -37,6 +37,10 @@ browser and embedded-engine guests while running upstream `bun_install` on deman
   project `bunfig.toml` via `--config=<path>` and `.npmrc` by path via `BUN_WASM_PROJECT_NPMRC`
   without copying credentials into staging) through `runtime_proc` instead of linking an
   installer into `bunwasm-runtime`.
+- `crates/bunwasm-transpiler/src/lib.rs`: exposes upstream `bun_ini` `.npmrc` cache-dir and
+  resolved-AST fingerprinting plus `is_dependency_dist_tag` (matching `vendor/bun/src/install/dependency.rs`'s
+  `Tag::infer` via upstream `bun_semver::Version::parse_utf8`) to `bunx.rs` without linking
+  `bun_install` into core guests.
 - `src/assets.ts`, `src/bun-adapter.ts`, `scripts/guest-artifact.ts`, `scripts/publish-guest.ts`,
   `scripts/guest-acceptance.ts`, `web/src/tool-command.ts`, `web/src/engine-loader.ts`,
   `web/src/bun-launcher.ts`, `web/src/runner.ts`, `web/scripts/node-spawn.ts`, and

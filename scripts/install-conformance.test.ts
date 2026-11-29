@@ -1521,51 +1521,96 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
       }
 
       // `bun x` must prefer the bin matching the package name on multi-bin packages, honor explicit
-      // `-p <pkg> <bin>`, and refresh explicit dist-tags (`pkg@latest`) without reusing a stale cache
-      // unless `--no-install` is passed.
-      const multiBinReg = await createRegistry([
+      // `-p <pkg> <bin>`, refresh explicit dist-tags including leading-digit tags (`pkg@latest`,
+      // `pkg@2x`) without reusing a stale cache unless `--no-install` is passed, reuse the existing
+      // ready tree when an explicit refresh resolves identically, and bound retained trees per bucket.
+      const reviewCliVersions = ["1.0.0", "2.0.0", "3.0.0"].map(ver =>
         packageFixture(
           "review-cli",
-          "1.0.0",
+          ver,
           { bin: { aaa: "aaa.js", "review-cli": "review-cli.js" } },
-          "module.exports = 1;\n",
+          `module.exports = ${JSON.stringify(ver)};\n`,
           [
-            tarEntry("package/aaa.js", '#!/usr/bin/env bun\nconsole.log("aaa:1.0.0");\n'),
-            tarEntry("package/review-cli.js", '#!/usr/bin/env bun\nconsole.log("review-cli:1.0.0");\n'),
+            tarEntry("package/aaa.js", `#!/usr/bin/env bun\nconsole.log("aaa:${ver}");\n`),
+            tarEntry("package/review-cli.js", `#!/usr/bin/env bun\nconsole.log("review-cli:${ver}");\n`),
           ],
         ),
-        packageFixture(
-          "review-cli",
-          "2.0.0",
-          { bin: { aaa: "aaa.js", "review-cli": "review-cli.js" } },
-          "module.exports = 2;\n",
-          [
-            tarEntry("package/aaa.js", '#!/usr/bin/env bun\nconsole.log("aaa:2.0.0");\n'),
-            tarEntry("package/review-cli.js", '#!/usr/bin/env bun\nconsole.log("review-cli:2.0.0");\n'),
-          ],
-        ),
-      ]);
+      );
+      const distTags: Record<string, string> = { latest: "1.0.0", "2x": "1.0.0" };
+      let distTagBase = "";
+      const distTagServer = createServer((req, res) => {
+        const archive = reviewCliVersions.find(v => `/tarballs/${v.manifest.version}.tgz` === req.url);
+        if (archive) {
+          res.writeHead(200);
+          res.end(archive.archive);
+          return;
+        }
+        if (req.url === "/review-cli") {
+          const versions = Object.fromEntries(
+            reviewCliVersions.map(v => [
+              v.manifest.version,
+              {
+                ...v.manifest,
+                dist: { tarball: `${distTagBase}/tarballs/${v.manifest.version}.tgz`, integrity: v.integrity },
+              },
+            ]),
+          );
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ name: "review-cli", "dist-tags": distTags, versions }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await new Promise<void>(resolveListen => distTagServer.listen(0, "127.0.0.1", resolveListen));
+      const distTagAddr = distTagServer.address();
+      distTagBase = `http://127.0.0.1:${typeof distTagAddr === "object" && distTagAddr ? distTagAddr.port : 0}`;
       try {
-        multiBinReg.latest.set("review-cli", "1.0.0");
         const distTagDir = join(directory, "bunx-multibin-disttag");
         mkdirSync(distTagDir, { recursive: true });
         const distTagEnv = {
-          NPM_CONFIG_REGISTRY: multiBinReg.base,
+          NPM_CONFIG_REGISTRY: distTagBase,
           BUN_INSTALL_CACHE_DIR: "/multibin-disttag-cache",
         };
         const v1Out = await runPm(target, distTagDir, ["x", "review-cli@latest"], distTagEnv);
         assert.equal(v1Out.trim(), "review-cli:1.0.0");
+        const latestBucket = readdirSync(join(distTagDir, "multibin-disttag-cache/bunx")).find(entry => {
+          const bucketPath = join(distTagDir, "multibin-disttag-cache/bunx", entry);
+          return readdirSync(bucketPath).some(child => child.startsWith("ready-"));
+        });
+        assert.ok(latestBucket, "expected bunx bucket for review-cli@latest");
         const explicitBinOut = await runPm(target, distTagDir, ["x", "-p", "review-cli@1.0.0", "aaa"], distTagEnv);
         assert.equal(explicitBinOut.trim(), "aaa:1.0.0");
+        const countReady = (bucketName: string) =>
+          readdirSync(join(distTagDir, "multibin-disttag-cache/bunx", bucketName)).filter(name =>
+            name.startsWith("ready-"),
+          ).length;
 
-        // Advance `latest` to 2.0.0; explicit `review-cli@latest` must bypass both the bunx bucket and manifest cache.
-        multiBinReg.latest.set("review-cli", "2.0.0");
+        // Advance `latest` to 2.0.0, then re-run unchanged; bucket must reuse the 2.0.0 tree (count stays 2).
+        distTags.latest = "2.0.0";
         const v2Out = await runPm(target, distTagDir, ["x", "review-cli@latest"], distTagEnv);
         assert.equal(v2Out.trim(), "review-cli:2.0.0");
+        const v2RepeatOut = await runPm(target, distTagDir, ["x", "review-cli@latest"], distTagEnv);
+        assert.equal(v2RepeatOut.trim(), "review-cli:2.0.0");
+        assert.equal(countReady(latestBucket), 2, "unchanged @latest refresh must reuse existing ready tree");
+
+        // Advance `latest` to 3.0.0; retention must stay bounded at 2 trees.
+        distTags.latest = "3.0.0";
+        const v3Out = await runPm(target, distTagDir, ["x", "review-cli@latest"], distTagEnv);
+        assert.equal(v3Out.trim(), "review-cli:3.0.0");
+        assert.equal(countReady(latestBucket), 2, "repeated @latest refreshes must bound retained trees");
         const noInstallOut = await runPm(target, distTagDir, ["x", "--no-install", "review-cli@latest"], distTagEnv);
-        assert.equal(noInstallOut.trim(), "review-cli:2.0.0");
+        assert.equal(noInstallOut.trim(), "review-cli:3.0.0");
+
+        // Leading-digit dist-tag (`review-cli@2x`) must also refresh when the tag moves from 1.0.0 to 2.0.0.
+        const tag2xV1 = await runPm(target, distTagDir, ["x", "review-cli@2x"], distTagEnv);
+        assert.equal(tag2xV1.trim(), "review-cli:1.0.0");
+        distTags["2x"] = "2.0.0";
+        const tag2xV2 = await runPm(target, distTagDir, ["x", "review-cli@2x"], distTagEnv);
+        assert.equal(tag2xV2.trim(), "review-cli:2.0.0");
       } finally {
-        await multiBinReg.close();
+        distTagServer.closeAllConnections();
+        await new Promise<void>(resolveClose => distTagServer.close(() => resolveClose()));
       }
 
       // Escaped `cache=\${CACHE_NAME}` and quoted `"cache"=literal-cache` in `$HOME/.npmrc` must match

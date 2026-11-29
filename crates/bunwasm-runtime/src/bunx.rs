@@ -284,35 +284,6 @@ fn split_spec(input: &str) -> Result<(String, String, bool)> {
     Ok((name.to_owned(), range.to_owned(), true))
 }
 
-fn is_dist_tag(range: &str) -> bool {
-    let bytes = range.as_bytes();
-    let Some(&first) = bytes.first() else {
-        return false;
-    };
-    if matches!(
-        first,
-        b'=' | b'>' | b'<' | b'^' | b'~' | b'*' | b'|' | b'.' | b'/'
-    ) {
-        return false;
-    }
-    if bytes
-        .iter()
-        .any(|b| b.is_ascii_whitespace() || matches!(b, b'|' | b'/' | b':'))
-    {
-        return false;
-    }
-    if first == b'x' || first == b'X' {
-        return bytes.len() > 1 && bytes[1] != b'.';
-    }
-    if first == b'v' && bytes.get(1).is_some_and(u8::is_ascii_digit) {
-        return false;
-    }
-    if first.is_ascii_digit() {
-        return false;
-    }
-    !range.ends_with(".tgz") && !range.ends_with(".tar.gz")
-}
-
 fn find_local_bin(
     cwd: &Path,
     name: &str,
@@ -932,7 +903,7 @@ fn ensure_bunx_install(
     let cache_root = cache_dir(cwd, parser);
     let cache = cache_root.join("bunx");
     let bucket = cache.join(hash);
-    let force_fresh = !no_install && explicit_version && is_dist_tag(range);
+    let force_fresh = !no_install && explicit_version && parser.is_dependency_dist_tag(range);
     if !force_fresh && let Some(ready) = find_ready_entry(&bucket, name) {
         return Ok(ready);
     }
@@ -1022,9 +993,67 @@ fn next_ready_generation(bucket: &Path) -> u64 {
     now.max(max_existing.saturating_add(1))
 }
 
+const MAX_RETAINED_BUNX_ENTRIES: usize = 2;
+
+fn read_ready_fingerprint(entry: &Path) -> Option<Vec<u8>> {
+    let bytes = fs::read(entry.join(BUNX_READY_MARKER)).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+fn resolved_install_fingerprint(staging: &Path, name: &str) -> Result<String> {
+    use std::fmt::Write as _;
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"bunx-resolved-v1\0");
+    if let Ok(lock) = fs::read(staging.join("bun.lock")) {
+        hasher.update(b"lock\0");
+        hasher.update((lock.len() as u64).to_le_bytes());
+        hasher.update(&lock);
+    }
+    let manifest_path = staging.join("node_modules").join(name).join("package.json");
+    let manifest = fs::read(&manifest_path).map_err(|e| e.to_string())?;
+    hasher.update(b"pkg\0");
+    hasher.update((manifest.len() as u64).to_le_bytes());
+    hasher.update(&manifest);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+fn prune_old_ready_entries(bucket: &Path, name: &str, keep: usize) {
+    let Ok(entries) = fs::read_dir(bucket) else {
+        return;
+    };
+    let mut ready_entries: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !file_name.starts_with(BUNX_ENTRY_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        if is_bunx_ready(&path, name) {
+            ready_entries.push((file_name, path));
+        }
+    }
+    if ready_entries.len() <= keep {
+        return;
+    }
+    ready_entries.sort_by(|(a, _), (b, _)| ready_entry_order(b).cmp(&ready_entry_order(a)));
+    for (_, stale) in ready_entries.into_iter().skip(keep) {
+        let _ = fs::remove_dir_all(stale);
+    }
+}
+
 /// Publish a finished staging directory as a uniquely named, immutable child under `bucket`.
-/// Because ready entries are never moved, overwritten, or deleted, concurrent publishers and
-/// corrupt pre-existing bucket contents require no lockfiles and cannot disrupt active callers.
+/// Because ready entries are never moved or overwritten, concurrent publishers and corrupt
+/// pre-existing bucket contents require no lockfiles. Forced refreshes reuse the newest entry
+/// when the resolved install fingerprint is unchanged and keep the previous generation intact
+/// while pruning older entries beyond `MAX_RETAINED_BUNX_ENTRIES`.
 fn publish_staging(
     staging: &Path,
     bucket: &Path,
@@ -1033,6 +1062,13 @@ fn publish_staging(
 ) -> Result<PathBuf> {
     if !force_fresh && let Some(ready) = find_ready_entry(bucket, name) {
         return Ok(ready);
+    }
+    if force_fresh
+        && let Some(existing) = find_ready_entry(bucket, name)
+        && let Some(staging_fp) = read_ready_fingerprint(staging)
+        && read_ready_fingerprint(&existing).as_deref() == Some(staging_fp.as_slice())
+    {
+        return Ok(existing);
     }
     fs::create_dir_all(bucket).map_err(|e| e.to_string())?;
     let generation = next_ready_generation(bucket);
@@ -1043,6 +1079,9 @@ fn publish_staging(
         u64::from_le_bytes(random)
     ));
     fs::rename(staging, &target).map_err(|e| e.to_string())?;
+    if force_fresh {
+        prune_old_ready_entries(bucket, name, MAX_RETAINED_BUNX_ENTRIES);
+    }
     Ok(target)
 }
 
@@ -1078,7 +1117,9 @@ fn install_into_staging(
             installed_manifest.display()
         ));
     }
-    fs::write(staging.join(BUNX_READY_MARKER), b"").map_err(|e| e.to_string())?;
+    let fingerprint = resolved_install_fingerprint(staging, name)?;
+    fs::write(staging.join(BUNX_READY_MARKER), fingerprint.as_bytes())
+        .map_err(|e| e.to_string())?;
     publish_staging(staging, bucket, name, force_fresh)
 }
 
@@ -1222,7 +1263,8 @@ mod tests {
             format!(r#"{{"name":"{name}","marker":"{marker}"}}"#),
         )
         .unwrap();
-        fs::write(dir.join(BUNX_READY_MARKER), b"").unwrap();
+        let fingerprint = resolved_install_fingerprint(dir, name).unwrap();
+        fs::write(dir.join(BUNX_READY_MARKER), fingerprint.as_bytes()).unwrap();
     }
 
     #[test]
@@ -1259,8 +1301,8 @@ mod tests {
             Some(published.as_path())
         );
 
-        // 3. Forced refresh (explicit dist-tags) publishes a newer generation beside existing
-        // ready entries and advances `find_ready_entry` to the newest published entry.
+        // 3. Forced refresh (explicit dist-tags) publishes a newer generation when the resolved
+        // install changes, reuses the newest entry when unchanged, and bounds retention to 2 trees.
         let refresh_v1 = root.join(".staging-v1");
         make_staged(&refresh_v1, "demo", "v1");
         let pub_v1 = publish_staging(&refresh_v1, &bucket, "demo", true).unwrap();
@@ -1276,8 +1318,31 @@ mod tests {
             find_ready_entry(&bucket, "demo").as_deref(),
             Some(pub_v2.as_path())
         );
-        let newest = fs::read_to_string(pub_v2.join("node_modules/demo/package.json")).unwrap();
-        assert!(newest.contains("v2"));
+        let refresh_v2_again = root.join(".staging-v2-again");
+        make_staged(&refresh_v2_again, "demo", "v2");
+        let pub_v2_again = publish_staging(&refresh_v2_again, &bucket, "demo", true).unwrap();
+        assert_eq!(pub_v2_again, pub_v2);
+        let refresh_v3 = root.join(".staging-v3");
+        make_staged(&refresh_v3, "demo", "v3");
+        let pub_v3 = publish_staging(&refresh_v3, &bucket, "demo", true).unwrap();
+        assert_eq!(
+            find_ready_entry(&bucket, "demo").as_deref(),
+            Some(pub_v3.as_path())
+        );
+        let retained: Vec<_> = fs::read_dir(&bucket)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(BUNX_ENTRY_PREFIX)
+            })
+            .collect();
+        assert_eq!(retained.len(), MAX_RETAINED_BUNX_ENTRIES);
+        assert!(pub_v2.is_dir());
+        assert!(pub_v3.is_dir());
+        let newest = fs::read_to_string(pub_v3.join("node_modules/demo/package.json")).unwrap();
+        assert!(newest.contains("v3"));
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1609,18 +1674,10 @@ mod tests {
             split_spec("review-cli@latest").unwrap(),
             ("review-cli".to_owned(), "latest".to_owned(), true)
         );
-        assert!(is_dist_tag("latest"));
-        assert!(is_dist_tag("next"));
-        assert!(is_dist_tag("canary-1"));
-        assert!(is_dist_tag("vnext"));
-        assert!(!is_dist_tag("1.0.0"));
-        assert!(!is_dist_tag("^1.0.0"));
-        assert!(!is_dist_tag("v1.0.0"));
-        assert!(!is_dist_tag("x"));
-        assert!(!is_dist_tag("1.x"));
-        assert!(!is_dist_tag("*"));
-        assert!(!is_dist_tag("file:./pkg"));
-        assert!(!is_dist_tag("https://example.com/pkg.tgz"));
+        assert_eq!(
+            split_spec("review-cli@2x").unwrap(),
+            ("review-cli".to_owned(), "2x".to_owned(), true)
+        );
 
         // Multi-bin selection prefers the bin matching the package name, while explicit -p requires an exact match.
         let bin_root = std::env::temp_dir().join(format!("bunx-bin-select-{}", std::process::id()));

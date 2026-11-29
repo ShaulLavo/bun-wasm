@@ -206,6 +206,159 @@ pub fn fingerprint_npmrc(paths: &[&std::path::Path]) -> Vec<u8> {
     out
 }
 
+fn has_suffix_ignore_ascii_case(bytes: &[u8], suffix: &[u8]) -> bool {
+    bytes.len() >= suffix.len() && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+fn is_tarball_spec(bytes: &[u8]) -> bool {
+    has_suffix_ignore_ascii_case(bytes, b".tgz")
+        || has_suffix_ignore_ascii_case(bytes, b".tar.gz")
+        || has_suffix_ignore_ascii_case(bytes, b".tar")
+}
+
+fn is_dist_tag_with_leading_digit(bytes: &[u8]) -> bool {
+    if bytes
+        .iter()
+        .any(|b| matches!(b, b'|' | b'+' | b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C))
+    {
+        return false;
+    }
+    let parsed = bun_semver::Version::parse_utf8(bytes);
+    !parsed.valid && parsed.wildcard != bun_semver::query::Wildcard::None
+}
+
+fn is_scp_like_path(bytes: &[u8]) -> bool {
+    if bytes.len() < 3 {
+        return false;
+    }
+    let mut at_index: Option<usize> = None;
+    for (i, &c) in bytes.iter().enumerate() {
+        if c == b'@' && at_index.is_none() {
+            at_index = Some(i);
+            continue;
+        }
+        if c == b':' {
+            return !bytes[i..].starts_with(b"://") && i > at_index.map_or(0, |idx| idx + 1);
+        }
+        if c == b'/' {
+            return at_index.is_some_and(|idx| i > idx + 1);
+        }
+    }
+    false
+}
+
+fn is_github_shorthand(bytes: &[u8]) -> bool {
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if first == b'.' || first == b'/' {
+        return false;
+    }
+    let mut pound_idx: Option<usize> = None;
+    let mut seen_slash = false;
+    for (i, &c) in bytes.iter().enumerate() {
+        if c == b'#' {
+            pound_idx = Some(i);
+            continue;
+        }
+        if pound_idx.is_some() {
+            continue;
+        }
+        if matches!(c, b':' | b'@' | b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) {
+            return false;
+        }
+        if c == b'/' {
+            if seen_slash {
+                return false;
+            }
+            seen_slash = true;
+        }
+    }
+    let end_char = match pound_idx {
+        Some(0) => None,
+        Some(pi) => Some(bytes[pi - 1]),
+        None => bytes.last().copied(),
+    };
+    seen_slash && end_char != Some(b'/')
+}
+
+fn is_git_protocol_spec(bytes: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(b"git") else {
+        return false;
+    };
+    if rest.starts_with(b"://")
+        || rest.starts_with(b"+ssh:")
+        || rest.starts_with(b"+file:")
+        || rest.starts_with(b"+git:")
+        || rest.starts_with(b"+http://")
+        || rest.starts_with(b"+https://")
+    {
+        return true;
+    }
+    rest.strip_prefix(b"hub:").is_some_and(is_github_shorthand)
+}
+
+fn split_npm_alias_version(target: &[u8]) -> Option<&[u8]> {
+    let search_from = usize::from(target.first() == Some(&b'@'));
+    let offset = target[search_from..].iter().position(|&b| b == b'@')?;
+    Some(&target[search_from + offset + 1..])
+}
+
+/// Classify whether a dependency version specifier resolves to `VersionTag::DistTag`,
+/// matching upstream `vendor/bun/src/install/dependency.rs`'s `Tag::infer` via `bun_semver`.
+pub fn is_dependency_dist_tag(range: &str) -> bool {
+    is_dependency_dist_tag_bytes(range.as_bytes())
+}
+
+fn is_dependency_dist_tag_bytes(bytes: &[u8]) -> bool {
+    let Some(&first) = bytes.first() else {
+        return true;
+    };
+    if bytes.len() >= 3 && first.is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        return false;
+    }
+    if matches!(
+        first,
+        b'=' | b'>' | b'<' | b'^' | b'*' | b'|' | b'.' | b'~' | b'/'
+    ) {
+        return false;
+    }
+    if first.is_ascii_digit() {
+        return !is_tarball_spec(bytes) && is_dist_tag_with_leading_digit(bytes);
+    }
+    if first == b'v' {
+        if is_tarball_spec(bytes) || is_github_shorthand(bytes) || is_scp_like_path(bytes) {
+            return false;
+        }
+        return match bytes.get(1) {
+            Some(b'0'..=b'9') => is_dist_tag_with_leading_digit(bytes),
+            _ => true,
+        };
+    }
+    if matches!(first, b'x' | b'X') && (bytes.len() == 1 || bytes[1] == b'.') {
+        return false;
+    }
+    if let Some(target) = bytes.strip_prefix(b"npm:") {
+        return split_npm_alias_version(target).is_some_and(is_dependency_dist_tag_bytes);
+    }
+    if bytes.starts_with(b"file:")
+        || bytes.starts_with(b"catalog:")
+        || bytes.starts_with(b"http:")
+        || bytes.starts_with(b"https:")
+        || bytes.starts_with(b"ssh:")
+        || bytes.starts_with(b"link:")
+        || bytes.starts_with(b"workspace:")
+        || bytes.starts_with(b"patch:")
+        || is_git_protocol_spec(bytes)
+    {
+        return false;
+    }
+    if is_tarball_spec(bytes) || is_github_shorthand(bytes) || is_scp_like_path(bytes) {
+        return false;
+    }
+    !bytes.contains(&b'|')
+}
+
 #[allow(non_snake_case)]
 #[unsafe(no_mangle)]
 pub extern "C" fn URL__getHref(input: &bun_core::String) -> bun_core::String {
@@ -1244,3 +1397,60 @@ static PARSER_TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod import_tests;
+
+#[cfg(test)]
+mod dist_tag_tests {
+    use super::is_dependency_dist_tag;
+
+    #[test]
+    fn dist_tag_classification_matches_upstream_dependency_infer() {
+        for tag in [
+            "latest",
+            "next",
+            "canary-1",
+            "2x",
+            "1beta",
+            "v2x",
+            "v",
+            "vnext",
+            "x-next",
+            "npm:pkg@2x",
+            "npm:@scope/pkg@latest",
+        ] {
+            assert!(is_dependency_dist_tag(tag), "expected dist-tag for {tag:?}");
+        }
+        for non_tag in [
+            "1.0.0",
+            "1.2",
+            "1",
+            "1.x",
+            "1.2.x",
+            "v1.0.0",
+            "^1.0.0",
+            "~1.0.0",
+            ">=1.0.0",
+            "*",
+            "x",
+            "X",
+            "x.1",
+            "1.0.0 || 2.0.0",
+            "latest || 1.0.0",
+            "file:./pkg",
+            "https://example.com/pkg.tgz",
+            "foo.tgz",
+            "2x.tar.gz",
+            "user/repo",
+            "v2x/repo",
+            "git+https://example.com/a.git",
+            "workspace:*",
+            "catalog:",
+            "npm:pkg@1.0.0",
+            "npm:pkg",
+        ] {
+            assert!(
+                !is_dependency_dist_tag(non_tag),
+                "expected non-dist-tag for {non_tag:?}"
+            );
+        }
+    }
+}
