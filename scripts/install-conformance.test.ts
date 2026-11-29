@@ -617,11 +617,11 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
   );
   const registry = await createRegistry([cli]);
   const launcher = process.env.BUN_WASM_LAUNCHER ?? join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/bun-wasm");
-  const runLauncher = async (prefix: string[], args: string[]) => {
+  const runLauncher = async (prefix: string[], args: string[], extraEnv?: Record<string, string>) => {
     const child = spawn(
       launcher,
       ["--wasm", target.wasm].concat(prefix, ["--"], args),
-      { cwd: directory, stdio: ["ignore", "pipe", "pipe"] },
+      { cwd: directory, env: extraEnv ? { ...process.env, ...extraEnv } : undefined, stdio: ["ignore", "pipe", "pipe"] },
     );
     let output = "";
     child.stdout.on("data", bytes => { output += bytes; });
@@ -762,6 +762,17 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
       ["x", "fixture-cli@1.0.0"],
     );
     assert.match(bunxOut, /fixture-cli-ran/);
+
+    // Explicit `--env BUN_OPTIONS=--silent` must override inherited `BUN_OPTIONS=--` for both host routing and guest env.
+    await runLauncher(
+      ["--inherit-env", "--dir", `${directory}::/project`, "--env", "BUN_OPTIONS=--silent"],
+      ["install", "--lockfile-only"],
+      { BUN_OPTIONS: "--" },
+    );
+    await runLauncher(
+      ["--dir", `${directory}::/project`, "--env", "BUN_OPTIONS=--", "--env", "BUN_OPTIONS=--silent"],
+      ["install", "--lockfile-only"],
+    );
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });

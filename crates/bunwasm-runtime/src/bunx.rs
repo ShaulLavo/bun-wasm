@@ -2,8 +2,10 @@
 //! `bun-pm.wasm` via `runtime_proc`.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -314,34 +316,119 @@ fn ensure_bunx_install(
     Ok(destination)
 }
 
+const BUNX_LOCK_ATTEMPTS: usize = 200;
+const BUNX_LOCK_WAIT: Duration = Duration::from_millis(10);
+const BUNX_LOCK_STALE: Duration = Duration::from_secs(30);
+
+struct PublishLock {
+    path: PathBuf,
+}
+
+impl Drop for PublishLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn lock_path_for(destination: &Path) -> Result<PathBuf> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| format!("bunx destination has no parent: {}", destination.display()))?;
+    let name = destination
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| {
+            format!(
+                "bunx destination has no file name: {}",
+                destination.display()
+            )
+        })?;
+    Ok(parent.join(format!(".{name}.lock")))
+}
+
+fn is_lock_stale(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|age| age >= BUNX_LOCK_STALE)
+}
+
+fn try_open_lock(path: &Path) -> Result<Option<PublishLock>> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => Ok(Some(PublishLock {
+            path: path.to_path_buf(),
+        })),
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn acquire_publish_lock(destination: &Path, name: &str) -> Result<Option<PublishLock>> {
+    let lock_path = lock_path_for(destination)?;
+    for _ in 0..BUNX_LOCK_ATTEMPTS {
+        if is_bunx_ready(destination, name) {
+            return Ok(None);
+        }
+        if let Some(lock) = try_open_lock(&lock_path)? {
+            return Ok(Some(lock));
+        }
+        if is_lock_stale(&lock_path) {
+            let _ = fs::remove_file(&lock_path);
+            continue;
+        }
+        std::thread::sleep(BUNX_LOCK_WAIT);
+    }
+    if is_bunx_ready(destination, name) {
+        return Ok(None);
+    }
+    Err(format!(
+        "Timed out waiting for bunx cache lock {}",
+        lock_path.display()
+    ))
+}
+
+fn move_corrupt_destination(destination: &Path) -> Result<Option<PathBuf>> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| format!("bunx destination has no parent: {}", destination.display()))?;
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let stale = parent.join(format!(".stale-{:x}", u64::from_le_bytes(random)));
+    match fs::rename(destination, &stale) {
+        Ok(()) => Ok(Some(stale)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 fn publish_staging(staging: &Path, destination: &Path, name: &str) -> Result<()> {
-    let err = match fs::rename(staging, destination) {
-        Ok(()) => return Ok(()),
-        Err(error) => error,
+    if is_bunx_ready(destination, name) {
+        return Ok(());
+    }
+    let Some(lock) = acquire_publish_lock(destination, name)? else {
+        return Ok(());
     };
     if is_bunx_ready(destination, name) {
         return Ok(());
     }
-    // Replace only a genuinely stale/incomplete directory by atomically moving it
-    // aside first so concurrent winners publishing `destination` are never deleted.
-    let Some(parent) = destination.parent() else {
-        return Err(err.to_string());
-    };
-    let mut random = [0u8; 8];
-    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-    let stale = parent.join(format!(".stale-{:x}", u64::from_le_bytes(random)));
-    if fs::rename(destination, &stale).is_ok() {
-        if is_bunx_ready(&stale, name) {
-            let _ = fs::rename(&stale, destination);
-            return Ok(());
+    let stale = match fs::rename(staging, destination) {
+        Ok(()) => None,
+        Err(_) => {
+            let moved = move_corrupt_destination(destination)?;
+            fs::rename(staging, destination).map_err(|e| e.to_string())?;
+            moved
         }
+    };
+    drop(lock);
+    if let Some(stale) = stale {
         let _ = fs::remove_dir_all(&stale);
     }
-    match fs::rename(staging, destination) {
-        Ok(()) => Ok(()),
-        Err(_) if is_bunx_ready(destination, name) => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
+    Ok(())
 }
 
 fn install_into_staging(
@@ -487,6 +574,83 @@ mod tests {
         let replaced = fs::read_to_string(corrupt.join("node_modules/demo/package.json")).unwrap();
         assert!(replaced.contains("fresh"));
         assert!(is_bunx_ready(&corrupt, "demo"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn watch_ready_entry(dest: &Path, done: &std::sync::atomic::AtomicBool) {
+        let mut saw_ready = false;
+        while !done.load(std::sync::atomic::Ordering::Acquire) {
+            if !saw_ready && is_bunx_ready(dest, "demo") {
+                saw_ready = true;
+            }
+            if !saw_ready {
+                continue;
+            }
+            assert!(
+                is_bunx_ready(dest, "demo"),
+                "ready bunx entry disappeared during concurrent recovery"
+            );
+            let manifest = fs::read_to_string(dest.join("node_modules/demo/package.json"))
+                .expect("ready bunx manifest unreadable during concurrent recovery");
+            assert!(manifest.contains("publisher-"));
+        }
+    }
+
+    fn run_corrupt_recovery_round(round_dir: &Path) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let dest = round_dir.join("entry");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("package.json"), "{}").unwrap();
+
+        let publishers = 4;
+        let barrier = Arc::new(Barrier::new(publishers + 1));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let reader_dest = dest.clone();
+        let reader_barrier = Arc::clone(&barrier);
+        let reader_done = Arc::clone(&done);
+        let reader = std::thread::spawn(move || {
+            reader_barrier.wait();
+            watch_ready_entry(&reader_dest, &reader_done);
+        });
+
+        let mut handles = Vec::with_capacity(publishers);
+        for id in 0..publishers {
+            let staging = round_dir.join(format!(".staging-{id}"));
+            make_staged(&staging, "demo", &format!("publisher-{id}"));
+            let target = dest.clone();
+            let start = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                start.wait();
+                publish_staging(&staging, &target, "demo").unwrap();
+                if staging.exists() {
+                    let _ = fs::remove_dir_all(&staging);
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        done.store(true, Ordering::Release);
+        reader.join().unwrap();
+        assert!(is_bunx_ready(&dest, "demo"));
+        assert!(!lock_path_for(&dest).unwrap().exists());
+    }
+
+    #[test]
+    fn publish_staging_never_hides_ready_entry_during_concurrent_corrupt_recovery() {
+        let root =
+            std::env::temp_dir().join(format!("bunx-publish-race-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        for round in 0..20 {
+            run_corrupt_recovery_round(&root.join(format!("round-{round}")));
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

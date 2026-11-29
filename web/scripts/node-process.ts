@@ -135,6 +135,19 @@ function nodeFileFlags(file: Pick<NodeOpenedFile, "readable" | "writable" | "app
   return constants.O_RDONLY;
 }
 
+/** Reopen a path only when the reopened descriptor still refers to the exact `(dev, ino)` WASI opened. */
+function openVerifiedNodeFile(file: NodeOpenedFile): number | undefined {
+  const flags = nodeFileFlags(file) | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  let osFd: number;
+  try { osFd = openSync(file.host, flags); } catch { return undefined; }
+  try {
+    const stat = fstatSync(osFd, { bigint: true });
+    if (stat.isFile() && stat.dev === file.dev && stat.ino === file.ino) return osFd;
+  } catch {}
+  try { closeSync(osFd); } catch {}
+  return undefined;
+}
+
 function retainNodeFile(token: NodeFileToken): boolean {
   const ctrl = new Int32Array(token.state, 0, 8);
   for (;;) {
@@ -507,8 +520,8 @@ export function createNodeProcess(options: NodeProcessOptions) {
     if (!entry || nodeFd === undefined) return;
     const file = links?.openedFile(nodeFd);
     if (!file) return;
-    let osFd: number;
-    try { osFd = openSync(file.host, nodeFileFlags(file)); } catch { return; }
+    const osFd = openVerifiedNodeFile(file);
+    if (osFd === undefined) return;
     const slot = claimPendingFdSlot(pendingFds, osFd);
     const state = new SharedArrayBuffer(32);
     const ctrl = new Int32Array(state, 0, 8);

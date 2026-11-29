@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WASI } from "node:wasi";
@@ -28,7 +28,11 @@ function makeToken(osFd: number, refs: number): NodeFileToken {
   return { kind: "node-file", osFd, state, readable: true, writable: false, append: false };
 }
 
-function testWasiRightsAndAppendClear(scratch: string): void {
+function withMinimalWasiGuest(
+  scratch: string,
+  beforeInstall: ((imports: NodeWasiImports) => void) | undefined,
+  run: (ctx: { bytes: Uint8Array; view: DataView; preview1: NodeWasiImports["wasi_snapshot_preview1"]; allRights: bigint }) => void,
+): void {
   const guest = new WebAssembly.Module(Uint8Array.from([
     0, 97, 115, 109, 1, 0, 0, 0,
     1, 4, 1, 96, 0, 0,
@@ -47,6 +51,7 @@ function testWasiRightsAndAppendClear(scratch: string): void {
   try {
     const wasi = new WASI({ version: "preview1", preopens: { "/": scratch }, env: {}, args: [], returnOnExit: true });
     const imports = wasi.getImportObject() as NodeWasiImports;
+    beforeInstall?.(imports);
     let instance: WebAssembly.Instance | undefined;
     proc.install(imports, () => instance!);
     instance = new WebAssembly.Instance(guest, imports);
@@ -57,6 +62,14 @@ function testWasiRightsAndAppendClear(scratch: string): void {
     const preview1 = imports.wasi_snapshot_preview1;
     assert.equal(preview1.fd_fdstat_get!(3, 512), 0);
     const allRights = view.getBigUint64(528, true);
+    run({ bytes, view, preview1, allRights });
+  } finally {
+    proc.dispose();
+  }
+}
+
+function testWasiRightsAndAppendClear(scratch: string): void {
+  withMinimalWasiGuest(scratch, undefined, ({ bytes, view, preview1, allRights }) => {
     const writeRight = 1n << 6n;
 
     const openAppend = (name: string): number => {
@@ -138,9 +151,55 @@ function testWasiRightsAndAppendClear(scratch: string): void {
     assert.equal(view.getUint32(512, true), 4);
     assert.equal(new TextDecoder().decode(bytes.subarray(1100, 1102)) + new TextDecoder().decode(bytes.subarray(1110, 1112)), "efGH");
     assert.equal(preview1.fd_close!(fdVec), 0);
-  } finally {
-    proc.dispose();
-  }
+  });
+}
+
+function testConcurrentRenameDuringAdopt(scratch: string): void {
+  const racePath = join(scratch, "race-adopt.txt");
+  const movedPath = join(scratch, "race-adopt-moved.txt");
+  writeFileSync(racePath, "ORIGINAL");
+  let swapped = false;
+  withMinimalWasiGuest(
+    scratch,
+    imports => {
+      const rawOpen = imports.wasi_snapshot_preview1.path_open as (...args: unknown[]) => number;
+      imports.wasi_snapshot_preview1.path_open = (...args: number[]) => {
+        const err = rawOpen(...args);
+        if (err === 0 && !swapped) {
+          swapped = true;
+          renameSync(racePath, movedPath);
+          writeFileSync(racePath, "REPLACEMENT");
+        }
+        return err;
+      };
+    },
+    ({ bytes, view, preview1, allRights }) => {
+      const encoded = new TextEncoder().encode("race-adopt.txt");
+      bytes.set(encoded, 256);
+      assert.equal((preview1.path_open as (...args: unknown[]) => number)(3, 1, 256, encoded.length, 0, allRights, allRights, 0, 512), 0);
+      assert.equal(swapped, true);
+      const fd = view.getUint32(512, true);
+
+      // Reading from fd must see the original inode, not the replacement created after path_open.
+      bytes.fill(0, 1024, 1064);
+      view.setUint32(128, 1024, true);
+      view.setUint32(132, 32, true);
+      assert.equal(preview1.fd_read!(fd, 128, 1, 512), 0);
+      const readLen = view.getUint32(512, true);
+      assert.equal(new TextDecoder().decode(bytes.subarray(1024, 1024 + readLen)), "ORIGINAL");
+
+      // Writing to fd must land in the original renamed inode, leaving the replacement untouched.
+      const suffix = new TextEncoder().encode("-EXT");
+      bytes.set(suffix, 1024);
+      view.setUint32(128, 1024, true);
+      view.setUint32(132, suffix.length, true);
+      assert.equal(preview1.fd_write!(fd, 128, 1, 512), 0);
+      assert.equal(view.getUint32(512, true), suffix.length);
+      assert.equal(preview1.fd_close!(fd), 0);
+      assert.equal(readFileSync(movedPath, "utf8"), "ORIGINAL-EXT");
+      assert.equal(readFileSync(racePath, "utf8"), "REPLACEMENT");
+    },
+  );
 }
 
 function assertClosed(fd: number): void {
@@ -369,6 +428,7 @@ async function runMain(): Promise<void> {
     }
 
     testWasiRightsAndAppendClear(scratch);
+    testConcurrentRenameDuringAdopt(scratch);
 
     console.log("node file ownership ok");
   } finally {

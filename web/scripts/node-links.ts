@@ -239,6 +239,8 @@ export type NodePermissions = (fd: number, path: string) => readonly [number, nu
 
 export interface NodeOpenedFile {
   host: string;
+  dev: bigint;
+  ino: bigint;
   readable: boolean;
   writable: boolean;
   append: boolean;
@@ -260,13 +262,14 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   const original = wasi as unknown as Record<string, Call>;
   const rawRead = original.fd_read;
   const rawWrite = original.fd_write;
+  const rawFilestat = original.fd_filestat_get;
   for (const [name, op] of Object.entries(OPS)) {
     const call = original[name];
     if (!call) continue;
     original[name] = (...args: unknown[]) => {
       const result = resolvedCall(namespace, guest, paths, op, call, args);
       if (typeof result === "number") return result;
-      if (name === "path_open") return recordOpen(namespace, guest, paths, files, args, result);
+      if (name === "path_open") return recordOpen(namespace, guest, paths, files, rawFilestat, args, result);
       if (name === "path_rename") return recordRename(namespace, paths, files, result);
       return result.errno;
     };
@@ -386,22 +389,42 @@ function resolvedCall(namespace: GuestNamespace, guest: Memory, paths: Map<numbe
   return { errno, guests };
 }
 
+function fileIdentity(
+  guest: Memory,
+  call: Call | undefined,
+  fd: number,
+  outputs: readonly (readonly [number, number])[],
+): { dev: bigint; ino: bigint; filetype: number } | undefined {
+  if (!call) return undefined;
+  return guest.scratch(64, outputs, at => {
+    if (call(fd, at) !== 0) return undefined;
+    const view = new DataView(guest.bytes().buffer);
+    return {
+      dev: view.getBigUint64(at, true),
+      ino: view.getBigUint64(at + 8, true),
+      filetype: view.getUint8(at + 16),
+    };
+  });
+}
+
 function recordOpenedFile(
+  guest: Memory,
+  rawFilestat: Call | undefined,
   files: Map<number, NodeOpenedFile>,
   fd: number,
   host: string,
+  out: number,
   args: unknown[],
 ): void {
   if ((Number(args[4]) & O_DIRECTORY) !== 0) return;
-  let isFile = false;
-  try { isFile = lstatSync(host, { throwIfNoEntry: false })?.isFile() === true; } catch { return; }
-  if (!isFile) return;
   const rights = BigInt(args[5] as bigint | number);
   const readable = (rights & FD_READ) !== 0n;
   const writable = (rights & FD_WRITE) !== 0n;
   if (!readable && !writable) return;
+  const identity = fileIdentity(guest, rawFilestat, fd, [[out, 4]]);
+  if (!identity || identity.filetype !== 4) return;
   const append = writable && (Number(args[7]) & FD_APPEND) !== 0;
-  files.set(fd, { host, readable, writable, append });
+  files.set(fd, { host, dev: identity.dev, ino: identity.ino, readable, writable, append });
 }
 
 function recordOpen(
@@ -409,6 +432,7 @@ function recordOpen(
   guest: Memory,
   paths: Map<number, string>,
   files: Map<number, NodeOpenedFile>,
+  rawFilestat: Call | undefined,
   args: unknown[],
   outcome: Outcome,
 ): number {
@@ -419,7 +443,7 @@ function recordOpen(
   paths.set(fd, opened);
   files.delete(fd);
   const host = namespace.host(opened);
-  if (host !== undefined) recordOpenedFile(files, fd, host, args);
+  if (host !== undefined) recordOpenedFile(guest, rawFilestat, files, fd, host, out, args);
   return 0;
 }
 

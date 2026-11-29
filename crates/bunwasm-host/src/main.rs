@@ -346,17 +346,34 @@ fn run_instance(
     run_module_instance(process_admission, &module, argv, env, stdio, None, false)
 }
 
+/// Collapse duplicate environment keys with last-entry-wins semantics so host routing,
+/// `$PWD` resolution, and the guest's `getenv` (which reads the first match) agree.
+fn dedupe_env(entries: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut index_by_key = std::collections::HashMap::<String, usize>::with_capacity(entries.len());
+    let mut result: Vec<(String, String)> = Vec::with_capacity(entries.len());
+    for (key, value) in entries {
+        if let Some(&slot) = index_by_key.get(&key) {
+            result[slot].1 = value;
+            continue;
+        }
+        index_by_key.insert(key.clone(), result.len());
+        result.push((key, value));
+    }
+    result
+}
+
 fn run_module_instance(
     process_admission: process::AdmittedProcess,
     module: &Module,
     argv: Vec<String>,
-    mut env: Vec<(String, String)>,
+    env: Vec<(String, String)>,
     stdio: process::Stdio,
     admission: Option<linked::Admission>,
     is_shell: bool,
 ) -> Result<process::FinalOutcome> {
     let runtime = process_admission.runtime();
     let cancel = process_admission.cancellation();
+    let mut env = dedupe_env(env);
     if !env.iter().any(|(k, _)| k == "BUN_WASM_STACK_KIB") {
         env.push(("BUN_WASM_STACK_KIB".into(), GUEST_STACK_KIB.into()));
     }
@@ -977,6 +994,25 @@ mod tests {
         assert_eq!(
             cancel.select(FinalOutcome::Signal(9)),
             FinalOutcome::Exit(0)
+        );
+    }
+
+    #[test]
+    fn dedupe_env_keeps_last_value_for_duplicate_keys() {
+        let resolved = super::dedupe_env(vec![
+            ("BUN_OPTIONS".into(), "--".into()),
+            ("PWD".into(), "/host".into()),
+            ("KEEP".into(), "1".into()),
+            ("PWD".into(), "/guest".into()),
+            ("BUN_OPTIONS".into(), "--silent".into()),
+        ]);
+        assert_eq!(
+            resolved,
+            vec![
+                ("BUN_OPTIONS".into(), "--silent".into()),
+                ("PWD".into(), "/guest".into()),
+                ("KEEP".into(), "1".into()),
+            ]
         );
     }
 }
