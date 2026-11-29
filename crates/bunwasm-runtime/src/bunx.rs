@@ -1014,15 +1014,20 @@ const MAX_FINGERPRINT_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Debug)]
 struct BucketLock {
     path: PathBuf,
+    payload: String,
     listener: Option<i32>,
 }
 
 impl Drop for BucketLock {
     fn drop(&mut self) {
+        // Remove the lock file while the liveness listener is still open so no waiter
+        // can observe a closed socket, replace `.bunx-lock`, and have us delete theirs.
+        if fs::read(&self.path).ok().as_deref() == Some(self.payload.as_bytes()) {
+            let _ = fs::remove_file(&self.path);
+        }
         if let Some(listener) = self.listener.take() {
             let _ = host::close(listener);
         }
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -1077,10 +1082,20 @@ fn create_lock_file(lock_path: &Path) -> std::io::Result<BucketLock> {
         Some((_, port)) => format!("tcp:{port}:{token:016x}\n"),
         None => format!("marker:{token:016x}\n"),
     };
-    let _ = file.write_all(payload.as_bytes());
-    let _ = file.flush();
+    if let Err(err) = file
+        .write_all(payload.as_bytes())
+        .and_then(|()| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(lock_path);
+        if let Some((listener, _)) = tcp {
+            let _ = host::close(listener);
+        }
+        return Err(err);
+    }
     Ok(BucketLock {
         path: lock_path.to_path_buf(),
+        payload,
         listener: tcp.map(|(listener, _)| listener),
     })
 }
@@ -1448,14 +1463,14 @@ fn replace_active_lease(next: ActiveBunxLease) {
     let Some(prev) = previous else {
         return;
     };
+    if let Some(lease_path) = prev.lease_path {
+        let _ = fs::remove_file(&lease_path);
+    }
     if let Some(listener) = prev.listener {
         let _ = host::close(listener);
     }
     if let Some(snapshot_dir) = prev.snapshot_dir {
         let _ = fs::remove_dir_all(&snapshot_dir);
-    }
-    if let Some(lease_path) = prev.lease_path {
-        let _ = fs::remove_file(&lease_path);
     }
 }
 
@@ -1520,17 +1535,20 @@ fn find_and_lease_ready_entry(bucket: &Path, name: &str) -> Result<Option<PathBu
 }
 
 fn drop_active_lease(lease: ActiveBunxLease) {
-    if let Some(listener) = lease.listener {
-        let _ = host::close(listener);
-    }
     if let Some(snapshot_dir) = lease.snapshot_dir {
         let _ = fs::remove_dir_all(&snapshot_dir);
     }
     let Some(lease_path) = lease.lease_path else {
+        if let Some(listener) = lease.listener {
+            let _ = host::close(listener);
+        }
         return;
     };
     let _lock = try_lock_bucket(&lease.bucket, false).ok().flatten();
     let _ = fs::remove_file(&lease_path);
+    if let Some(listener) = lease.listener {
+        let _ = host::close(listener);
+    }
     if _lock.is_some() {
         prune_old_ready_entries_locked(&lease.bucket, &lease.name, MAX_RETAINED_BUNX_ENTRIES);
     }
@@ -2563,5 +2581,27 @@ mod tests {
                 "{label}: concurrent owners entered critical section"
             );
         }
+    }
+
+    #[test]
+    fn bucket_lock_drop_preserves_replaced_lock() {
+        let root = std::env::temp_dir().join(format!("bunx-lock-drop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bucket = root.join("bunx").join("bucket");
+        fs::create_dir_all(&bucket).unwrap();
+        let lock_path = bucket.join(BUNX_LOCK_FILE);
+
+        let guard = create_lock_file(&lock_path).unwrap();
+        assert!(lock_path.is_file());
+        // Simulate another caller having replaced `.bunx-lock` with a newer payload.
+        fs::write(&lock_path, b"marker:newer-owner\n").unwrap();
+        drop(guard);
+        assert_eq!(
+            fs::read(&lock_path).unwrap(),
+            b"marker:newer-owner\n",
+            "dropping an older guard must not unlink a replacement lock"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
