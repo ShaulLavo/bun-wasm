@@ -145,48 +145,6 @@ extracting packages. Both paths use the same canonical writer and retain workspa
 pins. See [migration behavior and native validation](lockfile-migration.md), including
 unsupported source protocols and the installed native Bun's Berry limitation.
 
-## Real Bun installer spike
-
-The pinned source is `4ceda2c2868d3a7703c7737ddd9de7244ec384df`. No vendor
-patches were added for this task.
-
-The existing `scripts/port-check.sh bun_install` cannot check this crate from
-our outer workspace, which excludes Bun's installer. The script also hardcodes
-its target directory and `-j12`, so the isolated probe used its equivalent
-`cargo check --target wasm32-wasip1 --keep-going --message-format short -j6`
-under a 4 GiB systemd scope. A disposable standalone manifest depended on
-`vendor/bun/src/install` and patched libc to this repository's `third_party/libc`.
-Checking the vendor workspace directly first failed on six missing mmap/MAP
-names because it did not inherit that patch.
-
-The corrected probe found **22 compiler errors**, four in `bun_dns` and eighteen
-in `bun_spawn`. DNS needs `sockaddr_un`, `AI_V4MAPPED`, `AI_ADDRCONFIG` and
-`AI_ALL`. Process code lacks WASI Poller/SpawnOptions/SpawnProcessResult and
-stdio variants, plus ctrl_c and OS-specific match implementations. Those
-failures prevent reaching `bun_http` and `bun_install` typechecking.
-`bun_install_types`, `bun_semver`, `bun_parsers`, `bun_resolver`, the libarchive
-Rust wrapper and `bun_event_loop` typechecked.
-
-There are additional execution blockers after compilation:
-
-- `src/http/HTTPThread.rs:1202` unconditionally starts a native thread and exits
-  when spawning fails. The existing inline ThreadPool patch does not cover it.
-- `src/install/PackageManager.rs:2329` initializes the uSockets loop;
-  `:2508` starts that HTTP thread.
-- `src/install/NetworkTask.rs:40` embeds AsyncHTTP, callbacks, streaming state
-  and intrusive queues. A fetch adapter must replace that execution boundary.
-- `src/install/TarballStream.rs:617` calls libarchive;
-  `src/install/extract_tarball.rs:308` uses libdeflate. Typechecking the Rust
-  wrapper does not supply the C libraries.
-- Lifecycle and git paths pull in process facilities even when scripts are
-  disabled.
-
-The probe did not establish a working port within a few days. The runtime path
-keeps the current task bounded while reusing Bun's semver and data parsers.
-Bun's metadata parser (`src/install/npm.rs:2314`) and lock writer
-(`src/install/lockfile/bun.lock.rs`) depend on installer-internal package tables,
-so they cannot be linked as independent parser/serializer libraries.
-
 ## Verification
 
 Package-manager unit tests in `crates/bunwasm-pm` cover platform substitutions,

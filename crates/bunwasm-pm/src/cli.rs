@@ -159,17 +159,60 @@ pub mod run_command {
 
     pub struct RunCommand;
 
+    fn prepend_node_modules_bin_path(cwd: &[u8], existing: Option<&[u8]>) -> Vec<u8> {
+        let mut joined = Vec::new();
+        let cwd_str = String::from_utf8_lossy(cwd);
+        let mut dir = std::path::Path::new(cwd_str.as_ref());
+        loop {
+            let mut bin = dir.to_path_buf();
+            bin.push("node_modules");
+            bin.push(".bin");
+            if !joined.is_empty() {
+                joined.push(b':');
+            }
+            joined.extend_from_slice(bin.to_string_lossy().as_bytes());
+            match dir.parent() {
+                Some(parent) if parent != dir => dir = parent,
+                _ => break,
+            }
+        }
+        let base = existing
+            .filter(|p| !p.is_empty())
+            .unwrap_or(b"/bin:/usr/bin");
+        if !joined.is_empty() {
+            joined.push(b':');
+        }
+        joined.extend_from_slice(base);
+        joined
+    }
+
+    fn restore_env(env: &mut bun_dotenv::Loader, key: &[u8], prev: Option<Vec<u8>>) {
+        match prev {
+            Some(value) => {
+                let _ = env.map.put(key, &value);
+            }
+            None => env.map.remove(key),
+        }
+    }
+
     impl RunCommand {
         pub fn run_lifecycle_script_foreground(
             _ctx: crate::command::Context<'_>,
             script: &[u8],
-            _name: &[u8],
+            name: &[u8],
             cwd: &[u8],
             env: &mut bun_dotenv::Loader,
             _silent: bool,
         ) -> crate::Result<()> {
+            let original_path = env.get(b"PATH").map(<[u8]>::to_vec);
+            let prev_event = env.get(b"npm_lifecycle_event").map(<[u8]>::to_vec);
+            let prev_script = env.get(b"npm_lifecycle_script").map(<[u8]>::to_vec);
+            let new_path = prepend_node_modules_bin_path(cwd, original_path.as_deref());
+            let _ = env.map.put(b"PATH", &new_path);
+            let _ = env.map.put(b"npm_lifecycle_event", name);
+            let _ = env.map.put(b"npm_lifecycle_script", script);
             let env_map = env.map.create_null_delimited_env_map().ok();
-            let result = bun_spawn::process::sync::spawn(&bun_spawn::process::sync::Options {
+            let spawn_res = bun_spawn::process::sync::spawn(&bun_spawn::process::sync::Options {
                 argv: vec![
                     b"/bin/sh".to_vec().into_boxed_slice(),
                     b"-c".to_vec().into_boxed_slice(),
@@ -181,7 +224,11 @@ pub mod run_command {
                 stderr: bun_spawn::process::sync::SyncStdio::Inherit,
                 envp: env_map.as_ref().map(|m| m.as_ptr().cast()),
                 ..Default::default()
-            })??;
+            });
+            restore_env(env, b"PATH", original_path);
+            restore_env(env, b"npm_lifecycle_event", prev_event);
+            restore_env(env, b"npm_lifecycle_script", prev_script);
+            let result = spawn_res??;
             match result.status {
                 bun_spawn::process::Status::Exited(exited) if exited.code == 0 => Ok(()),
                 bun_spawn::process::Status::Exited(exited) => Global::exit(u32::from(exited.code)),

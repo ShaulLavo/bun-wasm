@@ -211,7 +211,13 @@ ok_zero! {
     fchown(fd: c_int, u: uid_t, g: gid_t);
     lchown(p: *const c_char, u: uid_t, g: gid_t);
     fchownat(d: c_int, p: *const c_char, u: uid_t, g: gid_t, f: c_int);
-    flock(fd: c_int, op: c_int);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flock(_fd: c_int, _op: c_int) -> c_int {
+    // Report locking as unsupported so callers (such as Bun's StagingLock)
+    // fall back to unique per-process staging paths instead of colliding.
+    fail(libc::ENOTSUP)
 }
 
 // ── terminals ─────────────────────────────────────────────────────────────

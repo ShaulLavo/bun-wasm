@@ -774,7 +774,17 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
   const badOs = packageFixture("only-darwin", "1.0.0", { os: ["darwin"] });
   const v1 = packageFixture("versioned", "1.0.0", {});
   const v2 = packageFixture("versioned", "2.0.0", {});
-  const registry = await createRegistry([badCpu, badOs, v1, v2]);
+  const helperBin = packageFixture(
+    "ver-helper-pkg",
+    "1.0.0",
+    { bin: { "ver-helper": "cli.js" } },
+    "module.exports = 1;\n",
+    [tarEntry("package/cli.js", '#!/usr/bin/env bun\nconsole.log("helper-ok:" + process.env.npm_lifecycle_event);\n')],
+  );
+  const concA = packageFixture("conc-a", "1.0.0", {});
+  const concB = packageFixture("conc-b", "1.0.0", {});
+  const concC = packageFixture("conc-c", "1.0.0", {});
+  const registry = await createRegistry([badCpu, badOs, v1, v2, helperBin, concA, concB, concC]);
   try {
     // `bun -- install` executes an extensionless JS file named `install`, never the package manager.
     writeFileSync(join(directory, "install"), 'console.log("file-install-ran");\n');
@@ -857,6 +867,42 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     assert.equal(readFileSync(join(interactiveDir, "package.json"), "utf8"), manifestBefore);
     assert.equal(readFileSync(join(interactiveDir, "bun.lock"), "utf8"), lockBefore);
     assert.equal(readVersion(join(interactiveDir, "node_modules/versioned/package.json")), "1.0.0");
+
+    // `bun pm version` sets `npm_lifecycle_event`, `npm_lifecycle_script`, and prepends `node_modules/.bin` to `PATH`.
+    const versionDir = join(directory, "pm-version-hooks");
+    mkdirSync(versionDir, { recursive: true });
+    writeFileSync(join(versionDir, "package.json"), JSON.stringify({
+      name: "pm-version-hooks",
+      version: "1.0.0",
+      dependencies: { "ver-helper-pkg": "1.0.0" },
+      scripts: {
+        preversion: 'ver-helper >> events.log',
+        version: 'ver-helper >> events.log',
+        postversion: 'ver-helper >> events.log',
+      },
+    }, null, 2));
+    await runPm(target, versionDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    await runPm(target, versionDir, ["pm", "version", "patch", "--no-git-tag-version"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(readVersion(join(versionDir, "package.json")), "1.0.1");
+    assert.deepEqual(
+      readFileSync(join(versionDir, "events.log"), "utf8").trim().split("\n"),
+      ["helper-ok:preversion", "helper-ok:version", "helper-ok:postversion"],
+    );
+
+    // Concurrent installs in one project with separate caches must use unique staging paths and leave complete node_modules.
+    const concDir = join(directory, "concurrent-install");
+    mkdirSync(concDir, { recursive: true });
+    writeFileSync(join(concDir, "package.json"), JSON.stringify({
+      name: "concurrent-install-test",
+      dependencies: { "conc-a": "1.0.0", "conc-b": "1.0.0", "conc-c": "1.0.0", versioned: "1.0.0" },
+    }, null, 2));
+    await Promise.all([
+      runPm(target, concDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base, BUN_INSTALL_CACHE_DIR: "/cache-a" }),
+      runPm(target, concDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base, BUN_INSTALL_CACHE_DIR: "/cache-b" }),
+    ]);
+    for (const pkg of ["conc-a", "conc-b", "conc-c", "versioned"]) {
+      assert.equal(readVersion(join(concDir, "node_modules", pkg, "package.json")), "1.0.0");
+    }
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
