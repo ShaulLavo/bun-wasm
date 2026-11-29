@@ -223,6 +223,39 @@ function writeFdFor(token: NodeFileToken, ctrl: Int32Array, appendMode: boolean)
   return altFd >= 0 ? altFd : token.osFd;
 }
 
+function joinChunks(chunks: readonly Uint8Array[]): Uint8Array | undefined {
+  let total = 0;
+  let single: Uint8Array | undefined;
+  let count = 0;
+  for (const chunk of chunks) {
+    if (chunk.length === 0) continue;
+    total += chunk.length;
+    single = chunk;
+    count++;
+  }
+  if (count === 0) return undefined;
+  if (count === 1) return single;
+  const merged = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    if (chunk.length === 0) continue;
+    merged.set(chunk, at);
+    at += chunk.length;
+  }
+  return merged;
+}
+
+function readIntoChunks(osFd: number, chunks: readonly Uint8Array[], startOffset: number): number {
+  let total = 0;
+  for (const chunk of chunks) {
+    if (chunk.length === 0) continue;
+    const got = readSync(osFd, chunk, 0, chunk.length, startOffset + total);
+    total += got;
+    if (got < chunk.length) break;
+  }
+  return total;
+}
+
 function appendWrite(osFd: number, bytes: Uint8Array, pos?: BigInt64Array): number {
   const count = writeSync(osFd, bytes, 0, bytes.length, null);
   if (pos) Atomics.store(pos, 0, BigInt(fstatSync(osFd).size));
@@ -236,13 +269,12 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
   const read = (chunks: readonly Uint8Array[]): number => {
     if (!token.readable) return -76;
     if (closed()) return -8;
-    const bytes = chunks.find(chunk => chunk.length);
-    if (!bytes) return 0;
+    if (!chunks.some(chunk => chunk.length > 0)) return 0;
     try {
       return withFileLock(ctrl, () => {
         if (closed()) return -8;
         const offset = Number(Atomics.load(pos, 0));
-        const count = readSync(token.osFd, bytes, 0, bytes.length, offset);
+        const count = readIntoChunks(token.osFd, chunks, offset);
         Atomics.store(pos, 0, BigInt(offset + count));
         return count;
       });
@@ -251,7 +283,7 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
   const writeChunks = (chunks: readonly Uint8Array[], explicitOffset?: bigint): number => {
     if (!token.writable) return -76;
     if (closed()) return -8;
-    const bytes = chunks.find(chunk => chunk.length);
+    const bytes = joinChunks(chunks);
     if (!bytes) return 0;
     try {
       return withFileLock(ctrl, () => {
@@ -287,9 +319,8 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
     pread(chunks, offset) {
       if (!token.readable) return -76;
       if (closed()) return -8;
-      const bytes = chunks.find(chunk => chunk.length);
-      if (!bytes) return 0;
-      try { return readSync(token.osFd, bytes, 0, bytes.length, Number(offset)); }
+      if (!chunks.some(chunk => chunk.length > 0)) return 0;
+      try { return readIntoChunks(token.osFd, chunks, Number(offset)); }
       catch { return -29; }
     },
     pwrite: (chunks, offset) => writeChunks(chunks, offset),

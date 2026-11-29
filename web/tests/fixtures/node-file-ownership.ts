@@ -96,6 +96,40 @@ function testWasiRightsAndAppendClear(scratch: string): void {
     assert.equal(view.getUint32(512, true), 1);
     assert.equal(readFileSync(join(scratch, "append-clear.txt"), "utf8"), "Xbc");
     assert.equal(preview1.fd_close!(fdAppend), 0);
+
+    // 4c. Vectored I/O across multiple iovecs writes/reads all buffers (fd_write, fd_pwrite, fd_read, fd_pread).
+    const vecName = new TextEncoder().encode("vectored.txt");
+    bytes.set(vecName, 256);
+    assert.equal((preview1.path_open as (...args: unknown[]) => number)(3, 1, 256, vecName.length, 9, allRights, allRights, 0, 512), 0);
+    const fdVec = view.getUint32(512, true);
+    bytes.set(new TextEncoder().encode("ab"), 1024);
+    bytes.set(new TextEncoder().encode("CD"), 1040);
+    view.setUint32(128, 1024, true);
+    view.setUint32(132, 2, true);
+    view.setUint32(136, 1040, true);
+    view.setUint32(140, 2, true);
+    assert.equal(preview1.fd_write!(fdVec, 128, 2, 512), 0);
+    assert.equal(view.getUint32(512, true), 4);
+    assert.equal(readFileSync(join(scratch, "vectored.txt"), "utf8"), "abCD");
+    bytes.set(new TextEncoder().encode("ef"), 1024);
+    bytes.set(new TextEncoder().encode("GH"), 1040);
+    assert.equal((preview1.fd_pwrite as (...args: unknown[]) => number)(fdVec, 128, 2, 0n, 512), 0);
+    assert.equal(view.getUint32(512, true), 4);
+    assert.equal(readFileSync(join(scratch, "vectored.txt"), "utf8"), "efGH");
+    bytes.fill(0, 1100, 1120);
+    view.setUint32(160, 1100, true);
+    view.setUint32(164, 2, true);
+    view.setUint32(168, 1110, true);
+    view.setUint32(172, 2, true);
+    assert.equal((preview1.fd_pread as (...args: unknown[]) => number)(fdVec, 160, 2, 0n, 512), 0);
+    assert.equal(view.getUint32(512, true), 4);
+    assert.equal(new TextDecoder().decode(bytes.subarray(1100, 1102)) + new TextDecoder().decode(bytes.subarray(1110, 1112)), "efGH");
+    bytes.fill(0, 1100, 1120);
+    assert.equal((preview1.fd_seek as (...args: unknown[]) => number)(fdVec, 0n, 0, 512), 0);
+    assert.equal(preview1.fd_read!(fdVec, 160, 2, 512), 0);
+    assert.equal(view.getUint32(512, true), 4);
+    assert.equal(new TextDecoder().decode(bytes.subarray(1100, 1102)) + new TextDecoder().decode(bytes.subarray(1110, 1112)), "efGH");
+    assert.equal(preview1.fd_close!(fdVec), 0);
   } finally {
     proc.dispose();
   }

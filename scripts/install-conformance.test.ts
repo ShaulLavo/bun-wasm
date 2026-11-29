@@ -389,7 +389,44 @@ async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget
       assert.equal(installed.version, "3.29.5");
     }
 
-    // `rollup@latest` resolves dist-tag `latest` -> `4.0.0` and substitutes `@rollup/wasm-node@4.0.0`.
+    // `rollup@4.0.0` and `rollup@latest` substitute `@rollup/wasm-node@4.0.0` BEFORE downloading
+    // rollup's native tarball (verified by serving 404 for `/tarballs/rollup-4.0.0.tgz`).
+    let proxyBase = "";
+    const noNativeProxy = createServer((req, res) => {
+      if (req.url === "/tarballs/rollup-4.0.0.tgz") {
+        res.writeHead(404).end("native rollup tarball unavailable");
+        return;
+      }
+      void fetch(`${registry.base}${req.url ?? "/"}`).then(async upstream => {
+        const body = Buffer.from(await upstream.arrayBuffer());
+        const rewritten = (req.url ?? "").startsWith("/tarballs/")
+          ? body
+          : Buffer.from(body.toString("utf8").replaceAll(registry.base, proxyBase));
+        res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/octet-stream" });
+        res.end(rewritten);
+      });
+    });
+    await new Promise<void>(resolveReady => noNativeProxy.listen(0, "127.0.0.1", resolveReady));
+    const proxyAddress = noNativeProxy.address();
+    assert(proxyAddress && typeof proxyAddress === "object");
+    proxyBase = `http://127.0.0.1:${proxyAddress.port}`;
+    try {
+      const noNativeDir = join(directory, "rollup-no-native-tarball");
+      mkdirSync(noNativeDir, { recursive: true });
+      writeFileSync(join(noNativeDir, "package.json"), JSON.stringify({
+        name: "conformance-rollup-no-native-tarball",
+        dependencies: { rollup: "4.0.0" },
+      }, null, 2));
+      await runPm(target, noNativeDir, ["install"], { NPM_CONFIG_REGISTRY: proxyBase });
+      const installedNoNative = JSON.parse(readFileSync(join(noNativeDir, "node_modules/rollup/package.json"), "utf8"));
+      assert.equal(installedNoNative.name, "@rollup/wasm-node");
+      assert.equal(installedNoNative.version, "4.0.0");
+      assert.equal(registry.requests.some(item => item.path === "/tarballs/rollup-4.0.0.tgz"), false);
+    } finally {
+      noNativeProxy.closeAllConnections();
+      await new Promise<void>(resolveClose => noNativeProxy.close(() => resolveClose()));
+    }
+
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-rollup-latest",
       dependencies: { rollup: "latest" },
