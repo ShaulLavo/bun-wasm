@@ -72,7 +72,19 @@ fn stat(f: &mut Fixture, fd: i32, follow: bool, path: &str) -> Result<(u8, u64),
 
 fn open(f: &mut Fixture, fd: i32, follow: bool, path: &str, oflags: i32) -> Result<i32, i32> {
     let (path, length) = put(f, 1024, path);
-    let args = (fd, follow as i32, path, length, oflags, 2i64, 0i64, 0, 128);
+    // FD_READ | FD_FILESTAT_GET | FD_FILESTAT_SET_TIMES (matches O_RDONLY open rights).
+    let rights = (1i64 << 1) | (1i64 << 21) | (1i64 << 23);
+    let args = (
+        fd,
+        follow as i32,
+        path,
+        length,
+        oflags,
+        rights,
+        0i64,
+        0,
+        128,
+    );
     match f.call(PREVIEW1, "path_open", args) {
         0 => Ok(f.word(128)),
         errno => Err(errno),

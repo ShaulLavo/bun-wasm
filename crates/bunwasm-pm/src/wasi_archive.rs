@@ -93,7 +93,7 @@ fn extract_reader<R: Read>(
     reader: R,
     dir_fd: Fd,
     options: ExtractOptions,
-    mut on_first_dirname: FirstDirnameCb<'_>,
+    on_first_dirname: FirstDirnameCb<'_>,
     max_expanded_bytes: u64,
 ) -> bun_libarchive::Result<u32> {
     // Allow modest tar header/padding overhead above the regular-file byte cap while
@@ -102,15 +102,41 @@ fn extract_reader<R: Read>(
         .saturating_add(max_expanded_bytes / 4)
         .saturating_add(64 * 1024);
     let mut archive = Archive::new(BoundedReader::new(reader, stream_limit));
-    let entries = archive.entries().map_err(|_| ArchiveError::Fail)?;
+    let mut io_buf = vec![0u8; 64 * 1024];
+    let dest_dir = Dir::borrow(&dir_fd);
+    let (count, deferred_symlinks) = extract_entries(
+        &mut archive,
+        dest_dir,
+        options,
+        on_first_dirname,
+        max_expanded_bytes,
+        &mut io_buf,
+    )?;
 
+    // Drain any trailing bytes so gzip CRC32/ISIZE trailers are verified before succeeding.
+    let mut tail = archive.into_inner();
+    while tail.read(&mut io_buf).map_err(|_| ArchiveError::Fail)? != 0 {}
+
+    if !deferred_symlinks.is_empty() {
+        let _ = create_deferred_symlinks(dir_fd, &deferred_symlinks, options.log);
+    }
+    Ok(count)
+}
+
+fn extract_entries<R: Read>(
+    archive: &mut Archive<BoundedReader<R>>,
+    dest_dir: &Dir,
+    options: ExtractOptions,
+    mut on_first_dirname: FirstDirnameCb<'_>,
+    max_expanded_bytes: u64,
+    io_buf: &mut [u8],
+) -> bun_libarchive::Result<(u32, Vec<DeferredSymlink>)> {
+    let entries = archive.entries().map_err(|_| ArchiveError::Fail)?;
     let mut count: u32 = 0;
     let mut extracted_bytes: u64 = 0;
     let mut deferred_symlinks: Vec<DeferredSymlink> = Vec::new();
     let mut norm_buf = path_buffer_pool::get();
     let mut join_buf: Option<bun_paths::path_buffer_pool::Guard> = None;
-    let mut io_buf = vec![0u8; 64 * 1024];
-    let dest_dir = Dir::borrow(&dir_fd);
 
     for entry_res in entries {
         let mut entry = entry_res.map_err(|_| ArchiveError::Fail)?;
@@ -147,7 +173,7 @@ fn extract_reader<R: Read>(
                     clean_path,
                     mode,
                     &mut entry,
-                    &mut io_buf,
+                    io_buf,
                     &mut extracted_bytes,
                     max_expanded_bytes,
                 )?;
@@ -168,11 +194,7 @@ fn extract_reader<R: Read>(
             _ => {}
         }
     }
-
-    if !deferred_symlinks.is_empty() {
-        let _ = create_deferred_symlinks(dir_fd, &deferred_symlinks, options.log);
-    }
-    Ok(count)
+    Ok((count, deferred_symlinks))
 }
 
 fn strip_depth(path: &[u8], depth: usize) -> Option<&[u8]> {
@@ -508,6 +530,37 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(!dir.join("b.bin").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_corrupt_gzip_crc_trailer() {
+        let mut archive = build_tgz(&[(
+            "package/package.json",
+            br#"{"name":"corrupt-crc","version":"1.0.0"}"#,
+            0o644,
+        )]);
+        let crc_offset = archive.len() - 8;
+        archive[crc_offset] ^= 0xff;
+        let dir = std::env::temp_dir().join(format!(
+            "bunwasm-pm-archive-crc-{}",
+            bun_core::time::nano_timestamp()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::open(&dir).unwrap();
+        let result = __bun_wasi_extract_to_dir(
+            &archive,
+            Fd::from_native(file.as_raw_fd()),
+            ExtractOptions {
+                depth_to_skip: 1,
+                npm: true,
+                skip_symlinks: false,
+                close_handles: false,
+                log: false,
+            },
+            None,
+        );
+        assert!(result.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -118,6 +118,19 @@ function testWasiRightsAndAppendClear(scratch: string): void {
     assert.equal(readFileSync(join(scratch, "append-clear.txt"), "utf8"), "Xbc");
     assert.equal(preview1.fd_close!(fdAppend), 0);
 
+    // 4b-bis. Opening with NONBLOCK (fdflags = 4) and narrowed rights preserves both on fd_fdstat_get.
+    const nonblockName = new TextEncoder().encode("nonblock.txt");
+    bytes.set(nonblockName, 256);
+    const narrowedBase = 0x200040n; // FD_WRITE | FD_FILESTAT_GET
+    assert.equal((preview1.path_open as (...args: unknown[]) => number)(3, 1, 256, nonblockName.length, 9, narrowedBase, 0n, 4, 512), 0);
+    const fdNonblock = view.getUint32(512, true);
+    assert.equal(preview1.fd_fdstat_get!(fdNonblock, 512), 0);
+    assert.equal(bytes[512], 4);
+    assert.equal(view.getUint16(514, true), 4);
+    assert.equal(view.getBigUint64(520, true), narrowedBase);
+    assert.equal(view.getBigUint64(528, true), 0n);
+    assert.equal(preview1.fd_close!(fdNonblock), 0);
+
     // 4c. Vectored I/O across multiple iovecs writes/reads all buffers (fd_write, fd_pwrite, fd_read, fd_pread).
     const vecName = new TextEncoder().encode("vectored.txt");
     bytes.set(vecName, 256);

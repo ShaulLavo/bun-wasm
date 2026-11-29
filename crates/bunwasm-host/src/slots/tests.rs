@@ -793,11 +793,12 @@ fn restoring_default_preserves_standard_ignored_signals() {
 impl Fixture {
     fn open_manifest(&mut self, directory: i32) -> i32 {
         self.write(1024, b"Cargo.toml");
+        let rights = (1i64 << 1) | (1i64 << 21); // FD_READ | FD_FILESTAT_GET
         assert_eq!(
             self.call(
                 "wasi_snapshot_preview1",
                 "path_open",
-                (directory, 0, 1024, 10, 0, 2i64, 0i64, 0, 1080)
+                (directory, 0, 1024, 10, 0, rights, 0i64, 0, 1080)
             ),
             0
         );
@@ -1451,11 +1452,12 @@ fn engine_files_are_visible_to_wasi_metadata_open_and_readdir() {
                     0
                 );
                 assert_eq!(f.bytes(2064, 1), &[4]);
+                let rights = (1i64 << 1) | (1i64 << 21); // FD_READ | FD_FILESTAT_GET
                 assert_eq!(
                     f.call(
                         "wasi_snapshot_preview1",
                         "path_open",
-                        (5, 0, 1024, path.len() as i32, 0, 2i64, 0i64, 0, 1080)
+                        (5, 0, 1024, path.len() as i32, 0, rights, 0i64, 0, 1080)
                     ),
                     0
                 );
@@ -1889,4 +1891,127 @@ fn closing_stdio_descriptor_reuses_it_on_path_open_and_rejects_double_close() {
     let reopened = f.open_manifest(3);
     assert_eq!(reopened, 2);
     assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", 2), 0);
+}
+
+#[test]
+fn adopted_regular_file_preserves_requested_rights_and_nonblock_flag() {
+    let root = std::env::temp_dir().join(format!("bun-wasm-adopted-rights-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let _scratch = Scratch(root.clone());
+    let mut f = Fixture::at(&root);
+    f.write(1024, b"probe.txt");
+    let rights_base: i64 = (1i64 << 6) | (1i64 << 21); // FD_WRITE | FD_FILESTAT_GET = 0x200040
+    let rights_inheriting: i64 = 0;
+    let fdflags: i32 = 4; // NONBLOCK
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "path_open",
+            (
+                3,
+                1,
+                1024,
+                9,
+                9, // O_CREAT | O_TRUNC
+                rights_base,
+                rights_inheriting,
+                fdflags,
+                128,
+            ),
+        ),
+        0
+    );
+    let fd = f.word(128) as i32;
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_fdstat_get", (fd, 256)),
+        0
+    );
+    let stat = f.bytes(256, 24);
+    assert_eq!(stat[0], 4); // regular file
+    assert_eq!(u16::from_le_bytes(stat[2..4].try_into().unwrap()), 4);
+    assert_eq!(
+        u64::from_le_bytes(stat[8..16].try_into().unwrap()),
+        rights_base as u64
+    );
+    assert_eq!(u64::from_le_bytes(stat[16..24].try_into().unwrap()), 0);
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_filestat_get", (fd, 512)),
+        0
+    );
+    f.iovec(2048, 4);
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_read", (fd, 32, 1, 48)),
+        76 // ENOTCAPABLE
+    );
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", fd), 0);
+
+    // Subdirectory opened O_RDONLY|O_DIRECTORY preserves fs_rights_inheriting (including FD_WRITE)
+    // so openat(subdir, ..., O_WRONLY|O_CREAT|O_TRUNC) retains write rights on adopted files.
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    f.write(1024, b"sub");
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_fdstat_get", (3, 256)),
+        0
+    );
+    let root_inheriting = u64::from_le_bytes(f.bytes(272, 8).try_into().unwrap());
+    let dir_base = root_inheriting & !(1u64 << 6); // O_RDONLY directory open (no FD_WRITE)
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "path_open",
+            (
+                3,
+                1,
+                1024,
+                3,
+                2, // O_DIRECTORY
+                dir_base as i64,
+                root_inheriting as i64,
+                0,
+                128,
+            ),
+        ),
+        0
+    );
+    let sub_fd = f.word(128) as i32;
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_fdstat_get", (sub_fd, 256)),
+        0
+    );
+    let sub_inheriting = u64::from_le_bytes(f.bytes(272, 8).try_into().unwrap());
+    assert_ne!(sub_inheriting & (1u64 << 6), 0); // FD_WRITE preserved
+    f.write(1024, b"child.txt");
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "path_open",
+            (
+                sub_fd,
+                1,
+                1024,
+                9,
+                9, // O_CREAT | O_TRUNC
+                sub_inheriting as i64,
+                sub_inheriting as i64,
+                0,
+                128,
+            ),
+        ),
+        0
+    );
+    let child_fd = f.word(128) as i32;
+    f.write(2048, b"ok");
+    f.iovec(2048, 2);
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_write", (child_fd, 32, 1, 48)),
+        0
+    );
+    assert_eq!(f.word(48), 2);
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", child_fd), 0);
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", sub_fd), 0);
+    assert_eq!(
+        std::fs::read_to_string(root.join("sub/child.txt")).unwrap(),
+        "ok"
+    );
 }

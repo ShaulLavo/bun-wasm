@@ -63,7 +63,7 @@ function nativeStdio(fd: number): NativeStdio {
 export interface NodeFileToken {
   kind: "node-file";
   osFd: number;
-  /** Layout (32 B): i32[0]=refCount, i32[1]=spinlock, i32[2]=closed, i32[3]=appendFlag, i64[2]=fileOffset, i32[6]=altFd (-1 if unset). */
+  /** Layout (32 B): i32[0]=refCount, i32[1]=spinlock, i32[2]=closed, i32[3]=fdFlags, i64[2]=fileOffset, i32[6]=altFd (-1 if unset). */
   state: SharedArrayBuffer;
   readable: boolean;
   writable: boolean;
@@ -128,11 +128,15 @@ export function isNodeFileToken(value: unknown): value is NodeFileToken {
     && (token.readable || token.writable);
 }
 
-function nodeFileFlags(file: Pick<NodeOpenedFile, "readable" | "writable" | "append">): number {
-  const appendFlag = file.append ? constants.O_APPEND : 0;
-  if (file.readable && file.writable) return constants.O_RDWR | appendFlag;
-  if (file.writable) return constants.O_WRONLY | appendFlag;
-  return constants.O_RDONLY;
+function nodeFileFlags(file: Pick<NodeOpenedFile, "readable" | "writable" | "append"> & { fdflags?: number }): number {
+  let flags = constants.O_RDONLY;
+  if (file.readable && file.writable) flags = constants.O_RDWR;
+  else if (file.writable) flags = constants.O_WRONLY;
+  if (file.append) flags |= constants.O_APPEND;
+  const fdflags = file.fdflags ?? 0;
+  if ((fdflags & 2) !== 0) flags |= constants.O_DSYNC ?? 0;
+  if ((fdflags & 16) !== 0) flags |= constants.O_SYNC ?? 0;
+  return flags;
 }
 
 /** Reopen a path only when the reopened descriptor still refers to the exact `(dev, ino)` WASI opened. */
@@ -525,7 +529,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
     const slot = claimPendingFdSlot(pendingFds, osFd);
     const state = new SharedArrayBuffer(32);
     const ctrl = new Int32Array(state, 0, 8);
-    ctrl.set([1, 0, 0, file.append ? 1 : 0]);
+    ctrl.set([1, 0, 0, file.fdflags & 0b11111]);
     ctrl[6] = -1;
     new BigInt64Array(state, 16, 1)[0] = 0n;
     const token: NodeFileToken = {

@@ -56,6 +56,8 @@ fn adopt_opened_regular_file(
     closing: &Delegated,
     opened: i32,
     existing: &[usize],
+    rights_base: u64,
+    rights_inheriting: u64,
     fdflags: i32,
 ) -> Result<Option<Arc<Endpoint>>> {
     let mut found = None;
@@ -86,11 +88,11 @@ fn adopt_opened_regular_file(
             Err(_) => return Ok(None),
         },
     };
-    let rights = file_rights(perms, open_mode);
+    let available = file_rights(perms, open_mode);
     Ok(Some(Endpoint::file(
         std_file,
-        rights,
-        rights,
+        available & rights_base,
+        available & rights_inheriting,
         (fdflags as u16) & 0b11111,
     )))
 }
@@ -349,6 +351,21 @@ fn store_u64(
     memory
         .write(caller, at, &word.to_le_bytes())
         .context("validated output u64")
+}
+
+fn patch_dir_inheriting(
+    caller: &mut Caller<'_, Host>,
+    out: i32,
+    dir_inheriting: u64,
+) -> Result<()> {
+    let memory = memory(caller)?;
+    let Some(at) = span(memory.len(&*caller), out, 24) else {
+        return Ok(());
+    };
+    if memory.read(&*caller, at.start..at.start + 1).as_deref() == Some(&[3]) {
+        store_u64(&memory, caller, at.start + 16, dir_inheriting)?;
+    }
+    Ok(())
 }
 
 /// Positioned I/O (`fd_pread` / `fd_pwrite`) on a promoted or inherited regular file.
@@ -678,6 +695,10 @@ struct Namespace {
     closing: Arc<Delegated>,
     files: HashMap<i32, i32>,
     preopens: HashSet<i32>,
+    /// Preserved `fs_rights_inheriting` for non-preopen directories opened via `path_open`.
+    /// Wasmtime's preview1 `fd_fdstat_get` copies a subdirectory's stripped `fs_rights_base`
+    /// into `fs_rights_inheriting`, dropping `FD_WRITE`/`FD_SEEK`/`FD_FILESTAT_SET_SIZE`.
+    dir_inheriting: HashMap<i32, u64>,
     /// Each file's guest path as opened, where a guest-namespace retry starts (`links`).
     paths: HashMap<i32, String>,
     roots: links::Roots,
@@ -696,6 +717,7 @@ impl Namespace {
             closing,
             files: preopens.iter().map(|&fd| (fd, fd)).collect(),
             preopens,
+            dir_inheriting: HashMap::new(),
             paths: (3..)
                 .zip(dirs.iter().map(|(_, guest)| guest.clone()))
                 .collect(),
@@ -744,6 +766,7 @@ impl Namespace {
     fn remove(&mut self, fd: i32) {
         self.files.remove(&fd);
         self.preopens.remove(&fd);
+        self.dir_inheriting.remove(&fd);
         self.paths.remove(&fd);
     }
     fn close(&mut self, caller: &mut Caller<'_, Host>, fd: i32) -> Result<i32> {
@@ -955,6 +978,16 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                     results[0] = Val::I32(-BADF);
                     return Ok(());
                 };
+                if name == "fd_fdstat_set_rights"
+                    && let Some(current) = state.dir_inheriting.get_mut(&fd)
+                {
+                    let next = args[2].unwrap_i64() as u64;
+                    if (next & !*current) != 0 {
+                        results[0] = Val::I32(-super::NOTCAPABLE);
+                        return Ok(());
+                    }
+                    *current = next;
+                }
                 args[0] = Val::I32(actual);
                 results[0] = Val::I32(call_values(&delegate, &mut caller, &args)?);
                 Ok(())
@@ -1048,6 +1081,9 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             }
             let actual = state.files.remove(&from).unwrap();
             let preopen = state.preopens.remove(&from);
+            if let Some(inheriting) = state.dir_inheriting.remove(&from) {
+                state.dir_inheriting.insert(to, inheriting);
+            }
             if let Some(path) = state.paths.remove(&from) {
                 state.paths.insert(to, path);
             }
@@ -1132,6 +1168,8 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                     &state.closing,
                     opened,
                     &existing,
+                    rights as u64,
+                    inheriting as u64,
                     fdflags,
                 )?
             {
@@ -1149,6 +1187,14 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             if let Some(guest) = guest {
                 state.paths.insert(external, guest);
             }
+            let parent_inheriting = state
+                .dir_inheriting
+                .get(&fd)
+                .copied()
+                .unwrap_or(ALL_FILE_RIGHTS);
+            state
+                .dir_inheriting
+                .insert(external, (inheriting as u64) & parent_inheriting);
             state.files.insert(external, opened);
             caller.data_mut().processes.reserve_file(external);
             store_word(&memory, &mut caller, output.start, external as u32)?;
@@ -1206,10 +1252,16 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             state.initialize(&mut caller)?;
             let Some((filetype, fdflags, rights, inheriting)) = caller.data().processes.fdstat(fd)
             else {
-                return match state.files.get(&fd) {
-                    Some(&actual) => call(&fdstat, &mut caller, &[actual, out]),
-                    None => Ok(-BADF),
+                let Some(&actual) = state.files.get(&fd) else {
+                    return Ok(-BADF);
                 };
+                let result = call(&fdstat, &mut caller, &[actual, out])?;
+                if result == 0
+                    && let Some(&dir_inheriting) = state.dir_inheriting.get(&fd)
+                {
+                    patch_dir_inheriting(&mut caller, out, dir_inheriting)?;
+                }
+                return Ok(result);
             };
             let memory = memory(&mut caller)?;
             let Some(at) = span(memory.len(&caller), out, 24) else {

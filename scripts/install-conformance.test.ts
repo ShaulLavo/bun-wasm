@@ -1049,6 +1049,21 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     assert.equal(existsSync(join(fragmentDir, "bun.lock")), false);
     assert.equal(existsSync(join(fragmentDir, "node_modules/versioned")), false);
 
+    // Local .tgz with a corrupted gzip CRC trailer must fail install without writing bun.lock.
+    const corruptCrcDir = join(directory, "corrupt-gzip-crc");
+    mkdirSync(corruptCrcDir, { recursive: true });
+    const corruptPkg = packageFixture("corrupt-crc", "1.0.0");
+    const corruptTarball = Buffer.from(corruptPkg.archive);
+    corruptTarball[corruptTarball.length - 8]! ^= 0xff;
+    writeFileSync(join(corruptCrcDir, "corrupt-crc.tgz"), corruptTarball);
+    writeFileSync(join(corruptCrcDir, "package.json"), JSON.stringify({
+      name: "corrupt-crc-test",
+      dependencies: { "corrupt-crc": "file:./corrupt-crc.tgz" },
+    }, null, 2));
+    await runPm(target, corruptCrcDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base }, 1);
+    assert.equal(existsSync(join(corruptCrcDir, "bun.lock")), false);
+    assert.equal(existsSync(join(corruptCrcDir, "node_modules/corrupt-crc")), false);
+
     // Workspace-scoped `bun update` refreshes the member's widened range while preserving pinned root edges.
     for (const names of [["ws-ver"], []] as const) {
       const wsDir = join(directory, `ws-update-${names.length ? "named" : "all"}`);

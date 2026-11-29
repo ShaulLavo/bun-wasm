@@ -244,6 +244,7 @@ export interface NodeOpenedFile {
   readable: boolean;
   writable: boolean;
   append: boolean;
+  fdflags: number;
 }
 
 export interface NodeLinks {
@@ -423,8 +424,9 @@ function recordOpenedFile(
   if (!readable && !writable) return;
   const identity = fileIdentity(guest, rawFilestat, fd, [[out, 4]]);
   if (!identity || identity.filetype !== 4) return;
-  const append = writable && (Number(args[7]) & FD_APPEND) !== 0;
-  files.set(fd, { host, dev: identity.dev, ino: identity.ino, readable, writable, append });
+  const fdflags = Number(args[7]) & 0b11111;
+  const append = writable && (fdflags & FD_APPEND) !== 0;
+  files.set(fd, { host, dev: identity.dev, ino: identity.ino, readable, writable, append, fdflags });
 }
 
 function recordOpen(
