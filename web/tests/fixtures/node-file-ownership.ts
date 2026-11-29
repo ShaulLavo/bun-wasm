@@ -10,7 +10,7 @@ import { createNodeProcess, nodeStdioCodec, releaseNodeFile, type NodeFileHoldMe
 import { createWorkerProcessTransport, type WorkerProcessTransport } from "waffle/proc/worker-client";
 
 interface ProbeData {
-  mode: "reuse-on-exit" | "terminate-opened" | "terminate-inherited" | "lock-and-hold" | "read-shared-token";
+  mode: "reuse-on-exit" | "terminate-opened" | "terminate-inherited" | "lock-and-hold" | "read-shared-token" | "churn-holds";
   fileA: string;
   fileB?: string;
   slot?: number;
@@ -206,6 +206,29 @@ function assertClosed(fd: number): void {
   assert.throws(() => fstatSync(fd), (err: NodeJS.ErrnoException) => err.code === "EBADF");
 }
 
+function releaseHold(entry: { token: NodeFileToken; held: Int32Array }): void {
+  if (Atomics.compareExchange(entry.held, 0, 1, 0) === 1) releaseNodeFile(entry.token);
+}
+
+function runChurnHolds(fileA: string, gate: Int32Array): void {
+  const live: Array<{ token: NodeFileToken; held: Int32Array }> = [];
+  for (let i = 0; i < 2500; i++) {
+    if (live.length >= 100) releaseHold(live.shift()!);
+    const fd = openSync(fileA, constants.O_RDONLY);
+    const token = makeToken(fd, 1);
+    const heldBuf = new SharedArrayBuffer(4);
+    const held = new Int32Array(heldBuf, 0, 1);
+    Atomics.store(held, 0, 1);
+    parentPort!.postMessage({ type: "node-file-hold", slot: -1, token, held: heldBuf } satisfies NodeFileHoldMessage);
+    live.push({ token, held });
+  }
+  parentPort!.postMessage({ type: "churned" });
+  Atomics.wait(gate, 0, 0);
+  for (const entry of live) releaseHold(entry);
+  parentPort!.postMessage({ type: "closed-all" });
+  Atomics.wait(gate, 0, 1);
+}
+
 function runWorker(data: ProbeData): void {
   if (data.mode === "read-shared-token") {
     const desc = nodeStdioCodec.import(data.token!, 2);
@@ -256,6 +279,10 @@ function runWorker(data: ProbeData): void {
     Atomics.store(inherited, data.slot!, 1);
     parentPort!.postMessage({ type: "locked" });
     Atomics.wait(gate, 0, 0);
+    return;
+  }
+  if (data.mode === "churn-holds") {
+    runChurnHolds(data.fileA, gate);
     return;
   }
   // terminate-inherited: mark inherited slot held and block until forcefully terminated.
@@ -425,6 +452,41 @@ async function runMain(): Promise<void> {
       assertClosed(lockedFd);
     } finally {
       await broker4.dispose();
+    }
+
+    // 5. Opening and closing 2,500 descriptors (peak 100 open) must not retain closed holds in the broker.
+    const broker5 = new NodeProcessBroker({ module, launch() { throw new Error("unused"); } });
+    try {
+      const gate = new SharedArrayBuffer(4);
+      const worker = createNodeWorker(new URL(import.meta.url), {
+        workerData: { mode: "churn-holds", fileA, transport: broker5.root, gate } satisfies ProbeData,
+      }, 16);
+      broker5.attach(worker, broker5.root);
+      await new Promise<void>(resolve => {
+        worker.on("message", (msg: { type?: string }) => {
+          if (msg?.type === "churned") resolve();
+        });
+      });
+      const retainedDuringChurn = broker5.trackedFileHoldCount(broker5.root);
+      assert.ok(retainedDuringChurn <= 256, `expected bounded holds (<= 256), got ${retainedDuringChurn}`);
+      const closedAll = new Promise<void>(resolve => {
+        worker.on("message", (msg: { type?: string }) => {
+          if (msg?.type === "closed-all") resolve();
+        });
+      });
+      Atomics.store(new Int32Array(gate), 0, 1);
+      Atomics.notify(new Int32Array(gate), 0, 1);
+      await closedAll;
+      const deadline = performance.now() + 2000;
+      while (broker5.trackedFileHoldCount(broker5.root) > 0 && performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.equal(broker5.trackedFileHoldCount(broker5.root), 0, "expected idle closed holds to be pruned to 0");
+      Atomics.store(new Int32Array(gate), 0, 2);
+      Atomics.notify(new Int32Array(gate), 0, 1);
+      await new Promise<void>(resolve => worker.once("exit", () => resolve()));
+    } finally {
+      await broker5.dispose();
     }
 
     testWasiRightsAndAppendClear(scratch);

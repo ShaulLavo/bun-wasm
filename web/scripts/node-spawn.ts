@@ -205,7 +205,20 @@ interface WorkerFileTracker {
   inherited: Int32Array;
   resources: readonly unknown[];
   holds: Array<{ token: NodeFileToken; held: Int32Array }>;
+  nextPrune: number;
   lockOwner: number;
+}
+
+const MIN_HOLD_PRUNE_THRESHOLD = 32;
+
+function pruneWorkerFileHolds(tracker: WorkerFileTracker): void {
+  let write = 0;
+  for (let read = 0; read < tracker.holds.length; read++) {
+    const entry = tracker.holds[read]!;
+    if (Atomics.load(entry.held, 0) === 1) tracker.holds[write++] = entry;
+  }
+  tracker.holds.length = write;
+  tracker.nextPrune = Math.max(MIN_HOLD_PRUNE_THRESHOLD, write * 2);
 }
 
 function unlockTrackerTokens(tracker: WorkerFileTracker, owner: number): void {
@@ -228,6 +241,7 @@ export class NodeProcessBroker {
   private readonly pipes = new WorkerPipeBroker();
   private readonly workers = new Map<number, Worker>();
   private readonly workerFiles = new Map<WorkerProcessTransport, WorkerFileTracker>();
+  private pruneTick = 0;
   private readonly timer: ReturnType<typeof setInterval>;
   private readonly input: PipeController;
   private readonly inputWriter: ReturnType<PipeController["retain"]>;
@@ -291,7 +305,12 @@ export class NodeProcessBroker {
       pumpPipes: () => this.pipes.pump(), onError: options.onError,
     });
     this.broker.adoptRoot(this.root);
-    this.timer = setInterval(() => { this.broker.pump(); this.pipes.pump(); this.pumpInput(); }, 1);
+    this.timer = setInterval(() => {
+      this.broker.pump();
+      this.pipes.pump();
+      this.pumpInput();
+      if ((++this.pruneTick & 0xff) === 0) this.pruneAllWorkerFileHolds();
+    }, 1);
   }
   /** Native input stays on the responsive controller; guest runtime_proc reads never block it. */
   pipeStdin(source: NodeJS.ReadStream = process.stdin): void {
@@ -387,8 +406,17 @@ export class NodeProcessBroker {
       inherited: new Int32Array(inheritedBuf),
       resources: transport.resources,
       holds: [],
+      nextPrune: MIN_HOLD_PRUNE_THRESHOLD,
       lockOwner: 0,
     });
+  }
+  private pruneAllWorkerFileHolds(): void {
+    for (const tracker of this.workerFiles.values()) {
+      if (tracker.holds.length > 0) pruneWorkerFileHolds(tracker);
+    }
+  }
+  trackedFileHoldCount(transport: WorkerProcessTransport): number {
+    return this.workerFiles.get(transport)?.holds.length ?? 0;
   }
   private recordWorkerFileHold(transport: WorkerProcessTransport, message: NodeFileHoldMessage, lockOwner: number): void {
     const tracker = this.workerFiles.get(transport);
@@ -401,6 +429,7 @@ export class NodeProcessBroker {
     if (message.slot >= 0 && message.slot < tracker.pending.length) {
       Atomics.compareExchange(tracker.pending, message.slot, message.token.osFd, 0);
     }
+    if (tracker.holds.length >= tracker.nextPrune) pruneWorkerFileHolds(tracker);
     if (Atomics.load(held, 0) === 1) tracker.holds.push({ token: message.token, held });
   }
   private releaseWorkerFiles(transport: WorkerProcessTransport, explicitLockOwner = 0): void {
