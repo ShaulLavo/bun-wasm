@@ -418,10 +418,13 @@ test("repeated rollback cannot forget a newer registration owner", () => {
   expect(f.adapters.size).toBe(0);
 });
 
-test("package-manager commands derive sibling bun-pm.wasm from asset or wasmUrl when loadPm is omitted", async () => {
+test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sibling URLs, or default BUN_WASM_ASSET", async () => {
+  const { BUN_WASM_ASSET } = await import("../../src/assets.ts");
+  expect(BUN_WASM_ASSET).not.toBeNull();
   const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
   const sha256 = new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex");
-  const cases = [
+  const defaultPmUrl = BUN_WASM_ASSET!.pm?.url ?? new URL("bun-pm.wasm.gz", BUN_WASM_ASSET!.core.url).href;
+  const cases: Array<{ label: string; options: FixtureOptions; expectedPmUrl: string }> = [
     {
       label: "uncompressed asset URL",
       options: { asset: { kind: "single" as const, core: { url: "https://embed.test/assets/guest.wasm", bytes: wasmBytes.length, sha256 } } },
@@ -439,6 +442,22 @@ test("package-manager commands derive sibling bun-pm.wasm from asset or wasmUrl 
         pmUrl: "https://cdn.test/custom-pm.wasm",
       },
       expectedPmUrl: "https://cdn.test/custom-pm.wasm",
+    },
+    {
+      label: "verified asset.pm descriptor",
+      options: {
+        asset: {
+          kind: "single" as const,
+          core: { url: "https://embed.test/core-hash/bun.wasm.gz", bytes: wasmBytes.length, sha256 },
+          pm: { url: "https://embed.test/pm-hash/bun-pm.wasm.gz", bytes: wasmBytes.length, sha256 },
+        },
+      },
+      expectedPmUrl: "https://embed.test/pm-hash/bun-pm.wasm.gz",
+    },
+    {
+      label: "default BUN_WASM_ASSET without overrides",
+      options: {},
+      expectedPmUrl: defaultPmUrl,
     },
   ];
   for (const item of cases) {

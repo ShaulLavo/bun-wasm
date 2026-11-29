@@ -12,17 +12,24 @@ export interface BunWasmFile {
   readonly bytes: number;
 }
 
-export type BunWasmAsset = ProgramFiles<BunWasmFile>;
+export type BunWasmAsset = ProgramFiles<BunWasmFile> & { readonly pm?: BunWasmFile };
+
+function parseBunWasmFile(file: unknown): BunWasmFile {
+  if (!file || typeof file !== "object" || !("url" in file) || typeof file.url !== "string"
+    || !("sha256" in file) || typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(file.sha256)
+    || !("bytes" in file) || typeof file.bytes !== "number" || !Number.isSafeInteger(file.bytes) || file.bytes < 8) {
+    throw new BunWasmAssetError("Guest descriptor requires a URL, SHA-256 hash and a valid byte count");
+  }
+  return { url: file.url, sha256: file.sha256, bytes: file.bytes };
+}
 
 export function parseBunWasmAsset(value: unknown): BunWasmAsset {
-  return parseProgramFiles(value, file => {
-    if (!file || typeof file !== "object" || !("url" in file) || typeof file.url !== "string"
-      || !("sha256" in file) || typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(file.sha256)
-      || !("bytes" in file) || typeof file.bytes !== "number" || !Number.isSafeInteger(file.bytes) || file.bytes < 8) {
-      throw new BunWasmAssetError("Guest descriptor requires a URL, SHA-256 hash and a valid byte count");
-    }
-    return { url: file.url, sha256: file.sha256, bytes: file.bytes };
-  });
+  if (!value || typeof value !== "object" || !("pm" in value)) {
+    return parseProgramFiles(value, parseBunWasmFile);
+  }
+  const { pm, ...rest } = value as Record<string, unknown>;
+  const base = parseProgramFiles(rest, parseBunWasmFile);
+  return pm === undefined ? base : { ...base, pm: parseBunWasmFile(pm) };
 }
 
 export class BunWasmAssetError extends Error {

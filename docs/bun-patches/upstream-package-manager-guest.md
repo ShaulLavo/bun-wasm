@@ -32,13 +32,15 @@ browser and embedded-engine guests while running upstream `bun_install` on deman
 - `crates/bunwasm-pm/src/wasi_glue.rs`: minimal symbol shims required to link `bun_install`
   without JavaScriptCore or a native runtime.
 - `crates/bunwasm-runtime/src/bunx.rs`: thin `bun x` / `bunx` launcher that installs into
-  the bunx cache by delegating `install` to the active `BUNWASM_EXEC_PATH` (default `/bin/bun`,
-  dispatched to `bun-pm.wasm`) through `runtime_proc` instead of linking an installer into
-  `bunwasm-runtime`.
-- `src/assets.ts`, `src/bun-adapter.ts`, `web/src/tool-command.ts`, `web/src/engine-loader.ts`,
+  the bunx cache by delegating `install` to the active `BUNWASM_EXEC_PATH` (resolving
+  `bunx`/`node`/`nodejs` aliases to sibling `bun`, defaulting to `/bin/bun`, and forwarding
+  project `bunfig.toml` via `--config=<path>` and `.npmrc` into staging) through
+  `runtime_proc` instead of linking an installer into `bunwasm-runtime`.
+- `src/assets.ts`, `src/bun-adapter.ts`, `scripts/guest-artifact.ts`, `scripts/publish-guest.ts`,
+  `scripts/guest-acceptance.ts`, `web/src/tool-command.ts`, `web/src/engine-loader.ts`,
   `web/src/bun-launcher.ts`, `web/src/runner.ts`, `web/scripts/node-spawn.ts`, and
-  `crates/bunwasm-host/src/main.rs`: lazy `bun-pm.wasm` dispatch and default sibling-URL
-  loading mirroring `bun-tools.wasm`.
+  `crates/bunwasm-host/src/main.rs`: lazy `bun-pm.wasm` dispatch, verified `pm` descriptor
+  publication, and default sibling-URL loading mirroring `bun-tools.wasm`.
 
 ### Upstream CLI modules included via `#[path]`
 

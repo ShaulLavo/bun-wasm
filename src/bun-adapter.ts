@@ -2,7 +2,7 @@ import type { ProcessRuntime } from "./process-runtime.js";
 import { FilesystemClient } from "waffle/fs/client";
 import { BunWasmExecutableConflictError, createExecutable, matchesMarker, rollbackExecutables } from "./executable-marker.js";
 export { BunWasmExecutableConflictError } from "./executable-marker.js";
-import { loadBunPmWasm, loadBunWasm, type BunWasmFile, type LoadBunWasmOptions } from "./assets.js";
+import { BUN_WASM_ASSET, loadBunPmWasm, loadBunWasm, type BunWasmFile, type LoadBunWasmOptions } from "./assets.js";
 
 import type { BunNetworkOptions } from "../web/src/net/helper.js";
 import { bunLauncher } from "../web/src/bun-launcher.js";
@@ -47,7 +47,12 @@ function pmLoader(options: BunAdapterOptions): (() => Promise<WebAssembly.Module
   if (options.pmAsset || options.pmUrl) {
     return onceLoader(() => loadBunPmWasm({ pmAsset: options.pmAsset, pmUrl: options.pmUrl, fetch: options.fetch }));
   }
-  const coreUrl = options.wasmUrl ?? options.asset?.core.url;
+  const selectedAsset = options.asset ?? (options.module ? undefined : BUN_WASM_ASSET ?? undefined);
+  if (selectedAsset?.pm && !options.wasmUrl) {
+    const pmAsset = selectedAsset.pm;
+    return onceLoader(() => loadBunPmWasm({ pmAsset, fetch: options.fetch }));
+  }
+  const coreUrl = options.wasmUrl ?? selectedAsset?.core.url;
   if (!coreUrl) return undefined;
   const derivedUrl = siblingPmUrl(coreUrl);
   return onceLoader(() => loadBunPmWasm({ pmUrl: derivedUrl, fetch: options.fetch }));

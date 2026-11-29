@@ -1,5 +1,6 @@
 import { mapProgramFiles, pairedEngineKinds, parseProgramFiles, programKind, programProfile, verifyProgramSide, type ProgramFiles } from "../src/engine-kind.ts";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +18,7 @@ export interface GuestFileDescriptor {
   readonly bytes: number;
 }
 
-export type GuestDescriptor = ProgramFiles<GuestFileDescriptor>;
+export type GuestDescriptor = ProgramFiles<GuestFileDescriptor> & { readonly pm?: GuestFileDescriptor };
 
 export interface GuestFile {
   readonly descriptor: GuestFileDescriptor;
@@ -27,7 +28,7 @@ export interface GuestFile {
 
 export interface GuestArtifact {
   readonly descriptor: GuestDescriptor;
-  readonly files: ProgramFiles<GuestFile>;
+  readonly files: ProgramFiles<GuestFile> & { readonly pm?: GuestFile };
 }
 
 export function decodeGuest(input: Uint8Array): Uint8Array {
@@ -64,16 +65,27 @@ export function prepareArtifact(input: Uint8Array, origin = GUEST_ORIGIN, name =
   return { descriptor, key: `${descriptor.sha256}/${validName}.gz`, gzip: gzipSync(bytes, { level: 9 }) };
 }
 
-export function prepareGuest(input: ProgramFiles<Uint8Array>, origin = GUEST_ORIGIN): GuestArtifact {
+export function prepareGuest(input: ProgramFiles<Uint8Array> & { readonly pm?: Uint8Array }, origin = GUEST_ORIGIN): GuestArtifact {
   const coreBytes = decodeGuest(input.core);
   if (programKind(new WebAssembly.Module(Uint8Array.from(coreBytes))) !== input.kind) throw new Error("Guest program does not match core engine declaration");
   const core = prepareArtifact(coreBytes, origin, input.kind === "single" ? "bun.wasm" : programProfile(input.kind).core);
-  if (input.kind === "single") return { files: { kind: "single", core }, descriptor: { kind: "single", core: core.descriptor } };
+  const pm = input.pm ? prepareArtifact(decodeGuest(input.pm), origin, "bun-pm.wasm") : undefined;
+  if (pm && programKind(new WebAssembly.Module(Uint8Array.from(decodeGuest(pm.gzip)))) !== "single") {
+    throw new Error("Package-manager guest must be a standalone single-module WASM file");
+  }
+  const pmFiles = pm ? { pm } : undefined;
+  const pmDesc = pm ? { pm: pm.descriptor } : undefined;
+  if (input.kind === "single") {
+    return {
+      files: { kind: "single", core, ...pmFiles },
+      descriptor: { kind: "single", core: core.descriptor, ...pmDesc },
+    };
+  }
   const sideBytes = decodeGuest(input.side);
   verifyProgramSide(input.kind, new WebAssembly.Module(Uint8Array.from(sideBytes)));
   const side = prepareArtifact(sideBytes, origin, programProfile(input.kind).side);
-  const files = { kind: input.kind, core, side };
-  return { files, descriptor: mapProgramFiles(files, file => file.descriptor) };
+  const files = { kind: input.kind, core, side, ...pmFiles };
+  return { files, descriptor: { ...mapProgramFiles(files, file => file.descriptor), ...pmDesc } };
 }
 
 export function parseGuestFileDescriptor(value: unknown): GuestFileDescriptor {
@@ -86,7 +98,12 @@ export function parseGuestFileDescriptor(value: unknown): GuestFileDescriptor {
 }
 
 export function parseGuestDescriptor(value: unknown): GuestDescriptor {
-  return parseProgramFiles(value, parseGuestFileDescriptor);
+  if (!value || typeof value !== "object" || !("pm" in value)) {
+    return parseProgramFiles(value, parseGuestFileDescriptor);
+  }
+  const { pm, ...rest } = value as Record<string, unknown>;
+  const base = parseProgramFiles(rest, parseGuestFileDescriptor);
+  return pm === undefined ? base : { ...base, pm: parseGuestFileDescriptor(pm) };
 }
 
 const BUN_GUEST_IMPORT_MODULES = new Set(["bun_package_scripts"]);
@@ -120,10 +137,12 @@ export async function readArtifactFile(path: string, origin = GUEST_ORIGIN, name
 export async function readGuestArtifact(path: string, origin = GUEST_ORIGIN): Promise<GuestArtifact> {
   const core = decodeGuest(await readFile(path));
   const kind = programKind(new WebAssembly.Module(Uint8Array.from(core)));
-  if (kind === "single") return prepareGuest({ kind, core }, origin);
+  const siblingPm = join(dirname(path), "bun-pm.wasm");
+  const pm = existsSync(siblingPm) ? await readFile(siblingPm) : undefined;
+  if (kind === "single") return prepareGuest({ kind, core, pm }, origin);
   const sidePath = join(dirname(path), programProfile(kind).side);
   const side = await readFile(sidePath);
-  return prepareGuest({ kind, core, side }, origin);
+  return prepareGuest({ kind, core, side, pm }, origin);
 }
 
 export function verifyGuest(input: Uint8Array, expected: GuestFileDescriptor): void {

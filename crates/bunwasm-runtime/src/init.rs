@@ -291,7 +291,7 @@ pub fn run(args: Vec<String>, _parser: &dyn Transpiler) -> i32 {
     if needs_install {
         println!();
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
-        return crate::bunx::run_bun_install(&cwd, false);
+        return crate::bunx::run_bun_install(&cwd, false, None);
     }
     0
 }

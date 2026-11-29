@@ -82,13 +82,28 @@ export async function publishArtifact(file: GuestFile, name: string, publisher: 
 export async function publishGuest(artifact: GuestArtifact, publisher: GuestPublisher): Promise<GuestDescriptor> {
   const descriptor = parseGuestDescriptor(artifact.descriptor);
   const files = mapProgramFiles(artifact.files, snapshotFile);
+  const pmFile = artifact.files.pm ? snapshotFile(artifact.files.pm) : undefined;
   if (files.kind !== descriptor.kind) throw new Error("Guest descriptor does not match program kind");
+  if (Boolean(pmFile) !== Boolean(descriptor.pm)) {
+    throw new Error("Guest descriptor does not match package-manager guest identity");
+  }
   const coreName = files.kind === "single" ? "bun.wasm" : programProfile(files.kind).core;
   const core = files.core;
   if (JSON.stringify(core.descriptor) !== JSON.stringify(descriptor.core)) throw new Error("Guest descriptor does not match core identity");
   verifyGuest(core.gzip, descriptor.core);
   if (core.key !== `${descriptor.core.sha256}/${coreName}.gz`) throw new Error("Guest key does not match its SHA-256");
   if (programKind(new WebAssembly.Module(Uint8Array.from(decodeGuest(core.gzip)))) !== files.kind) throw new Error("Guest core engine declaration mismatch");
+  if (pmFile && descriptor.pm) {
+    if (JSON.stringify(pmFile.descriptor) !== JSON.stringify(descriptor.pm)) {
+      throw new Error("Guest descriptor does not match package-manager guest identity");
+    }
+    verifyGuest(pmFile.gzip, descriptor.pm);
+    if (pmFile.key !== `${descriptor.pm.sha256}/bun-pm.wasm.gz`) throw new Error("Guest key does not match its SHA-256");
+    if (programKind(new WebAssembly.Module(Uint8Array.from(decodeGuest(pmFile.gzip)))) !== "single") {
+      throw new Error("Package-manager guest must be a single-module WASM file");
+    }
+    await publishFile(pmFile, "bun-pm.wasm", publisher);
+  }
   if (files.kind !== "single" && descriptor.kind !== "single") {
     if (JSON.stringify(files.side.descriptor) !== JSON.stringify(descriptor.side)) throw new Error("Guest descriptor does not match paired engine identity");
     verifyGuest(files.side.gzip, descriptor.side);

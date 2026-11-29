@@ -304,6 +304,87 @@ pub fn __bun_wasi_adapt_packument_json(
     adapt_packument_bytes(name, json_buffer)
 }
 
+/// Returns Wasm companion `(name, version)` dependencies that an existing
+/// lockfile package is missing (or still marks optional when promotion makes it
+/// required), mirroring `promote_next_swc` and `promote_wasm_binding`.
+pub fn lockfile_extra_dependencies(
+    package_name: &str,
+    version: &str,
+    existing_deps: &[(&str, &str, bool)],
+) -> Vec<(&'static str, String)> {
+    let mut extras = Vec::new();
+    if package_name == "next" && (version.starts_with("15.") || version.starts_with("16.")) {
+        let already_declared = existing_deps
+            .iter()
+            .any(|(name, _, _)| *name == NEXT_SWC_WASM_BACKEND);
+        if !already_declared
+            && all_matching_native_optional(existing_deps, "@next/swc-", "@next/swc-wasm-", version)
+        {
+            extras.push((NEXT_SWC_WASM_BACKEND, version.to_owned()));
+        }
+    }
+    if let Some(promotion) = NATIVE_BINDING_PROMOTIONS
+        .iter()
+        .find(|entry| entry.package == package_name)
+    {
+        let already_required = existing_deps
+            .iter()
+            .any(|(name, _, is_optional)| *name == promotion.wasm_binding && !*is_optional);
+        let prefix = format!("@{package_name}/binding-");
+        let wasm_prefix = format!("{prefix}wasm32-");
+        if !already_required
+            && all_matching_native_optional(existing_deps, &prefix, &wasm_prefix, version)
+        {
+            extras.push((promotion.wasm_binding, version.to_owned()));
+        }
+    }
+    extras
+}
+
+fn all_matching_native_optional(
+    existing_deps: &[(&str, &str, bool)],
+    native_prefix: &str,
+    wasm_prefix: &str,
+    version: &str,
+) -> bool {
+    let mut saw_native = false;
+    for &(dep_name, dep_ver, is_optional) in existing_deps {
+        if !is_optional || !dep_name.starts_with(native_prefix) || dep_name.starts_with(wasm_prefix)
+        {
+            continue;
+        }
+        if dep_ver != version {
+            return false;
+        }
+        saw_native = true;
+    }
+    saw_native
+}
+
+#[unsafe(no_mangle)]
+pub fn __bun_wasi_lockfile_extra_dependencies(
+    package_name: &[u8],
+    version: &[u8],
+    existing_deps: &[(&[u8], &[u8], bool)],
+) -> Vec<(&'static str, String)> {
+    let Ok(name) = core::str::from_utf8(package_name) else {
+        return Vec::new();
+    };
+    let Ok(ver) = core::str::from_utf8(version) else {
+        return Vec::new();
+    };
+    let mut decoded = Vec::with_capacity(existing_deps.len());
+    for &(dep_name, dep_ver, is_optional) in existing_deps {
+        if let (Ok(n), Ok(v)) = (
+            core::str::from_utf8(dep_name),
+            core::str::from_utf8(dep_ver),
+        ) {
+            decoded.push((n, v, is_optional));
+        }
+    }
+    lockfile_extra_dependencies(name, ver, &decoded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,5 +543,37 @@ mod tests {
             let raw = serde_json::to_vec(&case).unwrap();
             assert!(adapt_packument_bytes("next", &raw).is_none());
         }
+    }
+
+    #[test]
+    fn lockfile_extra_dependencies_matches_next_and_native_bindings() {
+        let next_deps = [
+            ("@next/env", "16.4.3", false),
+            ("@next/swc-linux-x64-gnu", "16.4.3", true),
+            ("@next/swc-darwin-arm64", "16.4.3", true),
+        ];
+        assert_eq!(
+            lockfile_extra_dependencies("next", "16.4.3", &next_deps),
+            vec![("@next/swc-wasm-nodejs", "16.4.3".to_owned())]
+        );
+        let next_already = [
+            ("@next/swc-linux-x64-gnu", "16.4.3", true),
+            ("@next/swc-wasm-nodejs", "16.4.3", false),
+        ];
+        assert!(lockfile_extra_dependencies("next", "16.4.3", &next_already).is_empty());
+
+        let rolldown_deps = [
+            ("@rolldown/binding-linux-x64-gnu", "1.0.0", true),
+            ("@rolldown/binding-wasm32-wasi", "1.0.0", true),
+        ];
+        assert_eq!(
+            lockfile_extra_dependencies("rolldown", "1.0.0", &rolldown_deps),
+            vec![("@rolldown/binding-wasm32-wasi", "1.0.0".to_owned())]
+        );
+        let rolldown_done = [
+            ("@rolldown/binding-linux-x64-gnu", "1.0.0", true),
+            ("@rolldown/binding-wasm32-wasi", "1.0.0", false),
+        ];
+        assert!(lockfile_extra_dependencies("rolldown", "1.0.0", &rolldown_done).is_empty());
     }
 }

@@ -15,16 +15,46 @@ type Result<T> = std::result::Result<T, String>;
 const EAGAIN_NEG: i32 = -6;
 const DEFAULT_REGISTRY: &str = "https://registry.npmjs.org";
 
-/// Spawns `<current-bun> install` in `cwd` (routed by the host to `bun-pm.wasm`)
-/// and waits for completion.
-pub fn run_bun_install(cwd: &Path, silent: bool) -> i32 {
-    let executable = std::env::var("BUNWASM_EXEC_PATH")
+fn resolve_install_executable() -> (String, String) {
+    let raw = std::env::var("BUNWASM_EXEC_PATH")
         .ok()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "/bin/bun".to_owned());
-    let mut argv = vec![executable.clone(), "install".to_owned()];
+    let path = Path::new(&raw);
+    let base = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if !matches!(base, "bunx" | "node" | "nodejs") {
+        return (raw.clone(), raw);
+    }
+    let sibling = path
+        .parent()
+        .map(|dir| dir.join("bun"))
+        .unwrap_or_else(|| PathBuf::from("/bin/bun"));
+    if sibling.is_file() {
+        let sibling_str = sibling.to_string_lossy().into_owned();
+        return (sibling_str.clone(), sibling_str);
+    }
+    (raw, "bun".to_owned())
+}
+
+fn find_ancestor_file(cwd: &Path, filename: &str) -> Option<PathBuf> {
+    cwd.ancestors()
+        .map(|dir| dir.join(filename))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Spawns `<current-bun> install` in `cwd` (routed by the host to `bun-pm.wasm`)
+/// and waits for completion.
+pub fn run_bun_install(cwd: &Path, silent: bool, config_path: Option<&Path>) -> i32 {
+    let (executable, argv0) = resolve_install_executable();
+    let mut argv = vec![argv0, "install".to_owned()];
     if silent {
         argv.push("--silent".to_owned());
+    }
+    if let Some(config) = config_path {
+        argv.push(format!("--config={}", config.to_string_lossy()));
     }
     let cwd_str = cwd.to_string_lossy().into_owned();
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
@@ -190,6 +220,28 @@ fn registry_key() -> String {
     DEFAULT_REGISTRY.to_owned()
 }
 
+fn bunx_cache_hash(name: &str, range: &str, bunfig: Option<&Path>, npmrc: Option<&Path>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(registry_key().as_bytes());
+    hasher.update(b"/");
+    hasher.update(name.as_bytes());
+    hasher.update(b"@");
+    hasher.update(range.as_bytes());
+    if let Some(path) = bunfig
+        && let Ok(bytes) = fs::read(path)
+    {
+        hasher.update(b"\0bunfig\0");
+        hasher.update(&bytes);
+    }
+    if let Some(path) = npmrc
+        && let Ok(bytes) = fs::read(path)
+    {
+        hasher.update(b"\0npmrc\0");
+        hasher.update(&bytes);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
 fn ensure_bunx_install(
     cwd: &Path,
     name: &str,
@@ -197,10 +249,9 @@ fn ensure_bunx_install(
     bin_name: &str,
     no_install: bool,
 ) -> Result<PathBuf> {
-    let hash = format!(
-        "{:x}",
-        Sha256::digest(format!("{}/{name}@{range}", registry_key()).as_bytes())
-    );
+    let bunfig = find_ancestor_file(cwd, "bunfig.toml");
+    let npmrc = find_ancestor_file(cwd, ".npmrc");
+    let hash = bunx_cache_hash(name, range, bunfig.as_deref(), npmrc.as_deref());
     let cache = cwd.join(cache_dir()).join("bunx");
     let destination = cache.join(hash);
     if destination.join("bun.lock").exists() {
@@ -214,7 +265,14 @@ fn ensure_bunx_install(
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let staging = cache.join(format!(".staging-{:x}", u128::from_le_bytes(random)));
     fs::create_dir(&staging).map_err(|e| e.to_string())?;
-    let install_result = install_into_staging(&staging, &destination, name, range);
+    let install_result = install_into_staging(
+        &staging,
+        &destination,
+        name,
+        range,
+        bunfig.as_deref(),
+        npmrc.as_deref(),
+    );
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
@@ -222,10 +280,24 @@ fn ensure_bunx_install(
     Ok(destination)
 }
 
-fn install_into_staging(staging: &Path, destination: &Path, name: &str, range: &str) -> Result<()> {
+fn install_into_staging(
+    staging: &Path,
+    destination: &Path,
+    name: &str,
+    range: &str,
+    bunfig: Option<&Path>,
+    npmrc: Option<&Path>,
+) -> Result<()> {
     let manifest = json!({ "dependencies": { name: range } }).to_string();
     fs::write(staging.join("package.json"), manifest).map_err(|e| e.to_string())?;
-    let code = run_bun_install(staging, true);
+    let staged_npmrc = staging.join(".npmrc");
+    if let Some(src_npmrc) = npmrc
+        && let Ok(bytes) = fs::read(src_npmrc)
+    {
+        fs::write(&staged_npmrc, bytes).map_err(|e| e.to_string())?;
+    }
+    let code = run_bun_install(staging, true, bunfig);
+    let _ = fs::remove_file(&staged_npmrc);
     if code != 0 {
         return Err(format!("Failed to install {name}@{range} (exit {code})"));
     }

@@ -74,6 +74,24 @@ test("first publication uploads, then checks public hash and headers", async () 
   expect(uploads).toEqual([artifact.files.core]);
 });
 
+test("publication uploads and verifies bundled bun-pm.wasm alongside the core guest", async () => {
+  const pmBytes = Buffer.concat([wasm, new Uint8Array([0, 1, 0])]);
+  const withPm = prepareGuest({ kind: "single", core: wasm, pm: pmBytes });
+  expect(withPm.descriptor.pm).toBeDefined();
+  const uploads: GuestFile[] = [];
+  const store: GuestPublisher = {
+    async read() { return null; },
+    async upload(value) { uploads.push(value); },
+    async fetch(input) {
+      if (input === withPm.descriptor.pm!.url) return new Response(pmBytes, { headers: publicHeaders });
+      if (input === withPm.descriptor.core.url) return new Response(wasm, { headers: publicHeaders });
+      throw new Error(`Unexpected fetch ${String(input)}`);
+    },
+  };
+  expect(await publishGuest(withPm, store)).toEqual(withPm.descriptor);
+  expect(uploads.map(file => file.key)).toEqual([withPm.files.pm!.key, withPm.files.core.key]);
+});
+
 test("publication snapshots caller bytes, key and descriptor before storage callbacks", async () => {
   for (const exists of [false, true]) {
     const original = prepareGuest({ kind: "single", core: wasm });

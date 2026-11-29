@@ -96,7 +96,7 @@ async function restoreRegistrySource(target: InstallFixtureTarget) {
     await install(target, directory, base);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "direct");
     writeFileSync(join(directory, "package.json"), JSON.stringify({ dependencies: { tool: "^1" } }));
-    await install(target, directory, base, ["--force"]);
+    await install(target, directory, base);
     assert.equal(lockedToolSource(directory), `${base}/registry.tgz`);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "registry");
   } finally {
@@ -125,7 +125,7 @@ async function installLockfileOnlySource(target: InstallFixtureTarget) {
     await install(target, directory, base, ["--lockfile-only"]);
     assert.equal(lockedToolSource(directory), `${base}/second`);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "first", "lockfile-only changed installed files");
-    await install(target, directory, base, ["--frozen-lockfile", "--force"]);
+    await install(target, directory, base, ["--frozen-lockfile"]);
     assert.equal(JSON.parse(readFileSync(join(directory, "node_modules/tool/package.json"), "utf8")).source, "second");
     writeFileSync(join(directory, "node_modules/tool/retained"), "same source");
     await install(target, directory, base, ["--frozen-lockfile"]);

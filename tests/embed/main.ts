@@ -100,6 +100,30 @@ async function scenarios() {
   });
   await customRuntime.dispose();
 
+  // Cold `bunx` alias routes its internal install through sibling `bun` (not `bunx install`)
+  // and cold `bun x` reads the project's `bunfig.toml` registry without NPM_CONFIG_REGISTRY.
+  const bunxRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  await installBunAdapters(bunxRuntime, {
+    workerUrl,
+    notificationWorkerUrl,
+    asset,
+    executables: ["/bin/bun", "/bin/bunx"],
+  });
+  await bunxRuntime.filesystem.mkdirp("/node_modules/.bin");
+  await bunxRuntime.filesystem.writeFile("/node_modules/.bin/install", "#!/bin/bun\nconsole.log('decoy-install-ran');\n");
+  await bunxRuntime.filesystem.mkdirp("/bunx-alias-app");
+  const bunxAlias = await runBun(bunxRuntime, ["review-tool@1.0.0"], {
+    cwd: "/bunx-alias-app",
+    executable: "/bin/bunx",
+    env: { NPM_CONFIG_REGISTRY: `${location.origin}/registry` },
+  });
+  await bunxRuntime.filesystem.mkdirp("/bunfig-app");
+  await bunxRuntime.filesystem.writeFile("/bunfig-app/bunfig.toml", `[install]\nregistry = ${JSON.stringify(`${location.origin}/registry`)}\n`);
+  const bunfigBunx = await runBun(bunxRuntime, ["x", "review-tool@1.0.0"], {
+    cwd: "/bunfig-app",
+  });
+  await bunxRuntime.dispose();
+
   return {
     example: { exitCode, stdout },
     inspected: summary(inspected),
@@ -109,6 +133,8 @@ async function scenarios() {
     install: summary(install),
     tarballRewrite: { ...summary(tarballRewrite), rewrittenKinds, installedName },
     customBunx: summary(customBunx),
+    bunxAlias: summary(bunxAlias),
+    bunfigBunx: summary(bunfigBunx),
     stdin: { ...summary(stdin), chunks: chunks.join("") },
     killed: summary(killed),
     refused,
