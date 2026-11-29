@@ -49,8 +49,8 @@ function nativeStdio(fd: number): NativeStdio {
 
 interface NodeFileToken {
   kind: "node-file";
-  path: string;
-  /** Layout: i32[0]=spinlock, i64[1]=shared file offset. */
+  osFd: number;
+  /** Layout: i32[0]=refCount, i32[1]=spinlock, i32[2]=closed, i64[2]=shared file offset. */
   state: SharedArrayBuffer;
   readable: boolean;
   writable: boolean;
@@ -68,13 +68,18 @@ interface NativeFile extends Stream {
   nodeFileOps: NativeFileOps;
 }
 
+/** Tokens already adopted by `import` or released by `discard` in this thread (e.g. broker dispose). */
+const settledFileTokens = new WeakSet<object>();
+
 function isNodeFileToken(value: unknown): value is NodeFileToken {
   if (typeof value !== "object" || value === null) return false;
   const token = value as Partial<NodeFileToken>;
   return token.kind === "node-file"
-    && typeof token.path === "string"
+    && typeof token.osFd === "number"
+    && Number.isInteger(token.osFd)
+    && token.osFd >= 0
     && token.state instanceof SharedArrayBuffer
-    && token.state.byteLength >= 16
+    && token.state.byteLength >= 24
     && typeof token.readable === "boolean"
     && typeof token.writable === "boolean"
     && typeof token.append === "boolean"
@@ -88,37 +93,51 @@ function nodeFileFlags(file: Pick<NodeOpenedFile, "readable" | "writable" | "app
   return constants.O_RDONLY;
 }
 
+function retainNodeFile(token: NodeFileToken): boolean {
+  const ctrl = new Int32Array(token.state, 0, 4);
+  for (;;) {
+    const current = Atomics.load(ctrl, 0);
+    if (current <= 0) return false;
+    if (Atomics.compareExchange(ctrl, 0, current, current + 1) === current) return true;
+  }
+}
+
+function releaseNodeFile(token: NodeFileToken): void {
+  const ctrl = new Int32Array(token.state, 0, 4);
+  if (Atomics.sub(ctrl, 0, 1) !== 1) return;
+  if (Atomics.compareExchange(ctrl, 2, 0, 1) !== 0) return;
+  try { closeSync(token.osFd); } catch {}
+}
+
 function withFileLock<T>(ctrl: Int32Array, fn: () => T): T {
-  while (Atomics.compareExchange(ctrl, 0, 0, 1) !== 0) {
+  while (Atomics.compareExchange(ctrl, 1, 0, 1) !== 0) {
     // Held only across one synchronous fs syscall.
   }
   try { return fn(); }
-  finally { Atomics.store(ctrl, 0, 0); }
+  finally { Atomics.store(ctrl, 1, 0); }
 }
 
-function seekBase(whence: number, pos: BigInt64Array, openFd: () => number): bigint | undefined {
+function seekBase(whence: number, pos: BigInt64Array, osFd: number): bigint | undefined {
   if (whence === 0) return 0n;
   if (whence === 1) return Atomics.load(pos, 0);
-  if (whence === 2) return BigInt(fstatSync(openFd()).size);
+  if (whence === 2) return BigInt(fstatSync(osFd).size);
   return undefined;
 }
 
 function sharedNodeFile(token: NodeFileToken): OpenDescription {
-  const ctrl = new Int32Array(token.state, 0, 1);
-  const pos = new BigInt64Array(token.state, 8, 1);
-  let localFd: number | undefined;
-  const openFd = (): number => {
-    if (localFd === undefined) localFd = openSync(token.path, nodeFileFlags(token));
-    return localFd;
-  };
+  const ctrl = new Int32Array(token.state, 0, 4);
+  const pos = new BigInt64Array(token.state, 16, 1);
+  const closed = (): boolean => Atomics.load(ctrl, 2) !== 0;
   const read = (chunks: readonly Uint8Array[]): number => {
     if (!token.readable) return -76;
+    if (closed()) return -8;
     const bytes = chunks.find(chunk => chunk.length);
     if (!bytes) return 0;
     try {
       return withFileLock(ctrl, () => {
+        if (closed()) return -8;
         const offset = Number(Atomics.load(pos, 0));
-        const count = readSync(openFd(), bytes, 0, bytes.length, offset);
+        const count = readSync(token.osFd, bytes, 0, bytes.length, offset);
         Atomics.store(pos, 0, BigInt(offset + count));
         return count;
       });
@@ -126,18 +145,19 @@ function sharedNodeFile(token: NodeFileToken): OpenDescription {
   };
   const write = (chunks: readonly Uint8Array[]): number => {
     if (!token.writable) return -76;
+    if (closed()) return -8;
     const bytes = chunks.find(chunk => chunk.length);
     if (!bytes) return 0;
     try {
       return withFileLock(ctrl, () => {
-        const fd = openFd();
+        if (closed()) return -8;
         if (token.append) {
-          const count = writeSync(fd, bytes);
-          Atomics.store(pos, 0, BigInt(fstatSync(fd).size));
+          const count = writeSync(token.osFd, bytes);
+          Atomics.store(pos, 0, BigInt(fstatSync(token.osFd).size));
           return count;
         }
         const offset = Number(Atomics.load(pos, 0));
-        const count = writeSync(fd, bytes, 0, bytes.length, offset);
+        const count = writeSync(token.osFd, bytes, 0, bytes.length, offset);
         Atomics.store(pos, 0, BigInt(offset + count));
         return count;
       });
@@ -145,9 +165,11 @@ function sharedNodeFile(token: NodeFileToken): OpenDescription {
   };
   const nodeFileOps: NativeFileOps = {
     seek(offset, whence) {
+      if (closed()) return 8;
       try {
         return withFileLock(ctrl, () => {
-          const base = seekBase(whence, pos, openFd);
+          if (closed()) return 8;
+          const base = seekBase(whence, pos, token.osFd);
           if (base === undefined) return 28;
           const next = base + offset;
           if (next < 0n) return 28;
@@ -159,20 +181,23 @@ function sharedNodeFile(token: NodeFileToken): OpenDescription {
     tell: () => Atomics.load(pos, 0),
     pread(chunks, offset) {
       if (!token.readable) return -76;
+      if (closed()) return -8;
       const bytes = chunks.find(chunk => chunk.length);
       if (!bytes) return 0;
-      try { return readSync(openFd(), bytes, 0, bytes.length, Number(offset)); }
+      try { return readSync(token.osFd, bytes, 0, bytes.length, Number(offset)); }
       catch { return -29; }
     },
     pwrite(chunks, offset) {
       if (!token.writable) return -76;
+      if (closed()) return -8;
       const bytes = chunks.find(chunk => chunk.length);
       if (!bytes) return 0;
-      try { return writeSync(openFd(), bytes, 0, bytes.length, Number(offset)); }
+      try { return writeSync(token.osFd, bytes, 0, bytes.length, Number(offset)); }
       catch { return -29; }
     },
     size: () => {
-      try { return BigInt(fstatSync(openFd()).size); }
+      if (closed()) return 0n;
+      try { return BigInt(fstatSync(token.osFd).size); }
       catch { return 0n; }
     },
   };
@@ -186,12 +211,7 @@ function sharedNodeFile(token: NodeFileToken): OpenDescription {
     tryWrite: write,
     readiness: () => ({ readable: token.readable, writable: token.writable, hangup: false }),
   };
-  return new OpenDescription(resource, () => {
-    if (localFd === undefined) return;
-    const closing = localFd;
-    localFd = undefined;
-    try { closeSync(closing); } catch {}
-  });
+  return new OpenDescription(resource, () => releaseNodeFile(token));
 }
 
 function nativeFileResource(resource: OpenDescription["resource"] | undefined): NativeFile | undefined {
@@ -210,19 +230,29 @@ function resourceNodeWasiFd(resource: OpenDescription["resource"]): number | und
 export const nodeStdioCodec: WorkerDescriptorCodec = {
   export(descriptor) {
     const file = nativeFileResource(descriptor.resource);
-    if (file) return { ...file.nodeFile };
+    if (file) {
+      if (!retainNodeFile(file.nodeFile)) throw new ProcessError(ProcessErrno.BADF, "closed Node file descriptor");
+      return { ...file.nodeFile };
+    }
     const resource = descriptor.resource;
     if (resource.kind !== "terminal" || !("nativeFd" in resource) || !Number.isInteger(resource.nativeFd) ||
       (resource.nativeFd as number) < 0 || (resource.nativeFd as number) > 2) throw new ProcessError(ProcessErrno.BADF, "unsupported Node process descriptor");
     return { kind: "node-stdio", fd: resource.nativeFd };
   },
   import(value) {
-    if (isNodeFileToken(value)) return sharedNodeFile(value);
+    if (isNodeFileToken(value)) {
+      settledFileTokens.add(value);
+      return sharedNodeFile(value);
+    }
     const token = value as { kind?: string; fd?: number };
     if (token?.kind !== "node-stdio" || !Number.isInteger(token.fd) || token.fd! < 0 || token.fd! > 2) throw new TypeError("invalid Node stdio token");
     return new OpenDescription(nativeStdio(token.fd!));
   },
-  discard() {},
+  discard(value) {
+    if (!isNodeFileToken(value) || settledFileTokens.has(value)) return;
+    settledFileTokens.add(value);
+    releaseNodeFile(value);
+  },
 };
 
 /** Worker controls are ordinary child bindings, but must follow the child's real preopens. */
@@ -277,11 +307,14 @@ export function createNodeProcess(options: NodeProcessOptions) {
     if (offset === undefined) return undefined;
     const matching = descriptors.inheritable().filter(fd => descriptors.get(fd)?.description === description);
     if (!matching.length) return undefined;
-    const state = new SharedArrayBuffer(16);
-    new BigInt64Array(state, 8, 1)[0] = offset;
+    let osFd: number;
+    try { osFd = openSync(file.host, nodeFileFlags(file)); } catch { return undefined; }
+    const state = new SharedArrayBuffer(24);
+    new Int32Array(state, 0, 4).set([2, 0, 0, 0]);
+    new BigInt64Array(state, 16, 1)[0] = offset;
     const token: NodeFileToken = {
       kind: "node-file",
-      path: file.host,
+      osFd,
       state,
       readable: file.readable,
       writable: file.writable,
@@ -308,7 +341,13 @@ export function createNodeProcess(options: NodeProcessOptions) {
       }
       return nodeStdioCodec.export(descriptor, pid);
     },
-    import(value, pid) { return nodeStdioCodec.import(value, pid); },
+    import(value, pid) {
+      if (isNodeFileToken(value)) {
+        if (!retainNodeFile(value)) throw new ProcessError(ProcessErrno.BADF, "closed Node file descriptor");
+        return sharedNodeFile(value);
+      }
+      return nodeStdioCodec.import(value, pid);
+    },
     discard(value) { nodeStdioCodec.discard?.(value); },
   };
   const pipes = new WorkerPipeHost({ transport, registry: options.registry, postMessage: options.postMessage, fallback: fallbackCodec });
