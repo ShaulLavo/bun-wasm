@@ -1,16 +1,17 @@
-From e9b0d2b98db5ae40608efbbe4afdd1ac1c6df057 Mon Sep 17 00:00:00 2001
+From 6513bb3da1ad233e4bf1be0b85fac6fc2c162258 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 29 Nov 2026 16:06:04 +0200
 Subject: [PATCH] wasm: keep isolated store project-local with ephemeral cache
  and ignore missing temp dir in pm cache rm
 
 ---
- src/install/PackageInstall.rs              | 11 ++++++++++-
- src/install/PackageManager.rs              | 23 ++++++++++++++++------
- src/install/isolated_install.rs            |  7 ++++++-
- src/install/wasi_platform.rs               |  7 +++++++
- src/runtime/cli/package_manager_command.rs |  2 ++
- 5 files changed, 42 insertions(+), 8 deletions(-)
+ src/install/PackageInstall.rs                 | 11 ++++++++-
+ src/install/PackageManager.rs                 | 23 ++++++++++++++-----
+ .../PackageManager/PackageManagerOptions.rs   | 11 ++++++---
+ src/install/isolated_install.rs               |  7 +++++-
+ src/install/wasi_platform.rs                  | 14 +++++++++++
+ src/runtime/cli/package_manager_command.rs    |  2 ++
+ 6 files changed, 57 insertions(+), 11 deletions(-)
 
 diff --git a/src/install/PackageInstall.rs b/src/install/PackageInstall.rs
 index 2ee8de04..16d15e1f 100644
@@ -72,6 +73,42 @@ index cbbadad1..19cfe2c9 100644
              ini::NpmrcDiagnostics::Print,
          );
  
+diff --git a/src/install/PackageManager/PackageManagerOptions.rs b/src/install/PackageManager/PackageManagerOptions.rs
+index 95ace4a1..8f8a637e 100644
+--- a/src/install/PackageManager/PackageManagerOptions.rs
++++ b/src/install/PackageManager/PackageManagerOptions.rs
+@@ -801,7 +801,12 @@ impl Options {
+                 self.offline = OfflineMode::Offline;
+             }
+ 
+-            if config.dry_run == Some(true) {
++            #[cfg(target_os = "wasi")]
++            let bunx_install = crate::wasi_platform::is_bunx_install();
++            #[cfg(not(target_os = "wasi"))]
++            let bunx_install = false;
++
++            if config.dry_run == Some(true) && !bunx_install {
+                 self.dry_run = true;
+             }
+ 
+@@ -858,7 +863,7 @@ impl Options {
+             }
+ 
+             if let Some(production) = config.production {
+-                if production {
++                if production && !bunx_install {
+                     self.local_package_features.dev_dependencies = false;
+                     self.enable.set(Enable::FAIL_EARLY, true);
+                     self.enable.set(Enable::FROZEN_LOCKFILE, true);
+@@ -867,7 +872,7 @@ impl Options {
+             }
+ 
+             if let Some(frozen_lockfile) = config.frozen_lockfile {
+-                if frozen_lockfile {
++                if frozen_lockfile && !bunx_install {
+                     self.enable.set(Enable::FROZEN_LOCKFILE, true);
+                     #[cfg(target_os = "wasi")]
+                     self.enable.set(Enable::EXPLICIT_FROZEN_LOCKFILE, true);
 diff --git a/src/install/isolated_install.rs b/src/install/isolated_install.rs
 index 236b626d..ba86b76f 100644
 --- a/src/install/isolated_install.rs
@@ -91,20 +128,27 @@ index 236b626d..ba86b76f 100644
              let mut entries = store.entries.slice();
              let store::entry::EntryColumnsMut {
 diff --git a/src/install/wasi_platform.rs b/src/install/wasi_platform.rs
-index fb158e74..d1df22cc 100644
+index fb158e74..07fe1e50 100644
 --- a/src/install/wasi_platform.rs
 +++ b/src/install/wasi_platform.rs
-@@ -32,6 +32,13 @@ unsafe extern "Rust" {
+@@ -32,6 +32,20 @@ unsafe extern "Rust" {
          version: &[u8],
          existing_deps: &[(&[u8], &[u8], bool)],
      ) -> Vec<(&'static str, String)>;
 +
 +    fn __bun_wasi_has_ephemeral_cache() -> bool;
++
++    fn __bun_wasi_is_bunx_install() -> bool;
 +}
 +
 +pub(crate) fn has_ephemeral_cache() -> bool {
 +    // SAFETY: linked by `bunwasm-pm`.
 +    unsafe { __bun_wasi_has_ephemeral_cache() }
++}
++
++pub(crate) fn is_bunx_install() -> bool {
++    // SAFETY: linked by `bunwasm-pm`.
++    unsafe { __bun_wasi_is_bunx_install() }
  }
  
  thread_local! {

@@ -114,6 +114,7 @@ fn run_bun_install_with_cache(
         }
     }
     env.insert("PWD".to_owned(), cwd_str.clone());
+    env.insert("BUN_WASM_BUNX_INSTALL".to_owned(), "1".to_owned());
     if let Some(cache) = cache_dir
         && !env
             .get("BUN_INSTALL_CACHE_DIR")
@@ -255,18 +256,109 @@ fn find_local_bin(
     Ok(None)
 }
 
-fn cache_dir(cwd: &Path) -> PathBuf {
-    if let Ok(path) = std::env::var("BUN_INSTALL_CACHE_DIR")
-        && !path.is_empty()
-    {
-        return cwd.join(path);
+fn expand_home_path(raw: &str, home: Option<&str>) -> PathBuf {
+    let Some(home) = home.filter(|h| !h.is_empty()) else {
+        return PathBuf::from(raw);
+    };
+    if raw == "~" {
+        return PathBuf::from(home);
     }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
-    {
-        return cwd.join(home).join(".bun/install/cache");
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return PathBuf::from(home).join(rest);
     }
-    cwd.join(".bun/install/cache")
+    PathBuf::from(raw)
+}
+
+fn parse_toml_string_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let mut out = String::new();
+        let mut escaped = false;
+        for ch in rest.chars() {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                return Some(out);
+            } else {
+                out.push(ch);
+            }
+        }
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        return Some(rest[..end].to_owned());
+    }
+    None
+}
+
+fn parse_bunfig_cache_dir(bytes: &[u8]) -> Option<String> {
+    let text = core::str::from_utf8(bytes).ok()?;
+    let mut section = "";
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[').and_then(|s| s.split(']').next()) {
+            section = header.trim();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let matches = (section == "install.cache" && key == "dir")
+            || (section == "install" && key == "cache.dir")
+            || (section.is_empty() && key == "install.cache.dir");
+        if matches
+            && let Some(dir) = parse_toml_string_value(value)
+            && !dir.is_empty()
+        {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+/// Match upstream `PackageManagerDirectories::fetch_cache_directory_path`:
+/// `BUN_INSTALL_CACHE_DIR` > `bunfig [install.cache] dir` > `$BUN_INSTALL/install/cache`
+/// > `($XDG_CACHE_HOME || $HOME)/.bun/install/cache` > `<cwd>/node_modules/.bun-cache`.
+fn resolve_cache_dir_with<F>(cwd: &Path, configured: Option<&str>, lookup_env: F) -> PathBuf
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let env_var = |name: &str| lookup_env(name).filter(|val| !val.is_empty());
+    let home = env_var("HOME");
+    let home_ref = home.as_deref();
+    if let Some(dir) = env_var("BUN_INSTALL_CACHE_DIR") {
+        return cwd.join(expand_home_path(&dir, home_ref));
+    }
+    if let Some(dir) = configured.filter(|val| !val.is_empty()) {
+        return cwd.join(expand_home_path(dir, home_ref));
+    }
+    if let Some(bun_install) = env_var("BUN_INSTALL") {
+        return cwd
+            .join(expand_home_path(&bun_install, home_ref))
+            .join("install/cache");
+    }
+    if let Some(base) = env_var("XDG_CACHE_HOME").or(home.clone()) {
+        return cwd
+            .join(expand_home_path(&base, home_ref))
+            .join(".bun/install/cache");
+    }
+    cwd.join("node_modules/.bun-cache")
+}
+
+fn cache_dir(cwd: &Path, bunfig: Option<&Path>) -> PathBuf {
+    let configured = bunfig
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| parse_bunfig_cache_dir(&bytes))
+        .or_else(|| user_bunfig_bytes(bunfig).and_then(|bytes| parse_bunfig_cache_dir(&bytes)));
+    resolve_cache_dir_with(cwd, configured.as_deref(), |name| std::env::var(name).ok())
 }
 
 fn registry_key() -> String {
@@ -479,7 +571,7 @@ fn ensure_bunx_install(
     let bunfig = find_ancestor_file(cwd, "bunfig.toml");
     let npmrc = find_ancestor_file(cwd, ".npmrc");
     let hash = bunx_cache_hash(cwd, name, range, bunfig.as_deref(), npmrc.as_deref());
-    let cache_root = cache_dir(cwd);
+    let cache_root = cache_dir(cwd, bunfig.as_deref());
     let cache = cache_root.join("bunx");
     let bucket = cache.join(hash);
     if let Some(ready) = find_ready_entry(&bucket, name) {
@@ -811,5 +903,57 @@ mod tests {
             (k == "FIXTURE_REGISTRY").then(|| "http://127.0.0.1:2222".to_owned())
         });
         assert_ne!(bunfig_a, bunfig_b);
+    }
+
+    #[test]
+    fn cache_dir_matches_upstream_precedence_and_cwd_fallback() {
+        let cwd = Path::new("/proj");
+        let empty = |_: &str| None;
+        assert_eq!(
+            resolve_cache_dir_with(cwd, None, empty),
+            PathBuf::from("/proj/node_modules/.bun-cache")
+        );
+        assert_eq!(
+            resolve_cache_dir_with(cwd, None, |k| (k == "HOME").then(|| "/home/u".to_owned())),
+            PathBuf::from("/home/u/.bun/install/cache")
+        );
+        assert_eq!(
+            resolve_cache_dir_with(cwd, None, |k| match k {
+                "HOME" => Some("/home/u".to_owned()),
+                "XDG_CACHE_HOME" => Some("/xdg".to_owned()),
+                _ => None,
+            }),
+            PathBuf::from("/xdg/.bun/install/cache")
+        );
+        assert_eq!(
+            resolve_cache_dir_with(cwd, None, |k| match k {
+                "HOME" => Some("/home/u".to_owned()),
+                "BUN_INSTALL" => Some("~/custom-bun".to_owned()),
+                _ => None,
+            }),
+            PathBuf::from("/home/u/custom-bun/install/cache")
+        );
+        assert_eq!(
+            resolve_cache_dir_with(cwd, Some("~/.cache/from-bunfig"), |k| match k {
+                "HOME" => Some("/home/u".to_owned()),
+                "BUN_INSTALL" => Some("/opt/bun".to_owned()),
+                _ => None,
+            }),
+            PathBuf::from("/home/u/.cache/from-bunfig")
+        );
+        assert_eq!(
+            resolve_cache_dir_with(cwd, Some("/from-bunfig"), |k| {
+                (k == "BUN_INSTALL_CACHE_DIR").then(|| "rel-cache".to_owned())
+            }),
+            PathBuf::from("/proj/rel-cache")
+        );
+        assert_eq!(
+            parse_bunfig_cache_dir(b"[install.cache]\ndir = \"~/.my-cache\"\n").as_deref(),
+            Some("~/.my-cache")
+        );
+        assert_eq!(
+            parse_bunfig_cache_dir(b"[install]\ncache.dir = 'local-cache'\n").as_deref(),
+            Some("local-cache")
+        );
     }
 }

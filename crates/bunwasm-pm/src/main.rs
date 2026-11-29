@@ -161,6 +161,7 @@ fn install_normalized_argv(argv0: &str, normalized: &[String]) {
 /// workspace filesystem while extraction still works normally.
 static EPHEMERAL_CACHE_DIR: std::sync::Mutex<Option<std::path::PathBuf>> =
     std::sync::Mutex::new(None);
+static BUNX_INSTALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 unsafe extern "C" {
     fn Bun__onExit();
@@ -194,6 +195,11 @@ fn resolve_ephemeral_base(raw_tmpdir: Option<String>, cwd: &std::path::Path) -> 
 #[unsafe(no_mangle)]
 pub fn __bun_wasi_has_ephemeral_cache() -> bool {
     EPHEMERAL_CACHE_DIR.lock().is_ok_and(|slot| slot.is_some())
+}
+
+#[unsafe(no_mangle)]
+pub fn __bun_wasi_is_bunx_install() -> bool {
+    BUNX_INSTALL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn is_pm_cache_positionals(positionals: &[&[u8]]) -> bool {
@@ -297,6 +303,16 @@ fn main() {
     bun_core::set_start_time(started_at);
     bunwasm_glue::set_loop_tick_hook(tick_wasi_event_loop);
     configure_output();
+    let bunx_install =
+        std::env::var_os("BUN_WASM_BUNX_INSTALL").as_deref() == Some(std::ffi::OsStr::new("1"));
+    BUNX_INSTALL.store(bunx_install, std::sync::atomic::Ordering::Relaxed);
+    if bunx_install {
+        // SAFETY: single-threaded WASI startup before spawning any tasks; clear so
+        // lifecycle scripts do not inherit the internal bunx flag.
+        unsafe {
+            std::env::remove_var("BUN_WASM_BUNX_INSTALL");
+        }
+    }
     if let Ok(pwd) = std::env::var("PWD") {
         let _ = std::env::set_current_dir(&pwd);
     }

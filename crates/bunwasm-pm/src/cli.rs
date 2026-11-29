@@ -242,12 +242,30 @@ pub mod run_command {
 }
 
 pub mod bunx_command {
+    use std::path::Path;
+
     pub fn cache_root_name() -> Vec<u8> {
         b".bunx".to_vec()
     }
 
-    pub fn count_cached_packages(_dir: &[u8]) -> usize {
-        0
+    pub fn count_cached_packages(dir: &[u8]) -> usize {
+        let Ok(base) = core::str::from_utf8(dir) else {
+            return 0;
+        };
+        let bunx_dir = Path::new(base).join("bunx");
+        let Ok(entries) = std::fs::read_dir(bunx_dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_dir()))
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| !name.starts_with('.'))
+            })
+            .count()
     }
 }
 

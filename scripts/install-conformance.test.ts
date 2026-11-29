@@ -1215,6 +1215,33 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
       BUN_INSTALL_CACHE_DIR: "local-cache",
     });
     assert.match(relCacheBunxOut, /helper-ok:/);
+
+    // Project-scoped `frozenLockfile = true` in bunfig.toml must not break cold `bun x --bun`.
+    const frozenBunxDir = join(directory, "bunx-frozen-bunfig");
+    mkdirSync(frozenBunxDir, { recursive: true });
+    writeFileSync(
+      join(frozenBunxDir, "bunfig.toml"),
+      `[install]\nfrozenLockfile = true\nregistry = "${registry.base}"\n`,
+    );
+    const frozenBunxOut = await runPm(target, frozenBunxDir, ["x", "--bun", "ver-helper-pkg@1.0.0"], {
+      BUN_INSTALL_CACHE_DIR: "/frozen-bunx-cache",
+    });
+    assert.match(frozenBunxOut, /helper-ok:/);
+
+    // With HOME and BUN_INSTALL_CACHE_DIR unset, `bun pm cache rm` must clear the default `bun x` cache.
+    const defaultCacheBunxDir = join(directory, "bunx-default-cache-rm");
+    mkdirSync(defaultCacheBunxDir, { recursive: true });
+    const unsetCacheEnv = {
+      HOME: "",
+      BUN_INSTALL_CACHE_DIR: "",
+      BUN_INSTALL: "",
+      XDG_CACHE_HOME: "",
+      NPM_CONFIG_REGISTRY: registry.base,
+    };
+    const defaultRunOut = await runPm(target, defaultCacheBunxDir, ["x", "ver-helper-pkg@1.0.0"], unsetCacheEnv);
+    assert.match(defaultRunOut, /helper-ok:/);
+    await runPm(target, defaultCacheBunxDir, ["pm", "cache", "rm"], unsetCacheEnv);
+    await runPm(target, defaultCacheBunxDir, ["x", "--no-install", "ver-helper-pkg@1.0.0"], unsetCacheEnv, 1);
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
