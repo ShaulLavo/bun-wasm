@@ -131,6 +131,27 @@ function testWasiRightsAndAppendClear(scratch: string): void {
     assert.equal(view.getBigUint64(528, true), 0n);
     assert.equal(preview1.fd_close!(fdNonblock), 0);
 
+    // 4b-ter. fd_allocate returns ENOTSUP (58) without growing the file, and dropping FD_WRITE
+    // while retaining FD_FILESTAT_SET_SIZE still allows fd_filestat_set_size on a writable open.
+    const allocName = new TextEncoder().encode("alloc-truncate.txt");
+    bytes.set(allocName, 256);
+    const filestatGetRight = 1n << 21n;
+    const setSizeRight = 1n << 22n;
+    const allocateRight = 1n << 8n;
+    assert.equal(
+      (preview1.path_open as (...args: unknown[]) => number)(
+        3, 1, 256, allocName.length, 9, writeRight | filestatGetRight | setSizeRight | allocateRight, 0n, 0, 512,
+      ),
+      0,
+    );
+    const fdAlloc = view.getUint32(512, true);
+    assert.equal((preview1.fd_allocate as (...args: unknown[]) => number)(fdAlloc, 0n, 67_108_864n), 58);
+    assert.equal(readFileSync(join(scratch, "alloc-truncate.txt")).byteLength, 0);
+    assert.equal((preview1.fd_fdstat_set_rights as (...args: unknown[]) => number)(fdAlloc, setSizeRight, 0n), 0);
+    assert.equal((preview1.fd_filestat_set_size as (...args: unknown[]) => number)(fdAlloc, 16n), 0);
+    assert.equal(readFileSync(join(scratch, "alloc-truncate.txt")).byteLength, 16);
+    assert.equal(preview1.fd_close!(fdAlloc), 0);
+
     // 4c. Vectored I/O across multiple iovecs writes/reads all buffers (fd_write, fd_pwrite, fd_read, fd_pread).
     const vecName = new TextEncoder().encode("vectored.txt");
     bytes.set(vecName, 256);

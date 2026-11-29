@@ -395,12 +395,8 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
     allocate(offset, len) {
       if (!token.writable) return 76;
       if (closed()) return 8;
-      const end = offset + len;
-      if (end < 0n) return 28;
-      try {
-        if (end > BigInt(fstatSync(token.osFd).size)) ftruncateSync(token.osFd, Number(end));
-        return 0;
-      } catch { return 29; }
+      if (offset < 0n || len < 0n || offset + len < 0n) return 28;
+      return 58;
     },
     sync(dataOnly) {
       if (closed()) return 8;

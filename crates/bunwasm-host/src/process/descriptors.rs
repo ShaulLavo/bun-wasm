@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use wasmtime_wasi::cli::{IsTerminal, StdinStream, StdoutStream};
 
-use super::{AGAIN, BADF, INVAL, IO, NOTCAPABLE, PIPE, pipe::Pipe, stdin::SharedInput};
+use super::{AGAIN, BADF, INVAL, IO, NOTCAPABLE, NOTSUP, PIPE, pipe::Pipe, stdin::SharedInput};
 use crate::net::Notify;
 
 const ESPIPE: i32 = -70;
@@ -37,6 +37,7 @@ const MUTABLE_FDFLAGS: u16 = FDFLAG_APPEND | FDFLAG_NONBLOCK;
 struct SharedFile {
     file: Mutex<std::fs::File>,
     fdflags: Mutex<u16>,
+    writable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -146,8 +147,9 @@ impl Endpoint {
         rights_base: u64,
         rights_inheriting: u64,
         fdflags: u16,
+        writable: bool,
     ) -> Arc<Self> {
-        let append = (fdflags & FDFLAG_APPEND) != 0 && (rights_base & RIGHT_WRITE) != 0;
+        let append = (fdflags & FDFLAG_APPEND) != 0 && writable;
         let nonblock = (fdflags & FDFLAG_NONBLOCK) != 0;
         if append || nonblock {
             let _ = set_fd_status_flags(&file, append, nonblock);
@@ -157,6 +159,7 @@ impl Endpoint {
                 open: Arc::new(SharedFile {
                     file: Mutex::new(file),
                     fdflags: Mutex::new(fdflags),
+                    writable,
                 }),
                 rights: Mutex::new(FileRights {
                     base: rights_base,
@@ -423,8 +426,7 @@ impl Endpoint {
         let Stream::File { open, rights } = &self.stream else {
             return NOTCAPABLE;
         };
-        let base = rights.lock().unwrap().base;
-        if base & RIGHT_WRITE == 0 || base & RIGHT_SET_SIZE == 0 {
+        if !open.writable || rights.lock().unwrap().base & RIGHT_SET_SIZE == 0 {
             return NOTCAPABLE;
         }
         if open.file.lock().unwrap().set_len(size).is_ok() {
@@ -438,21 +440,14 @@ impl Endpoint {
         let Stream::File { open, rights } = &self.stream else {
             return NOTCAPABLE;
         };
-        let base = rights.lock().unwrap().base;
-        if base & RIGHT_WRITE == 0 || base & RIGHT_ALLOCATE == 0 {
+        if !open.writable || rights.lock().unwrap().base & RIGHT_ALLOCATE == 0 {
             return NOTCAPABLE;
         }
-        let Some(end) = offset.checked_add(len) else {
+        if offset.checked_add(len).is_none() {
             return INVAL;
-        };
-        let guard = open.file.lock().unwrap();
-        let Ok(meta) = guard.metadata() else {
-            return IO;
-        };
-        if end <= meta.len() {
-            return 0;
         }
-        if guard.set_len(end).is_ok() { 0 } else { IO }
+        // Match Wasmtime's preview1 `fd_allocate` rather than extending sparsely with `set_len`.
+        NOTSUP
     }
 
     pub fn set_flags(&self, flags: u16) -> i32 {
@@ -832,7 +827,7 @@ mod tests {
             .open(&path)
             .unwrap();
         let all = RIGHT_READ | RIGHT_WRITE | RIGHT_SEEK | RIGHT_TELL | RIGHT_SET_FLAGS;
-        let orig = Endpoint::file(file, all, 0, 0);
+        let orig = Endpoint::file(file, all, 0, 0, true);
         let dup = orig.duplicate();
         let notify = crate::net::Net::new().notify();
 
@@ -880,7 +875,7 @@ mod tests {
             | RIGHT_WRITE
             | RIGHT_ADVISE
             | RIGHT_FILESTAT_GET;
-        let orig = Endpoint::file(file, all, 0, 0);
+        let orig = Endpoint::file(file, all, 0, 0, true);
         let dup = orig.duplicate();
 
         assert_eq!(orig.sync(false), 0);
@@ -906,6 +901,43 @@ mod tests {
         assert_eq!(orig.pwrite(b"hi", 0), 2);
         assert_eq!(orig.pread(&mut buf[..2], 0), 2);
         assert_eq!(&buf[..2], b"hi");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn set_size_honors_retained_set_size_right_and_allocate_returns_notsup() {
+        let path = std::env::temp_dir().join(format!(
+            "bunwasm-host-set-size-allocate-{}.txt",
+            std::process::id()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let rw = Endpoint::file(
+            file,
+            RIGHT_WRITE | RIGHT_SET_SIZE | RIGHT_ALLOCATE,
+            0,
+            0,
+            true,
+        );
+        // fd_allocate returns ENOTSUP without sparsely extending the file.
+        assert_eq!(rw.allocate(0, 64 * 1024 * 1024), NOTSUP);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+
+        // Dropping FD_WRITE while keeping FD_FILESTAT_SET_SIZE still permits truncation on a writable open.
+        assert_eq!(rw.set_rights(RIGHT_SET_SIZE, 0), 0);
+        assert_eq!(rw.set_size(16), 0);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 16);
+
+        // A read-only open still cannot truncate even if RIGHT_SET_SIZE is present in the mask.
+        let ro_file = std::fs::File::open(&path).unwrap();
+        let ro = Endpoint::file(ro_file, RIGHT_READ | RIGHT_SET_SIZE, 0, 0, false);
+        assert_eq!(ro.set_size(4), NOTCAPABLE);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 16);
         let _ = std::fs::remove_file(&path);
     }
 }

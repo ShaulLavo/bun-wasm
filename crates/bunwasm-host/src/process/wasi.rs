@@ -94,6 +94,7 @@ fn adopt_opened_regular_file(
         available & rights_base,
         available & rights_inheriting,
         (fdflags as u16) & 0b11111,
+        open_mode.contains(OpenMode::WRITE),
     )))
 }
 
