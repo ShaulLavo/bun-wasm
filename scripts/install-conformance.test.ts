@@ -421,26 +421,39 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
     const cwdOut = await runLauncher([], ["-e", "console.log(process.cwd(), process.env.PWD)"]);
     assert.equal(cwdOut.trim(), `${directory} ${directory}`);
 
-    // Default native launcher (no --dir) runs root postinstall and honors --ignore-scripts.
+    // Default native launcher (no --dir) runs root postinstall (including node "$PWD/a.js") and honors --ignore-scripts.
+    writeFileSync(join(directory, "a.js"), 'require("fs").writeFileSync("from-a.txt", __filename);\n');
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-root-postinstall",
-      scripts: { postinstall: "echo ran > marker" },
+      scripts: { postinstall: 'echo ran > marker && node "$PWD/a.js"' },
     }, null, 2));
     await runLauncher([], ["install", "--ignore-scripts"]);
     assert.equal(existsSync(join(directory, "marker")), false, "--ignore-scripts must skip root postinstall");
     await runLauncher([], ["install"]);
     assert.equal(readFileSync(join(directory, "marker"), "utf8").trim(), "ran");
+    assert.equal(readFileSync(join(directory, "from-a.txt"), "utf8").trim(), join(directory, "a.js"));
+    rmSync(join(directory, "from-a.txt"), { force: true });
 
-    // Explicit non-root mount (--dir HOST::/project) runs postinstall (including nested bun) and bun x without HOME/BUN_INSTALL_CACHE_DIR.
+    // Explicit non-root mount (--dir HOST::/project) runs postinstall (including node "$PWD/a.js"), bun x without HOME/BUN_INSTALL_CACHE_DIR, and cleans up nocache with --cwd.
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-project-mount",
       scripts: {
-        postinstall: "echo ran > project-marker && bun -e 'require(\"fs\").writeFileSync(\"from-bun.txt\", process.cwd())'",
+        postinstall: 'echo ran > project-marker && node "$PWD/a.js" && bun -e \'require("fs").writeFileSync("from-bun.txt", process.cwd())\'',
       },
     }, null, 2));
     await runLauncher(["--dir", `${directory}::/project`], ["install"]);
     assert.equal(readFileSync(join(directory, "project-marker"), "utf8").trim(), "ran");
+    assert.equal(readFileSync(join(directory, "from-a.txt"), "utf8").trim(), "/project/a.js");
     assert.equal(readFileSync(join(directory, "from-bun.txt"), "utf8").trim(), "/project");
+
+    mkdirSync(join(directory, "sub"), { recursive: true });
+    writeFileSync(join(directory, "sub/package.json"), JSON.stringify({ name: "conformance-sub" }, null, 2));
+    await runLauncher(
+      ["--dir", `${directory}::/project`, "--env", "BUN_WASM_INSTALL_CACHE=off"],
+      ["install", "--cwd", "sub"],
+    );
+    const leakedNoCache = readdirSync(directory).filter(entry => entry.startsWith(".bun-pm-nocache-"));
+    assert.deepEqual(leakedNoCache, [], `leaked nocache scratch dirs: ${leakedNoCache.join(", ")}`);
 
     const bunxOut = await runLauncher(
       ["--dir", `${directory}::/project`, "--env", `NPM_CONFIG_REGISTRY=${registry.base}`],

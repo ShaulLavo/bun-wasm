@@ -11,7 +11,7 @@ Bun compiled to WebAssembly: one `wasm32-wasip1` guest that runs `bun run`, `bun
 
 ## Commands
 
-- Build guests: `scripts/sync-bun.sh`, then `scripts/build.sh` (`dist/bun.wasm`), `scripts/build-bun-browser.sh`, `scripts/build-jsc.sh` then `scripts/build-bun-jsc.sh`, `scripts/build-bun-tools.sh`. Build the launcher with `cargo build -j 4 --release -p bunwasm-host`.
+- Build guests: `scripts/sync-bun.sh`, then `scripts/build.sh` (`dist/bun.wasm`), `scripts/build-bun-browser.sh`, `scripts/build-jsc.sh` then `scripts/build-bun-jsc.sh`, `scripts/build-bun-tools.sh`, `scripts/build-bun-pm.sh`. Build the launcher with `cargo build -j 4 --release -p bunwasm-host`.
 - Run a guest with the launcher (`$CARGO_TARGET_DIR/release/bun-wasm --wasm dist/bun.wasm ...`). Plain `wasmtime run` fails because the guest imports `runtime_proc`.
 - Fixtures: `scripts/test.sh [--engine quickjs|jsc|browser] [name...]`. A runtime change must pass on all three engines.
 - Browser host: `scripts/test-web.sh`. Package: `bun run check && bun test ./tests/package/*.test.ts`. Lint, types, Rust: `bun run quality`.

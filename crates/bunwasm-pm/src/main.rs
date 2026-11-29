@@ -198,7 +198,8 @@ impl EphemeralCacheGuard {
             .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
         let mut tmp = base.join(format!(".bun-pm-nocache-{nonce}"));
         if std::fs::create_dir_all(&tmp).is_err() {
-            tmp = std::path::PathBuf::from(format!(".bun-pm-nocache-{nonce}"));
+            let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            tmp = cwd.join(format!(".bun-pm-nocache-{nonce}"));
             let _ = std::fs::create_dir_all(&tmp);
         }
         if let Ok(mut slot) = EPHEMERAL_CACHE_DIR.lock() {

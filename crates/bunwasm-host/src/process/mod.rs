@@ -482,6 +482,71 @@ impl Processes {
         cwd.to_owned()
     }
 
+    fn unmap_shell_path_token(&self, token: &str) -> String {
+        let Some(prefix) = &self.shell_root_prefix else {
+            return token.to_owned();
+        };
+        if !token.starts_with('/') {
+            return token.to_owned();
+        }
+        let collapsed = format!("/{}", token.trim_start_matches('/'));
+        let path = std::path::Path::new(&collapsed);
+        if self
+            .runtime
+            .dirs
+            .iter()
+            .any(|(_, guest)| path.strip_prefix(guest).is_ok())
+        {
+            return token.to_owned();
+        }
+        let rel = collapsed.trim_start_matches('/');
+        if rel.is_empty() {
+            return prefix.clone();
+        }
+        let host_root = self
+            .runtime
+            .dirs
+            .iter()
+            .find(|(_, guest)| guest == prefix)
+            .map(|(host, _)| host.as_path());
+        let matches_host = token.starts_with("//")
+            || host_root.is_some_and(|root| {
+                let candidate = root.join(rel);
+                if candidate.exists() {
+                    return true;
+                }
+                let Some(parent) = candidate.parent() else {
+                    return false;
+                };
+                parent != root && parent.exists()
+            });
+        if !matches_host {
+            return token.to_owned();
+        }
+        format!("{}/{rel}", prefix.trim_end_matches('/'))
+    }
+
+    fn unmap_shell_argv(&self, argv: &mut [String]) {
+        if self.shell_root_prefix.is_none() {
+            return;
+        }
+        for arg in argv.iter_mut().skip(1) {
+            if arg.starts_with('/') {
+                *arg = self.unmap_shell_path_token(arg);
+                continue;
+            }
+            if let Some((flag, value)) = arg.split_once('=')
+                && flag.starts_with('-')
+                && value.starts_with('/')
+            {
+                let mapped = self.unmap_shell_path_token(value);
+                if mapped != value {
+                    *arg = format!("{flag}={mapped}");
+                }
+            }
+        }
+    }
+
     /// Native metadata work runs off the import stack, with caller-owned,
     /// monotonic IDs and result-before-readiness publication.
     pub fn access_start(&mut self, path: &str, cwd: &str, mode: i32) -> i32 {
@@ -720,6 +785,7 @@ impl Processes {
             );
         }
         request.cwd = self.unmap_shell_cwd(&request.cwd);
+        self.unmap_shell_argv(&mut request.argv);
         let cwd = std::path::Path::new(&request.cwd);
         let mapped = self
             .runtime
