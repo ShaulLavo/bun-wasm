@@ -627,7 +627,9 @@ where
 
 fn is_registry_config_env(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
-    lower.starts_with("npm_config_") || lower.starts_with("bun_config_")
+    lower.starts_with("npm_config_")
+        || lower.starts_with("bun_config_")
+        || lower == "bun_install_global_store"
 }
 
 fn bunx_cache_hash_with<F>(

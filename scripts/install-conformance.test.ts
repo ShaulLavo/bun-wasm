@@ -1379,6 +1379,7 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
       for (const [label, file, content] of [
         ["dotted-raw", "home/.npmrc", Buffer.from("registry=${REVIEW_REGISTRY.URL}\n")],
         ["dotted-escaped", "home/.npmrc", Buffer.from('registry="${REVIEW_REGISTRY\\u002eURL}"\n')],
+        ["slashed-npmrc", "home/.npmrc", Buffer.from('registry="$REVIEW_REGISTRY\\u002fURL"\n')],
         ["dotted-utf16le", "home/.npmrc", utf16leWithBom("registry=${REVIEW_REGISTRY.URL}\n")],
         ["dotted-bunfig", "project/bunfig.toml", Buffer.from('[install]\nregistry = "$REVIEW_REGISTRY\\u002eURL"\n')],
         ["slashed-bunfig", "project/bunfig.toml", Buffer.from('[install]\nregistry = "$REVIEW_REGISTRY\\u002fURL"\n')],
@@ -1387,7 +1388,7 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
         mkdirSync(join(dottedEnvDir, "home"), { recursive: true });
         mkdirSync(join(dottedEnvDir, "project"), { recursive: true });
         writeFileSync(join(dottedEnvDir, file), content);
-        const envKey = label === "slashed-bunfig" ? "REVIEW_REGISTRY/URL" : "REVIEW_REGISTRY.URL";
+        const envKey = label.startsWith("slashed-") ? "REVIEW_REGISTRY/URL" : "REVIEW_REGISTRY.URL";
         const dottedOutA = await runPm(target, dottedEnvDir, ["x", "rel-xdg-tool"], {
           HOME: "/home",
           PWD: "/project",

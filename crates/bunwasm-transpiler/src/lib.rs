@@ -34,17 +34,61 @@ fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-fn encode_opt_ini_expr(expr: Option<&bun_ast::Expr>, out: &mut Vec<u8>, depth: usize) {
-    match expr {
-        Some(inner) => {
+fn push_env_lookup(out: &mut Vec<u8>, env: &bun_dotenv::Loader, key: &[u8]) {
+    if key.is_empty() {
+        return;
+    }
+    match env.get(key) {
+        Some(val) => {
             out.push(1);
-            encode_ini_expr(inner, out, depth);
+            push_len_prefixed(out, val);
         }
         None => out.push(0),
     }
 }
 
-fn encode_ini_expr(expr: &bun_ast::Expr, out: &mut Vec<u8>, depth: usize) {
+fn push_dollar_env_expansions(out: &mut Vec<u8>, env: &bun_dotenv::Loader, bytes: &[u8]) {
+    let Some(rest) = bytes.strip_prefix(b"$") else {
+        return;
+    };
+    let trimmed = rest.trim_ascii();
+    let trimmed_slashes = {
+        let mut s = rest;
+        while let Some(next) = s.strip_prefix(b"/") {
+            s = next;
+        }
+        while let Some(next) = s.strip_suffix(b"/") {
+            s = next;
+        }
+        s
+    };
+    push_env_lookup(out, env, bytes);
+    push_env_lookup(out, env, rest);
+    push_env_lookup(out, env, trimmed);
+    push_env_lookup(out, env, trimmed_slashes);
+}
+
+fn encode_opt_ini_expr(
+    expr: Option<&bun_ast::Expr>,
+    env: &bun_dotenv::Loader,
+    out: &mut Vec<u8>,
+    depth: usize,
+) {
+    match expr {
+        Some(inner) => {
+            out.push(1);
+            encode_ini_expr(inner, env, out, depth);
+        }
+        None => out.push(0),
+    }
+}
+
+fn encode_ini_expr(
+    expr: &bun_ast::Expr,
+    env: &bun_dotenv::Loader,
+    out: &mut Vec<u8>,
+    depth: usize,
+) {
     if depth > 64 {
         out.push(254);
         return;
@@ -57,10 +101,16 @@ fn encode_ini_expr(expr: &bun_ast::Expr, out: &mut Vec<u8>, depth: usize) {
             for unit in units {
                 out.extend_from_slice(&unit.to_le_bytes());
             }
+            if units.first() == Some(&(b'$' as u16)) {
+                let utf8 = String::from_utf16_lossy(units);
+                push_dollar_env_expansions(out, env, utf8.as_bytes());
+            }
         }
         bun_ast::ExprData::EString(s) => {
             out.push(0);
-            push_len_prefixed(out, s.slice8());
+            let slice = s.slice8();
+            push_len_prefixed(out, slice);
+            push_dollar_env_expansions(out, env, slice);
         }
         bun_ast::ExprData::EBoolean(b) | bun_ast::ExprData::EBranchBoolean(b) => {
             out.push(2);
@@ -77,7 +127,7 @@ fn encode_ini_expr(expr: &bun_ast::Expr, out: &mut Vec<u8>, depth: usize) {
             let items = arr.slice();
             out.extend_from_slice(&(items.len() as u64).to_le_bytes());
             for item in items {
-                encode_ini_expr(item, out, depth + 1);
+                encode_ini_expr(item, env, out, depth + 1);
             }
         }
         bun_ast::ExprData::EObject(obj) => {
@@ -85,8 +135,8 @@ fn encode_ini_expr(expr: &bun_ast::Expr, out: &mut Vec<u8>, depth: usize) {
             let props = obj.properties.as_slice();
             out.extend_from_slice(&(props.len() as u64).to_le_bytes());
             for prop in props {
-                encode_opt_ini_expr(prop.key.as_ref(), out, depth + 1);
-                encode_opt_ini_expr(prop.value.as_ref(), out, depth + 1);
+                encode_opt_ini_expr(prop.key.as_ref(), env, out, depth + 1);
+                encode_opt_ini_expr(prop.value.as_ref(), env, out, depth + 1);
             }
         }
         _ => out.push(255),
@@ -148,7 +198,7 @@ pub fn fingerprint_npmrc(paths: &[&std::path::Path]) -> Vec<u8> {
         }
         parsed_any = true;
         push_len_prefixed(&mut out, &nul[..nul.len() - 1]);
-        encode_ini_expr(&parser.out, &mut out, 0);
+        encode_ini_expr(&parser.out, &env, &mut out, 0);
     }
     if !parsed_any {
         return Vec::new();
