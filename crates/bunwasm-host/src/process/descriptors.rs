@@ -425,12 +425,15 @@ impl Endpoint {
         if rights.lock().unwrap().base & RIGHT_SET_FLAGS == 0 {
             return NOTCAPABLE;
         }
+        if flags & !1 != 0 {
+            return INVAL;
+        }
         let mut fdflags = open.fdflags.lock().unwrap();
         let append = (flags & 1) != 0;
         if !set_fd_append(&open.file.lock().unwrap(), append) {
             return IO;
         }
-        *fdflags = (*fdflags & !1) | u16::from(append);
+        *fdflags = u16::from(append);
         0
     }
 
@@ -801,6 +804,9 @@ mod tests {
         assert_eq!(orig.write(b"ab", &notify), 2);
         // Offset and status flags stay shared across the open file description.
         assert_eq!(dup.tell(), Ok(2));
+        // Unsupported flags (such as SYNC = 0x10) must fail with EINVAL without changing fdflags.
+        assert_eq!(dup.set_flags(0x10), INVAL);
+        assert_eq!(orig.fdstat().1, 0);
         assert_eq!(dup.set_flags(1), 0);
         assert_eq!(orig.fdstat().1, 1);
         assert_eq!(orig.write(b"cd", &notify), 2);

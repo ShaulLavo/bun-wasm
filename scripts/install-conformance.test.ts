@@ -772,7 +772,9 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-cli-platform-"));
   const badCpu = packageFixture("only-x64", "1.0.0", { cpu: ["x64"] });
   const badOs = packageFixture("only-darwin", "1.0.0", { os: ["darwin"] });
-  const registry = await createRegistry([badCpu, badOs]);
+  const v1 = packageFixture("versioned", "1.0.0", {});
+  const v2 = packageFixture("versioned", "2.0.0", {});
+  const registry = await createRegistry([badCpu, badOs, v1, v2]);
   try {
     // `bun -- install` executes an extensionless JS file named `install`, never the package manager.
     writeFileSync(join(directory, "install"), 'console.log("file-install-ran");\n');
@@ -832,6 +834,29 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     const guestOut = await runPm(target, guestDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base }, nativeCode ?? 0);
     assert.match(guestOut, /unsupported platform/);
     assert.equal(existsSync(join(guestDir, "node_modules/only-x64")), false);
+
+    // `bun update --interactive` must refuse non-interactive execution without modifying manifest, lockfile, or node_modules.
+    const interactiveDir = join(directory, "interactive-update");
+    mkdirSync(interactiveDir, { recursive: true });
+    writeFileSync(join(interactiveDir, "package.json"), JSON.stringify({
+      name: "interactive-update-test",
+      dependencies: { versioned: "^1.0.0" },
+    }, null, 2));
+    await runPm(target, interactiveDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(readVersion(join(interactiveDir, "node_modules/versioned/package.json")), "1.0.0");
+    const manifestBefore = readFileSync(join(interactiveDir, "package.json"), "utf8");
+    const lockBefore = readFileSync(join(interactiveDir, "bun.lock"), "utf8");
+    const interactiveOut = await runPm(
+      target,
+      interactiveDir,
+      ["update", "--interactive", "--latest", "--no-cache"],
+      { NPM_CONFIG_REGISTRY: registry.base },
+      1,
+    );
+    assert.match(interactiveOut, /interactive terminal/i);
+    assert.equal(readFileSync(join(interactiveDir, "package.json"), "utf8"), manifestBefore);
+    assert.equal(readFileSync(join(interactiveDir, "bun.lock"), "utf8"), lockBefore);
+    assert.equal(readVersion(join(interactiveDir, "node_modules/versioned/package.json")), "1.0.0");
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });

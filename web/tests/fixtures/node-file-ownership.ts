@@ -82,12 +82,16 @@ function testWasiRightsAndAppendClear(scratch: string): void {
     assert.equal(readFileSync(join(scratch, "rights.txt"), "utf8"), "abc");
     assert.equal(preview1.fd_close!(fdRights), 0);
 
-    // 4b. Clearing O_APPEND via fd_fdstat_set_flags makes fd_pwrite at offset 0 overwrite "abc" -> "Xbc".
+    // 4b. Clearing O_APPEND via fd_fdstat_set_flags makes fd_pwrite at offset 0 overwrite "abc" -> "Xbc",
+    // while unsupported sync flags (SYNC = 16) fail with EINVAL (28) without altering reported flags.
     const fdAppend = openAppend("append-clear.txt");
     bytes.set(new TextEncoder().encode("abc"), 1024);
     view.setUint32(128, 1024, true);
     view.setUint32(132, 3, true);
     assert.equal(preview1.fd_write!(fdAppend, 128, 1, 512), 0);
+    assert.equal(preview1.fd_fdstat_set_flags!(fdAppend, 16), 28);
+    assert.equal(preview1.fd_fdstat_get!(fdAppend, 512), 0);
+    assert.equal(view.getUint16(514, true), 1);
     assert.equal(preview1.fd_fdstat_set_flags!(fdAppend, 0), 0);
     assert.equal(preview1.fd_fdstat_get!(fdAppend, 512), 0);
     assert.equal(view.getUint16(514, true), 0);

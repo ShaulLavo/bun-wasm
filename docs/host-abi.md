@@ -516,19 +516,19 @@ copy-on-write memory initialization (use `0` for file-size-limit fixtures).
 
 Children run the launcher's same compiled guest module under the Bun/Node aliases listed
 above, never a native executable. They share the root's filesystem preopens, and their
-absolute `cwd` must map into a preopen without parent-directory traversal. Process stream
-bindings support arbitrary nonnegative child descriptors and share their open description
-across spawn and duplication. A private Wasmtime filesystem descriptor cannot currently be
-transferred through `fds`; the launcher rejects that request with `-8` (`EBADF`) rather than
-silently replacing or dropping it. Process descriptors support ordinary WASI read, write,
-close, renumber and `poll_oneoff` operations as well as the direct process imports. Filesystem
-handles are translated through a private descriptor map, so inherited streams cannot expose
-or revive a preopen with the same underlying number. Renumbering replaces files and streams
-in either direction. Local filesystem-backed descriptors, including replaced stdin/stdout,
-share their offsets across WASI and direct `runtime_proc.read`/`write`; their synchronous I/O
-is immediately ready in process polls. This local interop does not enable filesystem handle
-transfer through spawn. Mixed filesystem, clock and stream polls preserve guest subscriptions;
-handled signals interrupt a blocked poll without consuming the signal.
+absolute `cwd` must map into a preopen without parent-directory traversal. Process stream and regular-file bindings support arbitrary nonnegative child descriptors:
+they share their open description (file offset and status flags) across spawn and
+duplication while keeping per-descriptor rights independent. Directory descriptors remain
+private to the instance and cannot be transferred through `fds`; the launcher rejects that
+request with `-8` (`EBADF`) rather than silently replacing or dropping it. Process descriptors
+support ordinary WASI read, write, close, renumber and `poll_oneoff` operations as well as
+the direct process imports. Filesystem handles are translated through a private descriptor
+map, so inherited streams cannot expose or revive a preopen with the same underlying number.
+Renumbering replaces files and streams in either direction. Local filesystem-backed
+descriptors, including replaced stdin/stdout, share their offsets across WASI and direct
+`runtime_proc.read`/`write`; their synchronous I/O is immediately ready in process polls.
+Mixed filesystem, clock and stream polls preserve guest subscriptions; handled signals
+interrupt a blocked poll without consuming the signal.
 
 ## Shared memory imports (`runtime_shm`)
 

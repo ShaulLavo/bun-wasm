@@ -396,6 +396,7 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
     isAppend: () => Atomics.load(ctrl, 3) !== 0,
     setFlags(flags) {
       if (closed()) return 8;
+      if ((flags & ~1) !== 0) return 28;
       const wantAppend = (flags & 1) !== 0;
       return withFileLock(ctrl, () => {
         if (closed()) return 8;

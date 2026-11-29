@@ -242,6 +242,13 @@ fn dispatch(cmd: DispatchCommand, ctx: &mut ContextData) -> Result<()> {
             )
         }
         DispatchCommand::Update => {
+            let cli =
+                bun_install::package_manager_real::CommandLineArguments::parse(Subcommand::Update)?;
+            if cli.interactive {
+                return Err(cli::Error::Custom(
+                    "bun update --interactive requires an interactive terminal. Use `bun update` to update non-interactively, or `bun outdated` to list available updates.",
+                ));
+            }
             cli::pm_update_package_json::update_package_json_and_install_catch_error(
                 ctx,
                 Subcommand::Update,

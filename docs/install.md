@@ -41,7 +41,7 @@ lockfiles that require WASM platform reconciliation) before installation or writ
 dependencies and preserves the full lockfile.
 
 Tarballs and packuments are cached in `$BUN_INSTALL_CACHE_DIR`, or
-`$HOME/.bun/install/cache/bun-wasm` (relative to cwd when HOME is absent).
+`$HOME/.bun/install/cache` (`node_modules/.bun-cache` when `HOME` is absent).
 `BUN_WASM_INSTALL_CACHE=off` redirects the installer's cache to an ephemeral temporary directory that is cleaned up on
 exit (including error exits), so no cache files persist in the workspace filesystem while extraction still works
 normally. The sandbox and the playground set it, because in the browser that cache lives in the IndexedDB
