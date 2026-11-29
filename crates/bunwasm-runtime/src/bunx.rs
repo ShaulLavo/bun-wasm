@@ -94,6 +94,8 @@ fn run_bun_install_with_cache(
         }
     }
     if let Ok(caller_cwd) = std::env::current_dir() {
+        let home = env.get("HOME").filter(|val| !val.is_empty()).cloned();
+        let home_ref = home.as_deref();
         for key in [
             "NPM_CONFIG_USERCONFIG",
             "npm_config_userconfig",
@@ -102,15 +104,22 @@ fn run_bun_install_with_cache(
             "BUN_INSTALL_CACHE_DIR",
             "BUN_INSTALL",
             "XDG_CACHE_HOME",
-            "TMPDIR",
         ] {
             if let Some(val) = env.get(key)
                 && !val.is_empty()
-                && !Path::new(val).is_absolute()
             {
-                let resolved = caller_cwd.join(val).to_string_lossy().into_owned();
+                let resolved = resolve_config_path(&caller_cwd, val, home_ref)
+                    .to_string_lossy()
+                    .into_owned();
                 env.insert(key.to_owned(), resolved);
             }
+        }
+        if let Some(val) = env.get("TMPDIR")
+            && !val.is_empty()
+            && !Path::new(val).is_absolute()
+        {
+            let resolved = caller_cwd.join(val).to_string_lossy().into_owned();
+            env.insert("TMPDIR".to_owned(), resolved);
         }
     }
     env.insert("PWD".to_owned(), cwd_str.clone());
@@ -174,7 +183,8 @@ pub fn prepare_x(args: Vec<String>, parser: &dyn Transpiler) -> Result<(String, 
     {
         return Ok((file.to_string_lossy().into_owned(), parsed.rest));
     }
-    let destination = ensure_bunx_install(&cwd, &name, &range, bin_name, parsed.no_install)?;
+    let destination =
+        ensure_bunx_install(&cwd, &name, &range, bin_name, parsed.no_install, parser)?;
     let base = destination.join("node_modules").join(&name);
     let meta = read_json(&base.join("package.json"), parser)?;
     let requested = parsed.package.as_ref().map(|_| bin_name);
@@ -268,70 +278,78 @@ fn expand_home_path(raw: &str, home: Option<&str>) -> PathBuf {
         return PathBuf::from(home);
     }
     if let Some(rest) = raw.strip_prefix("~/") {
-        return PathBuf::from(home).join(rest);
+        return PathBuf::from(format!("{home}/{rest}"));
     }
     PathBuf::from(raw)
 }
 
-fn parse_toml_string_value(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix('"') {
-        let mut out = String::new();
-        let mut escaped = false;
-        for ch in rest.chars() {
-            if escaped {
-                out.push(ch);
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                return Some(out);
-            } else {
-                out.push(ch);
-            }
+/// Match upstream `Api::BunInstall::resolve_path(dir, path)`:
+/// expand leading `~` / `~/` against `HOME` when non-empty, then resolve relative
+/// paths against `base_dir` when `base_dir` is absolute.
+fn resolve_config_path(base_dir: &Path, raw: &str, home: Option<&str>) -> PathBuf {
+    let expanded = expand_home_path(raw, home);
+    if expanded.as_os_str().is_empty() || expanded.is_absolute() || !base_dir.is_absolute() {
+        return expanded;
+    }
+    base_dir.join(expanded)
+}
+
+fn decode_graph_string(val: &Value) -> Option<String> {
+    let arr = val.as_array()?;
+    match arr.first()?.as_u64()? {
+        0 => arr.get(1)?.as_str().map(str::to_owned),
+        5 => {
+            let units: Vec<u16> = arr
+                .get(1)?
+                .as_array()?
+                .iter()
+                .map(|v| u16::try_from(v.as_u64()?).ok())
+                .collect::<Option<_>>()?;
+            Some(String::from_utf16_lossy(&units))
         }
+        _ => None,
+    }
+}
+
+fn graph_object_get<'a>(nodes: &'a [Value], val: &'a Value, target: &str) -> Option<&'a Value> {
+    let arr = val.as_array()?;
+    if arr.first()?.as_u64()? != 1 {
         return None;
     }
-    if let Some(rest) = trimmed.strip_prefix('\'') {
-        let end = rest.find('\'')?;
-        return Some(rest[..end].to_owned());
+    let idx = usize::try_from(arr.get(1)?.as_u64()?).ok()?;
+    let node = nodes.get(idx)?.as_array()?;
+    if node.first()?.as_str()? != "object" {
+        return None;
+    }
+    for entry in node.get(1)?.as_array()? {
+        let pair = entry.as_array()?;
+        let key = decode_graph_string(pair.first()?)?;
+        if key == target {
+            return pair.get(1);
+        }
     }
     None
 }
 
-fn parse_bunfig_cache_dir(bytes: &[u8]) -> Option<String> {
-    let text = core::str::from_utf8(bytes).ok()?;
-    let mut section = "";
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(header) = line.strip_prefix('[').and_then(|s| s.split(']').next()) {
-            section = header.trim();
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        let matches = (section == "install.cache" && key == "dir")
-            || (section == "install" && key == "cache.dir")
-            || (section.is_empty() && key == "install.cache.dir");
-        if matches
-            && let Some(dir) = parse_toml_string_value(value)
-            && !dir.is_empty()
-        {
-            return Some(dir);
-        }
-    }
-    None
+/// Extract `[install.cache] dir`, `[install] cache = { dir = ... }`, or `[install] cache = "..."`
+/// using Bun's upstream TOML parser via `Transpiler::parse_data`.
+fn parse_bunfig_cache_dir(bytes: &[u8], parser: &dyn Transpiler) -> Option<String> {
+    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let raw = parser.parse_data(trimmed, "TOML").ok()?;
+    let graph: Value = serde_json::from_str(&raw).ok()?;
+    let root = graph.get("root")?;
+    let nodes = graph.get("nodes")?.as_array()?;
+    let install = graph_object_get(nodes, root, "install")?;
+    let cache = graph_object_get(nodes, install, "cache")?;
+    let dir = decode_graph_string(cache)
+        .or_else(|| graph_object_get(nodes, cache, "dir").and_then(decode_graph_string))?;
+    (!dir.is_empty()).then_some(dir)
 }
 
 /// Match upstream `PackageManagerDirectories::fetch_cache_directory_path`:
-/// `BUN_INSTALL_CACHE_DIR` > `bunfig [install.cache] dir` > `$BUN_INSTALL/install/cache`
+/// `BUN_INSTALL_CACHE_DIR` > user `.bunfig.toml` `[install.cache] dir` > `$BUN_INSTALL/install/cache`
 /// > `($XDG_CACHE_HOME || $HOME)/.bun/install/cache` > `<cwd>/node_modules/.bun-cache`.
-fn resolve_cache_dir_with<F>(cwd: &Path, configured: Option<&str>, lookup_env: F) -> PathBuf
+fn resolve_cache_dir_with<F>(cwd: &Path, configured: Option<&Path>, lookup_env: F) -> PathBuf
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -341,8 +359,8 @@ where
     if let Some(dir) = env_var("BUN_INSTALL_CACHE_DIR") {
         return cwd.join(expand_home_path(&dir, home_ref));
     }
-    if let Some(dir) = configured.filter(|val| !val.is_empty()) {
-        return cwd.join(expand_home_path(dir, home_ref));
+    if let Some(dir) = configured.filter(|val| !val.as_os_str().is_empty()) {
+        return cwd.join(dir);
     }
     if let Some(bun_install) = env_var("BUN_INSTALL") {
         return cwd
@@ -357,9 +375,16 @@ where
     cwd.join("node_modules/.bun-cache")
 }
 
-fn cache_dir(cwd: &Path) -> PathBuf {
-    let configured = user_bunfig_bytes(None).and_then(|bytes| parse_bunfig_cache_dir(&bytes));
-    resolve_cache_dir_with(cwd, configured.as_deref(), |name| std::env::var(name).ok())
+fn cache_dir(cwd: &Path, parser: &dyn Transpiler) -> PathBuf {
+    let lookup_env = |name: &str| std::env::var(name).ok();
+    let home = lookup_env("HOME").filter(|h| !h.is_empty());
+    let configured = user_bunfig_path_with(&lookup_env).and_then(|config_path| {
+        let bytes = fs::read(&config_path).ok()?;
+        let raw = parse_bunfig_cache_dir(&bytes, parser)?;
+        let config_dir = config_path.parent().unwrap_or_else(|| Path::new(""));
+        Some(resolve_config_path(config_dir, &raw, home.as_deref()))
+    });
+    resolve_cache_dir_with(cwd, configured.as_deref(), lookup_env)
 }
 
 fn registry_key() -> String {
@@ -466,11 +491,12 @@ fn env_config_path_with<F>(cwd: &Path, keys: &[&str], lookup_env: &F) -> Option<
 where
     F: Fn(&str) -> Option<String>,
 {
+    let home = lookup_env("HOME").filter(|h| !h.is_empty());
     for key in keys {
         if let Some(val) = lookup_env(key)
             && !val.is_empty()
         {
-            return Some(cwd.join(val));
+            return Some(resolve_config_path(cwd, &val, home.as_deref()));
         }
     }
     None
@@ -591,11 +617,12 @@ fn ensure_bunx_install(
     range: &str,
     bin_name: &str,
     no_install: bool,
+    parser: &dyn Transpiler,
 ) -> Result<PathBuf> {
     let bunfig = find_ancestor_file(cwd, "bunfig.toml");
     let npmrc = find_ancestor_file(cwd, ".npmrc");
     let hash = bunx_cache_hash(cwd, name, range, bunfig.as_deref(), npmrc.as_deref());
-    let cache_root = cache_dir(cwd);
+    let cache_root = cache_dir(cwd, parser);
     let cache = cache_root.join("bunx");
     let bucket = cache.join(hash);
     if let Some(ready) = find_ready_entry(&bucket, name) {
@@ -958,25 +985,61 @@ mod tests {
             PathBuf::from("/home/u/custom-bun/install/cache")
         );
         assert_eq!(
-            resolve_cache_dir_with(cwd, Some("~/.cache/from-bunfig"), |k| match k {
-                "HOME" => Some("/home/u".to_owned()),
-                "BUN_INSTALL" => Some("/opt/bun".to_owned()),
-                _ => None,
-            }),
+            resolve_cache_dir_with(
+                cwd,
+                Some(Path::new("/home/u/.cache/from-bunfig")),
+                |k| match k {
+                    "HOME" => Some("/home/u".to_owned()),
+                    "BUN_INSTALL" => Some("/opt/bun".to_owned()),
+                    _ => None,
+                }
+            ),
             PathBuf::from("/home/u/.cache/from-bunfig")
         );
         assert_eq!(
-            resolve_cache_dir_with(cwd, Some("/from-bunfig"), |k| {
+            resolve_cache_dir_with(cwd, Some(Path::new("/from-bunfig")), |k| {
                 (k == "BUN_INSTALL_CACHE_DIR").then(|| "rel-cache".to_owned())
             }),
             PathBuf::from("/proj/rel-cache")
         );
         assert_eq!(
-            parse_bunfig_cache_dir(b"[install.cache]\ndir = \"~/.my-cache\"\n").as_deref(),
-            Some("~/.my-cache")
+            resolve_config_path(Path::new("/home/u"), "cache-dir", Some("/home/u")),
+            PathBuf::from("/home/u/cache-dir")
         );
         assert_eq!(
-            parse_bunfig_cache_dir(b"[install]\ncache.dir = 'local-cache'\n").as_deref(),
+            resolve_config_path(Path::new("/proj"), "~/custom.npmrc", Some("/home/u")),
+            PathBuf::from("/home/u/custom.npmrc")
+        );
+        struct GraphParser(&'static str);
+        impl Transpiler for GraphParser {
+            fn parse_data(
+                &self,
+                _source: &[u8],
+                _format: &str,
+            ) -> std::result::Result<String, crate::data::NativeError> {
+                Ok(self.0.to_owned())
+            }
+            fn transpile(
+                &self,
+                _source: &str,
+                _path: &str,
+                _loader: crate::Loader,
+            ) -> std::result::Result<String, String> {
+                unreachable!()
+            }
+        }
+        let table_graph = GraphParser(
+            r#"{"root":[1,0],"nodes":[["object",[[[0,"install"],[1,1]]]],["object",[[[0,"cache"],[1,2]]]],["object",[[[0,"dir"],[0,"/inline-cache"]]]]]}"#,
+        );
+        assert_eq!(
+            parse_bunfig_cache_dir(b"", &table_graph).as_deref(),
+            Some("/inline-cache")
+        );
+        let str_graph = GraphParser(
+            r#"{"root":[1,0],"nodes":[["object",[[[0,"install"],[1,1]]]],["object",[[[0,"cache"],[0,"local-cache"]]]]]}"#,
+        );
+        assert_eq!(
+            parse_bunfig_cache_dir(b"", &str_graph).as_deref(),
             Some("local-cache")
         );
     }
@@ -1025,7 +1088,7 @@ mod tests {
             user_npmrc_path_with(cwd, &rel_xdg, &|_| true),
             Some(PathBuf::from("/home/u/.npmrc"))
         );
-        // NPM_CONFIG_USERCONFIG resolves relative to cwd and replaces XDG and HOME.
+        // NPM_CONFIG_USERCONFIG resolves relative to cwd, expands ~/, and replaces XDG and HOME.
         let userconfig = |k: &str| match k {
             "NPM_CONFIG_USERCONFIG" => Some("custom.npmrc".to_owned()),
             "XDG_CONFIG_HOME" => Some("/xdg".to_owned()),
@@ -1035,6 +1098,16 @@ mod tests {
         assert_eq!(
             user_npmrc_path_with(cwd, &userconfig, &|_| true),
             Some(PathBuf::from("/proj/custom.npmrc"))
+        );
+        let tilde_userconfig = |k: &str| match k {
+            "NPM_CONFIG_USERCONFIG" => Some("~/custom.npmrc".to_owned()),
+            "XDG_CONFIG_HOME" => Some("/xdg".to_owned()),
+            "HOME" => Some("/home/u".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            user_npmrc_path_with(cwd, &tilde_userconfig, &|_| true),
+            Some(PathBuf::from("/home/u/custom.npmrc"))
         );
     }
 }
