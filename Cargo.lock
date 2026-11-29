@@ -2021,6 +2021,9 @@ dependencies = [
  "bun_alloc",
  "bun_ast",
  "bun_bundler",
+ "bun_core",
+ "bun_dotenv",
+ "bun_ini",
  "bun_js_parser",
  "bun_js_printer",
  "bun_options_types",
@@ -2032,6 +2035,7 @@ dependencies = [
  "bunwasm-glue",
  "bunwasm-posix",
  "serde_json",
+ "url",
 ]
 
 [[package]]

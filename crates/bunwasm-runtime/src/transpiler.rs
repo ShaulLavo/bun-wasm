@@ -118,6 +118,12 @@ pub trait Transpiler {
         )))
     }
 
+    /// Parse a `.npmrc` file using Bun's upstream INI loader and return its
+    /// resolved `cache` directory, if configured.
+    fn parse_npmrc_cache_dir(&self, _path: &std::path::Path) -> Option<std::path::PathBuf> {
+        None
+    }
+
     fn transpile(&self, source: &str, path: &str, loader: Loader) -> Result<String, String>;
 
     /// Like [`Transpiler::transpile`], plus the source map v3 `mappings`

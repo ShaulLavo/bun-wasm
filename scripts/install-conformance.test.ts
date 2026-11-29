@@ -1361,6 +1361,53 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
       assert.equal(npmrcRunOut.trim(), "xdg-rel:A");
       assert.equal(existsSync(join(npmrcCacheDir, "home/npmrc-cache/bunx")), true);
       assert.equal(existsSync(join(npmrcCacheDir, "home/.bun/install/cache")), false);
+
+      // Dotted env var names in `.npmrc` (`${REVIEW_REGISTRY.URL}`) must enter the `bun x` cache hash.
+      const dottedEnvDir = join(directory, "bunx-dotted-env");
+      mkdirSync(join(dottedEnvDir, "home"), { recursive: true });
+      mkdirSync(join(dottedEnvDir, "project"), { recursive: true });
+      writeFileSync(join(dottedEnvDir, "home/.npmrc"), "registry=${REVIEW_REGISTRY.URL}\n");
+      const dottedOutA = await runPm(target, dottedEnvDir, ["x", "rel-xdg-tool"], {
+        HOME: "/home",
+        PWD: "/project",
+        BUN_INSTALL_CACHE_DIR: "/dotted-cache",
+        "REVIEW_REGISTRY.URL": xdgRelRegA.base,
+      });
+      assert.equal(dottedOutA.trim(), "xdg-rel:A");
+      const dottedOutB = await runPm(target, dottedEnvDir, ["x", "rel-xdg-tool"], {
+        HOME: "/home",
+        PWD: "/project",
+        BUN_INSTALL_CACHE_DIR: "/dotted-cache",
+        "REVIEW_REGISTRY.URL": xdgRelRegB.base,
+      });
+      assert.equal(dottedOutB.trim(), "xdg-rel:B");
+
+      // Escaped `cache=\${CACHE_NAME}` and quoted `"cache"=literal-cache` in `$HOME/.npmrc` must match
+      // `bun pm cache` because `bun x` parses `.npmrc` with upstream `bun_ini::load_npmrc_config`.
+      for (const [label, line, expectedRel] of [
+        ["escaped", "cache=\\${CACHE_NAME}", "home/${CACHE_NAME}"],
+        ["quoted", '"cache"=literal-cache', "home/literal-cache"],
+      ] as const) {
+        const edgeDir = join(directory, `bunx-npmrc-edge-${label}`);
+        mkdirSync(join(edgeDir, "home"), { recursive: true });
+        mkdirSync(join(edgeDir, "project"), { recursive: true });
+        writeFileSync(join(edgeDir, "home/.npmrc"), `registry=${xdgRelRegA.base}\n${line}\n`);
+        const edgeEnv = {
+          HOME: "/home",
+          PWD: "/project",
+          XDG_CONFIG_HOME: "",
+          BUN_INSTALL_CACHE_DIR: "",
+          BUN_INSTALL: "",
+          XDG_CACHE_HOME: "",
+          CACHE_NAME: "expanded-cache",
+        };
+        const edgeCache = (await runPm(target, edgeDir, ["pm", "cache"], edgeEnv)).trim();
+        assert.equal(edgeCache, `/${expectedRel}`);
+        const edgeOut = await runPm(target, edgeDir, ["x", "rel-xdg-tool"], edgeEnv);
+        assert.equal(edgeOut.trim(), "xdg-rel:A");
+        assert.equal(existsSync(join(edgeDir, expectedRel, "bunx")), true);
+        assert.equal(existsSync(join(edgeDir, "home/expanded-cache")), false);
+      }
     } finally {
       await xdgRelRegA.close();
       await xdgRelRegB.close();

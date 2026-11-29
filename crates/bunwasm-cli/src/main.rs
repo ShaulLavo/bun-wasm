@@ -191,6 +191,10 @@ mod bun_transpiler {
             })
         }
 
+        fn parse_npmrc_cache_dir(&self, path: &std::path::Path) -> Option<std::path::PathBuf> {
+            bunwasm_transpiler::parse_npmrc_cache_dir(path)
+        }
+
         fn transpile(&self, source: &str, path: &str, loader: Loader) -> Result<String, String> {
             self.transpile_with_map(source, path, loader)
                 .map(|out| out.code)

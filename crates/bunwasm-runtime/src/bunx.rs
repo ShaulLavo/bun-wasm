@@ -386,117 +386,6 @@ fn find_closing_brace(bytes: &[u8], start: usize) -> Option<usize> {
     (depth == 0).then_some(idx)
 }
 
-/// Match upstream `bun_ini::expand_env_vars`:
-/// `${VAR}` leaves literal text when unset; `${VAR?}` expands to empty when unset.
-fn expand_npmrc_env_vars<F>(val: &str, lookup_env: &F) -> String
-where
-    F: Fn(&str) -> Option<String>,
-{
-    if !val.contains("${") {
-        return val.to_owned();
-    }
-    let bytes = val.as_bytes();
-    let mut out = String::with_capacity(val.len());
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == b'$'
-            && bytes.get(idx + 1) == Some(&b'{')
-            && let Some(end) = find_closing_brace(bytes, idx + 2)
-        {
-            let raw_name = &val[idx + 2..end];
-            let (name, optional) = match raw_name.strip_suffix('?') {
-                Some(stripped) => (stripped, true),
-                None => (raw_name, false),
-            };
-            if let Some(expanded) = lookup_env(name) {
-                out.push_str(&expanded);
-            } else if !optional {
-                out.push_str(&val[idx..=end]);
-            }
-            idx = end + 1;
-            continue;
-        }
-        let ch = val[idx..].chars().next().unwrap();
-        out.push(ch);
-        idx += ch.len_utf8();
-    }
-    out
-}
-
-fn parse_npmrc_unquoted_value(raw: &str) -> Option<String> {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some(next @ ('\\' | ';' | '#' | '$')) => out.push(next),
-                Some(next) => {
-                    out.push('\\');
-                    out.push(next);
-                }
-                None => out.push('\\'),
-            }
-            continue;
-        }
-        if ch == ';' || ch == '#' {
-            break;
-        }
-        out.push(ch);
-    }
-    let trimmed = out.trim_end();
-    if matches!(trimmed, "true" | "false" | "null") {
-        return None;
-    }
-    Some(trimmed.to_owned())
-}
-
-fn parse_npmrc_value<F>(raw: &str, lookup_env: &F) -> Option<String>
-where
-    F: Fn(&str) -> Option<String>,
-{
-    let trimmed = raw.trim();
-    let unquoted = if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        serde_json::from_str::<String>(trimmed)
-            .unwrap_or_else(|_| trimmed[1..trimmed.len() - 1].to_owned())
-    } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
-        trimmed[1..trimmed.len() - 1].to_owned()
-    } else {
-        parse_npmrc_unquoted_value(trimmed)?
-    };
-    Some(expand_npmrc_env_vars(&unquoted, lookup_env))
-}
-
-/// Match upstream `bun_ini::load_npmrc_config` for top-level `cache=...`.
-fn parse_npmrc_cache_dir_with<F>(bytes: &[u8], lookup_env: &F) -> Option<String>
-where
-    F: Fn(&str) -> Option<String>,
-{
-    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let text = core::str::from_utf8(trimmed).ok()?;
-    let mut in_section = false;
-    let mut cache_dir: Option<String> = None;
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            in_section = true;
-            continue;
-        }
-        if in_section {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if key.trim() == "cache" {
-            cache_dir = parse_npmrc_value(value, lookup_env);
-        }
-    }
-    cache_dir.filter(|dir| !dir.is_empty())
-}
-
 /// Match upstream `PackageManagerDirectories::fetch_cache_directory_path`:
 /// `BUN_INSTALL_CACHE_DIR` > user `.bunfig.toml` / `.npmrc` cache > `$BUN_INSTALL/install/cache`
 /// > `($XDG_CACHE_HOME || $HOME)/.bun/install/cache` > `<cwd>/node_modules/.bun-cache`.
@@ -523,7 +412,8 @@ where
 }
 
 /// Match upstream `PackageManager::user_cache_directory`:
-/// prefer user `.bunfig.toml` `[install.cache] dir`, else user `.npmrc` `cache=...`.
+/// prefer user `.bunfig.toml` `[install.cache] dir`, else user `.npmrc` `cache=...`
+/// parsed by upstream `bun_ini::load_npmrc_config` via `Transpiler::parse_npmrc_cache_dir`.
 fn user_configured_cache_dir(cwd: &Path, parser: &dyn Transpiler) -> Option<PathBuf> {
     let lookup_env = |name: &str| std::env::var(name).ok();
     let home = lookup_env("HOME").filter(|h| !h.is_empty());
@@ -535,10 +425,7 @@ fn user_configured_cache_dir(cwd: &Path, parser: &dyn Transpiler) -> Option<Path
         return Some(resolve_config_path(config_dir, &raw, home.as_deref()));
     }
     let npmrc_path = user_npmrc_path_with(cwd, &lookup_env, &Path::exists)?;
-    let bytes = fs::read(&npmrc_path).ok()?;
-    let raw = parse_npmrc_cache_dir_with(&bytes, &lookup_env)?;
-    let npmrc_dir = npmrc_path.parent().unwrap_or_else(|| Path::new(""));
-    Some(resolve_config_path(npmrc_dir, &raw, home.as_deref()))
+    parser.parse_npmrc_cache_dir(&npmrc_path)
 }
 
 fn cache_dir(cwd: &Path, parser: &dyn Transpiler) -> PathBuf {
@@ -570,6 +457,31 @@ fn read_ident(bytes: &[u8], start: usize) -> (&[u8], usize) {
     (&bytes[start..end], end)
 }
 
+fn is_env_token_delim(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(
+            byte,
+            b'"' | b'\'' | b'/' | b'\\' | b'=' | b'#' | b';' | b',' | b'}' | b']' | b')' | b'$'
+        )
+}
+
+fn read_extended_var(bytes: &[u8], start: usize) -> &[u8] {
+    let mut end = start;
+    while end < bytes.len() && !is_env_token_delim(bytes[end]) {
+        end += 1;
+    }
+    &bytes[start..end]
+}
+
+fn insert_env_name(names: &mut BTreeSet<String>, raw: &[u8]) {
+    if raw.is_empty() {
+        return;
+    }
+    if let Ok(name) = core::str::from_utf8(raw) {
+        names.insert(name.to_owned());
+    }
+}
+
 fn collect_env_references(bytes: &[u8]) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut i = 0;
@@ -578,18 +490,20 @@ fn collect_env_references(bytes: &[u8]) -> BTreeSet<String> {
             i += 1;
             continue;
         }
-        let start = if bytes.get(i + 1) == Some(&b'{') {
-            i + 2
-        } else {
-            i + 1
-        };
-        let (ident, end) = read_ident(bytes, start);
-        if !ident.is_empty()
-            && let Ok(name) = core::str::from_utf8(ident)
-        {
-            names.insert(name.to_owned());
+        if bytes.get(i + 1) == Some(&b'{') {
+            if let Some(end) = find_closing_brace(bytes, i + 2) {
+                let raw = &bytes[i + 2..end];
+                let name = raw.strip_suffix(b"?").unwrap_or(raw);
+                insert_env_name(&mut names, name);
+            }
+            i += 2;
+            continue;
         }
-        i = end.max(i + 1);
+        let (ident, _) = read_ident(bytes, i + 1);
+        insert_env_name(&mut names, ident);
+        let extended = read_extended_var(bytes, i + 1);
+        insert_env_name(&mut names, extended);
+        i += 1;
     }
     names
 }
@@ -1278,21 +1192,12 @@ mod tests {
             user_npmrc_path_with(cwd, &dotdot_userconfig, &|_| true),
             Some(PathBuf::from("/home/u/custom.npmrc"))
         );
-        assert_eq!(
-            parse_npmrc_cache_dir_with(b"cache=npmrc-cache # trailing comment\n", &|_| None)
-                .as_deref(),
-            Some("npmrc-cache")
+        // Dotted and optional env var references in .npmrc and bunfig must be collected in full.
+        let refs = collect_env_references(
+            b"registry=${REVIEW_REGISTRY.URL}\nother=${OPT.VAR?}\nbunfig=\"$DOTTED.REG/\"\n",
         );
-        assert_eq!(
-            parse_npmrc_cache_dir_with(b"cache=\"${MY_CACHE}/sub\"\n", &|k| {
-                (k == "MY_CACHE").then(|| "/opt/cache".to_owned())
-            })
-            .as_deref(),
-            Some("/opt/cache/sub")
-        );
-        assert_eq!(
-            parse_npmrc_cache_dir_with(b"cache=/first\ncache=false\n", &|_| None),
-            None
-        );
+        assert!(refs.contains("REVIEW_REGISTRY.URL"));
+        assert!(refs.contains("OPT.VAR"));
+        assert!(refs.contains("DOTTED.REG"));
     }
 }

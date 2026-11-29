@@ -18,6 +18,61 @@ use bun_options_types::schema::api;
 
 pub use bun_wyhash::hash as wyhash;
 
+/// Parse a `.npmrc` file with Bun's own INI loader and return its resolved
+/// `cache` directory (if any), honoring the current process environment.
+pub fn parse_npmrc_cache_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut nul = Vec::with_capacity(bytes.len() + 1);
+    nul.extend_from_slice(bytes);
+    nul.push(0);
+    let zpath = bun_core::ZStr::from_buf(&nul, bytes.len());
+    let mut env = bun_dotenv::Loader::init();
+    if env.load_process().is_err() {
+        return None;
+    }
+    let arena = Arena::new();
+    let mut ast = bun_ast::ASTMemoryAllocator::borrowing(&arena);
+    let _scope = ast.enter();
+    let mut install = api::BunInstall::default();
+    let empty_bunfig = api::BunInstall::default();
+    bun_ini::load_npmrc_config(
+        &mut install,
+        &empty_bunfig,
+        &env,
+        bun_ini::NpmrcDiagnostics::Discard,
+        &[zpath],
+    );
+    let dir = install.cache_directory?;
+    (!dir.is_empty()).then(|| std::path::PathBuf::from(String::from_utf8_lossy(&dir).into_owned()))
+}
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub extern "C" fn URL__getHref(input: &bun_core::String) -> bun_core::String {
+    let utf8 = input.to_utf8();
+    let Ok(text) = core::str::from_utf8(utf8.slice()) else {
+        return bun_core::String::DEAD;
+    };
+    let Ok(parsed) = url::Url::parse(text) else {
+        return bun_core::String::DEAD;
+    };
+    let bytes = parsed.as_str().as_bytes();
+    if bytes.is_empty() {
+        return bun_core::String::EMPTY;
+    }
+    let leaked: &'static [u8] = Box::leak(bytes.to_vec().into_boxed_slice());
+    bun_core::String::borrow_utf8(leaked)
+}
+
+#[unsafe(no_mangle)]
+pub fn __bun_regex_drop(_regex: core::ptr::NonNull<()>) {
+    // `bunwasm-transpiler` only invokes `bun_ini::load_npmrc_config` and never
+    // compiles PnpmMatcher regexes, so `CompiledRegularExpression::drop` is unreachable.
+}
+
 extern crate bunwasm_glue;
 #[cfg(target_os = "wasi")]
 extern crate bunwasm_posix;
