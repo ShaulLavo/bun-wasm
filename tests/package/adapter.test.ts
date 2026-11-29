@@ -418,7 +418,7 @@ test("repeated rollback cannot forget a newer registration owner", () => {
   expect(f.adapters.size).toBe(0);
 });
 
-test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sibling URLs, or default BUN_WASM_ASSET", async () => {
+test("package-manager commands require verified asset.pm or explicit pmAsset/pmUrl/loadPm opt-in", async () => {
   const { BUN_WASM_ASSET } = await import("../../src/assets.ts");
   expect(BUN_WASM_ASSET).not.toBeNull();
   const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
@@ -426,17 +426,17 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
   const defaultExpectedPmUrl = BUN_WASM_ASSET!.pm?.url;
   const cases: Array<{ label: string; options: FixtureOptions; expectedPmUrl: string | undefined }> = [
     {
-      label: "uncompressed asset URL",
+      label: "hash-pinned asset without pm descriptor never loads unverified sibling bun-pm.wasm",
       options: { asset: { kind: "single" as const, core: { url: "https://embed.test/assets/guest.wasm", bytes: wasmBytes.length, sha256 } } },
-      expectedPmUrl: "https://embed.test/assets/bun-pm.wasm",
+      expectedPmUrl: undefined,
     },
     {
-      label: "gzipped wasmUrl mirroring self-hosted asset",
+      label: "hash-pinned asset with wasmUrl mirror still never loads unverified sibling bun-pm.wasm",
       options: {
         asset: { kind: "single" as const, core: { url: "https://embed.test/assets/guest.wasm", bytes: wasmBytes.length, sha256 } },
         wasmUrl: "https://embed.test/assets/bun-browser.wasm.gz?v=1",
       },
-      expectedPmUrl: "https://embed.test/assets/bun-pm.wasm.gz",
+      expectedPmUrl: undefined,
     },
     {
       label: "wasmUrl mirroring default BUN_WASM_ASSET preserves pre-split/post-split PM behavior",
@@ -444,12 +444,20 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
       expectedPmUrl: defaultExpectedPmUrl,
     },
     {
-      label: "explicit pmUrl override",
+      label: "explicit pmUrl override without asset.pm opts into URL loading",
       options: {
         asset: { kind: "single" as const, core: { url: "https://embed.test/assets/guest.wasm", bytes: wasmBytes.length, sha256 } },
         pmUrl: "https://cdn.test/custom-pm.wasm",
       },
       expectedPmUrl: "https://cdn.test/custom-pm.wasm",
+    },
+    {
+      label: "explicit pmAsset descriptor loads and verifies PM guest",
+      options: {
+        asset: { kind: "single" as const, core: { url: "https://embed.test/assets/guest.wasm", bytes: wasmBytes.length, sha256 } },
+        pmAsset: { url: "https://cdn.test/verified-pm.wasm", bytes: wasmBytes.length, sha256 },
+      },
+      expectedPmUrl: "https://cdn.test/verified-pm.wasm",
     },
     {
       label: "verified asset.pm descriptor",
@@ -475,6 +483,18 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
       expectedPmUrl: "https://verified.test/bun-pm.wasm",
     },
     {
+      label: "explicit pmUrl mirrors verified asset.pm while keeping hash verification",
+      options: {
+        asset: {
+          kind: "single" as const,
+          core: { url: "https://embed.test/core-hash/bun.wasm.gz", bytes: wasmBytes.length, sha256 },
+          pm: { url: "https://verified.test/bun-pm.wasm", bytes: wasmBytes.length, sha256 },
+        },
+        pmUrl: "https://mirror.test/bun-pm.wasm",
+      },
+      expectedPmUrl: "https://mirror.test/bun-pm.wasm",
+    },
+    {
       label: "default BUN_WASM_ASSET without overrides",
       options: {},
       expectedPmUrl: defaultExpectedPmUrl,
@@ -483,14 +503,6 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
       label: "explicit BUN_WASM_ASSET without pm",
       options: { asset: BUN_WASM_ASSET! },
       expectedPmUrl: defaultExpectedPmUrl,
-    },
-    {
-      label: "blob: wasmUrl with single asset registers cleanly without throwing on sibling PM derivation",
-      options: {
-        asset: { kind: "single" as const, core: { url: "/assets/bun-browser.wasm", bytes: wasmBytes.length, sha256 } },
-        wasmUrl: "blob:https://embed.test/550e8400-e29b-41d4-a716-446655440000",
-      },
-      expectedPmUrl: undefined,
     },
   ];
   for (const item of cases) {

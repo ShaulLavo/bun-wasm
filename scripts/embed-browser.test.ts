@@ -43,8 +43,13 @@ async function bundle(out: string): Promise<void> {
 
 function serve(out: string, guest: Uint8Array<ArrayBuffer>, pm: Uint8Array<ArrayBuffer>) {
   const headers = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cache-Control": "no-store" };
-  const asset = { kind: "single", core: { url: "/guest.wasm", bytes: guest.length, sha256: new Bun.CryptoHasher("sha256").update(guest).digest("hex") } };
-  const verifiedPm = { url: "/verified/bun-pm.wasm", bytes: pm.length, sha256: new Bun.CryptoHasher("sha256").update(pm).digest("hex") };
+  const pmSha256 = new Bun.CryptoHasher("sha256").update(pm).digest("hex");
+  const asset = {
+    kind: "single",
+    core: { url: "/guest.wasm", bytes: guest.length, sha256: new Bun.CryptoHasher("sha256").update(guest).digest("hex") },
+    pm: { url: "/bun-pm.wasm", bytes: pm.length, sha256: pmSha256 },
+  };
+  const verifiedPm = { url: "/verified/bun-pm.wasm", bytes: pm.length, sha256: pmSha256 };
   const rewrittenPkg = packageFixture("rewritten-pkg", "1.0.0");
   const reviewTool = packageFixture("review-tool", "1.0.0", { bin: { "review-tool": "bin.js" } }, undefined, [
     tarEntry("package/bin.js", "#!/usr/bin/env bun\nconsole.log('review-tool-ok');\n"),

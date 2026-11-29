@@ -32,48 +32,18 @@ export interface BunAdapterOptions extends LoadBunWasmOptions {
   readonly pmUrl?: string | URL;
 }
 
-function siblingPmUrl(coreUrl: string | URL): string | undefined {
-  const raw = coreUrl.toString();
-  const pmFile = raw.split(/[?#]/, 1)[0]!.endsWith(".gz") ? "bun-pm.wasm.gz" : "bun-pm.wasm";
-  const base = typeof globalThis.location?.href === "string" ? globalThis.location.href : undefined;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
-    if (/^(?:blob|data):/i.test(raw)) return undefined;
-    try { return new URL(pmFile, raw).href; } catch { return undefined; }
-  }
-  if (base) {
-    try { return new URL(pmFile, new URL(raw, base)).href; } catch { return undefined; }
-  }
-  const slash = raw.lastIndexOf("/");
-  return slash >= 0 ? `${raw.slice(0, slash + 1)}${pmFile}` : pmFile;
-}
-
-function isContentAddressedCoreUrl(coreUrl: string): boolean {
-  try {
-    return /^\/[a-f0-9]{64}\/[^/]+\.wasm(?:\.gz)?$/i.test(new URL(coreUrl).pathname);
-  } catch {
-    return false;
-  }
-}
-
 function pmLoader(options: BunAdapterOptions): (() => Promise<WebAssembly.Module>) | undefined {
   if (options.loadPm) return onceLoader(options.loadPm);
-  if (options.pmAsset || options.pmUrl) {
-    return onceLoader(() => loadBunPmWasm({ pmAsset: options.pmAsset, pmUrl: options.pmUrl, fetch: options.fetch }));
-  }
   const selectedAsset = options.asset ?? (options.module ? undefined : BUN_WASM_ASSET ?? undefined);
+  if (options.pmAsset || options.pmUrl) {
+    const pmAsset = options.pmAsset ?? selectedAsset?.pm;
+    return onceLoader(() => loadBunPmWasm({ pmAsset, pmUrl: options.pmUrl, fetch: options.fetch }));
+  }
   if (selectedAsset?.pm) {
     const pmAsset = selectedAsset.pm;
     return onceLoader(() => loadBunPmWasm({ pmAsset, fetch: options.fetch }));
   }
-  // Pre-split published descriptors live at `/<core-sha256>/bun.wasm.gz` without a sibling
-  // `bun-pm.wasm.gz` and already include the installer inside the core guest, including when
-  // mirrored via `wasmUrl`.
-  if (selectedAsset && isContentAddressedCoreUrl(selectedAsset.core.url)) return undefined;
-  const baseUrl = options.wasmUrl ?? selectedAsset?.core.url;
-  if (!baseUrl) return undefined;
-  const derivedUrl = siblingPmUrl(baseUrl);
-  if (!derivedUrl) return undefined;
-  return onceLoader(() => loadBunPmWasm({ pmUrl: derivedUrl, fetch: options.fetch }));
+  return undefined;
 }
 
 export interface BunAdapterInstallation {

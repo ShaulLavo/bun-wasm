@@ -40,7 +40,7 @@ browser and embedded-engine guests while running upstream `bun_install` on deman
   `scripts/guest-acceptance.ts`, `web/src/tool-command.ts`, `web/src/engine-loader.ts`,
   `web/src/bun-launcher.ts`, `web/src/runner.ts`, `web/scripts/node-spawn.ts`, and
   `crates/bunwasm-host/src/main.rs`: lazy `bun-pm.wasm` dispatch, verified `pm` descriptor
-  publication, and default sibling-URL loading mirroring `bun-tools.wasm`.
+  publication, and verified `asset.pm`/`pmAsset` or explicit `pmUrl`/`loadPm` loading mirroring `bun-tools.wasm`.
 
 ### Upstream CLI modules included via `#[path]`
 

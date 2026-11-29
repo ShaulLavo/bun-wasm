@@ -264,6 +264,85 @@ fn apply_version_pins(
     changed
 }
 
+const ROOT_PACKUMENT_FIELDS: [&str; 6] =
+    ["error", "name", "modified", "dist-tags", "time", "versions"];
+
+const VERSION_PACKUMENT_FIELDS: [&str; 17] = [
+    "name",
+    "version",
+    "dist",
+    "bin",
+    "directories",
+    "dependencies",
+    "optionalDependencies",
+    "devDependencies",
+    "peerDependencies",
+    "peerDependenciesMeta",
+    "bundleDependencies",
+    "bundledDependencies",
+    "deprecated",
+    "os",
+    "cpu",
+    "libc",
+    "hasInstallScript",
+];
+
+const DIST_PACKUMENT_FIELDS: [&str; 5] = [
+    "tarball",
+    "integrity",
+    "shasum",
+    "fileCount",
+    "unpackedSize",
+];
+
+fn retain_fields(map: &mut Map<String, Value>, allowed: &[&str]) -> bool {
+    let before = map.len();
+    map.retain(|key, _| allowed.contains(&key.as_str()));
+    map.len() != before
+}
+
+fn has_lifecycle_script(meta: &Map<String, Value>) -> bool {
+    let Some(scripts) = meta.get("scripts").and_then(Value::as_object) else {
+        return false;
+    };
+    ["preinstall", "install", "postinstall"]
+        .iter()
+        .filter_map(|name| scripts.get(*name)?.as_str())
+        .any(|cmd| !cmd.is_empty())
+}
+
+fn prune_version_fields(meta: &mut Map<String, Value>) -> bool {
+    let mut changed = false;
+    if !meta.get("hasInstallScript").is_some_and(Value::is_boolean) && has_lifecycle_script(meta) {
+        meta.insert("hasInstallScript".to_owned(), Value::Bool(true));
+        changed = true;
+    }
+    changed |= retain_fields(meta, &VERSION_PACKUMENT_FIELDS);
+    if let Some(dist) = meta.get_mut("dist").and_then(Value::as_object_mut) {
+        changed |= retain_fields(dist, &DIST_PACKUMENT_FIELDS);
+    }
+    if let Some(dirs) = meta.get_mut("directories").and_then(Value::as_object_mut) {
+        changed |= retain_fields(dirs, &["bin"]);
+    }
+    changed
+}
+
+fn prune_unused_packument_fields(root: &mut Value) -> bool {
+    let Some(obj) = root.as_object_mut() else {
+        return false;
+    };
+    let mut changed = retain_fields(obj, &ROOT_PACKUMENT_FIELDS);
+    let Some(versions) = obj.get_mut("versions").and_then(Value::as_object_mut) else {
+        return changed;
+    };
+    for entry in versions.values_mut() {
+        if let Some(meta) = entry.as_object_mut() {
+            changed |= prune_version_fields(meta);
+        }
+    }
+    changed
+}
+
 fn contains_embedded_npm_auth(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains(":_authtoken=")
@@ -382,13 +461,13 @@ pub fn adapt_packument_with_secrets(
     let Ok(mut root) = serde_json::from_slice::<Value>(json_buffer) else {
         return Ok(None);
     };
+    let mut changed = prune_unused_packument_fields(&mut root);
     if value_contains_unsafe_text(&root, secrets) {
         return Err(());
     }
     let Some(versions) = root.get_mut("versions").and_then(Value::as_object_mut) else {
-        return Ok(None);
+        return Ok(changed.then(|| serde_json::to_vec(&root).ok()).flatten());
     };
-    let mut changed = false;
     let mut dropped_keys: Vec<String> = Vec::new();
     for (version_key, entry) in versions.iter_mut() {
         let Some(meta) = entry.as_object_mut() else {
@@ -776,5 +855,57 @@ mod tests {
         });
         let raw_bad = serde_json::to_vec(&only_unsafe).unwrap();
         assert!(adapt_packument_with_secrets("only-bad", &raw_bad, &[]).is_err());
+    }
+
+    #[test]
+    fn discards_unused_metadata_fields_before_secret_scan() {
+        let benign = json!({
+            "name": "desc-pkg",
+            "description": "a sample package",
+            "readme": "sample usage",
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "name": "desc-pkg",
+                    "version": "1.0.0",
+                    "description": "a sample fixture",
+                    "scripts": { "postinstall": "echo sample" },
+                    "dist": {
+                        "tarball": "http://127.0.0.1/tarballs/desc-pkg-1.0.0.tgz",
+                        "extraNote": "sample"
+                    }
+                }
+            }
+        });
+        let raw = serde_json::to_vec(&benign).unwrap();
+        let adapted = adapt_packument_with_secrets("desc-pkg", &raw, &["sample"])
+            .expect("unused description must not trigger secret rejection")
+            .expect("unused fields should be pruned");
+        let parsed: Value = serde_json::from_slice(&adapted).unwrap();
+        assert!(parsed.get("description").is_none());
+        assert!(parsed.get("readme").is_none());
+        assert!(parsed["versions"]["1.0.0"].get("description").is_none());
+        assert!(parsed["versions"]["1.0.0"].get("scripts").is_none());
+        assert_eq!(parsed["versions"]["1.0.0"]["hasInstallScript"], true);
+        assert!(
+            parsed["versions"]["1.0.0"]["dist"]
+                .get("extraNote")
+                .is_none()
+        );
+
+        let echoed_in_bin = json!({
+            "name": "desc-pkg",
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "name": "desc-pkg",
+                    "version": "1.0.0",
+                    "bin": { "cli": "bin/sample" },
+                    "dist": { "tarball": "http://127.0.0.1/tarballs/desc-pkg-1.0.0.tgz" }
+                }
+            }
+        });
+        let raw_echo = serde_json::to_vec(&echoed_in_bin).unwrap();
+        assert!(adapt_packument_with_secrets("desc-pkg", &raw_echo, &["sample"]).is_err());
     }
 }

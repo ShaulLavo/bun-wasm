@@ -180,6 +180,17 @@ extern "C" fn cleanup_on_exit() {
     }
 }
 
+fn resolve_ephemeral_base(raw_tmpdir: Option<String>, cwd: &std::path::Path) -> std::path::PathBuf {
+    let base = raw_tmpdir
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    if base.is_absolute() {
+        return base;
+    }
+    cwd.join(base)
+}
+
 struct EphemeralCacheGuard;
 
 impl EphemeralCacheGuard {
@@ -197,14 +208,10 @@ impl EphemeralCacheGuard {
             return Self;
         }
         let nonce = bun_core::time::nano_timestamp();
-        let base = std::env::var("TMPDIR")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
+        let base = resolve_ephemeral_base(std::env::var("TMPDIR").ok(), &cwd);
         let mut tmp = base.join(format!("bun-wasm-early-pm-{nonce}"));
         if std::fs::create_dir_all(&tmp).is_err() {
-            let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
             tmp = cwd.join(format!("bun-wasm-early-pm-{nonce}"));
             let _ = std::fs::create_dir_all(&tmp);
         }
@@ -323,4 +330,34 @@ fn main() {
         std::process::exit(1);
     }
     Output::flush();
+}
+
+#[cfg(test)]
+mod ephemeral_cache_tests {
+    use super::resolve_ephemeral_base;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn resolves_relative_tmpdir_against_initial_cwd() {
+        assert_eq!(
+            resolve_ephemeral_base(Some("tmp".to_owned()), Path::new("/")),
+            PathBuf::from("/tmp")
+        );
+        assert_eq!(
+            resolve_ephemeral_base(Some("scratch/tmp".to_owned()), Path::new("/project")),
+            PathBuf::from("/project/scratch/tmp")
+        );
+        assert_eq!(
+            resolve_ephemeral_base(Some("/var/tmp".to_owned()), Path::new("/project")),
+            PathBuf::from("/var/tmp")
+        );
+        assert_eq!(
+            resolve_ephemeral_base(None, Path::new("/project")),
+            PathBuf::from("/tmp")
+        );
+        assert_eq!(
+            resolve_ephemeral_base(Some(String::new()), Path::new("/project")),
+            PathBuf::from("/tmp")
+        );
+    }
 }

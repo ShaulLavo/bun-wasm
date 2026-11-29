@@ -33,7 +33,7 @@ async function scenarios() {
   await runtime.filesystem.writeFile("/app/math.test.ts", "import { expect, test } from 'bun:test';\ntest('adds', () => { expect(1 + 2).toBe(3); });\n");
   const tests = await runBun(runtime, ["test"], { cwd: "/app" });
 
-  // Unchanged installBunAdapters options resolve sibling bun-pm.wasm on first `bun install`.
+  // Verified `asset.pm` loads bun-pm.wasm on first `bun install`.
   await runtime.filesystem.writeFile("/app/package.json", JSON.stringify({ name: "app" }));
   const install = await runBun(runtime, ["install"], { cwd: "/app" });
 

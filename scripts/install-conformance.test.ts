@@ -851,7 +851,8 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     packageFixture("ws-ver", "2.0.0", {}),
     packageFixture("ws-ver", "2.1.0", {}),
   ];
-  const registry = await createRegistry([badCpu, badOs, v1, v2, helperBin, concA, concB, concC].concat(wsVer));
+  const benignDesc = packageFixture("benign-desc", "1.0.0", { description: "a sample fixture" });
+  const registry = await createRegistry([badCpu, badOs, v1, v2, helperBin, concA, concB, concC, benignDesc].concat(wsVer));
   try {
     // `bun -- install` executes an extensionless JS file named `install`, never the package manager.
     writeFileSync(join(directory, "install"), 'console.log("file-install-ran");\n');
@@ -1073,6 +1074,33 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     await runPm(target, wsSharedDir, ["update", "ws-ver", "--cwd", "/packages/member"], { NPM_CONFIG_REGISTRY: registry.base });
     assert.equal(readVersion(join(wsSharedDir, "node_modules/ws-ver/package.json")), "1.0.0");
     assert.equal(readVersion(join(wsSharedMember, "node_modules/ws-ver/package.json")), "1.1.0");
+
+    // Password substring in an unused metadata field (description) must not block installation.
+    const descAuthDir = join(directory, "desc-password-substring");
+    mkdirSync(descAuthDir, { recursive: true });
+    const registryHost = new URL(registry.base).host;
+    writeFileSync(
+      join(descAuthDir, ".npmrc"),
+      `registry=${registry.base}\n//${registryHost}/:username=fixture-user\n//${registryHost}/:_password=${Buffer.from("sample").toString("base64")}\n`,
+    );
+    writeFileSync(join(descAuthDir, "package.json"), JSON.stringify({
+      name: "desc-password-substring",
+      dependencies: { "benign-desc": "1.0.0" },
+    }, null, 2));
+    await runPm(target, descAuthDir, ["install"]);
+    assert.equal(readVersion(join(descAuthDir, "node_modules/benign-desc/package.json")), "1.0.0");
+
+    // Relative TMPDIR with BUN_WASM_INSTALL_CACHE=off and --cwd /sub must clean up its staging dir.
+    const relTmpDir = join(directory, "relative-tmpdir-cleanup");
+    mkdirSync(join(relTmpDir, "sub"), { recursive: true });
+    mkdirSync(join(relTmpDir, "tmp"), { recursive: true });
+    writeFileSync(join(relTmpDir, "sub/package.json"), JSON.stringify({ name: "rel-tmp-sub" }, null, 2));
+    await runPm(target, relTmpDir, ["install", "--cwd", "/sub"], {
+      TMPDIR: "tmp",
+      BUN_WASM_INSTALL_CACHE: "off",
+    });
+    const leakedRelTmp = readdirSync(join(relTmpDir, "tmp")).filter(entry => entry.startsWith("bun-wasm-early-pm-"));
+    assert.deepEqual(leakedRelTmp, [], `leaked relative-TMPDIR staging dirs: ${leakedRelTmp.join(", ")}`);
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
