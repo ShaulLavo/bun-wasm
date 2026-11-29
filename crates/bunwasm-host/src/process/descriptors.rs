@@ -2,11 +2,14 @@
 //! stdio adapters hold weak references, so closing the last descriptor publishes
 //! EOF immediately rather than waiting for the instance's WasiCtx to be dropped.
 use std::collections::HashMap;
+use std::fs::FileTimes;
 use std::io::{self, Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use wasmtime_wasi::cli::{IsTerminal, StdinStream, StdoutStream};
@@ -15,6 +18,29 @@ use super::{AGAIN, BADF, INVAL, IO, NOTCAPABLE, PIPE, pipe::Pipe, stdin::SharedI
 use crate::net::Notify;
 
 const ESPIPE: i32 = -70;
+const RIGHT_READ: u64 = 1 << 1;
+const RIGHT_SEEK: u64 = 1 << 2;
+const RIGHT_SET_FLAGS: u64 = 1 << 3;
+const RIGHT_TELL: u64 = 1 << 5;
+const RIGHT_WRITE: u64 = 1 << 6;
+const RIGHT_ALLOCATE: u64 = 1 << 8;
+const RIGHT_SET_SIZE: u64 = 1 << 22;
+const RIGHT_SET_TIMES: u64 = 1 << 23;
+
+struct FileState {
+    rights_base: u64,
+    rights_inheriting: u64,
+    append: bool,
+}
+
+fn unix_ns(secs: i64, nsecs: i64) -> u64 {
+    if secs < 0 {
+        return 0;
+    }
+    (secs as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(nsecs.max(0) as u64)
+}
 
 pub type Descriptors = HashMap<i32, Arc<Endpoint>>;
 struct Writer {
@@ -54,9 +80,7 @@ enum Stream {
     },
     File {
         file: Mutex<std::fs::File>,
-        readable: bool,
-        writable: bool,
-        append: bool,
+        state: Mutex<FileState>,
     },
 }
 
@@ -87,13 +111,20 @@ impl Endpoint {
         })
     }
 
-    pub fn file(file: std::fs::File, readable: bool, writable: bool, append: bool) -> Arc<Self> {
+    pub fn file(
+        file: std::fs::File,
+        rights_base: u64,
+        rights_inheriting: u64,
+        append: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             stream: Stream::File {
                 file: Mutex::new(file),
-                readable,
-                writable,
-                append,
+                state: Mutex::new(FileState {
+                    rights_base,
+                    rights_inheriting,
+                    append,
+                }),
             },
             pipe: None,
         })
@@ -129,11 +160,10 @@ impl Endpoint {
                     Poll::Ready(Err(_)) => IO,
                 }
             }
-            Stream::File {
-                file,
-                readable: true,
-                ..
-            } => {
+            Stream::File { file, state } => {
+                if state.lock().unwrap().rights_base & RIGHT_READ == 0 {
+                    return NOTCAPABLE;
+                }
                 if buf.is_empty() {
                     return 0;
                 }
@@ -164,11 +194,10 @@ impl Endpoint {
                     Poll::Ready(Err(_)) => IO,
                 }
             }
-            Stream::File {
-                file,
-                writable: true,
-                ..
-            } => {
+            Stream::File { file, state } => {
+                if state.lock().unwrap().rights_base & RIGHT_WRITE == 0 {
+                    return NOTCAPABLE;
+                }
                 if bytes.is_empty() {
                     return 0;
                 }
@@ -196,43 +225,54 @@ impl Endpoint {
                 .pipe
                 .as_ref()
                 .map_or((true, false), Pipe::write_readiness),
-            (Stream::File { readable: true, .. }, false)
-            | (Stream::File { writable: true, .. }, true) => (true, false),
+            (Stream::File { state, .. }, false) => {
+                (state.lock().unwrap().rights_base & RIGHT_READ != 0, false)
+            }
+            (Stream::File { state, .. }, true) => {
+                (state.lock().unwrap().rights_base & RIGHT_WRITE != 0, false)
+            }
             _ => (false, false),
         }
     }
 
-    pub fn fdstat(&self) -> (u8, u16, u64) {
-        let (flags, io) = match &self.stream {
-            Stream::Input(_) => (0, 1u64 << 1),
-            Stream::Output { .. } => (0, 1u64 << 6),
-            Stream::File {
-                readable,
-                writable,
-                append,
-                ..
-            } => {
-                let mut rights = (1u64 << 2) | (1u64 << 5) | (1u64 << 21);
-                if *readable {
-                    rights |= 1u64 << 1;
-                }
-                if *writable {
-                    rights |= (1u64 << 0) | (1u64 << 4) | (1u64 << 6) | (1u64 << 22);
-                }
-                (u16::from(*append), rights)
+    pub fn fdstat(&self) -> (u8, u16, u64, u64) {
+        match &self.stream {
+            Stream::Input(_) => (self.filetype(), 0, RIGHT_READ | (1u64 << 27), 0),
+            Stream::Output { .. } => (self.filetype(), 0, RIGHT_WRITE | (1u64 << 27), 0),
+            Stream::File { state, .. } => {
+                let state = state.lock().unwrap();
+                (
+                    4,
+                    u16::from(state.append),
+                    state.rights_base,
+                    state.rights_inheriting,
+                )
             }
-        };
-        (self.filetype(), flags, io | (1u64 << 27))
+        }
     }
 
     pub fn is_file(&self) -> bool {
         matches!(self.stream, Stream::File { .. })
     }
 
-    pub fn seek(&self, offset: i64, whence: i32) -> Result<u64, i32> {
+    pub fn file_inode(&self) -> Option<u64> {
         let Stream::File { file, .. } = &self.stream else {
+            return None;
+        };
+        file.lock()
+            .unwrap()
+            .metadata()
+            .ok()
+            .map(|meta| crate::fs_watch::node_identity(&meta))
+    }
+
+    pub fn seek(&self, offset: i64, whence: i32) -> Result<u64, i32> {
+        let Stream::File { file, state } = &self.stream else {
             return Err(ESPIPE);
         };
+        if state.lock().unwrap().rights_base & RIGHT_SEEK == 0 {
+            return Err(NOTCAPABLE);
+        }
         let target = match whence {
             0 => SeekFrom::Start(u64::try_from(offset).map_err(|_| INVAL)?),
             1 => SeekFrom::Current(offset),
@@ -249,18 +289,22 @@ impl Endpoint {
     }
 
     pub fn tell(&self) -> Result<u64, i32> {
-        self.seek(0, 1)
+        let Stream::File { file, state } = &self.stream else {
+            return Err(ESPIPE);
+        };
+        if state.lock().unwrap().rights_base & RIGHT_TELL == 0 {
+            return Err(NOTCAPABLE);
+        }
+        file.lock().unwrap().stream_position().map_err(|_| IO)
     }
 
     pub fn pread(&self, buf: &mut [u8], offset: u64) -> i32 {
-        let Stream::File {
-            file,
-            readable: true,
-            ..
-        } = &self.stream
-        else {
+        let Stream::File { file, state } = &self.stream else {
             return NOTCAPABLE;
         };
+        if state.lock().unwrap().rights_base & RIGHT_READ == 0 {
+            return NOTCAPABLE;
+        }
         if buf.is_empty() {
             return 0;
         }
@@ -271,14 +315,12 @@ impl Endpoint {
     }
 
     pub fn pwrite(&self, bytes: &[u8], offset: u64) -> i32 {
-        let Stream::File {
-            file,
-            writable: true,
-            ..
-        } = &self.stream
-        else {
+        let Stream::File { file, state } = &self.stream else {
             return NOTCAPABLE;
         };
+        if state.lock().unwrap().rights_base & RIGHT_WRITE == 0 {
+            return NOTCAPABLE;
+        }
         if bytes.is_empty() {
             return 0;
         }
@@ -289,12 +331,7 @@ impl Endpoint {
     }
 
     pub fn sync(&self, data_only: bool) -> i32 {
-        let Stream::File {
-            file,
-            writable: true,
-            ..
-        } = &self.stream
-        else {
+        let Stream::File { file, .. } = &self.stream else {
             return NOTCAPABLE;
         };
         let guard = file.lock().unwrap();
@@ -307,14 +344,12 @@ impl Endpoint {
     }
 
     pub fn set_size(&self, size: u64) -> i32 {
-        let Stream::File {
-            file,
-            writable: true,
-            ..
-        } = &self.stream
-        else {
+        let Stream::File { file, state } = &self.stream else {
             return NOTCAPABLE;
         };
+        if state.lock().unwrap().rights_base & RIGHT_SET_SIZE == 0 {
+            return NOTCAPABLE;
+        }
         if file.lock().unwrap().set_len(size).is_ok() {
             0
         } else {
@@ -322,17 +357,119 @@ impl Endpoint {
         }
     }
 
-    pub fn filestat(&self) -> (u8, u64) {
-        let size = match &self.stream {
-            Stream::File { file, .. } => file
-                .lock()
-                .unwrap()
-                .metadata()
-                .map(|metadata| metadata.len())
-                .unwrap_or(0),
-            _ => 0,
+    pub fn allocate(&self, offset: u64, len: u64) -> i32 {
+        let Stream::File { file, state } = &self.stream else {
+            return NOTCAPABLE;
         };
-        (self.filetype(), size)
+        if state.lock().unwrap().rights_base & RIGHT_ALLOCATE == 0 {
+            return NOTCAPABLE;
+        }
+        let Some(end) = offset.checked_add(len) else {
+            return INVAL;
+        };
+        let guard = file.lock().unwrap();
+        let Ok(meta) = guard.metadata() else {
+            return IO;
+        };
+        if end <= meta.len() {
+            return 0;
+        }
+        if guard.set_len(end).is_ok() { 0 } else { IO }
+    }
+
+    pub fn set_flags(&self, flags: u16) -> i32 {
+        let Stream::File { file, state } = &self.stream else {
+            return NOTCAPABLE;
+        };
+        let mut state = state.lock().unwrap();
+        if state.rights_base & RIGHT_SET_FLAGS == 0 {
+            return NOTCAPABLE;
+        }
+        let append = (flags & 1) != 0;
+        let guard = file.lock().unwrap();
+        let raw = guard.as_raw_fd();
+        // SAFETY: `raw` is a live owned file descriptor held behind `guard`.
+        let current = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+        if current < 0 {
+            return IO;
+        }
+        let next = if append {
+            current | libc::O_APPEND
+        } else {
+            current & !libc::O_APPEND
+        };
+        // SAFETY: `raw` is a live owned file descriptor held behind `guard`.
+        if unsafe { libc::fcntl(raw, libc::F_SETFL, next) } < 0 {
+            return IO;
+        }
+        state.append = append;
+        0
+    }
+
+    pub fn set_rights(&self, base: u64, inheriting: u64) -> i32 {
+        let Stream::File { state, .. } = &self.stream else {
+            return NOTCAPABLE;
+        };
+        let mut state = state.lock().unwrap();
+        if (base & !state.rights_base) != 0 || (inheriting & !state.rights_inheriting) != 0 {
+            return NOTCAPABLE;
+        }
+        state.rights_base = base;
+        state.rights_inheriting = inheriting;
+        0
+    }
+
+    pub fn set_times(&self, atim: u64, mtim: u64, fst_flags: u32) -> i32 {
+        let Stream::File { file, state } = &self.stream else {
+            return NOTCAPABLE;
+        };
+        if state.lock().unwrap().rights_base & RIGHT_SET_TIMES == 0 {
+            return NOTCAPABLE;
+        }
+        if fst_flags & !0b1111 != 0
+            || (fst_flags & 0b0011) == 0b0011
+            || (fst_flags & 0b1100) == 0b1100
+        {
+            return INVAL;
+        }
+        let mut times = FileTimes::new();
+        if fst_flags & 1 != 0 {
+            times = times.set_accessed(UNIX_EPOCH + Duration::from_nanos(atim));
+        } else if fst_flags & 2 != 0 {
+            times = times.set_accessed(SystemTime::now());
+        }
+        if fst_flags & 4 != 0 {
+            times = times.set_modified(UNIX_EPOCH + Duration::from_nanos(mtim));
+        } else if fst_flags & 8 != 0 {
+            times = times.set_modified(SystemTime::now());
+        }
+        if file.lock().unwrap().set_times(times).is_ok() {
+            0
+        } else {
+            IO
+        }
+    }
+
+    pub fn filestat(&self) -> [u8; 64] {
+        let mut output = [0; 64];
+        let Stream::File { file, .. } = &self.stream else {
+            output[16] = self.filetype();
+            output[24..32].copy_from_slice(&1u64.to_le_bytes());
+            return output;
+        };
+        output[16] = 4;
+        output[24..32].copy_from_slice(&1u64.to_le_bytes());
+        let Ok(meta) = file.lock().unwrap().metadata() else {
+            return output;
+        };
+        output[0..8].copy_from_slice(&meta.dev().to_le_bytes());
+        output[8..16].copy_from_slice(&crate::fs_watch::node_identity(&meta).to_le_bytes());
+        output[24..32].copy_from_slice(&meta.nlink().to_le_bytes());
+        output[32..40].copy_from_slice(&meta.len().to_le_bytes());
+        output[40..48].copy_from_slice(&unix_ns(meta.atime(), meta.atime_nsec()).to_le_bytes());
+        output[48..56].copy_from_slice(&unix_ns(meta.mtime(), meta.mtime_nsec()).to_le_bytes());
+        output[56..64].copy_from_slice(&unix_ns(meta.ctime(), meta.ctime_nsec()).to_le_bytes());
+        output
     }
 
     pub fn kind(&self) -> i32 {
@@ -396,11 +533,10 @@ impl StdioEndpoint {
             .ok_or(wasmtime_wasi::p2::StreamError::Closed)?;
         match &endpoint.stream {
             Stream::Input(input) => input.read(size),
-            Stream::File {
-                file,
-                readable: true,
-                ..
-            } => {
+            Stream::File { file, state } => {
+                if state.lock().unwrap().rights_base & RIGHT_READ == 0 {
+                    return Err(wasmtime_wasi::p2::StreamError::Closed);
+                }
                 let mut buf = vec![0; size];
                 let count =
                     io::Read::read(&mut *file.lock().unwrap(), &mut buf).map_err(|error| {
@@ -445,11 +581,10 @@ impl AsyncRead for StdioEndpoint {
         };
         match &endpoint.stream {
             Stream::Input(input) => Pin::new(&mut input.clone()).poll_read(cx, buf),
-            Stream::File {
-                file,
-                readable: true,
-                ..
-            } => {
+            Stream::File { file, state } => {
+                if state.lock().unwrap().rights_base & RIGHT_READ == 0 {
+                    return Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)));
+                }
                 let count = io::Read::read(&mut *file.lock().unwrap(), buf.initialize_unfilled())?;
                 buf.advance(count);
                 Poll::Ready(Ok(()))
@@ -469,11 +604,12 @@ impl AsyncWrite for StdioEndpoint {
         };
         match &endpoint.stream {
             Stream::Output { writer, .. } => writer.lock().unwrap().write(cx, bytes),
-            Stream::File {
-                file,
-                writable: true,
-                ..
-            } => Poll::Ready(io::Write::write(&mut *file.lock().unwrap(), bytes)),
+            Stream::File { file, state } => {
+                if state.lock().unwrap().rights_base & RIGHT_WRITE == 0 {
+                    return Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)));
+                }
+                Poll::Ready(io::Write::write(&mut *file.lock().unwrap(), bytes))
+            }
             _ => Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF))),
         }
     }
@@ -483,11 +619,12 @@ impl AsyncWrite for StdioEndpoint {
         };
         match &endpoint.stream {
             Stream::Output { writer, .. } => writer.lock().unwrap().flush(cx),
-            Stream::File {
-                file,
-                writable: true,
-                ..
-            } => Poll::Ready(io::Write::flush(&mut *file.lock().unwrap())),
+            Stream::File { file, state } => {
+                if state.lock().unwrap().rights_base & RIGHT_WRITE == 0 {
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Ready(io::Write::flush(&mut *file.lock().unwrap()))
+            }
             _ => Poll::Ready(Ok(())),
         }
     }

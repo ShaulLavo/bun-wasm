@@ -484,14 +484,15 @@ impl Roots {
         }
     }
 
-    /// Open a regular file in the guest namespace at `offset` for shared parent/child inheritance.
+    /// Open a regular file in the guest namespace at `path_open` time so the parent and any
+    /// later spawned children share one kernel open file description and inode across renames.
     /// Directories, non-regular entries, and the synthetic read-only virtual `/` mount return `None`.
     pub fn open_regular_file(
         &mut self,
         guest: &str,
         rights: i64,
+        inheriting: i64,
         fdflags: i32,
-        offset: u64,
         virtual_root: Option<i32>,
     ) -> Option<std::sync::Arc<crate::process::descriptors::Endpoint>> {
         let readable = (rights as u64 & (1 << 1)) != 0;
@@ -510,10 +511,12 @@ impl Roots {
         let append = writable && (fdflags & 1) != 0;
         let mut options = cap_std::fs::OpenOptions::new();
         options.read(readable).write(writable).append(append);
-        let mut file = dir.open_with(&resolved.relative, &options).ok()?.into_std();
-        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(offset)).ok()?;
+        let file = dir.open_with(&resolved.relative, &options).ok()?.into_std();
         Some(crate::process::descriptors::Endpoint::file(
-            file, readable, writable, append,
+            file,
+            rights as u64,
+            inheriting as u64,
+            append,
         ))
     }
 }

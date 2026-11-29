@@ -248,7 +248,6 @@ export interface NodeLinks {
   realpath: NodeRealpath;
   permissions: NodePermissions;
   openedFile(fd: number): NodeOpenedFile | undefined;
-  tell(fd: number): bigint | undefined;
   fileIo(fd: number, ptr: number, len: number, write: boolean): number;
 }
 
@@ -259,7 +258,6 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   const paths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
   const files = new Map<number, NodeOpenedFile>();
   const original = wasi as unknown as Record<string, Call>;
-  const rawTell = original.fd_tell;
   const rawRead = original.fd_read;
   const rawWrite = original.fd_write;
   for (const [name, op] of Object.entries(OPS)) {
@@ -289,17 +287,8 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
     realpath: (fd, path) => realpath(namespace, paths, fd, path),
     permissions: (fd, path) => permissions(namespace, paths, fd, path),
     openedFile: fd => files.get(fd),
-    tell: fd => tellDescriptor(guest, rawTell, fd),
     fileIo: (fd, ptr, len, write) => ioDescriptor(guest, write ? rawWrite : rawRead, fd, ptr, len),
   };
-}
-
-function tellDescriptor(guest: Memory, call: Call | undefined, fd: number): bigint | undefined {
-  if (!call) return undefined;
-  return guest.scratch(8, [], at => {
-    if (call(fd, at) !== 0) return undefined;
-    return new DataView(guest.bytes().buffer, at, 8).getBigUint64(0, true);
-  });
 }
 
 function ioDescriptor(guest: Memory, call: Call | undefined, fd: number, ptr: number, len: number): number {

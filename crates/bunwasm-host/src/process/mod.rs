@@ -377,17 +377,6 @@ fn descriptor_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resul
 }
 
 impl Request {
-    pub(crate) fn parent_fds(meta: &[u8]) -> Vec<i32> {
-        let Ok(request) = Self::decode(meta) else {
-            return Vec::new();
-        };
-        request
-            .fds
-            .into_iter()
-            .map(|binding| binding.parent)
-            .collect()
-    }
-
     fn decode(meta: &[u8]) -> Result<Self, i32> {
         let request: Self = serde_json::from_slice(meta).map_err(|_| INVAL)?;
         if request.executable.is_empty()
@@ -653,6 +642,10 @@ impl Processes {
         self.fds.get(&fd).is_some_and(|endpoint| endpoint.is_file())
     }
 
+    pub fn file_inode(&self, fd: i32) -> Option<u64> {
+        self.fds.get(&fd).and_then(|endpoint| endpoint.file_inode())
+    }
+
     pub fn seek(&self, fd: i32, offset: i64, whence: i32) -> Result<u64, i32> {
         descriptors::get(&self.fds, fd)?.seek(offset, whence)
     }
@@ -689,11 +682,39 @@ impl Processes {
         }
     }
 
-    pub fn fdstat(&self, fd: i32) -> Option<(u8, u16, u64)> {
+    pub fn allocate(&self, fd: i32, offset: u64, len: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.allocate(offset, len),
+            Err(error) => error,
+        }
+    }
+
+    pub fn set_flags(&self, fd: i32, flags: u16) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.set_flags(flags),
+            Err(error) => error,
+        }
+    }
+
+    pub fn set_rights(&self, fd: i32, base: u64, inheriting: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.set_rights(base, inheriting),
+            Err(error) => error,
+        }
+    }
+
+    pub fn set_times(&self, fd: i32, atim: u64, mtim: u64, fst_flags: u32) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.set_times(atim, mtim, fst_flags),
+            Err(error) => error,
+        }
+    }
+
+    pub fn fdstat(&self, fd: i32) -> Option<(u8, u16, u64, u64)> {
         self.fds.get(&fd).map(|endpoint| endpoint.fdstat())
     }
 
-    pub fn filestat(&self, fd: i32) -> Option<(u8, u64)> {
+    pub fn filestat(&self, fd: i32) -> Option<[u8; 64]> {
         self.fds.get(&fd).map(|endpoint| endpoint.filestat())
     }
 
@@ -1154,7 +1175,7 @@ impl Processes {
                 let kind = u32::from_le_bytes(sub[..4].try_into().unwrap());
                 let id = i32::from_le_bytes(sub[4..8].try_into().unwrap());
                 let (ready, hangup) = match kind {
-                    0 | 1 if is_file(id) => (true, false),
+                    0 | 1 if is_file(id) || self.is_file(id) => (true, false),
                     0 | 1 => descriptors::get(&self.fds, id)?.readiness(kind == 1, &self.notify),
                     2 => match self.child_outcome(id) {
                         Ok(_) => (true, false),
