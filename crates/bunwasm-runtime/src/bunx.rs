@@ -937,14 +937,7 @@ fn ensure_bunx_install(
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
-    let published = install_result?;
-    if acquire_active_lease(&published, &bucket, name)? {
-        return Ok(published);
-    }
-    if let Some(ready) = find_and_lease_ready_entry(&bucket, name)? {
-        return Ok(ready);
-    }
-    Ok(published)
+    install_result
 }
 
 const BUNX_ENTRY_PREFIX: &str = "ready-";
@@ -1010,70 +1003,225 @@ fn next_ready_generation(bucket: &Path) -> u64 {
 }
 
 const MAX_RETAINED_BUNX_ENTRIES: usize = 2;
-const BUNX_ACTIVE_DIR: &str = ".bunx-active";
+const BUNX_LOCK_FILE: &str = ".bunx-lock";
+const BUNX_LEASES_DIR: &str = ".leases";
+const BUCKET_LOCK_STALE_SECS: u64 = 10;
 const MAX_FINGERPRINT_ENTRIES: usize = 4096;
 const MAX_FINGERPRINT_BYTES: u64 = 16 * 1024 * 1024;
 
+struct BucketLock {
+    path: PathBuf,
+}
+
+impl Drop for BucketLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn is_read_only_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLock>> {
+    if create_bucket && let Err(err) = fs::create_dir_all(bucket) {
+        if is_read_only_error(&err) {
+            return Ok(None);
+        }
+        return Err(err.to_string());
+    }
+    if !bucket.is_dir() {
+        return Ok(None);
+    }
+    let lock_path = bucket.join(BUNX_LOCK_FILE);
+    let deadline = SystemTime::now() + std::time::Duration::from_secs(5);
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(_) => return Ok(Some(BucketLock { path: lock_path })),
+            Err(err) if is_read_only_error(&err) => return Ok(None),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = fs::metadata(&lock_path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
+                    .is_some_and(|age| age.as_secs() >= BUCKET_LOCK_STALE_SECS);
+                if stale || SystemTime::now() >= deadline {
+                    let _ = fs::remove_file(&lock_path);
+                    continue;
+                }
+                host::idle(5);
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+}
+
 struct ActiveBunxLease {
     lease_path: PathBuf,
-    entry: PathBuf,
     bucket: PathBuf,
     name: String,
+    listener: Option<i32>,
 }
 
 static ACTIVE_BUNX_LEASE: std::sync::Mutex<Option<ActiveBunxLease>> = std::sync::Mutex::new(None);
 
-fn has_active_lease(entry: &Path) -> bool {
-    let Ok(mut entries) = fs::read_dir(entry.join(BUNX_ACTIVE_DIR)) else {
-        return false;
-    };
-    entries.any(|item| item.is_ok())
+fn open_tcp_lease_listener() -> Option<(i32, u16)> {
+    if !host::provided(6) || !host::provided(7) || !host::provided(5) {
+        return None;
+    }
+    let listener = host::listen("127.0.0.1", 0);
+    if listener < 0 {
+        return None;
+    }
+    let port = host::local_port(listener);
+    if let Ok(port) = u16::try_from(port)
+        && port > 0
+    {
+        return Some((listener, port));
+    }
+    let _ = host::close(listener);
+    None
 }
 
-fn acquire_active_lease(entry: &Path, bucket: &Path, name: &str) -> Result<bool> {
-    let active_dir = entry.join(BUNX_ACTIVE_DIR);
-    if fs::create_dir_all(&active_dir).is_err() {
-        return Ok(false);
+fn probe_tcp_lease(port: u16) -> bool {
+    if !host::provided(9) || !host::provided(11) || !host::provided(3) || !host::provided(5) {
+        return true;
+    }
+    let conn = host::connect("127.0.0.1", i32::from(port));
+    if conn < 0 {
+        return false;
+    }
+    let deadline = SystemTime::now() + std::time::Duration::from_millis(500);
+    let alive = loop {
+        if host::peer_addr(conn).is_ok() {
+            break true;
+        }
+        match host::read(conn, 1) {
+            Ok(_) => break true,
+            Err(-2) => {}
+            Err(_) => break false,
+        }
+        if SystemTime::now() >= deadline {
+            break false;
+        }
+        let _ = host::poll(25);
+    };
+    let _ = host::close(conn);
+    alive
+}
+
+fn lease_is_live(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let trimmed = text.trim();
+    if let Some(port_str) = trimmed.strip_prefix("tcp:") {
+        let Ok(port) = port_str.parse::<u16>() else {
+            return false;
+        };
+        return probe_tcp_lease(port);
+    }
+    trimmed == "marker"
+}
+
+fn has_active_lease_locked(bucket: &Path, entry_name: &str) -> bool {
+    let leases_dir = bucket.join(BUNX_LEASES_DIR);
+    let Ok(entries) = fs::read_dir(&leases_dir) else {
+        return false;
+    };
+    let prefix = format!("{entry_name}--");
+    let mut live = false;
+    for entry in entries.flatten() {
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !file_name.starts_with(&prefix) {
+            continue;
+        }
+        let path = entry.path();
+        if lease_is_live(&path) {
+            live = true;
+            continue;
+        }
+        let _ = fs::remove_file(&path);
+    }
+    live
+}
+
+fn lease_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -> Result<()> {
+    let Some(entry_name) = entry.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    if !entry_name.starts_with(BUNX_ENTRY_PREFIX) {
+        return Ok(());
+    }
+    let leases_dir = bucket.join(BUNX_LEASES_DIR);
+    if let Err(err) = fs::create_dir_all(&leases_dir) {
+        if is_read_only_error(&err) {
+            return Ok(());
+        }
+        return Err(err.to_string());
     }
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-    let lease_path = active_dir.join(format!("lease-{:016x}", u64::from_le_bytes(random)));
-    if fs::write(&lease_path, b"").is_err() {
-        return Ok(false);
-    }
-    if !is_bunx_ready(entry, name) {
-        let _ = fs::remove_file(&lease_path);
-        let _ = fs::remove_dir(&active_dir);
-        return Ok(false);
+    let lease_path = leases_dir.join(format!("{entry_name}--{:016x}", u64::from_le_bytes(random)));
+    let tcp = open_tcp_lease_listener();
+    let payload = match tcp {
+        Some((_, port)) => format!("tcp:{port}\n"),
+        None => "marker\n".to_owned(),
+    };
+    if let Err(err) = fs::write(&lease_path, payload.as_bytes()) {
+        if let Some((listener, _)) = tcp {
+            let _ = host::close(listener);
+        }
+        if is_read_only_error(&err) {
+            return Ok(());
+        }
+        return Err(err.to_string());
     }
     let previous = ACTIVE_BUNX_LEASE.lock().unwrap().replace(ActiveBunxLease {
         lease_path,
-        entry: entry.to_path_buf(),
         bucket: bucket.to_path_buf(),
         name: name.to_owned(),
+        listener: tcp.map(|(listener, _)| listener),
     });
     if let Some(prev) = previous {
-        drop_active_lease(prev);
+        if let Some(listener) = prev.listener {
+            let _ = host::close(listener);
+        }
+        let _ = fs::remove_file(&prev.lease_path);
     }
-    Ok(true)
+    Ok(())
 }
 
 fn find_and_lease_ready_entry(bucket: &Path, name: &str) -> Result<Option<PathBuf>> {
-    for _ in 0..2 {
-        let Some(ready) = find_ready_entry(bucket, name) else {
-            return Ok(None);
-        };
-        if acquire_active_lease(&ready, bucket, name)? {
-            return Ok(Some(ready));
-        }
+    let lock = try_lock_bucket(bucket, false)?;
+    let Some(ready) = find_ready_entry(bucket, name) else {
+        return Ok(None);
+    };
+    if lock.is_some() {
+        lease_entry_under_lock(bucket, &ready, name)?;
     }
-    Ok(None)
+    Ok(Some(ready))
 }
 
 fn drop_active_lease(lease: ActiveBunxLease) {
+    if let Some(listener) = lease.listener {
+        let _ = host::close(listener);
+    }
+    let _lock = try_lock_bucket(&lease.bucket, false).ok().flatten();
     let _ = fs::remove_file(&lease.lease_path);
-    let _ = fs::remove_dir(lease.entry.join(BUNX_ACTIVE_DIR));
-    prune_old_ready_entries(&lease.bucket, &lease.name, MAX_RETAINED_BUNX_ENTRIES);
+    if _lock.is_some() {
+        prune_old_ready_entries_locked(&lease.bucket, &lease.name, MAX_RETAINED_BUNX_ENTRIES);
+    }
 }
 
 /// Release any active `bun x` cache-entry lease held by this process and prune
@@ -1205,7 +1353,7 @@ fn resolved_install_fingerprint(staging: &Path, name: &str) -> Result<Option<Str
     Ok(Some(sha256_hex(hasher)))
 }
 
-fn prune_old_ready_entries(bucket: &Path, name: &str, keep: usize) {
+fn prune_old_ready_entries_locked(bucket: &Path, name: &str, keep: usize) {
     let Ok(entries) = fs::read_dir(bucket) else {
         return;
     };
@@ -1226,8 +1374,8 @@ fn prune_old_ready_entries(bucket: &Path, name: &str, keep: usize) {
         return;
     }
     ready_entries.sort_by(|(a, _), (b, _)| ready_entry_order(b).cmp(&ready_entry_order(a)));
-    for (_, stale) in ready_entries.into_iter().skip(keep) {
-        if has_active_lease(&stale) {
+    for (file_name, stale) in ready_entries.into_iter().skip(keep) {
+        if has_active_lease_locked(bucket, &file_name) {
             continue;
         }
         let _ = fs::remove_dir_all(stale);
@@ -1235,18 +1383,20 @@ fn prune_old_ready_entries(bucket: &Path, name: &str, keep: usize) {
 }
 
 /// Publish a finished staging directory as a uniquely named, immutable child under `bucket`.
-/// Because ready entries are never moved or overwritten, concurrent publishers and corrupt
-/// pre-existing bucket contents require no lockfiles. Forced refreshes reuse the newest entry
-/// when the resolved install fingerprint is unchanged and keep the previous generation and
-/// any actively leased entries intact while pruning older unreferenced entries beyond
-/// `MAX_RETAINED_BUNX_ENTRIES`.
-fn publish_staging(
+/// Acquires `BucketLock` around publication, optional lease acquisition, and pruning so
+/// callers cannot acquire a lease on an entry that is being evicted.
+fn publish_staging_inner(
     staging: &Path,
     bucket: &Path,
     name: &str,
     force_fresh: bool,
+    acquire_lease: bool,
 ) -> Result<PathBuf> {
+    let _lock = try_lock_bucket(bucket, true)?;
     if !force_fresh && let Some(ready) = find_ready_entry(bucket, name) {
+        if acquire_lease {
+            lease_entry_under_lock(bucket, &ready, name)?;
+        }
         return Ok(ready);
     }
     if force_fresh
@@ -1254,6 +1404,9 @@ fn publish_staging(
         && let Some(staging_fp) = read_ready_fingerprint(staging)
         && read_ready_fingerprint(&existing).as_deref() == Some(staging_fp.as_slice())
     {
+        if acquire_lease {
+            lease_entry_under_lock(bucket, &existing, name)?;
+        }
         return Ok(existing);
     }
     fs::create_dir_all(bucket).map_err(|e| e.to_string())?;
@@ -1265,10 +1418,23 @@ fn publish_staging(
         u64::from_le_bytes(random)
     ));
     fs::rename(staging, &target).map_err(|e| e.to_string())?;
+    if acquire_lease {
+        lease_entry_under_lock(bucket, &target, name)?;
+    }
     if force_fresh {
-        prune_old_ready_entries(bucket, name, MAX_RETAINED_BUNX_ENTRIES);
+        prune_old_ready_entries_locked(bucket, name, MAX_RETAINED_BUNX_ENTRIES);
     }
     Ok(target)
+}
+
+#[cfg(test)]
+fn publish_staging(
+    staging: &Path,
+    bucket: &Path,
+    name: &str,
+    force_fresh: bool,
+) -> Result<PathBuf> {
+    publish_staging_inner(staging, bucket, name, force_fresh, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1306,7 +1472,7 @@ fn install_into_staging(
     let fingerprint = resolved_install_fingerprint(staging, name)?.unwrap_or_default();
     fs::write(staging.join(BUNX_READY_MARKER), fingerprint.as_bytes())
         .map_err(|e| e.to_string())?;
-    publish_staging(staging, bucket, name, force_fresh)
+    publish_staging_inner(staging, bucket, name, force_fresh, true)
 }
 
 fn decode_graph_value(value: &Value, nodes: &[Value], depth: usize) -> Result<Value> {
@@ -1531,7 +1697,10 @@ mod tests {
         assert!(newest.contains("v3"));
 
         // 4. Active leases protect an older entry across multiple refreshes and prune it on release.
-        assert!(acquire_active_lease(&pub_v2, &bucket, "demo").unwrap());
+        {
+            let _lock = try_lock_bucket(&bucket, false).unwrap();
+            lease_entry_under_lock(&bucket, &pub_v2, "demo").unwrap();
+        }
         let refresh_v4 = root.join(".staging-v4");
         make_staged(&refresh_v4, "demo", "v4");
         let pub_v4 = publish_staging(&refresh_v4, &bucket, "demo", true).unwrap();

@@ -1,13 +1,14 @@
 // Rust CLI commands run synchronously before the host JS engine starts. Keep
 // their fetches on a worker so WASI poll can wait without blocking Node I/O.
 import { memoryViews } from "waffle/core/memory-views";
+import * as net from "node:net";
 import { MessageChannel, MessagePort, Worker, receiveMessageOnPort, workerData } from "node:worker_threads";
 import type { NodeWasiImports } from "./node-process.ts";
 import { packageFetch } from "../src/net/package-fetch.ts";
 
 const AGAIN = -2, ERROR = -1, PACKET_LIMIT = 64 * 1024, DOWNLOAD_LIMIT = 256 * 1024 * 1024;
 const HOST_CALL_FD = 0x7fffb0b0;
-const SLOTS = [0, 1, 2, 3, 5, 10];
+const SLOTS = [0, 1, 2, 3, 5, 6, 7, 9, 10, 11];
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 
 type FetchMeta = {
@@ -18,20 +19,24 @@ type FetchMeta = {
   credentialPolicy?: "package";
 };
 type RequestMessage = { kind: "request"; id: number; meta: FetchMeta; body: Uint8Array<ArrayBuffer> };
+type TcpMessage = { kind: "listen" | "connect"; id: number; host: string; port: number };
 type ControlMessage = { kind: "ack" | "close"; id: number };
-type WorkerMessage = RequestMessage | ControlMessage;
+type WorkerMessage = RequestMessage | TcpMessage | ControlMessage;
 type FetchHead = { status: number; statusText: string; url: string; redirected: boolean; headers: [string, string][] };
+type PeerAddr = { address: string; port: number; family: string };
 type FetchError = { name: string; message: string };
 type FetchPacket =
   | { kind: "head"; id: number; head: FetchHead }
   | { kind: "chunk"; id: number; body: Uint8Array<ArrayBuffer> }
   | { kind: "end"; id: number }
+  | { kind: "listening"; id: number; port: number }
+  | { kind: "connected"; id: number; peer: PeerAddr }
   | { kind: "error"; id: number; error: FetchError };
 type WorkerPacket = FetchPacket | { kind: "fatal"; error: FetchError };
 type InstallWorkerData = { installFetch: true; port: MessagePort; wake: Int32Array };
 type PendingRequest = { controller: AbortController; acknowledge?: () => void };
 type Completion = { kind: "pending" | "end" } | { kind: "error"; error: FetchError };
-type Handle = { head?: FetchHead; packet?: { body: Uint8Array; offset: number }; completion: Completion };
+type Handle = { head?: FetchHead; packet?: { body: Uint8Array; offset: number }; port?: number; peer?: PeerAddr; completion: Completion };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -55,7 +60,12 @@ function isBody(value: unknown): value is Uint8Array<ArrayBuffer> {
 function isWorkerMessage(value: unknown): value is WorkerMessage {
   if (!isRecord(value) || typeof value.id !== "number") return false;
   if (value.kind === "ack" || value.kind === "close") return true;
+  if (value.kind === "listen" || value.kind === "connect") return typeof value.host === "string" && typeof value.port === "number";
   return value.kind === "request" && isFetchMeta(value.meta) && isBody(value.body);
+}
+
+function isPeerAddr(value: unknown): value is PeerAddr {
+  return isRecord(value) && typeof value.address === "string" && typeof value.port === "number" && typeof value.family === "string";
 }
 
 function isFetchHead(value: unknown): value is FetchHead {
@@ -74,6 +84,8 @@ function isWorkerPacket(value: unknown): value is WorkerPacket {
   if (value.kind === "head") return isFetchHead(value.head);
   if (value.kind === "chunk") return isBody(value.body) && value.body.length > 0 && value.body.buffer.byteLength <= PACKET_LIMIT;
   if (value.kind === "end") return true;
+  if (value.kind === "listening") return typeof value.port === "number";
+  if (value.kind === "connected") return isPeerAddr(value.peer);
   return value.kind === "error" && isFetchError(value.error);
 }
 
@@ -121,9 +133,56 @@ async function splitChunk(source: Uint8Array, request: PendingRequest, send: (pa
 
 function serve({ port, wake }: InstallWorkerData): void {
   const requests = new Map<number, PendingRequest>();
+  const listeners = new Map<number, net.Server>();
+  const sockets = new Map<number, net.Socket>();
   function send(packet: FetchPacket, transfer: ArrayBuffer[] = []): void {
     port.postMessage(packet, transfer);
     notify(wake);
+  }
+  function listenTcp(message: TcpMessage): void {
+    const server = net.createServer(socket => socket.destroy());
+    server.unref();
+    listeners.set(message.id, server);
+    server.once("error", error => {
+      listeners.delete(message.id);
+      send({ kind: "error", id: message.id, error: { name: "Error", message: error.message } });
+    });
+    server.listen(message.port, message.host, () => {
+      const address = server.address();
+      const boundPort = typeof address === "object" && address ? address.port : 0;
+      send({ kind: "listening", id: message.id, port: boundPort });
+    });
+  }
+  function connectTcp(message: TcpMessage): void {
+    const socket = net.connect({ host: message.host, port: message.port });
+    socket.unref();
+    sockets.set(message.id, socket);
+    socket.once("connect", () => {
+      send({
+        kind: "connected",
+        id: message.id,
+        peer: {
+          address: socket.remoteAddress ?? message.host,
+          port: socket.remotePort ?? message.port,
+          family: socket.remoteFamily ?? "IPv4",
+        },
+      });
+    });
+    socket.once("error", error => {
+      sockets.delete(message.id);
+      send({ kind: "error", id: message.id, error: { name: "Error", message: error.message } });
+    });
+  }
+  function closeHandle(id: number): void {
+    const listener = listeners.get(id);
+    if (listener) { listeners.delete(id); listener.close(); }
+    const socket = sockets.get(id);
+    if (socket) { sockets.delete(id); socket.destroy(); }
+    const request = requests.get(id);
+    if (!request) return;
+    requests.delete(id);
+    request.controller.abort();
+    acknowledge(request);
   }
   async function fetchRequest(message: RequestMessage): Promise<void> {
     const request: PendingRequest = { controller: new AbortController() };
@@ -149,10 +208,11 @@ function serve({ port, wake }: InstallWorkerData): void {
   port.on("message", (message: unknown) => {
     if (!isWorkerMessage(message)) return;
     if (message.kind === "request") { void fetchRequest(message); return; }
+    if (message.kind === "listen") { listenTcp(message); return; }
+    if (message.kind === "connect") { connectTcp(message); return; }
+    if (message.kind === "close") { closeHandle(message.id); return; }
     const request = requests.get(message.id);
-    if (!request) return;
-    if (message.kind === "close") { requests.delete(message.id); request.controller.abort(); }
-    acknowledge(request);
+    if (request) acknowledge(request);
   });
 }
 
@@ -191,6 +251,8 @@ function applyFetchPacket(handle: Handle, packet: FetchPacket): void {
     case "head": handle.head = packet.head; break;
     case "chunk": handle.packet = { body: packet.body, offset: 0 }; break;
     case "end": handle.completion = { kind: "end" }; break;
+    case "listening": handle.port = packet.port; break;
+    case "connected": handle.peer = packet.peer; break;
     case "error": handle.completion = { kind: "error", error: packet.error }; break;
   }
 }
@@ -239,22 +301,52 @@ export function installCliFetch(imports: NodeWasiImports, getInstance: () => Web
     recordFailure({ name: "TypeError", message: error.message });
     notify(wake);
   }
+  function ensureWorker(): void {
+    if (worker) return;
+    const code = `(${bootstrapWorker.toString()})(${JSON.stringify(import.meta.url)})`;
+    worker = new Worker(code, { eval: true, workerData: { installFetch: true, port: port2, wake }, transferList: [port2] });
+    worker.on("error", fail);
+    worker.on("exit", code => fail(new Error(`CLI fetch worker exited (${code})`)));
+  }
   function start(meta: unknown, body: Uint8Array<ArrayBuffer>): number {
     if (disposed) return ERROR;
     if (!isFetchMeta(meta)) throw new TypeError("Invalid CLI fetch metadata");
-    if (!worker) {
-      const code = `(${bootstrapWorker.toString()})(${JSON.stringify(import.meta.url)})`;
-      worker = new Worker(code, { eval: true, workerData: { installFetch: true, port: port2, wake }, transferList: [port2] });
-      worker.on("error", fail);
-      worker.on("exit", code => fail(new Error(`CLI fetch worker exited (${code})`)));
-    }
+    ensureWorker();
     const id = next++;
     if (process.env.BUN_WASM_TRACE || process.env.WASI_TRACE) process.stderr.write(`[bun_wasm] fetch(${body.length} body bytes) -> ${id}\n`);
     handles.set(id, { completion: failure ? { kind: "error", error: failure } : { kind: "pending" } });
     if (!failure) port1.postMessage({ kind: "request", id, meta, body } satisfies RequestMessage);
     return id;
   }
-  function textResult(value: FetchHead | FetchError | undefined, ptr: number, cap: number): number {
+  function startListen(host: string, port: number): number {
+    if (disposed || failure) return ERROR;
+    ensureWorker();
+    const id = next++;
+    const handle: Handle = { completion: { kind: "pending" } };
+    handles.set(id, handle);
+    port1.postMessage({ kind: "listen", id, host, port } satisfies TcpMessage);
+    const deadline = Date.now() + 2000;
+    while (handle.port === undefined && handle.completion.kind === "pending" && Date.now() < deadline) {
+      if (drain()) continue;
+      const version = Atomics.load(wake, 0);
+      if (drain()) continue;
+      Atomics.wait(wake, 0, version, 25);
+    }
+    drain();
+    if (handle.port !== undefined) return id;
+    handles.delete(id);
+    port1.postMessage({ kind: "close", id } satisfies ControlMessage);
+    return ERROR;
+  }
+  function startConnect(host: string, port: number): number {
+    if (disposed) return ERROR;
+    ensureWorker();
+    const id = next++;
+    handles.set(id, { completion: failure ? { kind: "error", error: failure } : { kind: "pending" } });
+    if (!failure) port1.postMessage({ kind: "connect", id, host, port } satisfies TcpMessage);
+    return id;
+  }
+  function textResult(value: FetchHead | FetchError | PeerAddr | undefined, ptr: number, cap: number): number {
     if (value === undefined) return AGAIN;
     const data = encoder.encode(JSON.stringify(value));
     if (data.length <= cap) bytes(ptr, data.length).set(data);
@@ -281,12 +373,19 @@ export function installCliFetch(imports: NodeWasiImports, getInstance: () => Web
       return drain() ? 1 : 0;
     }
     if (slot === 1) return start(JSON.parse(decoder.decode(bytes(a, b))), bytes(c, d).slice());
+    if (slot === 6) return startListen(decoder.decode(bytes(a, b)), c);
+    if (slot === 9) return startConnect(decoder.decode(bytes(a, b)), c);
     drain();
     const handle = handles.get(a);
     if (!handle) return -3;
     const error = handle.completion.kind === "error" ? handle.completion.error : undefined;
     if (slot === 10) return textResult(error, b, c);
     if (slot === 5) { handles.delete(a); port1.postMessage({ kind: "close", id: a } satisfies ControlMessage); return 0; }
+    if (slot === 7) return handle.port ?? AGAIN;
+    if (slot === 11) {
+      if (handle.peer) return textResult(handle.peer, b, c);
+      return error ? ERROR : AGAIN;
+    }
     if (slot === 2) return handle.head ? textResult(handle.head, b, c) : error ? ERROR : AGAIN;
     if (slot === 3) return readBody(handle, b, c, a);
     return error ? ERROR : AGAIN;

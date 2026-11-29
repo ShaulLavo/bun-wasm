@@ -659,7 +659,18 @@ export function createNodeProcess(options: NodeProcessOptions) {
       };
       const fetch = (slot: number) => (...args: number[]) => fetchCall?.(slot, args[0] ?? 0, args[1] ?? 0, args[2] ?? 0, args[3] ?? 0) ?? -4;
       const slots: SlotImpls = {
-        ...(fetchCall ? { poll: fetch(0), fetch: fetch(1), fetch_head: fetch(2), read: fetch(3), close: fetch(5), error: fetch(10) } : {}),
+        ...(fetchCall ? {
+          poll: fetch(0),
+          fetch: fetch(1),
+          fetch_head: fetch(2),
+          read: fetch(3),
+          close: fetch(5),
+          listen: fetch(6),
+          local_port: fetch(7),
+          connect: fetch(9),
+          error: fetch(10),
+          peer_addr: fetch(11),
+        } : {}),
       };
       // Bridge runtime_proc.read/write on native preview1 file handles (e.g. shell builtin redirections).
       for (const operation of ["read", "write"] as const) {

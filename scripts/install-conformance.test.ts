@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -19,22 +19,7 @@ async function runPm(
   envExtra: Record<string, string> = {},
   expected = 0,
 ): Promise<string> {
-  const launcher = process.env.BUN_WASM_LAUNCHER ?? join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/bun-wasm");
-  const envFlags = Object.entries(envExtra).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
-  const guest = [
-    "--wasm", target.wasm,
-    "--dir", `${directory}::/`,
-    "--env", "PWD=/",
-    "--env", "HOME=/",
-    "--env", "PATH=/bin:/usr/bin",
-    "--env", "BUN_INSTALL_CACHE_DIR=/cache",
-  ].concat(envFlags, ["--"], args);
-  const shellFlags = ["--shell", resolve(root, "dist/bash-web-shell.wasm"), "--env-utility", resolve(root, "dist/bash-web-env.wasm")];
-  const program = target.engine === "browser" ? "node" : launcher;
-  const argv = target.engine === "browser"
-    ? ["--no-warnings", join(root, "web/scripts/node-host.mjs"), "--net"].concat(shellFlags, guest)
-    : shellFlags.concat(guest);
-  const child = spawn(program, argv, { cwd: directory, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawnPmChild(target, directory, args, envExtra);
   let output = "";
   child.stdout.on("data", bytes => { output += bytes; });
   child.stderr.on("data", bytes => { output += bytes; });
@@ -1668,6 +1653,82 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
   }
 }
 
+function spawnPmChild(
+  target: InstallFixtureTarget,
+  directory: string,
+  args: string[],
+  envExtra: Record<string, string>,
+) {
+  const launcher = process.env.BUN_WASM_LAUNCHER ?? join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/bun-wasm");
+  const envFlags = Object.entries(envExtra).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
+  const guest = [
+    "--wasm", target.wasm,
+    "--dir", `${directory}::/`,
+    "--env", "PWD=/",
+    "--env", "HOME=/",
+    "--env", "PATH=/bin:/usr/bin",
+    "--env", "BUN_INSTALL_CACHE_DIR=/cache",
+  ].concat(envFlags, ["--"], args);
+  const shellFlags = ["--shell", resolve(root, "dist/bash-web-shell.wasm"), "--env-utility", resolve(root, "dist/bash-web-env.wasm")];
+  const program = target.engine === "browser" ? "node" : launcher;
+  const argv = target.engine === "browser"
+    ? ["--no-warnings", join(root, "web/scripts/node-host.mjs"), "--net"].concat(shellFlags, guest)
+    : shellFlags.concat(guest);
+  return spawn(program, argv, { cwd: directory, stdio: ["ignore", "pipe", "pipe"] });
+}
+
+async function verifyKilledLeaseAndReadOnlyNoInstall(
+  target: InstallFixtureTarget,
+  directory: string,
+  holdBase: string,
+  holdTags: Record<string, string>,
+) {
+  // Killed caller (`SIGKILL`): its lease must not pin v1 indefinitely once v2 and v3 publish.
+  holdTags["hold-cli"] = "1.0.0";
+  const killedDir = join(directory, "bunx-killed-lease");
+  mkdirSync(killedDir, { recursive: true });
+  const killedEnv = {
+    NPM_CONFIG_REGISTRY: holdBase,
+    BUN_INSTALL_CACHE_DIR: "/killed-cache",
+  };
+  const killedChild = spawnPmChild(target, killedDir, ["x", "hold-cli@latest", "/go.txt", "/ready.txt"], killedEnv);
+  const killedExit = new Promise<void>(resolveExit => { killedChild.once("close", () => resolveExit()); });
+  const deadline = Date.now() + 30_000;
+  while (!existsSync(join(killedDir, "ready.txt"))) {
+    assert.ok(Date.now() < deadline, "timed out waiting for killed hold-cli@latest to start");
+    await new Promise(resolveWait => setTimeout(resolveWait, 25));
+  }
+  killedChild.kill("SIGKILL");
+  await killedExit;
+  holdTags["hold-cli"] = "2.0.0";
+  assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:2.0.0");
+  holdTags["hold-cli"] = "3.0.0";
+  assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:3.0.0");
+  const killedBuckets = readdirSync(join(killedDir, "killed-cache/bunx"));
+  assert.equal(killedBuckets.length, 1);
+  const bucketDir = join(killedDir, "killed-cache/bunx", killedBuckets[0]!);
+  const retainedReady = readdirSync(bucketDir).filter(n => n.startsWith("ready-")).sort();
+  assert.equal(retainedReady.length, 2, "SIGKILLed caller lease must not pin older cache tree");
+
+  // Warm `--no-install` must succeed when the ready directory or entire bucket is read-only.
+  const newestReadyDir = join(bucketDir, retainedReady.at(-1)!);
+  try {
+    chmodSync(newestReadyDir, 0o555);
+    assert.equal(
+      (await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], killedEnv)).trim(),
+      "payload:3.0.0",
+    );
+    chmodSync(bucketDir, 0o555);
+    assert.equal(
+      (await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], killedEnv)).trim(),
+      "payload:3.0.0",
+    );
+  } finally {
+    chmodSync(bucketDir, 0o755);
+    chmodSync(newestReadyDir, 0o755);
+  }
+}
+
 async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget, directory: string) {
   const holdVersions = ["1.0.0", "2.0.0", "3.0.0"].map(ver =>
     packageFixture(
@@ -1793,6 +1854,7 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
       holdTags["dep-leaf"] = "2.0.0";
       assert.equal((await runPm(target, depDir, ["x", "dep-cli@latest"], depEnv)).trim(), "2.0.0");
     }
+    await verifyKilledLeaseAndReadOnlyNoInstall(target, directory, holdBase, holdTags);
   } finally {
     holdServer.closeAllConnections();
     await new Promise<void>(resolveClose => holdServer.close(() => resolveClose()));
