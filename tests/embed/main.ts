@@ -130,6 +130,20 @@ async function scenarios() {
   });
   await bunxRuntime.dispose();
 
+  // Overriding only the core URL via `wasmUrl` must still honor a verified `asset.pm` descriptor.
+  const verifiedPm = await (await fetch("/verified-pm.json")).json();
+  const mirrorRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  await installBunAdapters(mirrorRuntime, {
+    workerUrl,
+    notificationWorkerUrl,
+    asset: { ...asset, pm: verifiedPm },
+    wasmUrl: "/mirror/guest.wasm",
+  });
+  await mirrorRuntime.filesystem.mkdirp("/mirror-app");
+  await mirrorRuntime.filesystem.writeFile("/mirror-app/package.json", JSON.stringify({ name: "mirror-app" }));
+  const mirrorCoreInstall = await runBun(mirrorRuntime, ["install"], { cwd: "/mirror-app" });
+  await mirrorRuntime.dispose();
+
   return {
     example: { exitCode, stdout },
     inspected: summary(inspected),
@@ -142,6 +156,7 @@ async function scenarios() {
     bunxAlias: summary(bunxAlias),
     bunfigBunx: summary(bunfigBunx),
     bunfigBunxRepeat: summary(bunfigBunxRepeat),
+    mirrorCoreInstall: summary(mirrorCoreInstall),
     stdin: { ...summary(stdin), chunks: chunks.join("") },
     killed: summary(killed),
     refused,

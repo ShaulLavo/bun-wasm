@@ -374,6 +374,40 @@ async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget
   }
 }
 
+async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget) {
+  if (target.engine === "browser") return;
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-root-postinstall-"));
+  const launcher = process.env.BUN_WASM_LAUNCHER ?? join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/bun-wasm");
+  const runDefault = async (args: string[]) => {
+    const child = spawn(
+      launcher,
+      ["--wasm", target.wasm, "--dir", `${directory}::/`, "--env", "PWD=/", "--"].concat(args),
+      { cwd: directory, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let output = "";
+    child.stdout.on("data", bytes => { output += bytes; });
+    child.stderr.on("data", bytes => { output += bytes; });
+    const code = await new Promise<number | null>((resolveExit, reject) => {
+      child.once("error", reject);
+      child.once("close", resolveExit);
+    });
+    assert.equal(code, 0, `${target.engine} default launcher bun ${args.join(" ")}\n${output}`);
+  };
+  try {
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-root-postinstall",
+      scripts: { postinstall: "echo ran > marker" },
+    }, null, 2));
+    await runDefault(["install", "--ignore-scripts"]);
+    assert.equal(existsSync(join(directory, "marker")), false, "--ignore-scripts must skip root postinstall");
+
+    await runDefault(["install"]);
+    assert.equal(readFileSync(join(directory, "marker"), "utf8").trim(), "ran");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 for (const target of installFixtureTargets()) {
   test(`workspace $pkg overrides, catalogs, and isolated linker replay (${target.engine})`, () => workspaceIsolatedOverridesAndCatalogs(target), 120_000);
   test(`.npmrc scoped auth, 302 release tarballs, file:, and npm: aliases (${target.engine})`, () => npmrcRedirectAliasesAndLocalFiles(target), 120_000);
@@ -381,4 +415,5 @@ for (const target of installFixtureTargets()) {
   test(`Next 16 WASM SWC companion and nocache failure cleanup (${target.engine})`, () => nextSwcWasmAndEphemeralCacheCleanup(target), 120_000);
   test(`existing native bun.lock replays with Wasm substitutions and companions (${target.engine})`, () => nativeLockfileReconcilesWasmSubstitutions(target), 120_000);
   test(`bun ci rejects missing lockfile and rollup@latest substitutes @rollup/wasm-node (${target.engine})`, () => frozenMissingLockfileAndRollupLatest(target), 120_000);
+  test(`default native launcher runs root postinstall and honors --ignore-scripts (${target.engine})`, () => defaultNativeLauncherRootPostinstall(target), 120_000);
 }

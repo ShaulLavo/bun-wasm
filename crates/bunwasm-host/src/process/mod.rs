@@ -257,9 +257,21 @@ impl Runtime {
             .register(&executables::SHELL_PATHS, module)?;
         Ok(())
     }
+    /// Lazily compile and run a sibling shell guest at /bin/sh and /bin/bash on first spawn.
+    pub fn register_lazy_shell(&self, path: std::path::PathBuf) -> anyhow::Result<()> {
+        self.executables
+            .register_lazy(&executables::SHELL_PATHS, self.engine.clone(), path)?;
+        Ok(())
+    }
     /// bash-web's env utility at /bin/env and /usr/bin/env, for `#!/usr/bin/env node` bins.
     pub fn register_env(&self, module: &wasmtime::Module) -> anyhow::Result<()> {
         self.executables.register(&executables::ENV_PATHS, module)?;
+        Ok(())
+    }
+    /// Lazily compile and run a sibling env utility at /bin/env and /usr/bin/env on first spawn.
+    pub fn register_lazy_env(&self, path: std::path::PathBuf) -> anyhow::Result<()> {
+        self.executables
+            .register_lazy(&executables::ENV_PATHS, self.engine.clone(), path)?;
         Ok(())
     }
     pub fn module_for<'a>(

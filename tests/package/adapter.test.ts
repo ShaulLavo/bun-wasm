@@ -455,6 +455,18 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
       expectedPmUrl: "https://embed.test/pm-hash/bun-pm.wasm.gz",
     },
     {
+      label: "verified asset.pm wins over wasmUrl core override",
+      options: {
+        asset: {
+          kind: "single" as const,
+          core: { url: "https://embed.test/core-hash/bun.wasm.gz", bytes: wasmBytes.length, sha256 },
+          pm: { url: "https://verified.test/bun-pm.wasm", bytes: wasmBytes.length, sha256 },
+        },
+        wasmUrl: "https://mirror.test/guest.wasm",
+      },
+      expectedPmUrl: "https://verified.test/bun-pm.wasm",
+    },
+    {
       label: "default BUN_WASM_ASSET without overrides",
       options: {},
       expectedPmUrl: defaultExpectedPmUrl,

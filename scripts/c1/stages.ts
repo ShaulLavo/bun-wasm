@@ -98,7 +98,7 @@ const PUBLICATION_GUESTS: readonly ArtifactRequirement[] = [guest(publicationGue
   guest(publicationGuestPaths["source-cache-browser"], "source-cache-browser-producer.log"), guest(publicationGuestPaths.tools, "tools-stage.log"), guest(publicationGuestPaths.pm, "pm-stage.log")];
 const SMOKE_GUESTS = SPLIT_GUESTS.concat(PUBLICATION_GUESTS);
 /** The matrix's own copies, made by the generic smoke stage, revalidated by their receipts. */
-const MATRIX_GUESTS = ["bun-browser.wasm", "bun.wasm", "bun-jsc.wasm"].map((name): ArtifactRequirement => ({ path: `publication-matrix/${name}`, from: "publication-matrix-inputs.log", validate: guestReceipt }));
+const MATRIX_GUESTS = ["bun-browser.wasm", "bun.wasm", "bun-jsc.wasm", "bun-pm.wasm"].map((name): ArtifactRequirement => ({ path: `publication-matrix/${name}`, from: "publication-matrix-inputs.log", validate: guestReceipt }));
 
 /** The one production sequence. Rehearsal selects a suffix of these same definitions. */
 export const STAGES: readonly Stage[] = [

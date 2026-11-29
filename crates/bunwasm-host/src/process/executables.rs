@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 
 use super::{ACCES, IO, NOENT, NOTDIR};
 
@@ -39,12 +39,40 @@ pub const ENGINE_PATHS: [(&str, [&str; 3]); 3] = [
     ),
 ];
 
+/// A registered executable module: eagerly compiled, or loaded on first spawn.
+#[derive(Clone)]
+pub(super) enum RegisteredModule {
+    Compiled(wasmtime::Module),
+    Lazy(Arc<LazyExecutable>),
+}
+
+pub(super) struct LazyExecutable {
+    engine: wasmtime::Engine,
+    path: PathBuf,
+    compiled: OnceLock<Result<wasmtime::Module, String>>,
+}
+
+impl RegisteredModule {
+    fn resolve(&self) -> Result<wasmtime::Module, i32> {
+        match self {
+            Self::Compiled(module) => Ok(module.clone()),
+            Self::Lazy(lazy) => lazy
+                .compiled
+                .get_or_init(|| {
+                    wasmtime::Module::from_file(&lazy.engine, &lazy.path).map_err(|e| e.to_string())
+                })
+                .clone()
+                .map_err(|_| IO),
+        }
+    }
+}
+
 /// A launcher-owned filesystem root containing real engine capability files.
 /// Their implementation is a compiled Wasm module, not a native executable.
 /// Removing a file revokes admission even while its module remains registered.
 pub struct Executables {
     root: PathBuf,
-    pub(super) entries: Mutex<BTreeMap<String, wasmtime::Module>>,
+    pub(super) entries: Mutex<BTreeMap<String, RegisteredModule>>,
 }
 
 /// Roots are named `<ROOT_PREFIX><pid>-<serial>` in the temporary directory.
@@ -143,6 +171,24 @@ impl Executables {
     }
 
     pub fn register(&self, paths: &[&str], module: &wasmtime::Module) -> io::Result<()> {
+        self.register_entry(paths, RegisteredModule::Compiled(module.clone()))
+    }
+
+    pub fn register_lazy(
+        &self,
+        paths: &[&str],
+        engine: wasmtime::Engine,
+        path: PathBuf,
+    ) -> io::Result<()> {
+        let entry = RegisteredModule::Lazy(Arc::new(LazyExecutable {
+            engine,
+            path,
+            compiled: OnceLock::new(),
+        }));
+        self.register_entry(paths, entry)
+    }
+
+    fn register_entry(&self, paths: &[&str], entry: RegisteredModule) -> io::Result<()> {
         for path in paths {
             let target = self.root.join(path.strip_prefix('/').unwrap());
             fs::create_dir_all(target.parent().unwrap())?;
@@ -151,7 +197,7 @@ impl Executables {
             self.entries
                 .lock()
                 .unwrap()
-                .insert(path.to_string(), module.clone());
+                .insert(path.to_string(), entry.clone());
         }
         Ok(())
     }
@@ -164,15 +210,12 @@ impl Executables {
         ]
     }
 
-    /// Walk the original guest path before looking up its normalized key: a
-    /// missing or non-directory component cannot be erased by a later `..`.
-    /// Absolute paths do not consult cwd (matching Waffle's registry).
-    pub fn check(
+    fn lookup(
         &self,
         executable: &str,
         cwd: &str,
         dirs: &[(PathBuf, String)],
-    ) -> Result<(wasmtime::Module, String), i32> {
+    ) -> Result<(RegisteredModule, String), i32> {
         let (path, lexical) = walk(executable, cwd, dirs)?;
         // Match the pinned Waffle registry: a resolved alias cannot change its lexical key.
         if path != lexical {
@@ -183,14 +226,27 @@ impl Executables {
             .unwrap()
             .get(path.to_str().unwrap_or_default())
             .cloned()
-            .map(|module| (module, path.to_string_lossy().into_owned()))
+            .map(|entry| (entry, path.to_string_lossy().into_owned()))
             .ok_or(ACCES)
+    }
+
+    /// Walk the original guest path before looking up its normalized key: a
+    /// missing or non-directory component cannot be erased by a later `..`.
+    /// Absolute paths do not consult cwd (matching Waffle's registry).
+    pub fn check(
+        &self,
+        executable: &str,
+        cwd: &str,
+        dirs: &[(PathBuf, String)],
+    ) -> Result<(wasmtime::Module, String), i32> {
+        let (entry, path) = self.lookup(executable, cwd, dirs)?;
+        Ok((entry.resolve()?, path))
     }
 
     /// Executable access for PATH search: a registered program, or a `#!` script whose
     /// interpreter is checked only when it runs (as Linux execve reports a bad interpreter).
     pub fn access(&self, executable: &str, cwd: &str, dirs: &[(PathBuf, String)]) -> i32 {
-        match self.check(executable, cwd, dirs) {
+        match self.lookup(executable, cwd, dirs) {
             Ok(_) => 0,
             Err(ACCES) if script(executable, cwd, dirs).is_some() => 0,
             Err(errno) => errno,

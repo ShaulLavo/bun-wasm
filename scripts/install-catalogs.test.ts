@@ -480,9 +480,53 @@ async function yamlCatalogPreservesNumericScalars(target: InstallFixtureTarget) 
       "^1.0.0",
     );
     assert.equal(installedVersion(exactPeerRoot, "@fixture/exact-a/node_modules/versioned"), "2.0.0");
-    // `--latest --exact` from a member does not rewrite root's `^1.0.0` catalog entry in upstream
-    // Bun, so `--frozen-lockfile` rejects the mismatch until `package.json` is updated.
-    await install(target, exactPeerRoot, registry.base, ["--frozen-lockfile"], 1);
+    // Upstream Bun (`vendor/bun/src/install/PackageManager/updatePackageJSONAndInstall.rs`) gates
+    // `record_catalog_entries` on `root_is_targeted`, so member-scoped `--latest --exact` leaves
+    // root's `^1.0.0` catalog untouched and breaks subsequent `--frozen-lockfile`. Assert exact
+    // parity with native `bun`, then verify root-scoped `--latest --exact` keeps `--frozen-lockfile` green.
+    const nativePeerRoot = join(directory, "update-exact-peer-native");
+    mkdirSync(join(nativePeerRoot, "packages/a"), { recursive: true });
+    mkdirSync(join(nativePeerRoot, "packages/b"), { recursive: true });
+    writeFileSync(join(nativePeerRoot, "package.json"), JSON.stringify({
+      name: "update-exact-peer-root",
+      dependencies: { versioned: "1.0.0" },
+      workspaces: { packages: ["packages/*"], catalog: { versioned: "^1.0.0" } },
+    }, null, 2));
+    writeFileSync(join(nativePeerRoot, "packages/a/package.json"), JSON.stringify({
+      name: "@fixture/exact-a",
+      version: "1.0.0",
+      dependencies: { versioned: "catalog:" },
+    }, null, 2));
+    writeFileSync(join(nativePeerRoot, "packages/b/package.json"), JSON.stringify({
+      name: "@fixture/exact-b",
+      version: "1.0.0",
+      peerDependencies: { versioned: "catalog:" },
+    }, null, 2));
+    const runNative = async (args: string[], cwd: string) => {
+      const child = spawn(process.execPath, args, {
+        cwd,
+        env: { ...process.env, BUN_CONFIG_REGISTRY: registry.base, BUN_INSTALL_CACHE_DIR: join(nativePeerRoot, ".cache") },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return await new Promise<number | null>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", resolve);
+      });
+    };
+    assert.equal(await runNative(["install", "--linker=hoisted"], nativePeerRoot), 0);
+    assert.equal(await runNative(["update", "--linker=hoisted", "--latest", "--exact"], join(nativePeerRoot, "packages/a")), 0);
+    const nativeMemberFrozen = await runNative(["install", "--linker=hoisted", "--frozen-lockfile"], nativePeerRoot);
+    await install(target, exactPeerRoot, registry.base, ["--frozen-lockfile"], nativeMemberFrozen ?? 1);
+
+    // Root-scoped `--latest --exact` targets the root catalog and produces a frozen-valid lockfile.
+    await runGuestUpdate(target, exactPeerRoot, registry.base, ["--latest", "--exact"]);
+    assert.equal(
+      (JSON.parse(readFileSync(join(exactPeerRoot, "package.json"), "utf8")) as {
+        workspaces: { catalog: { versioned: string } };
+      }).workspaces.catalog.versioned,
+      "^2.0.0",
+    );
+    await install(target, exactPeerRoot, registry.base, ["--frozen-lockfile"]);
 
     // Explicit `bun update pkg@ver` leaves unused alias catalogs intact, and plain `bun update`
     // preserves comparator catalog ranges (`>=1.0.0 <2.0.0`) instead of narrowing them.

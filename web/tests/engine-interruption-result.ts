@@ -25,7 +25,12 @@ export function mergePhaseResults(main: PageResult, busy: PageResult): PageResul
   };
 }
 
-export function assertEngineInterruptionResult(result: Record<string, any>, benchmark: boolean, engines: readonly InterruptionEngine[] = defaultInterruptionEngines): void {
+export function assertEngineInterruptionResult(
+  result: Record<string, any>,
+  benchmark: boolean,
+  engines: readonly InterruptionEngine[] = defaultInterruptionEngines,
+  pm = false,
+): void {
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.cleanup?.safe, true, "page execution quiescence and cleanup");
   // WebDriver JSON cloning represents an absent undefined page field as null.
@@ -33,7 +38,7 @@ export function assertEngineInterruptionResult(result: Record<string, any>, benc
   assert.ok(Array.isArray(result.outcomes) && result.outcomes.length > 0, "page functional outcomes");
   assert.ok(result.outcomes.every((outcome: any) => outcome.ok === true && outcome.cleanup?.safe === true), "all page functional cases passed safely");
   assert.deepEqual(result.pageErrors ?? [], [], "page errors");
-  const expected = interruptionProofs(engines);
+  const expected = interruptionProofs(engines, pm);
   const identity = (check: { engine: string; route: string; name: string }) => JSON.stringify([check.engine, check.route, check.name]);
   assert.equal(result.checks.length, expected.length, "all selected paired and Browser/Preview1 proofs");
   const nativeStops = engines.reduce((sum, engine) => sum + nativeStopProofNames(engine).length, 0);

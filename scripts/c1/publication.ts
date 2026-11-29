@@ -197,13 +197,17 @@ export function smokeInputs(context: Pick<PublicationContext, "sourceRoot" | "ar
   for (const suffix of ["", ".build.json"]) restage(join(context.artifact, "publication", publicationGuestPaths.pm + suffix), join(output, `bun-pm.wasm${suffix}`));
   if (variant !== "matrix") return;
   const matrix = join(context.artifact, "publication-matrix");
-  for (const name of ["bun.wasm", "bun.wasm.build.json", "quickjs.wasm", "bun-jsc.wasm", "bun-jsc.wasm.build.json", "jsc-engine.wasm", "bun-browser.wasm", "bun-browser.wasm.build.json"]) {
+  for (const name of ["bun.wasm", "bun.wasm.build.json", "quickjs.wasm", "bun-jsc.wasm", "bun-jsc.wasm.build.json", "jsc-engine.wasm", "bun-browser.wasm", "bun-browser.wasm.build.json", "bun-pm.wasm", "bun-pm.wasm.build.json"]) {
     copyNew(join(output, name), join(matrix, name));
   }
 }
 export async function matrixInputs(context: PublicationContext): Promise<void> {
   const matrix = join(context.artifact, "publication-matrix");
-  const guest = prepareGuest({ kind: "single", core: readFileSync(join(matrix, "bun-browser.wasm")) }, "https://bun-artifacts.shaulavo.dev");
+  const guest = prepareGuest({
+    kind: "single",
+    core: readFileSync(join(matrix, "bun-browser.wasm")),
+    pm: readFileSync(join(matrix, "bun-pm.wasm")),
+  }, "https://bun-artifacts.shaulavo.dev");
   await verifyPublicationInputs(matrix, guest.descriptor);
 }
 
@@ -237,7 +241,7 @@ export async function publicationMatrix(context: PublicationContext, signal: Abo
   };
   const env = { ...context.env, TMPDIR: context.browserTmp, TMP: context.browserTmp, TEMP: context.browserTmp,
     BUN_WASM_INTERRUPTION_DIST: join(context.artifact, "publication-matrix"), ENGINE_INTERRUPTION_OUTPUT: publication(context, "inputs/publication-matrix.json") };
-  try { await runOwned(context.owner, { argv: [context.env.BUN_EXE ?? process.execPath, runner, "chromium", "firefox", "webkit"], cwd: context.sourceRoot, env, onLine }, local.signal, drain); }
+  try { await runOwned(context.owner, { argv: [context.env.BUN_EXE ?? process.execPath, runner, "--pm", "chromium", "firefox", "webkit"], cwd: context.sourceRoot, env, onLine }, local.signal, drain); }
   catch (error) { throw refused ?? error; }
   finally { signal.removeEventListener("abort", stop); }
   if (!observed) fail("matrix runner never reported its TMPDIR");

@@ -270,11 +270,21 @@ fn run(options: Options) -> Result<i32> {
         let module = Module::from_file(&engine, path)
             .with_context(|| format!("loading shell {}", path.display()))?;
         runtime.register_shell(&module)?;
+    } else {
+        let sibling = wasm.with_file_name("bash-web-shell.wasm");
+        if sibling.is_file() {
+            runtime.register_lazy_shell(sibling)?;
+        }
     }
     if let Some(path) = &options.env_utility {
         let module = Module::from_file(&engine, path)
             .with_context(|| format!("loading env utility {}", path.display()))?;
         runtime.register_env(&module)?;
+    } else {
+        let sibling = wasm.with_file_name("bash-web-env.wasm");
+        if sibling.is_file() {
+            runtime.register_lazy_env(sibling)?;
+        }
     }
     let thread_stack = host_stack()? + (8 << 20);
     Arc::get_mut(&mut runtime).unwrap().thread_stack = thread_stack;

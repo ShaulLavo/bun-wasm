@@ -44,6 +44,7 @@ async function bundle(out: string): Promise<void> {
 function serve(out: string, guest: Uint8Array<ArrayBuffer>, pm: Uint8Array<ArrayBuffer>) {
   const headers = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cache-Control": "no-store" };
   const asset = { kind: "single", core: { url: "/guest.wasm", bytes: guest.length, sha256: new Bun.CryptoHasher("sha256").update(guest).digest("hex") } };
+  const verifiedPm = { url: "/verified/bun-pm.wasm", bytes: pm.length, sha256: new Bun.CryptoHasher("sha256").update(pm).digest("hex") };
   const rewrittenPkg = packageFixture("rewritten-pkg", "1.0.0");
   const reviewTool = packageFixture("review-tool", "1.0.0", { bin: { "review-tool": "bin.js" } }, undefined, [
     tarEntry("package/bin.js", "#!/usr/bin/env bun\nconsole.log('review-tool-ok');\n"),
@@ -52,8 +53,13 @@ function serve(out: string, guest: Uint8Array<ArrayBuffer>, pm: Uint8Array<Array
     const url = new URL(request.url);
     const { pathname } = url;
     if (pathname === "/guest.json") return Response.json(asset, { headers });
-    if (pathname === "/guest.wasm") return new Response(guest, { headers: { ...headers, "Content-Type": "application/wasm" } });
-    if (pathname === "/bun-pm.wasm") return new Response(pm, { headers: { ...headers, "Content-Type": "application/wasm" } });
+    if (pathname === "/verified-pm.json") return Response.json(verifiedPm, { headers });
+    if (pathname === "/guest.wasm" || pathname === "/mirror/guest.wasm") {
+      return new Response(guest, { headers: { ...headers, "Content-Type": "application/wasm" } });
+    }
+    if (pathname === "/bun-pm.wasm" || pathname === "/verified/bun-pm.wasm") {
+      return new Response(pm, { headers: { ...headers, "Content-Type": "application/wasm" } });
+    }
     if (pathname === "/missing.tgz") return new Response(null, { status: 404, headers });
     if (pathname === "/tarballs/rewritten.tgz") return new Response(rewrittenPkg.archive, { headers: { ...headers, "Content-Type": "application/gzip" } });
     if (pathname === "/registry/review-tool") {
@@ -117,6 +123,7 @@ for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").spl
       expect(result.bunfigBunx.stdout.trim()).toBe("review-tool-ok");
       expect(result.bunfigBunxRepeat.exitCode, result.bunfigBunxRepeat.stderr).toBe(0);
       expect(result.bunfigBunxRepeat.stdout.trim()).toBe("review-tool-ok");
+      expect(result.mirrorCoreInstall.exitCode, result.mirrorCoreInstall.stderr).toBe(0);
       expect(result.stdin).toEqual({ exitCode: 0, stdout: "piped input\n", stderr: "", stopped: false, chunks: "piped input\n" });
       expect(result.killed.stopped).toBe(true);
       expect(result.killed.stdout).toBe("running\n");

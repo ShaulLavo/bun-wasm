@@ -562,10 +562,6 @@
     "tests/package/engine-preparation.test.ts": [
       "9579eae66dd064ce"
     ],
-    "tests/package/guest-acceptance.test.ts": [
-      "0e09ddcaa63a9da4",
-      "8b812e5448cbaf0d"
-    ],
     "tests/package/package-continuation.test.ts": [
       "1e2e69fd54190a6f",
       "8a96f8157c0db43c",
