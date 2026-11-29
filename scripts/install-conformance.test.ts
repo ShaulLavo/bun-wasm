@@ -1719,18 +1719,18 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
   assert.equal(retainedReady.length, 2, "SIGKILLed caller lease must not pin older cache tree");
 
   // Warm `--no-install` must succeed when the ready directory or entire bucket is read-only
-  // (including with a stale `.bunx-lock`), and concurrent refreshes must not evict an active
-  // caller's tree even when cache-local lease dirs start read-only or write-only, with or without `/tmp`.
+  // (including with a stale `.bunx-lock`) by writing a mount-point-independent lease in
+  // `<cache>/.bunx-leases`, must fail closed without copying private cache contents to `TMPDIR`
+  // when both cache lease directories are read-only, and must preserve a live caller when
+  // `.leases` is write-only (`0333`).
   const newestReadyDir = join(bucketDir, retainedReady.at(-1)!);
   const leasesDir = join(bucketDir, ".leases");
   const cacheRootDir = join(killedDir, "killed-cache");
   const cacheLeasesDir = join(cacheRootDir, ".bunx-leases");
   const staleLockPath = join(bucketDir, ".bunx-lock");
   const callerTmp = join(killedDir, "caller-tmp");
-  const refreshTmp = join(killedDir, "refresh-tmp");
   const guestTmp = join(killedDir, "tmp");
   mkdirSync(callerTmp, { recursive: true });
-  mkdirSync(refreshTmp, { recursive: true });
   try {
     chmodSync(newestReadyDir, 0o555);
     assert.equal(
@@ -1749,97 +1749,27 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     rmSync(staleLockPath, { force: true });
     chmodSync(newestReadyDir, 0o755);
 
-    // No `/tmp` and both cache-local lease dirs read-only: refuse unleased execution when no TMPDIR exists,
-    // and isolate execution in a private snapshot when a guest TMPDIR is provided.
+    // When both cache-local lease dirs are read-only, refuse unleased execution and never copy
+    // cache contents into `TMPDIR` or `/tmp` (whether or not a writable temp dir is provided).
     rmSync(guestTmp, { recursive: true, force: true });
     mkdirSync(cacheLeasesDir, { recursive: true });
     chmodSync(leasesDir, 0o555);
     chmodSync(cacheLeasesDir, 0o555);
     await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], killedEnv, 1);
-
-    rmSync(join(killedDir, "ready.txt"), { force: true });
-    rmSync(join(killedDir, "go.txt"), { force: true });
     const callerEnv = { ...killedEnv, TMPDIR: "/caller-tmp" };
-    const refreshEnv = { ...killedEnv, TMPDIR: "/refresh-tmp" };
-    const noTmpHold = runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], callerEnv);
-    await waitForFile(join(killedDir, "ready.txt"), "no-/tmp read-only-.leases hold-cli to start");
-    chmodSync(leasesDir, 0o755);
-    chmodSync(cacheLeasesDir, 0o755);
-    holdTags["hold-cli"] = "1.0.0";
-    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], refreshEnv)).trim(), "payload:1.0.0");
-    holdTags["hold-cli"] = "2.0.0";
-    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], refreshEnv)).trim(), "payload:2.0.0");
-    writeFileSync(join(killedDir, "go.txt"), "go");
-    assert.equal((await noTmpHold).trim(), "payload:3.0.0");
-    assert.deepEqual(readdirSync(callerTmp), [], "private bunx snapshot must be removed on exit");
+    await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], callerEnv, 1);
+    assert.deepEqual(readdirSync(callerTmp), [], "read-only cache leases must not copy cache contents into TMPDIR");
 
-    // An abruptly killed snapshot caller's `.bunx-snapshots-<hex16>/.bunx-snapshot-*` (including
-    // a partial directory interrupted immediately after mkdir) must be reclaimed on the next run,
-    // unrelated directories with similar names (top-level or nested) are never deleted, and a
-    // pre-existing read-only per-user container (simulating another OS user in shared `/tmp`)
-    // falls back to an exclusive container instead of blocking `bun x --no-install`.
-    rmSync(join(killedDir, "ready.txt"), { force: true });
-    rmSync(join(killedDir, "go.txt"), { force: true });
-    const snapshotsRoot = join(callerTmp, ".bunx-snapshots-0123456789abcdef");
-    const unrelatedTop = join(callerTmp, ".bunx-snapshot-tcp-1-project-backup");
-    const unrelatedContainer = join(callerTmp, ".bunx-snapshots-project-backup");
-    const unrelatedNested = join(snapshotsRoot, ".bunx-snapshot-tcp-1-project-backup");
-    mkdirSync(unrelatedTop, { recursive: true });
-    writeFileSync(join(unrelatedTop, "keep.txt"), "top-safe");
-    mkdirSync(unrelatedContainer, { recursive: true });
-    writeFileSync(join(unrelatedContainer, "keep.txt"), "container-safe");
-    mkdirSync(unrelatedNested, { recursive: true });
-    writeFileSync(join(unrelatedNested, "keep.txt"), "nested-safe");
-    mkdirSync(join(snapshotsRoot, ".bunx-snapshot-tcp-1-deadbeef00000001"), { recursive: true });
-    chmodSync(leasesDir, 0o555);
-    chmodSync(cacheLeasesDir, 0o555);
-    const killedSnap = spawnPmChild(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], callerEnv);
-    const killedSnapExit = new Promise<void>(resolveExit => { killedSnap.once("close", () => resolveExit()); });
-    await waitForFile(join(killedDir, "ready.txt"), "killed snapshot hold-cli to start");
-    killedSnap.kill("SIGKILL");
-    await killedSnapExit;
-    const callerContainerName = readdirSync(callerTmp).find(
-      n => n.startsWith(".bunx-snapshots-") && n !== ".bunx-snapshots-0123456789abcdef" && n !== ".bunx-snapshots-project-backup",
-    );
-    assert.ok(callerContainerName, `expected per-user snapshot container in ${callerTmp}`);
-    const callerContainer = join(callerTmp, callerContainerName);
-    assert.equal(readdirSync(callerContainer).filter(n => n.startsWith(".bunx-snapshot-tcp-")).length, 1);
-    assert.equal((await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], callerEnv)).trim(), "payload:2.0.0");
-    assert.ok(!existsSync(callerContainer), "abandoned snapshot container must be reclaimed and removed when empty");
-    assert.deepEqual(readdirSync(snapshotsRoot), [".bunx-snapshot-tcp-1-project-backup"], "abandoned and partial bunx snapshots must be reclaimed while unrelated dirs stay intact");
-    assert.equal(readFileSync(join(unrelatedTop, "keep.txt"), "utf8"), "top-safe");
-    assert.equal(readFileSync(join(unrelatedContainer, "keep.txt"), "utf8"), "container-safe");
-    assert.equal(readFileSync(join(unrelatedNested, "keep.txt"), "utf8"), "nested-safe");
-    // Simulate another OS user owning the caller's deterministic container with 0555 permissions.
-    mkdirSync(callerContainer, { recursive: true });
-    writeFileSync(join(callerContainer, "other-user.txt"), "owned-by-other");
-    chmodSync(callerContainer, 0o555);
-    assert.equal((await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], callerEnv)).trim(), "payload:2.0.0");
-    assert.equal(readFileSync(join(callerContainer, "other-user.txt"), "utf8"), "owned-by-other");
-    assert.deepEqual(
-      readdirSync(callerTmp).sort(),
-      [".bunx-snapshot-tcp-1-project-backup", ".bunx-snapshots-0123456789abcdef", ".bunx-snapshots-project-backup", callerContainerName].sort(),
-      "fallback exclusive snapshot container must be removed on exit",
-    );
-    chmodSync(callerContainer, 0o755);
-    rmSync(callerContainer, { recursive: true, force: true });
-    rmSync(unrelatedTop, { recursive: true, force: true });
-    rmSync(unrelatedContainer, { recursive: true, force: true });
-    rmSync(snapshotsRoot, { recursive: true, force: true });
-    chmodSync(leasesDir, 0o755);
+    // Two separate guests with private `/tmp` preopens sharing one cache at different mount
+    // points: when `bucket/.leases` is read-only and `<cache>/.bunx-leases` is writable, the
+    // reader's cache-local fallback lease preserves its running tree across the writer's refreshes.
     chmodSync(cacheLeasesDir, 0o755);
-
-    // Two separate guests with private `/tmp` preopens sharing one cache (even at different mount points):
-    // when both cache-local lease dirs are read-only, the reader snapshots into its private `/tmp` so
-    // the writer's refreshes cannot evict files out from under it.
     const readerRoot = join(directory, "bunx-reader-root");
     const writerRoot = join(directory, "bunx-writer-root");
     mkdirSync(join(readerRoot, "tmp"), { recursive: true });
     mkdirSync(join(writerRoot, "tmp"), { recursive: true });
     const readerEnv = { NPM_CONFIG_REGISTRY: holdBase, BUN_INSTALL_CACHE_DIR: "/cache-reader" };
     const writerEnv = { NPM_CONFIG_REGISTRY: holdBase, BUN_INSTALL_CACHE_DIR: "/cache-writer" };
-    chmodSync(leasesDir, 0o555);
-    chmodSync(cacheLeasesDir, 0o555);
     const separateTmpHold = runPm(
       target,
       readerRoot,
@@ -1850,20 +1780,19 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     );
     await waitForFile(join(readerRoot, "ready.txt"), "separate-/tmp reader hold-cli to start");
     chmodSync(leasesDir, 0o755);
-    chmodSync(cacheLeasesDir, 0o755);
-    holdTags["hold-cli"] = "3.0.0";
-    assert.equal(
-      (await runPm(target, writerRoot, ["x", "hold-cli@latest"], writerEnv, 0, [`${cacheRootDir}::/cache-writer`])).trim(),
-      "payload:3.0.0",
-    );
     holdTags["hold-cli"] = "1.0.0";
     assert.equal(
       (await runPm(target, writerRoot, ["x", "hold-cli@latest"], writerEnv, 0, [`${cacheRootDir}::/cache-writer`])).trim(),
       "payload:1.0.0",
     );
+    holdTags["hold-cli"] = "2.0.0";
+    assert.equal(
+      (await runPm(target, writerRoot, ["x", "hold-cli@latest"], writerEnv, 0, [`${cacheRootDir}::/cache-writer`])).trim(),
+      "payload:2.0.0",
+    );
     writeFileSync(join(readerRoot, "go.txt"), "go");
-    assert.equal((await separateTmpHold).trim(), "payload:2.0.0");
-    assert.deepEqual(readdirSync(join(readerRoot, "tmp")), [], "separate-/tmp snapshot must be removed on exit");
+    assert.equal((await separateTmpHold).trim(), "payload:3.0.0");
+    assert.deepEqual(readdirSync(join(readerRoot, "tmp")), [], "cache-local lease must not create temp files");
 
     // Mode 0333 (writable but unreadable) on .leases must also preserve a running caller across refreshes.
     rmSync(join(killedDir, "ready.txt"), { force: true });
@@ -1871,12 +1800,12 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     chmodSync(leasesDir, 0o333);
     const writeOnlyHold = runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], killedEnv);
     await waitForFile(join(killedDir, "ready.txt"), "0333-.leases hold-cli to start");
-    holdTags["hold-cli"] = "2.0.0";
-    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:2.0.0");
     holdTags["hold-cli"] = "3.0.0";
     assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:3.0.0");
+    holdTags["hold-cli"] = "1.0.0";
+    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:1.0.0");
     writeFileSync(join(killedDir, "go.txt"), "go");
-    assert.equal((await writeOnlyHold).trim(), "payload:1.0.0");
+    assert.equal((await writeOnlyHold).trim(), "payload:2.0.0");
   } finally {
     if (existsSync(bucketDir)) chmodSync(bucketDir, 0o755);
     if (existsSync(newestReadyDir)) chmodSync(newestReadyDir, 0o755);
