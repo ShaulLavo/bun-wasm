@@ -2,7 +2,7 @@
 
 File `0035-wasm-keep-isolated-store-project-local-with-ephemera.patch`. Class
 **WASI port**. Upstream `src/install/wasi_platform.rs`,
-`src/install/isolated_install.rs`, and
+`src/install/isolated_install.rs`, `src/install/PackageInstall.rs`, and
 `src/runtime/cli/package_manager_command.rs` at Bun revision
 `a7733435cf40429e3b35c36072769df2052b80f1`.
 
@@ -10,10 +10,12 @@ When `BUN_WASM_INSTALL_CACHE=off`, `bunwasm-pm` points `BUN_INSTALL_CACHE_DIR`
 at an ephemeral staging directory and removes it on exit. With
 `[install] linker = "isolated"` and `globalStore = true`, upstream
 `isolated_install.rs` would otherwise symlink project packages into
-`<cache_dir>/links/`, which would become dangling symlinks after exit cleanup.
+`<cache_dir>/links/`, and `--backend=symlink` would otherwise symlink package
+files into `<cache_dir>/`, leaving dangling symlinks after exit cleanup.
 Adding a WASI-only `wasi_platform::has_ephemeral_cache()` hook keeps the
-isolated store project-local (`node_modules/.bun`) whenever the cache is
-ephemeral.
+isolated store project-local (`node_modules/.bun`) and rejects
+`Method::Symlink` (falling back to the default hardlink/copyfile backend)
+whenever the cache is ephemeral.
 
 In `bun pm cache rm`, upstream opens `platform_temp_dir()` (`/tmp`) to scan for
 `.bunx-*` directories and fails the command if opening `/tmp` returns an error.
@@ -25,7 +27,7 @@ scan loop cleanly so `bun pm cache rm` succeeds after clearing the install cache
 
 | Patch or source | Class | Change |
 | --- | --- | --- |
-| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` when WASI cache is ephemeral and treat `ENOENT` on `platform_temp_dir()` as an empty bunx cache in `bun pm cache rm`. |
+| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` and `Method::Symlink` when WASI cache is ephemeral, and treat `ENOENT` on `platform_temp_dir()` as an empty bunx cache in `bun pm cache rm`. |
 
 [Parent context](bun-patch-series.md).
 

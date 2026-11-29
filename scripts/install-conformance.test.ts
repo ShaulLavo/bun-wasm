@@ -1102,20 +1102,37 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     const leakedRelTmp = readdirSync(join(relTmpDir, "tmp")).filter(entry => entry.startsWith("bun-wasm-early-pm-"));
     assert.deepEqual(leakedRelTmp, [], `leaked relative-TMPDIR staging dirs: ${leakedRelTmp.join(", ")}`);
 
-    // Isolated linker with globalStore=true and BUN_WASM_INSTALL_CACHE=off must keep its store project-local.
+    // Isolated linker with globalStore=true and BUN_WASM_INSTALL_CACHE=off must keep its store project-local,
+    // and isolated installs must load transitive dependencies through both require() and import().
     const isolatedGlobalDir = join(directory, "isolated-global-store-nocache");
     mkdirSync(isolatedGlobalDir, { recursive: true });
     writeFileSync(join(isolatedGlobalDir, "bunfig.toml"), '[install]\nlinker = "isolated"\nglobalStore = true\n');
     writeFileSync(join(isolatedGlobalDir, "package.json"), JSON.stringify({
       name: "isolated-global-store-nocache",
-      dependencies: { "is-number": "7.0.0" },
+      dependencies: { "is-odd": "3.0.1" },
     }, null, 2));
-    await runPm(target, isolatedGlobalDir, ["install"], {
+    await runPm(target, isolatedGlobalDir, ["install", "--linker=isolated"], {
       NPM_CONFIG_REGISTRY: registry.base,
       BUN_WASM_INSTALL_CACHE: "off",
     });
-    const isolatedRunOut = await runPm(target, isolatedGlobalDir, ["-e", 'console.log(require("is-number")(7))']);
-    assert.equal(isolatedRunOut.trim(), "true");
+    const isolatedRequireOut = await runPm(target, isolatedGlobalDir, ["-e", 'console.log(require("is-odd")(3))']);
+    assert.equal(isolatedRequireOut.trim(), "true");
+    const isolatedImportOut = await runPm(target, isolatedGlobalDir, ["-e", 'const mod = await import("is-odd"); console.log(mod.default(5))']);
+    assert.equal(isolatedImportOut.trim(), "true");
+
+    // `--backend=symlink` with `BUN_WASM_INSTALL_CACHE=off` must leave usable installed files after cache cleanup.
+    const symlinkBackendDir = join(directory, "symlink-backend-nocache");
+    mkdirSync(symlinkBackendDir, { recursive: true });
+    writeFileSync(join(symlinkBackendDir, "package.json"), JSON.stringify({
+      name: "symlink-backend-nocache",
+      dependencies: { "is-number": "7.0.0" },
+    }, null, 2));
+    await runPm(target, symlinkBackendDir, ["install", "--backend=symlink"], {
+      NPM_CONFIG_REGISTRY: registry.base,
+      BUN_WASM_INSTALL_CACHE: "off",
+    });
+    const symlinkBackendOut = await runPm(target, symlinkBackendDir, ["-e", 'console.log(require("is-number")(7))']);
+    assert.equal(symlinkBackendOut.trim(), "true");
 
     // `bun pm cache rm` must succeed without `/tmp` and still clear the configured cache under BUN_WASM_INSTALL_CACHE=off.
     const cacheRmNoTmpDir = join(directory, "cache-rm-no-tmp");

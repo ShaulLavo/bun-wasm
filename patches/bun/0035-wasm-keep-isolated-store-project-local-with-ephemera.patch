@@ -1,15 +1,38 @@
-From d74a2f06c1b26b01edd7f89b6310a6be317484bf Mon Sep 17 00:00:00 2001
+From 822bee150f8dbe3bedda60e6edd48ceb8ab584b0 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 29 Nov 2026 16:06:04 +0200
 Subject: [PATCH 35/35] wasm: keep isolated store project-local with ephemeral
  cache and ignore missing temp dir in pm cache rm
 
 ---
- src/install/isolated_install.rs            | 7 ++++++-
- src/install/wasi_platform.rs               | 7 +++++++
- src/runtime/cli/package_manager_command.rs | 2 ++
- 3 files changed, 15 insertions(+), 1 deletion(-)
+ src/install/PackageInstall.rs              | 11 ++++++++++-
+ src/install/isolated_install.rs            |  7 ++++++-
+ src/install/wasi_platform.rs               |  7 +++++++
+ src/runtime/cli/package_manager_command.rs |  2 ++
+ 4 files changed, 25 insertions(+), 2 deletions(-)
 
+diff --git a/src/install/PackageInstall.rs b/src/install/PackageInstall.rs
+index 2ee8de04..16d15e1f 100644
+--- a/src/install/PackageInstall.rs
++++ b/src/install/PackageInstall.rs
+@@ -144,7 +144,16 @@ impl Method {
+         match self {
+             Method::Clonefile | Method::ClonefileEachDir => cfg!(target_os = "macos"),
+             Method::Hardlink | Method::Copyfile => true,
+-            Method::Symlink => cfg!(not(windows)),
++            Method::Symlink => {
++                #[cfg(target_os = "wasi")]
++                {
++                    !crate::wasi_platform::has_ephemeral_cache()
++                }
++                #[cfg(not(target_os = "wasi"))]
++                {
++                    cfg!(not(windows))
++                }
++            }
+         }
+     }
+ }
 diff --git a/src/install/isolated_install.rs b/src/install/isolated_install.rs
 index 236b626d..ba86b76f 100644
 --- a/src/install/isolated_install.rs
