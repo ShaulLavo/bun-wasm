@@ -179,6 +179,10 @@ pub fn prepare_x(args: Vec<String>, parser: &dyn Transpiler) -> Result<(String, 
     } else {
         name.rsplit('/').next().unwrap_or(&name)
     };
+    if bin_name.is_empty() || bin_name == "." || bin_name == ".." || bin_name.contains(['/', '\\'])
+    {
+        return Err(format!("Invalid executable name: {bin_name}"));
+    }
     if input == name
         && let Some(file) = find_local_bin(&cwd, &name, bin_name, parsed.package.is_some(), parser)?
     {
@@ -227,6 +231,26 @@ fn parse_x_args(args: Vec<String>) -> Result<ParsedXArgs> {
     })
 }
 
+fn valid_package_name(name: &str) -> Result<()> {
+    let bare = name.strip_prefix('@').unwrap_or(name);
+    let segments: Vec<&str> = bare.split('/').collect();
+    let expected = if name.starts_with('@') { 2 } else { 1 };
+    if segments.len() != expected
+        || segments
+            .iter()
+            .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+    {
+        return Err(format!("Invalid package name: {name}"));
+    }
+    if !bare
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/-_.~".contains(&b))
+    {
+        return Err(format!("Invalid package name: {name}"));
+    }
+    Ok(())
+}
+
 fn split_spec(input: &str) -> Result<(String, String)> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -234,14 +258,13 @@ fn split_spec(input: &str) -> Result<(String, String)> {
     }
     let search_from = usize::from(trimmed.starts_with('@'));
     let Some(offset) = trimmed[search_from..].find('@') else {
+        valid_package_name(trimmed)?;
         return Ok((trimmed.to_owned(), "latest".to_owned()));
     };
     let at = search_from + offset;
     let name = &trimmed[..at];
+    valid_package_name(name)?;
     let range = trimmed[at + 1..].trim();
-    if name.is_empty() {
-        return Err(format!("Invalid package specifier: {input}"));
-    }
     let version = if range.is_empty() { "latest" } else { range };
     Ok((name.to_owned(), version.to_owned()))
 }
@@ -531,18 +554,29 @@ fn cache_dir(cwd: &Path, parser: &dyn Transpiler) -> PathBuf {
     resolve_cache_dir_with(cwd, configured.as_deref(), |name| std::env::var(name).ok())
 }
 
-fn registry_key() -> String {
+fn registry_key_with<F>(lookup_env: &F) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
     for key in [
         "BUN_CONFIG_REGISTRY",
         "NPM_CONFIG_REGISTRY",
         "npm_config_registry",
     ] {
-        if let Ok(val) = std::env::var(key) {
-            let trimmed = val.trim().trim_end_matches('/');
-            if !trimmed.is_empty() {
-                return trimmed.to_owned();
-            }
+        let Some(val) = lookup_env(key) else {
+            continue;
+        };
+        let trimmed = val.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
         }
+        if let Some(var) = trimmed.strip_prefix('$')
+            && let Some(expanded) = lookup_env(var.trim_matches('/'))
+            && expanded.len() > 1
+        {
+            return expanded.trim().trim_end_matches('/').to_owned();
+        }
+        return trimmed.to_owned();
     }
     DEFAULT_REGISTRY.to_owned()
 }
@@ -632,6 +666,23 @@ fn is_registry_config_env(key: &str) -> bool {
         || lower == "bun_install_global_store"
 }
 
+fn hash_env_refs<F>(hasher: &mut Sha256, tag: &[u8], vars: &BTreeSet<String>, lookup_env: &F)
+where
+    F: Fn(&str) -> Option<String>,
+{
+    for var in vars {
+        hasher.update(tag);
+        hasher.update(var.as_bytes());
+        match lookup_env(var) {
+            Some(expanded) => {
+                hasher.update(b"=1:");
+                hasher.update(expanded.as_bytes());
+            }
+            None => hasher.update(b"=0"),
+        }
+    }
+}
+
 fn bunx_cache_hash_with<F>(
     name: &str,
     range: &str,
@@ -643,7 +694,8 @@ where
     F: Fn(&str) -> Option<String>,
 {
     let mut hasher = Sha256::new();
-    hasher.update(registry_key().as_bytes());
+    let reg = registry_key_with(&lookup_env);
+    hasher.update(reg.as_bytes());
     hasher.update(b"/");
     hasher.update(name.as_bytes());
     hasher.update(b"@");
@@ -653,6 +705,8 @@ where
         hasher.update(key.as_bytes());
         hasher.update(b"=");
         hasher.update(value.as_bytes());
+        let refs = collect_bunfig_string_env_refs(core::slice::from_ref(value));
+        hash_env_refs(&mut hasher, b"\0cfgenv\0", &refs, &lookup_env);
     }
     for (label, bytes) in configs {
         hash_config_bytes(&mut hasher, label, bytes, &lookup_env);
@@ -1342,5 +1396,37 @@ mod tests {
         ]);
         assert!(bunfig_refs.contains("REVIEW_REGISTRY/URL"));
         assert!(bunfig_refs.contains("SLASHED/NAME"));
+
+        // Indirect registry override env vars must hash their expanded target values.
+        for key in [
+            "BUN_CONFIG_REGISTRY",
+            "NPM_CONFIG_REGISTRY",
+            "npm_config_registry",
+        ] {
+            let mut env_map = BTreeMap::new();
+            env_map.insert(key.to_owned(), "$REVIEW_REGISTRY/URL".to_owned());
+            let h1 = bunx_cache_hash_with("tool", "latest", &[], &env_map, |k| match k {
+                "REVIEW_REGISTRY/URL" => Some("http://127.0.0.1:1111".to_owned()),
+                other if other == key => Some("$REVIEW_REGISTRY/URL".to_owned()),
+                _ => None,
+            });
+            let h2 = bunx_cache_hash_with("tool", "latest", &[], &env_map, |k| match k {
+                "REVIEW_REGISTRY/URL" => Some("http://127.0.0.1:2222".to_owned()),
+                other if other == key => Some("$REVIEW_REGISTRY/URL".to_owned()),
+                _ => None,
+            });
+            assert_ne!(h1, h2);
+        }
+
+        // Specifier validation rejects path traversal and invalid package names.
+        assert!(split_spec("../fixture-tool").is_err());
+        assert!(split_spec("./fixture-tool").is_err());
+        assert!(split_spec("/etc/passwd").is_err());
+        assert!(split_spec("@scope/..").is_err());
+        assert!(split_spec("@scope/a/b").is_err());
+        assert_eq!(
+            split_spec("@scope/tool@1.0.0").unwrap(),
+            ("@scope/tool".to_owned(), "1.0.0".to_owned())
+        );
     }
 }

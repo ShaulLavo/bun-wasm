@@ -1451,6 +1451,37 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
         await omitReg.close();
       }
 
+      // Indirect env-var registry overrides (`NPM_CONFIG_REGISTRY`, `BUN_CONFIG_REGISTRY`,
+      // `npm_config_registry`) must invalidate the warm `bun x` cache when the target var changes.
+      for (const regEnvKey of ["NPM_CONFIG_REGISTRY", "BUN_CONFIG_REGISTRY", "npm_config_registry"] as const) {
+        const indirectDir = join(directory, `bunx-indirect-${regEnvKey.toLowerCase()}`);
+        mkdirSync(indirectDir, { recursive: true });
+        const indirectCache = `/indirect-${regEnvKey.toLowerCase()}-cache`;
+        const indOutA = await runPm(target, indirectDir, ["x", "rel-xdg-tool"], {
+          BUN_INSTALL_CACHE_DIR: indirectCache,
+          [regEnvKey]: "$REVIEW_REGISTRY/URL",
+          "REVIEW_REGISTRY/URL": xdgRelRegA.base,
+        });
+        assert.equal(indOutA.trim(), "xdg-rel:A");
+        const indOutB = await runPm(target, indirectDir, ["x", "rel-xdg-tool"], {
+          BUN_INSTALL_CACHE_DIR: indirectCache,
+          [regEnvKey]: "$REVIEW_REGISTRY/URL",
+          "REVIEW_REGISTRY/URL": xdgRelRegB.base,
+        });
+        assert.equal(indOutB.trim(), "xdg-rel:B");
+      }
+
+      // `bun x` must reject path-traversal specifiers instead of resolving packages outside `node_modules`.
+      const traversalDir = join(directory, "bunx-traversal");
+      mkdirSync(join(traversalDir, "fixture-tool"), { recursive: true });
+      mkdirSync(join(traversalDir, "node_modules"), { recursive: true });
+      writeFileSync(
+        join(traversalDir, "fixture-tool/package.json"),
+        JSON.stringify({ name: "fixture-tool", version: "1.0.0", bin: { "fixture-tool": "bin.js" } }),
+      );
+      writeFileSync(join(traversalDir, "fixture-tool/bin.js"), 'console.log("escaped");\n');
+      await runPm(target, traversalDir, ["x", "--no-install", "../fixture-tool"], {}, 1);
+
       // Escaped `cache=\${CACHE_NAME}` and quoted `"cache"=literal-cache` in `$HOME/.npmrc` must match
       // `bun pm cache` because `bun x` parses `.npmrc` with upstream `bun_ini::load_npmrc_config`.
       for (const [label, line, expectedRel] of [
