@@ -265,6 +265,10 @@ impl Runtime {
             .register_lazy(&executables::SHELL_PATHS, self.engine.clone(), path)?;
         Ok(())
     }
+
+    pub fn virtual_root(&self) -> std::path::PathBuf {
+        self.executables.virtual_root()
+    }
     /// bash-web's env utility at /bin/env and /usr/bin/env, for `#!/usr/bin/env node` bins.
     pub fn register_env(&self, module: &wasmtime::Module) -> anyhow::Result<()> {
         self.executables.register(&executables::ENV_PATHS, module)?;
@@ -402,8 +406,10 @@ pub struct Processes {
     spawn_detail: String,
     /// The memory group this process is a member of; its workers join it.
     memory_group: Option<crate::shm::MemoryGroup>,
-    /// Original guest mount prefix when a shell child remapped its mount to `/`.
-    shell_root_prefix: Option<String>,
+    /// Per-instance preopens when a shell child adds a virtual `/` mount.
+    instance_dirs: Option<Vec<(std::path::PathBuf, String)>>,
+    /// Actual Wasmtime descriptor of the virtual `/` mount, when present.
+    virtual_root_fd: Option<i32>,
 }
 
 enum AccessState {
@@ -446,7 +452,8 @@ impl Processes {
             access: HashMap::new(),
             spawn_detail: String::new(),
             memory_group: None,
-            shell_root_prefix: None,
+            instance_dirs: None,
+            virtual_root_fd: None,
         }
     }
 
@@ -455,96 +462,18 @@ impl Processes {
         self.memory_group = group;
     }
 
-    /// Record the original guest mount prefix when a shell child remapped it to `/`.
-    pub fn set_shell_root_prefix(&mut self, prefix: String) {
-        self.shell_root_prefix = Some(prefix);
+    /// Record per-instance preopens and virtual `/` descriptor for a shell child.
+    pub fn set_instance_mounts(
+        &mut self,
+        dirs: Vec<(std::path::PathBuf, String)>,
+        virtual_root_fd: i32,
+    ) {
+        self.instance_dirs = Some(dirs);
+        self.virtual_root_fd = Some(virtual_root_fd);
     }
 
-    fn unmap_shell_cwd(&self, cwd: &str) -> String {
-        let Some(prefix) = &self.shell_root_prefix else {
-            return cwd.to_owned();
-        };
-        let path = std::path::Path::new(cwd);
-        if self
-            .runtime
-            .dirs
-            .iter()
-            .any(|(_, guest)| path.strip_prefix(guest).is_ok())
-        {
-            return cwd.to_owned();
-        }
-        if cwd == "/" {
-            return prefix.clone();
-        }
-        if cwd.starts_with('/') {
-            return format!("{}{cwd}", prefix.trim_end_matches('/'));
-        }
-        cwd.to_owned()
-    }
-
-    fn unmap_shell_path_token(&self, token: &str) -> String {
-        let Some(prefix) = &self.shell_root_prefix else {
-            return token.to_owned();
-        };
-        if !token.starts_with('/') {
-            return token.to_owned();
-        }
-        let collapsed = format!("/{}", token.trim_start_matches('/'));
-        let path = std::path::Path::new(&collapsed);
-        if self
-            .runtime
-            .dirs
-            .iter()
-            .any(|(_, guest)| path.strip_prefix(guest).is_ok())
-        {
-            return token.to_owned();
-        }
-        let rel = collapsed.trim_start_matches('/');
-        if rel.is_empty() {
-            return prefix.clone();
-        }
-        let host_root = self
-            .runtime
-            .dirs
-            .iter()
-            .find(|(_, guest)| guest == prefix)
-            .map(|(host, _)| host.as_path());
-        let matches_host = token.starts_with("//")
-            || host_root.is_some_and(|root| {
-                let candidate = root.join(rel);
-                if candidate.exists() {
-                    return true;
-                }
-                let Some(parent) = candidate.parent() else {
-                    return false;
-                };
-                parent != root && parent.exists()
-            });
-        if !matches_host {
-            return token.to_owned();
-        }
-        format!("{}/{rel}", prefix.trim_end_matches('/'))
-    }
-
-    fn unmap_shell_argv(&self, argv: &mut [String]) {
-        if self.shell_root_prefix.is_none() {
-            return;
-        }
-        for arg in argv.iter_mut().skip(1) {
-            if arg.starts_with('/') {
-                *arg = self.unmap_shell_path_token(arg);
-                continue;
-            }
-            if let Some((flag, value)) = arg.split_once('=')
-                && flag.starts_with('-')
-                && value.starts_with('/')
-            {
-                let mapped = self.unmap_shell_path_token(value);
-                if mapped != value {
-                    *arg = format!("{flag}={mapped}");
-                }
-            }
-        }
+    pub fn virtual_root_fd(&self) -> Option<i32> {
+        self.virtual_root_fd
     }
 
     /// Native metadata work runs off the import stack, with caller-owned,
@@ -573,7 +502,7 @@ impl Processes {
         let id = id as i32;
         let request = Arc::new(Mutex::new(AccessState::Pending));
         let (slot, runtime, notify) = (request.clone(), self.runtime.clone(), self.notify.clone());
-        let (path, cwd) = (path.to_string(), self.unmap_shell_cwd(cwd));
+        let (path, cwd) = (path.to_string(), cwd.to_string());
         let thread = std::thread::Builder::new()
             .name("bun-wasm-access".into())
             .spawn(move || {
@@ -660,7 +589,7 @@ impl Processes {
 
     /// The preopens: host directory and guest path, in descriptor order from 3.
     pub fn dirs(&self) -> &[(std::path::PathBuf, String)] {
-        &self.runtime.dirs
+        self.instance_dirs.as_deref().unwrap_or(&self.runtime.dirs)
     }
 
     pub fn readiness(&self, fd: i32, write: bool) -> Result<(bool, bool), i32> {
@@ -784,8 +713,6 @@ impl Processes {
                 descriptors::get(&self.fds, binding.parent)?.clone(),
             );
         }
-        request.cwd = self.unmap_shell_cwd(&request.cwd);
-        self.unmap_shell_argv(&mut request.argv);
         let cwd = std::path::Path::new(&request.cwd);
         let mapped = self
             .runtime

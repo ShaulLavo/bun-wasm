@@ -443,9 +443,15 @@ struct Namespace {
     /// Each file's guest path as opened, where a guest-namespace retry starts (`links`).
     paths: HashMap<i32, String>,
     roots: links::Roots,
+    /// Actual Wasmtime descriptor of a synthetic read-only `/` preopen for shell children.
+    virtual_root: Option<i32>,
 }
 impl Namespace {
-    fn new(dirs: Vec<(std::path::PathBuf, String)>, closing: Arc<Delegated>) -> Self {
+    fn new(
+        dirs: Vec<(std::path::PathBuf, String)>,
+        closing: Arc<Delegated>,
+        virtual_root: Option<i32>,
+    ) -> Self {
         let preopens: HashSet<i32> = (3..3 + dirs.len() as i32).collect();
         Self {
             initialized: false,
@@ -456,7 +462,12 @@ impl Namespace {
                 .zip(dirs.iter().map(|(_, guest)| guest.clone()))
                 .collect(),
             roots: links::Roots::new(dirs),
+            virtual_root,
         }
+    }
+    pub(super) fn is_virtual_root(&self, fd: i32) -> bool {
+        self.virtual_root
+            .is_some_and(|root| self.files.get(&fd) == Some(&root))
     }
     /// Wasmtime's descriptor for preopen `index`, while some guest descriptor still holds it.
     fn root_fd(&self, index: usize) -> Option<i32> {
@@ -528,6 +539,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
     let namespace = Arc::new(Mutex::new(Namespace::new(
         store.data().processes.dirs().to_vec(),
         close.clone(),
+        store.data().processes.virtual_root_fd(),
     )));
     let read = original(linker, store, "fd_read")?;
     let write = original(linker, store, "fd_write")?;
@@ -845,7 +857,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             args[0] = Val::I32(actual);
             let mut result = call_values(&open, &mut caller, &args)?;
             let mut guest = None;
-            if result == links::PERM {
+            if result == links::PERM || (result != 0 && state.is_virtual_root(fd)) {
                 args[0] = Val::I32(fd);
                 let guests;
                 (result, guests) = links::retry(

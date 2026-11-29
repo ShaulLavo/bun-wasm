@@ -715,7 +715,11 @@ fn path_call(
     };
     let mut result = call_values(delegate, caller, &call)?;
     let mut guests = Vec::new();
-    if result == PERM {
+    let touches_virtual_root = op
+        .paths
+        .iter()
+        .any(|arg| namespace.is_virtual_root(args[arg.fd].unwrap_i32()));
+    if result == PERM || (result != 0 && touches_virtual_root) {
         (result, guests) = retry(namespace, caller, again, scratch, op, &args)?;
     }
     if result == 0 && op.name == RENAME {
@@ -1044,7 +1048,7 @@ fn install_readlink(
             };
             let args = [actual, path, length, buf, capacity, out].map(Val::I32);
             let result = call_values(&delegate, &mut caller, &args)?;
-            if result != PERM {
+            if result != PERM && !(result != 0 && state.is_virtual_root(fd)) {
                 return Ok(result);
             }
             // cap-std reads no absolute target: read it here, as written.
@@ -1103,7 +1107,7 @@ fn install_symlink(
             };
             let args = [target, target_length, actual, path, length].map(Val::I32);
             let result = call_values(&delegate, &mut caller, &args)?;
-            if result != PERM {
+            if result != PERM && !(result != 0 && state.is_virtual_root(fd)) {
                 return Ok(result);
             }
             // cap-std creates no absolute target: store it as written, under the link's
@@ -1116,6 +1120,9 @@ fn install_symlink(
                 Ok(resolved) => resolved,
                 Err(errno) => return Ok(errno),
             };
+            if state.virtual_root == Some(3 + resolved.root as i32) {
+                return Ok(PERM);
+            }
             let Some(dir) = state.roots.dir(resolved.root) else {
                 return Ok(PERM);
             };

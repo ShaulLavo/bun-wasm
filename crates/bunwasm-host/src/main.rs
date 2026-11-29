@@ -346,59 +346,6 @@ fn run_instance(
     run_module_instance(process_admission, &module, argv, env, stdio, None, false)
 }
 
-/// When launching `bash-web-shell.wasm` without a `/` preopen (such as the
-/// default `cwd` mount or `--dir HOST::/project`), map the deepest matching
-/// preopen to `/` for the shell child and return `(index, guest_prefix, remapped_cwd)`.
-fn shell_root_remap(dirs: &[(PathBuf, String)], cwd: &str) -> Option<(usize, String, String)> {
-    if dirs.iter().any(|(_, guest)| guest == "/") {
-        return None;
-    }
-    let cwd_path = Path::new(cwd);
-    let (index, guest, rest) = dirs
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (_, guest))| {
-            let rest = cwd_path.strip_prefix(guest).ok()?;
-            Some((guest.len(), index, guest, rest))
-        })
-        .max_by_key(|(len, _, _, _)| *len)
-        .map(|(_, index, guest, rest)| (index, guest.clone(), rest))?;
-    let remapped_cwd = if rest.as_os_str().is_empty() {
-        "/".to_owned()
-    } else {
-        format!("/{}", rest.to_string_lossy())
-    };
-    Some((index, guest, remapped_cwd))
-}
-
-fn remap_shell_env(env: &mut Vec<(String, String)>, guest_prefix: &str, remapped_cwd: &str) {
-    let prefix = guest_prefix.trim_end_matches('/');
-    let mut saw_pwd = false;
-    for (key, value) in env.iter_mut() {
-        if key == "PWD" {
-            *value = remapped_cwd.to_owned();
-            saw_pwd = true;
-            continue;
-        }
-        if key != "PATH" {
-            continue;
-        }
-        let mut remapped = Vec::new();
-        for entry in value.split(':') {
-            if let Some(rest) = entry.strip_prefix(prefix)
-                && rest.starts_with('/')
-            {
-                remapped.push(rest.to_owned());
-            }
-            remapped.push(entry.to_owned());
-        }
-        *value = remapped.join(":");
-    }
-    if !saw_pwd {
-        env.push(("PWD".into(), remapped_cwd.to_owned()));
-    }
-}
-
 fn run_module_instance(
     process_admission: process::AdmittedProcess,
     module: &Module,
@@ -413,26 +360,27 @@ fn run_module_instance(
     if !env.iter().any(|(k, _)| k == "BUN_WASM_STACK_KIB") {
         env.push(("BUN_WASM_STACK_KIB".into(), GUEST_STACK_KIB.into()));
     }
-    let mut cwd = env
+    let cwd = env
         .iter()
         .find(|(key, _)| key == "PWD")
         .map_or_else(|| "/".into(), |(_, value)| value.clone());
-    let shell_remap = is_shell
-        .then(|| shell_root_remap(&runtime.dirs, &cwd))
-        .flatten();
-    if let Some((_, ref guest_prefix, ref remapped_cwd)) = shell_remap {
-        remap_shell_env(&mut env, guest_prefix, remapped_cwd);
-        cwd = remapped_cwd.clone();
-    }
+    let mut dirs = runtime.dirs.clone();
+    let virtual_root_fd = if is_shell && !dirs.iter().any(|(_, guest)| guest == "/") {
+        dirs.insert(0, (runtime.virtual_root(), "/".into()));
+        Some(3)
+    } else {
+        None
+    };
     let mut wasi = WasiCtxBuilder::new();
     wasi.args(&argv).envs(&env);
     stdio.install(&mut wasi, cancel.clone());
-    for (index, (host, guest)) in runtime.dirs.iter().enumerate() {
-        let mount_guest = match shell_remap {
-            Some((remap_index, _, _)) if remap_index == index => "/",
-            _ => guest.as_str(),
+    for (index, (host, guest)) in dirs.iter().enumerate() {
+        let (dir_perms, file_perms) = if virtual_root_fd == Some(3 + index as i32) {
+            (DirPerms::READ, FilePerms::empty())
+        } else {
+            (DirPerms::all(), FilePerms::all())
         };
-        wasi.preopened_dir(host, mount_guest, DirPerms::all(), FilePerms::all())
+        wasi.preopened_dir(host, guest, dir_perms, file_perms)
             .with_context(|| format!("preopening {}", host.display()))?;
     }
     let selected = runtime.module_for(&argv, module)?;
@@ -449,8 +397,8 @@ fn run_module_instance(
     let memory_limit = stdio.memory_limit;
     let mut processes = process::Processes::new(process_admission, stdio, net.notify());
     processes.join_memory_group(member.as_ref().map(shm::MemberLease::group));
-    if let Some((_, guest_prefix, _)) = shell_remap {
-        processes.set_shell_root_prefix(guest_prefix);
+    if let Some(root_fd) = virtual_root_fd {
+        processes.set_instance_mounts(dirs, root_fd);
     }
     let watches = fs_watch::Watches::new(net.notify());
     let host = Host {

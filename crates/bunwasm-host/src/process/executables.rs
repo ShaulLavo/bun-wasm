@@ -166,8 +166,16 @@ impl Executables {
         };
         fs::create_dir_all(executables.root.join("opt/bun"))?;
         fs::create_dir_all(executables.root.join("usr/bin"))?;
+        fs::create_dir_all(executables.root.join(".virtual-root"))?;
         executables.register(&DEFAULT_PATHS, module)?;
         Ok(executables)
+    }
+
+    /// An empty directory mounted read-only at `/` for shell children when the
+    /// launcher has no `/` preopen; `wasi::links` routes paths beneath real
+    /// preopens to their owning descriptors.
+    pub fn virtual_root(&self) -> PathBuf {
+        self.root.join(".virtual-root")
     }
 
     pub fn register(&self, paths: &[&str], module: &wasmtime::Module) -> io::Result<()> {
