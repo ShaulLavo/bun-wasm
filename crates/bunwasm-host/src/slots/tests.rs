@@ -955,6 +955,8 @@ fn preview1_poll_reports_process_readiness_hangup_and_regular_files() {
         assert_eq!(f.word(128), 1);
         assert_eq!(f.word(2048), 42);
         assert_eq!(f.word(2056) & 0xffff, 0);
+        assert!(u64::from_le_bytes(f.bytes(2064, 8).try_into().unwrap()) > 0);
+        assert_eq!(f.bytes(2072, 2), &0u16.to_le_bytes());
         assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", write), 0);
         assert_eq!(
             f.call("wasi_snapshot_preview1", "poll_oneoff", (512, 2048, 1, 128)),
@@ -965,6 +967,56 @@ fn preview1_poll_reports_process_readiness_hangup_and_regular_files() {
         assert_eq!(f.bytes(2072, 2), &1u16.to_le_bytes());
         assert_eq!(f.bytes(512, 96), subscriptions);
     }
+}
+
+#[test]
+fn preview1_poll_reports_regular_file_nbytes_and_eof_hangup() {
+    let root =
+        std::env::temp_dir().join(format!("bun-wasm-poll-regular-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let _scratch = Scratch(root.clone());
+    std::fs::write(root.join("five.txt"), b"hello").unwrap();
+
+    let mut f = Fixture::at(&root);
+    let fd = open_read_only(&mut f, b"five.txt");
+
+    let mut sub = [0u8; 48];
+    sub[..8].copy_from_slice(&77u64.to_le_bytes());
+    sub[8] = 1; // FD_READ
+    sub[16..20].copy_from_slice(&fd.to_le_bytes());
+    f.write(512, &sub);
+
+    // Before reading: nonzero readiness count and no hangup.
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "poll_oneoff", (512, 2048, 1, 128)),
+        0
+    );
+    assert_eq!(f.word(128), 1);
+    assert_eq!(u64::from_le_bytes(f.bytes(2048, 8).try_into().unwrap()), 77);
+    assert_eq!(f.bytes(2056, 2), &0u16.to_le_bytes());
+    assert!(u64::from_le_bytes(f.bytes(2064, 8).try_into().unwrap()) > 0);
+    assert_eq!(f.bytes(2072, 2), &0u16.to_le_bytes());
+
+    // Read all 5 bytes to reach EOF.
+    f.iovec(4096, 5);
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_read", (fd, 32, 1, 132)),
+        0
+    );
+    assert_eq!(f.word(132), 5);
+    assert_eq!(f.bytes(4096, 5), b"hello");
+
+    // At EOF: nonzero readiness count and FD_READWRITE_HANGUP (1).
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "poll_oneoff", (512, 2048, 1, 128)),
+        0
+    );
+    assert_eq!(f.word(128), 1);
+    assert_eq!(u64::from_le_bytes(f.bytes(2048, 8).try_into().unwrap()), 77);
+    assert_eq!(f.bytes(2056, 2), &0u16.to_le_bytes());
+    assert!(u64::from_le_bytes(f.bytes(2064, 8).try_into().unwrap()) > 0);
+    assert_eq!(f.bytes(2072, 2), &1u16.to_le_bytes());
 }
 
 #[test]

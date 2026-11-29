@@ -554,14 +554,15 @@ fn poll_oneoff(
         for sub in subscriptions.as_chunks::<48>().0.iter() {
             if process(sub, caller.data()) {
                 let fd = i32::from_le_bytes(sub[16..20].try_into().unwrap());
-                let readiness = caller.data().processes.readiness(fd, sub[8] == 2);
-                if !matches!(readiness, Ok((false, false))) {
+                let readiness = caller.data().processes.poll_readiness(fd, sub[8] == 2);
+                if !matches!(readiness, Ok((false, false, _))) {
                     let mut event = [0; 32];
                     event[..8].copy_from_slice(&sub[..8]);
                     event[10] = sub[8];
                     match readiness {
-                        Ok((_, hungup)) => {
-                            event[24..26].copy_from_slice(&u16::from(hungup).to_le_bytes())
+                        Ok((_, hungup, nbytes)) => {
+                            event[16..24].copy_from_slice(&nbytes.to_le_bytes());
+                            event[24..26].copy_from_slice(&u16::from(hungup).to_le_bytes());
                         }
                         Err(error) => event[8..10].copy_from_slice(&(-error as u16).to_le_bytes()),
                     }

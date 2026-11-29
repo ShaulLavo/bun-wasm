@@ -64,6 +64,12 @@ fn set_fd_status_flags(file: &std::fs::File, append: bool, nonblock: bool) -> bo
     unsafe { libc::fcntl(raw, libc::F_SETFL, next) >= 0 }
 }
 
+fn file_at_eof(file: &mut std::fs::File) -> Result<bool, i32> {
+    let size = file.metadata().map_err(|_| IO)?.len();
+    let pos = file.stream_position().map_err(|_| IO)?;
+    Ok(size.saturating_sub(pos) == 0)
+}
+
 fn unix_ns(secs: i64, nsecs: i64) -> u64 {
     if secs < 0 {
         return 0;
@@ -281,13 +287,43 @@ impl Endpoint {
                 .pipe
                 .as_ref()
                 .map_or((true, false), Pipe::write_readiness),
-            (Stream::File { rights, .. }, false) => {
-                (rights.lock().unwrap().base & RIGHT_READ != 0, false)
+            (Stream::File { open, rights }, false) => {
+                if rights.lock().unwrap().base & RIGHT_READ == 0 {
+                    return (false, false);
+                }
+                let mut file = open.file.lock().unwrap();
+                (true, file_at_eof(&mut file).unwrap_or(false))
             }
             (Stream::File { rights, .. }, true) => {
                 (rights.lock().unwrap().base & RIGHT_WRITE != 0, false)
             }
             _ => (false, false),
+        }
+    }
+
+    pub fn poll_readiness(
+        &self,
+        write: bool,
+        notify: &Arc<Notify>,
+    ) -> Result<(bool, bool, u64), i32> {
+        match (&self.stream, write) {
+            (Stream::File { open, rights }, false) => {
+                if rights.lock().unwrap().base & RIGHT_READ == 0 {
+                    return Err(NOTCAPABLE);
+                }
+                let mut file = open.file.lock().unwrap();
+                Ok((true, file_at_eof(&mut file)?, 1))
+            }
+            (Stream::File { rights, .. }, true) => {
+                if rights.lock().unwrap().base & RIGHT_WRITE == 0 {
+                    return Err(NOTCAPABLE);
+                }
+                Ok((true, false, 1))
+            }
+            _ => {
+                let (ready, hungup) = self.readiness(write, notify);
+                Ok((ready, hungup, u64::from(ready)))
+            }
         }
     }
 

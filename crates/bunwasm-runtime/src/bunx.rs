@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -61,7 +62,7 @@ fn find_ancestor_file(cwd: &Path, filename: &str) -> Option<PathBuf> {
 /// Spawns `<current-bun> install` in `cwd` (routed by the host to `bun-pm.wasm`)
 /// and waits for completion.
 pub fn run_bun_install(cwd: &Path, silent: bool, config_path: Option<&Path>) -> i32 {
-    run_bun_install_with_cache(cwd, silent, config_path, None, None, false)
+    run_bun_install_with_cache(cwd, silent, config_path, None, None, false, false)
 }
 
 fn run_bun_install_with_cache(
@@ -71,11 +72,15 @@ fn run_bun_install_with_cache(
     project_npmrc: Option<&Path>,
     cache_dir: Option<&Path>,
     bunx_staging: bool,
+    no_cache: bool,
 ) -> i32 {
     let (executable, argv0) = resolve_install_executable();
     let mut argv = vec![argv0, "install".to_owned()];
     if silent {
         argv.push("--silent".to_owned());
+    }
+    if no_cache {
+        argv.push("--no-cache".to_owned());
     }
     if let Some(config) = config_path {
         argv.push(format!("--config={}", config.to_string_lossy()));
@@ -172,9 +177,10 @@ fn run_bun_install_with_cache(
 pub fn prepare_x(args: Vec<String>, parser: &dyn Transpiler) -> Result<(String, Vec<String>)> {
     let parsed = parse_x_args(args)?;
     let input = parsed.package.as_deref().unwrap_or(&parsed.binary);
-    let (name, range) = split_spec(input)?;
+    let (name, range, explicit_version) = split_spec(input)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let bin_name = if parsed.package.is_some() {
+    let explicit_package = parsed.package.is_some();
+    let bin_name = if explicit_package {
         parsed.binary.as_str()
     } else {
         name.rsplit('/').next().unwrap_or(&name)
@@ -183,17 +189,24 @@ pub fn prepare_x(args: Vec<String>, parser: &dyn Transpiler) -> Result<(String, 
     {
         return Err(format!("Invalid executable name: {bin_name}"));
     }
-    if input == name
-        && let Some(file) = find_local_bin(&cwd, &name, bin_name, parsed.package.is_some(), parser)?
+    if !explicit_version
+        && input == name
+        && let Some(file) = find_local_bin(&cwd, &name, bin_name, explicit_package, parser)?
     {
         return Ok((file.to_string_lossy().into_owned(), parsed.rest));
     }
-    let destination =
-        ensure_bunx_install(&cwd, &name, &range, bin_name, parsed.no_install, parser)?;
+    let destination = ensure_bunx_install(
+        &cwd,
+        &name,
+        &range,
+        explicit_version,
+        bin_name,
+        parsed.no_install,
+        parser,
+    )?;
     let base = destination.join("node_modules").join(&name);
     let meta = read_json(&base.join("package.json"), parser)?;
-    let requested = parsed.package.as_ref().map(|_| bin_name);
-    let file = package_binary(&meta, &base, requested)?
+    let file = package_binary(&meta, &base, bin_name, explicit_package)?
         .ok_or_else(|| format!("Could not determine executable for package {name}"))?;
     Ok((file.to_string_lossy().into_owned(), parsed.rest))
 }
@@ -251,7 +264,7 @@ fn valid_package_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn split_spec(input: &str) -> Result<(String, String)> {
+fn split_spec(input: &str) -> Result<(String, String, bool)> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err("Empty package specifier".into());
@@ -259,14 +272,45 @@ fn split_spec(input: &str) -> Result<(String, String)> {
     let search_from = usize::from(trimmed.starts_with('@'));
     let Some(offset) = trimmed[search_from..].find('@') else {
         valid_package_name(trimmed)?;
-        return Ok((trimmed.to_owned(), "latest".to_owned()));
+        return Ok((trimmed.to_owned(), "latest".to_owned(), false));
     };
     let at = search_from + offset;
     let name = &trimmed[..at];
     valid_package_name(name)?;
     let range = trimmed[at + 1..].trim();
-    let version = if range.is_empty() { "latest" } else { range };
-    Ok((name.to_owned(), version.to_owned()))
+    if range.is_empty() {
+        return Ok((name.to_owned(), "latest".to_owned(), false));
+    }
+    Ok((name.to_owned(), range.to_owned(), true))
+}
+
+fn is_dist_tag(range: &str) -> bool {
+    let bytes = range.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if matches!(
+        first,
+        b'=' | b'>' | b'<' | b'^' | b'~' | b'*' | b'|' | b'.' | b'/'
+    ) {
+        return false;
+    }
+    if bytes
+        .iter()
+        .any(|b| b.is_ascii_whitespace() || matches!(b, b'|' | b'/' | b':'))
+    {
+        return false;
+    }
+    if first == b'x' || first == b'X' {
+        return bytes.len() > 1 && bytes[1] != b'.';
+    }
+    if first == b'v' && bytes.get(1).is_some_and(u8::is_ascii_digit) {
+        return false;
+    }
+    if first.is_ascii_digit() {
+        return false;
+    }
+    !range.ends_with(".tgz") && !range.ends_with(".tar.gz")
 }
 
 fn find_local_bin(
@@ -286,8 +330,7 @@ fn find_local_bin(
             continue;
         }
         let meta = read_json(&base.join("package.json"), parser)?;
-        let requested = explicit_package.then_some(bin_name);
-        if let Some(file) = package_binary(&meta, &base, requested)? {
+        if let Some(file) = package_binary(&meta, &base, bin_name, explicit_package)? {
             return Ok(Some(file));
         }
     }
@@ -871,6 +914,7 @@ fn ensure_bunx_install(
     cwd: &Path,
     name: &str,
     range: &str,
+    explicit_version: bool,
     bin_name: &str,
     no_install: bool,
     parser: &dyn Transpiler,
@@ -888,7 +932,8 @@ fn ensure_bunx_install(
     let cache_root = cache_dir(cwd, parser);
     let cache = cache_root.join("bunx");
     let bucket = cache.join(hash);
-    if let Some(ready) = find_ready_entry(&bucket, name) {
+    let force_fresh = !no_install && explicit_version && is_dist_tag(range);
+    if !force_fresh && let Some(ready) = find_ready_entry(&bucket, name) {
         return Ok(ready);
     }
     if no_install {
@@ -907,6 +952,7 @@ fn ensure_bunx_install(
         range,
         bunfig.as_deref(),
         npmrc.as_deref(),
+        force_fresh,
     );
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
@@ -915,6 +961,22 @@ fn ensure_bunx_install(
 }
 
 const BUNX_ENTRY_PREFIX: &str = "ready-";
+
+fn ready_entry_gen(file_name: &str) -> Option<u64> {
+    let rest = file_name.strip_prefix(BUNX_ENTRY_PREFIX)?;
+    let (hex_gen, _) = rest.split_once('-')?;
+    if hex_gen.len() != 16 {
+        return None;
+    }
+    u64::from_str_radix(hex_gen, 16).ok()
+}
+
+fn ready_entry_order(file_name: &str) -> (u8, u64, &str) {
+    match ready_entry_gen(file_name) {
+        Some(generation) => (1, generation, file_name),
+        None => (0, 0, file_name),
+    }
+}
 
 fn find_ready_entry(bucket: &Path, name: &str) -> Option<PathBuf> {
     if is_bunx_ready(bucket, name) {
@@ -933,34 +995,58 @@ fn find_ready_entry(bucket: &Path, name: &str) -> Option<PathBuf> {
         if !is_bunx_ready(&path, name) {
             continue;
         }
-        if best
+        let is_newer = best
             .as_ref()
-            .is_none_or(|(current, _)| file_name < *current)
-        {
+            .is_none_or(|(current, _)| ready_entry_order(&file_name) > ready_entry_order(current));
+        if is_newer {
             best = Some((file_name, path));
         }
     }
     best.map(|(_, path)| path)
 }
 
+fn next_ready_generation(bucket: &Path) -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .max(1);
+    let max_existing = fs::read_dir(bucket)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| ready_entry_gen(&name))
+        .max()
+        .unwrap_or(0);
+    now.max(max_existing.saturating_add(1))
+}
+
 /// Publish a finished staging directory as a uniquely named, immutable child under `bucket`.
 /// Because ready entries are never moved, overwritten, or deleted, concurrent publishers and
 /// corrupt pre-existing bucket contents require no lockfiles and cannot disrupt active callers.
-fn publish_staging(staging: &Path, bucket: &Path, name: &str) -> Result<PathBuf> {
-    if let Some(ready) = find_ready_entry(bucket, name) {
+fn publish_staging(
+    staging: &Path,
+    bucket: &Path,
+    name: &str,
+    force_fresh: bool,
+) -> Result<PathBuf> {
+    if !force_fresh && let Some(ready) = find_ready_entry(bucket, name) {
         return Ok(ready);
     }
     fs::create_dir_all(bucket).map_err(|e| e.to_string())?;
+    let generation = next_ready_generation(bucket);
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let target = bucket.join(format!(
-        "{BUNX_ENTRY_PREFIX}{:x}",
+        "{BUNX_ENTRY_PREFIX}{generation:016x}-{:016x}",
         u64::from_le_bytes(random)
     ));
     fs::rename(staging, &target).map_err(|e| e.to_string())?;
     Ok(target)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn install_into_staging(
     staging: &Path,
     bucket: &Path,
@@ -969,10 +1055,19 @@ fn install_into_staging(
     range: &str,
     bunfig: Option<&Path>,
     npmrc: Option<&Path>,
+    force_fresh: bool,
 ) -> Result<PathBuf> {
     let manifest = json!({ "dependencies": { name: range } }).to_string();
     fs::write(staging.join("package.json"), manifest).map_err(|e| e.to_string())?;
-    let code = run_bun_install_with_cache(staging, true, bunfig, npmrc, Some(cache_root), true);
+    let code = run_bun_install_with_cache(
+        staging,
+        true,
+        bunfig,
+        npmrc,
+        Some(cache_root),
+        true,
+        force_fresh,
+    );
     if code != 0 {
         return Err(format!("Failed to install {name}@{range} (exit {code})"));
     }
@@ -984,7 +1079,7 @@ fn install_into_staging(
         ));
     }
     fs::write(staging.join(BUNX_READY_MARKER), b"").map_err(|e| e.to_string())?;
-    publish_staging(staging, bucket, name)
+    publish_staging(staging, bucket, name, force_fresh)
 }
 
 fn decode_graph_value(value: &Value, nodes: &[Value], depth: usize) -> Result<Value> {
@@ -1093,13 +1188,26 @@ fn binary_entries(meta: &Value, base: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(entries)
 }
 
-fn package_binary(meta: &Value, base: &Path, requested: Option<&str>) -> Result<Option<PathBuf>> {
+fn package_binary(
+    meta: &Value,
+    base: &Path,
+    bin_name: &str,
+    explicit: bool,
+) -> Result<Option<PathBuf>> {
     let bins = binary_entries(meta, base)?;
+    if let Some((_, file)) = bins
+        .iter()
+        .find(|(bin, file)| bin == bin_name && base.join(file).is_file())
+    {
+        return Ok(Some(base.join(file)));
+    }
+    if explicit {
+        return Ok(None);
+    }
     Ok(bins
         .iter()
-        .find(|(bin, file)| requested.is_none_or(|name| bin == name) && base.join(file).is_file())
         .map(|(_, file)| base.join(file))
-        .filter(|file| file.is_file()))
+        .find(|file| file.is_file()))
 }
 
 #[cfg(test)]
@@ -1129,7 +1237,7 @@ mod tests {
         make_staged(&existing, "demo", "winner");
         let loser = root.join(".staging-loser");
         make_staged(&loser, "demo", "loser");
-        let returned = publish_staging(&loser, &bucket, "demo").unwrap();
+        let returned = publish_staging(&loser, &bucket, "demo", false).unwrap();
         assert_eq!(returned, existing);
         let kept = fs::read_to_string(existing.join("node_modules/demo/package.json")).unwrap();
         assert!(kept.contains("winner"));
@@ -1142,7 +1250,7 @@ mod tests {
         fs::write(corrupt.join("ready-broken/package.json"), "{}").unwrap();
         let fresh = root.join(".staging-fresh");
         make_staged(&fresh, "demo", "fresh");
-        let published = publish_staging(&fresh, &corrupt, "demo").unwrap();
+        let published = publish_staging(&fresh, &corrupt, "demo", false).unwrap();
         let replaced =
             fs::read_to_string(published.join("node_modules/demo/package.json")).unwrap();
         assert!(replaced.contains("fresh"));
@@ -1150,6 +1258,26 @@ mod tests {
             find_ready_entry(&corrupt, "demo").as_deref(),
             Some(published.as_path())
         );
+
+        // 3. Forced refresh (explicit dist-tags) publishes a newer generation beside existing
+        // ready entries and advances `find_ready_entry` to the newest published entry.
+        let refresh_v1 = root.join(".staging-v1");
+        make_staged(&refresh_v1, "demo", "v1");
+        let pub_v1 = publish_staging(&refresh_v1, &bucket, "demo", true).unwrap();
+        assert_eq!(
+            find_ready_entry(&bucket, "demo").as_deref(),
+            Some(pub_v1.as_path())
+        );
+        let refresh_v2 = root.join(".staging-v2");
+        make_staged(&refresh_v2, "demo", "v2");
+        let pub_v2 = publish_staging(&refresh_v2, &bucket, "demo", true).unwrap();
+        assert_ne!(pub_v1, pub_v2);
+        assert_eq!(
+            find_ready_entry(&bucket, "demo").as_deref(),
+            Some(pub_v2.as_path())
+        );
+        let newest = fs::read_to_string(pub_v2.join("node_modules/demo/package.json")).unwrap();
+        assert!(newest.contains("v2"));
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1202,7 +1330,7 @@ mod tests {
             let start = Arc::clone(&barrier);
             handles.push(std::thread::spawn(move || {
                 start.wait();
-                let published = publish_staging(&staging, &target, "demo").unwrap();
+                let published = publish_staging(&staging, &target, "demo", false).unwrap();
                 if staging.exists() {
                     let _ = fs::remove_dir_all(&staging);
                 }
@@ -1471,7 +1599,55 @@ mod tests {
         assert!(split_spec("@scope/a/b").is_err());
         assert_eq!(
             split_spec("@scope/tool@1.0.0").unwrap(),
-            ("@scope/tool".to_owned(), "1.0.0".to_owned())
+            ("@scope/tool".to_owned(), "1.0.0".to_owned(), true)
         );
+        assert_eq!(
+            split_spec("review-cli").unwrap(),
+            ("review-cli".to_owned(), "latest".to_owned(), false)
+        );
+        assert_eq!(
+            split_spec("review-cli@latest").unwrap(),
+            ("review-cli".to_owned(), "latest".to_owned(), true)
+        );
+        assert!(is_dist_tag("latest"));
+        assert!(is_dist_tag("next"));
+        assert!(is_dist_tag("canary-1"));
+        assert!(is_dist_tag("vnext"));
+        assert!(!is_dist_tag("1.0.0"));
+        assert!(!is_dist_tag("^1.0.0"));
+        assert!(!is_dist_tag("v1.0.0"));
+        assert!(!is_dist_tag("x"));
+        assert!(!is_dist_tag("1.x"));
+        assert!(!is_dist_tag("*"));
+        assert!(!is_dist_tag("file:./pkg"));
+        assert!(!is_dist_tag("https://example.com/pkg.tgz"));
+
+        // Multi-bin selection prefers the bin matching the package name, while explicit -p requires an exact match.
+        let bin_root = std::env::temp_dir().join(format!("bunx-bin-select-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&bin_root);
+        fs::create_dir_all(&bin_root).unwrap();
+        fs::write(bin_root.join("aaa.js"), "").unwrap();
+        fs::write(bin_root.join("review-cli.js"), "").unwrap();
+        let meta = json!({
+            "name": "review-cli",
+            "bin": { "aaa": "aaa.js", "review-cli": "review-cli.js" }
+        });
+        assert_eq!(
+            package_binary(&meta, &bin_root, "review-cli", false).unwrap(),
+            Some(bin_root.join("review-cli.js"))
+        );
+        assert_eq!(
+            package_binary(&meta, &bin_root, "aaa", true).unwrap(),
+            Some(bin_root.join("aaa.js"))
+        );
+        assert_eq!(
+            package_binary(&meta, &bin_root, "missing", true).unwrap(),
+            None
+        );
+        assert_eq!(
+            package_binary(&meta, &bin_root, "other", false).unwrap(),
+            Some(bin_root.join("aaa.js"))
+        );
+        let _ = fs::remove_dir_all(&bin_root);
     }
 }

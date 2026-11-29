@@ -599,12 +599,12 @@ impl Processes {
         self.instance_dirs.as_deref().unwrap_or(&self.runtime.dirs)
     }
 
-    pub fn readiness(&self, fd: i32, write: bool) -> Result<(bool, bool), i32> {
+    pub fn poll_readiness(&self, fd: i32, write: bool) -> Result<(bool, bool, u64), i32> {
         let endpoint = descriptors::get(&self.fds, fd)?;
         if endpoint.fdstat().2 & (1u64 << if write { 6 } else { 1 }) == 0 {
             return Err(NOTCAPABLE);
         }
-        Ok(endpoint.readiness(write, &self.notify))
+        endpoint.poll_readiness(write, &self.notify)
     }
 
     pub fn inherited_fd(&self, index: u32) -> i32 {

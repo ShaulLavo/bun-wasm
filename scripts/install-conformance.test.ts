@@ -1520,6 +1520,54 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
         await bomReg.close();
       }
 
+      // `bun x` must prefer the bin matching the package name on multi-bin packages, honor explicit
+      // `-p <pkg> <bin>`, and refresh explicit dist-tags (`pkg@latest`) without reusing a stale cache
+      // unless `--no-install` is passed.
+      const multiBinReg = await createRegistry([
+        packageFixture(
+          "review-cli",
+          "1.0.0",
+          { bin: { aaa: "aaa.js", "review-cli": "review-cli.js" } },
+          "module.exports = 1;\n",
+          [
+            tarEntry("package/aaa.js", '#!/usr/bin/env bun\nconsole.log("aaa:1.0.0");\n'),
+            tarEntry("package/review-cli.js", '#!/usr/bin/env bun\nconsole.log("review-cli:1.0.0");\n'),
+          ],
+        ),
+        packageFixture(
+          "review-cli",
+          "2.0.0",
+          { bin: { aaa: "aaa.js", "review-cli": "review-cli.js" } },
+          "module.exports = 2;\n",
+          [
+            tarEntry("package/aaa.js", '#!/usr/bin/env bun\nconsole.log("aaa:2.0.0");\n'),
+            tarEntry("package/review-cli.js", '#!/usr/bin/env bun\nconsole.log("review-cli:2.0.0");\n'),
+          ],
+        ),
+      ]);
+      try {
+        multiBinReg.latest.set("review-cli", "1.0.0");
+        const distTagDir = join(directory, "bunx-multibin-disttag");
+        mkdirSync(distTagDir, { recursive: true });
+        const distTagEnv = {
+          NPM_CONFIG_REGISTRY: multiBinReg.base,
+          BUN_INSTALL_CACHE_DIR: "/multibin-disttag-cache",
+        };
+        const v1Out = await runPm(target, distTagDir, ["x", "review-cli@latest"], distTagEnv);
+        assert.equal(v1Out.trim(), "review-cli:1.0.0");
+        const explicitBinOut = await runPm(target, distTagDir, ["x", "-p", "review-cli@1.0.0", "aaa"], distTagEnv);
+        assert.equal(explicitBinOut.trim(), "aaa:1.0.0");
+
+        // Advance `latest` to 2.0.0; explicit `review-cli@latest` must bypass both the bunx bucket and manifest cache.
+        multiBinReg.latest.set("review-cli", "2.0.0");
+        const v2Out = await runPm(target, distTagDir, ["x", "review-cli@latest"], distTagEnv);
+        assert.equal(v2Out.trim(), "review-cli:2.0.0");
+        const noInstallOut = await runPm(target, distTagDir, ["x", "--no-install", "review-cli@latest"], distTagEnv);
+        assert.equal(noInstallOut.trim(), "review-cli:2.0.0");
+      } finally {
+        await multiBinReg.close();
+      }
+
       // Escaped `cache=\${CACHE_NAME}` and quoted `"cache"=literal-cache` in `$HOME/.npmrc` must match
       // `bun pm cache` because `bun x` parses `.npmrc` with upstream `bun_ini::load_npmrc_config`.
       for (const [label, line, expectedRel] of [
