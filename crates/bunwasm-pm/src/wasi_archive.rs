@@ -198,6 +198,9 @@ fn normalize_entry_path<'a>(
     npm: bool,
     buf: &'a mut bun_paths::PathBuffer,
 ) -> Option<&'a [u8]> {
+    if raw.is_empty() || raw.len() >= buf.len() {
+        return None;
+    }
     let len = if npm {
         let normalized = normalize_npm_entry_path(raw, &mut buf[..]);
         if normalized.is_empty()
@@ -294,29 +297,34 @@ mod tests {
     use std::io::Write;
     use std::os::fd::AsRawFd;
 
+    fn push_tar_entry(tar_bytes: &mut Vec<u8>, name: &str, entry_type: u8, body: &[u8], mode: u32) {
+        let mut header = [0u8; 512];
+        let copy_len = name.len().min(100);
+        header[..copy_len].copy_from_slice(&name.as_bytes()[..copy_len]);
+        let mode_str = format!("{mode:07o}\0");
+        header[100..108].copy_from_slice(mode_str.as_bytes());
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size_str = format!("{:011o}\0", body.len());
+        header[124..136].copy_from_slice(size_str.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = entry_type;
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let cksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        let cksum_str = format!("{cksum:06o}\0 ");
+        header[148..156].copy_from_slice(cksum_str.as_bytes());
+        tar_bytes.extend_from_slice(&header);
+        tar_bytes.extend_from_slice(body);
+        let pad = (512 - (body.len() % 512)) % 512;
+        tar_bytes.resize(tar_bytes.len() + pad, 0);
+    }
+
     fn build_tgz(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
         let mut tar_bytes = Vec::new();
         for (path, body, mode) in entries {
-            let mut header = [0u8; 512];
-            header[..path.len()].copy_from_slice(path.as_bytes());
-            let mode_str = format!("{mode:07o}\0");
-            header[100..108].copy_from_slice(mode_str.as_bytes());
-            header[108..116].copy_from_slice(b"0000000\0");
-            header[116..124].copy_from_slice(b"0000000\0");
-            let size_str = format!("{:011o}\0", body.len());
-            header[124..136].copy_from_slice(size_str.as_bytes());
-            header[136..148].copy_from_slice(b"00000000000\0");
-            header[148..156].copy_from_slice(b"        ");
-            header[156] = b'0';
-            header[257..263].copy_from_slice(b"ustar\0");
-            header[263..265].copy_from_slice(b"00");
-            let cksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
-            let cksum_str = format!("{cksum:06o}\0 ");
-            header[148..156].copy_from_slice(cksum_str.as_bytes());
-            tar_bytes.extend_from_slice(&header);
-            tar_bytes.extend_from_slice(body);
-            let pad = (512 - (body.len() % 512)) % 512;
-            tar_bytes.resize(tar_bytes.len() + pad, 0);
+            push_tar_entry(&mut tar_bytes, path, b'0', body, *mode);
         }
         tar_bytes.resize(tar_bytes.len() + 1024, 0);
         let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
@@ -393,6 +401,83 @@ mod tests {
             normalize_entry_path(b"a/./b.js", true, &mut buf),
             Some(&b"a/b.js"[..])
         );
+        let max_valid = vec![b'a'; buf.len() - 1];
+        assert_eq!(
+            normalize_entry_path(&max_valid, true, &mut buf),
+            Some(max_valid.as_slice())
+        );
+        assert_eq!(
+            normalize_entry_path(&max_valid, false, &mut buf),
+            Some(max_valid.as_slice())
+        );
+        let at_limit = vec![b'a'; buf.len()];
+        assert_eq!(normalize_entry_path(&at_limit, true, &mut buf), None);
+        assert_eq!(normalize_entry_path(&at_limit, false, &mut buf), None);
+        let over_limit = vec![b'a'; buf.len() + 64];
+        assert_eq!(normalize_entry_path(&over_limit, true, &mut buf), None);
+        assert_eq!(normalize_entry_path(&over_limit, false, &mut buf), None);
+    }
+
+    fn build_pax_header(path: &str) -> Vec<u8> {
+        let mut record_len = 1 + "path=".len() + path.len() + 1;
+        loop {
+            let digits = record_len.to_string().len();
+            let candidate = digits + 1 + "path=".len() + path.len() + 1;
+            if candidate == record_len {
+                break;
+            }
+            record_len = candidate;
+        }
+        format!("{record_len} path={path}\n").into_bytes()
+    }
+
+    #[test]
+    fn skips_oversized_entry_path_without_trapping() {
+        let oversized = format!(
+            "package/{}",
+            "a/".repeat(bun_paths::MAX_PATH_BYTES / 2 + 16)
+        );
+        let pax_body = build_pax_header(&oversized);
+        let mut tar_bytes = Vec::new();
+        push_tar_entry(&mut tar_bytes, "PaxHeaders/long", b'x', &pax_body, 0o644);
+        push_tar_entry(&mut tar_bytes, "package/truncated", b'0', b"skip-me", 0o644);
+        push_tar_entry(
+            &mut tar_bytes,
+            "package/package.json",
+            b'0',
+            br#"{"name":"demo","version":"1.0.0"}"#,
+            0o644,
+        );
+        tar_bytes.resize(tar_bytes.len() + 1024, 0);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&tar_bytes).unwrap();
+        let archive = gz.finish().unwrap();
+
+        let dir = std::env::temp_dir().join(format!(
+            "bunwasm-pm-archive-longpath-{}",
+            bun_core::time::nano_timestamp()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::open(&dir).unwrap();
+        let extracted = __bun_wasi_extract_to_dir(
+            &archive,
+            Fd::from_native(file.as_raw_fd()),
+            ExtractOptions {
+                depth_to_skip: 1,
+                npm: true,
+                skip_symlinks: false,
+                close_handles: false,
+                log: false,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(extracted, 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("package.json")).unwrap(),
+            r#"{"name":"demo","version":"1.0.0"}"#
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

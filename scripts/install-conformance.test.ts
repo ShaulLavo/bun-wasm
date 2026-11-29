@@ -845,7 +845,13 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
   const concA = packageFixture("conc-a", "1.0.0", {});
   const concB = packageFixture("conc-b", "1.0.0", {});
   const concC = packageFixture("conc-c", "1.0.0", {});
-  const registry = await createRegistry([badCpu, badOs, v1, v2, helperBin, concA, concB, concC]);
+  const wsVer = [
+    packageFixture("ws-ver", "1.0.0", {}),
+    packageFixture("ws-ver", "1.1.0", {}),
+    packageFixture("ws-ver", "2.0.0", {}),
+    packageFixture("ws-ver", "2.1.0", {}),
+  ];
+  const registry = await createRegistry([badCpu, badOs, v1, v2, helperBin, concA, concB, concC].concat(wsVer));
   try {
     // `bun -- install` executes an extensionless JS file named `install`, never the package manager.
     writeFileSync(join(directory, "install"), 'console.log("file-install-ran");\n');
@@ -1016,6 +1022,57 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     assert.equal(registry.requests.length, requestsBeforeFragment, "fragment tarball URL must not be requested");
     assert.equal(existsSync(join(fragmentDir, "bun.lock")), false);
     assert.equal(existsSync(join(fragmentDir, "node_modules/versioned")), false);
+
+    // Workspace-scoped `bun update` refreshes the member's widened range while preserving pinned root edges.
+    for (const names of [["ws-ver"], []] as const) {
+      const wsDir = join(directory, `ws-update-${names.length ? "named" : "all"}`);
+      const memberDir = join(wsDir, "packages/member");
+      mkdirSync(memberDir, { recursive: true });
+      writeFileSync(join(wsDir, "package.json"), JSON.stringify({
+        workspaces: ["packages/*"],
+        dependencies: { "ws-ver": "2.0.0" },
+      }, null, 2));
+      writeFileSync(join(memberDir, "package.json"), JSON.stringify({
+        name: "member",
+        version: "1.0.0",
+        dependencies: { "ws-ver": "1.0.0" },
+      }, null, 2));
+      await runPm(target, wsDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+      writeFileSync(join(wsDir, "package.json"), JSON.stringify({
+        workspaces: ["packages/*"],
+        dependencies: { "ws-ver": "^2.0.0" },
+      }, null, 2));
+      writeFileSync(join(memberDir, "package.json"), JSON.stringify({
+        name: "member",
+        version: "1.0.0",
+        dependencies: { "ws-ver": "^1.0.0" },
+      }, null, 2));
+      await runPm(target, wsDir, ["update"].concat(names, ["--cwd", "/packages/member"]), { NPM_CONFIG_REGISTRY: registry.base });
+      assert.equal(readVersion(join(wsDir, "node_modules/ws-ver/package.json")), "2.0.0");
+      assert.equal(readVersion(join(memberDir, "node_modules/ws-ver/package.json")), "1.1.0");
+    }
+
+    const wsSharedDir = join(directory, "ws-update-shared-exact");
+    const wsSharedMember = join(wsSharedDir, "packages/member");
+    mkdirSync(wsSharedMember, { recursive: true });
+    writeFileSync(join(wsSharedDir, "package.json"), JSON.stringify({
+      workspaces: ["packages/*"],
+      dependencies: { "ws-ver": "1.0.0" },
+    }, null, 2));
+    writeFileSync(join(wsSharedMember, "package.json"), JSON.stringify({
+      name: "member",
+      version: "1.0.0",
+      dependencies: { "ws-ver": "1.0.0" },
+    }, null, 2));
+    await runPm(target, wsSharedDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    writeFileSync(join(wsSharedMember, "package.json"), JSON.stringify({
+      name: "member",
+      version: "1.0.0",
+      dependencies: { "ws-ver": "^1.0.0" },
+    }, null, 2));
+    await runPm(target, wsSharedDir, ["update", "ws-ver", "--cwd", "/packages/member"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(readVersion(join(wsSharedDir, "node_modules/ws-ver/package.json")), "1.0.0");
+    assert.equal(readVersion(join(wsSharedMember, "node_modules/ws-ver/package.json")), "1.1.0");
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
