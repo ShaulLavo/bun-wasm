@@ -267,7 +267,7 @@ async function nextSwcWasmAndEphemeralCacheCleanup(target: InstallFixtureTarget)
       BUN_WASM_INSTALL_CACHE: "off",
       TMPDIR: "/tmp",
     }, 1);
-    const leftovers = readdirSync(guestTmp).filter(name => name.startsWith(".bun-pm-nocache-"));
+    const leftovers = readdirSync(guestTmp).filter(name => name.startsWith("bun-wasm-early-pm-"));
     assert.deepEqual(leftovers, [], `ephemeral nocache dir leaked after failed install: ${leftovers.join(", ")}`);
   } finally {
     await registry.close();
@@ -804,7 +804,7 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
       ["--dir", `${directory}::/project`, "--env", "BUN_WASM_INSTALL_CACHE=off"],
       ["install", "--cwd", "sub"],
     );
-    const leakedNoCache = readdirSync(directory).filter(entry => entry.startsWith(".bun-pm-nocache-"));
+    const leakedNoCache = readdirSync(directory).filter(entry => entry.startsWith("bun-wasm-early-pm-"));
     assert.deepEqual(leakedNoCache, [], `leaked nocache scratch dirs: ${leakedNoCache.join(", ")}`);
 
     const bunxOut = await runLauncher(
