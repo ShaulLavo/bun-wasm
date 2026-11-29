@@ -191,15 +191,51 @@ fn resolve_ephemeral_base(raw_tmpdir: Option<String>, cwd: &std::path::Path) -> 
     cwd.join(base)
 }
 
+#[unsafe(no_mangle)]
+pub fn __bun_wasi_has_ephemeral_cache() -> bool {
+    EPHEMERAL_CACHE_DIR.lock().is_ok_and(|slot| slot.is_some())
+}
+
+fn is_cache_management_command(cmd: DispatchCommand, normalized: &[String]) -> bool {
+    if cmd != DispatchCommand::Pm {
+        return false;
+    }
+    let mut skip_next = false;
+    for arg in normalized.iter().skip(1) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            return false;
+        }
+        if matches!(
+            arg.as_str(),
+            "-c" | "--config" | "--cwd" | "--cache-dir" | "--env-file" | "--backend" | "--linker"
+        ) {
+            skip_next = true;
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        return arg == "cache";
+    }
+    false
+}
+
 struct EphemeralCacheGuard;
 
 impl EphemeralCacheGuard {
-    fn maybe_enter() -> Self {
+    fn maybe_enter(allow_ephemeral: bool) -> Self {
         // SAFETY: `cleanup_on_exit` is a valid C-ABI function that runs before
         // process termination, including when upstream `Global::exit`/`crash`
         // invokes `libc::exit` directly and bypasses Rust stack unwinding.
         unsafe {
             libc::atexit(cleanup_on_exit);
+        }
+        if !allow_ephemeral {
+            return Self;
         }
         let off = std::env::var("BUN_WASM_INSTALL_CACHE").is_ok_and(|v| {
             v.eq_ignore_ascii_case("off") || v == "0" || v.eq_ignore_ascii_case("false")
@@ -283,7 +319,6 @@ fn main() {
     if let Ok(pwd) = std::env::var("PWD") {
         let _ = std::env::set_current_dir(&pwd);
     }
-    let _ephemeral_cache = EphemeralCacheGuard::maybe_enter();
 
     // `bun_core::argv()` splices `BUN_OPTIONS` after `argv[0]` once via upstream `argv_view_init`.
     let raw_argv = bun_core::argv();
@@ -304,6 +339,8 @@ fn main() {
         eprintln!("error: unsupported package-manager subcommand");
         std::process::exit(2);
     };
+    let _ephemeral_cache =
+        EphemeralCacheGuard::maybe_enter(!is_cache_management_command(cmd, &normalized));
     if normalized.as_slice() != args.as_slice() {
         install_normalized_argv(argv0, &normalized);
     }
@@ -334,7 +371,7 @@ fn main() {
 
 #[cfg(test)]
 mod ephemeral_cache_tests {
-    use super::resolve_ephemeral_base;
+    use super::{DispatchCommand, is_cache_management_command, resolve_ephemeral_base};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -359,5 +396,30 @@ mod ephemeral_cache_tests {
             resolve_ephemeral_base(Some(String::new()), Path::new("/project")),
             PathBuf::from("/tmp")
         );
+    }
+
+    #[test]
+    fn skips_ephemeral_cache_override_for_pm_cache_commands() {
+        let to_vec = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(is_cache_management_command(
+            DispatchCommand::Pm,
+            &to_vec(&["pm", "cache", "rm"])
+        ));
+        assert!(is_cache_management_command(
+            DispatchCommand::Pm,
+            &to_vec(&["pm", "--cwd", "/app", "cache", "prune"])
+        ));
+        assert!(is_cache_management_command(
+            DispatchCommand::Pm,
+            &to_vec(&["pm", "cache"])
+        ));
+        assert!(!is_cache_management_command(
+            DispatchCommand::Pm,
+            &to_vec(&["pm", "ls"])
+        ));
+        assert!(!is_cache_management_command(
+            DispatchCommand::Install,
+            &to_vec(&["install", "cache"])
+        ));
     }
 }

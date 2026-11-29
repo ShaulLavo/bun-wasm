@@ -45,11 +45,13 @@ browser and embedded-engine guests while running upstream `bun_install` on deman
 ### Upstream CLI modules included via `#[path]`
 
 `crates/bunwasm-pm/src/cli.rs` includes upstream Bun's unmodified CLI driver modules
-(`add_command.rs`, `install_command.rs`, `remove_command.rs`, `update_command.rs`,
-`link_command.rs`, `unlink_command.rs`, `outdated_command.rs`, `patch_command.rs`,
-`patch_commit_command.rs`, `pm_command.rs`, `pm_ls_command.rs`, `pm_pkg_command.rs`,
-`pm_pack_command.rs`, `pm_version_command.rs`, `pm_licenses_command.rs`,
-`why_command.rs`, `cli.rs` helpers) without copying or modifying their source.
+(`dedupe_command.rs`, `install_command.rs`, `link_command.rs`, `outdated_command.rs`,
+`package_manager_command.rs`, `patch_command.rs`, `patch_commit_command.rs`,
+`pm_cache_prune_command.rs`, `pm_fetch_command.rs`, `pm_licenses_command.rs`,
+`pm_pkg_command.rs`, `pm_trusted_command.rs`, `pm_version_command.rs`,
+`pm_view_command.rs`, `prune_command.rs`, `unlink_command.rs`, `why_command.rs`)
+without copying or modifying their source, and provides explicit unsupported-command
+stubs for `pack_command`, `pm_diff_command`, and `scan_command`.
 
 ## Classification
 

@@ -1,0 +1,61 @@
+From d74a2f06c1b26b01edd7f89b6310a6be317484bf Mon Sep 17 00:00:00 2001
+From: Shaul Lavochkin <shaul9191@gmail.com>
+Date: Sun, 29 Nov 2026 16:06:04 +0200
+Subject: [PATCH 35/35] wasm: keep isolated store project-local with ephemeral
+ cache and ignore missing temp dir in pm cache rm
+
+---
+ src/install/isolated_install.rs            | 7 ++++++-
+ src/install/wasi_platform.rs               | 7 +++++++
+ src/runtime/cli/package_manager_command.rs | 2 ++
+ 3 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/src/install/isolated_install.rs b/src/install/isolated_install.rs
+index 236b626d..ba86b76f 100644
+--- a/src/install/isolated_install.rs
++++ b/src/install/isolated_install.rs
+@@ -1767,7 +1767,12 @@ pub(crate) fn install_isolated_packages(
+         manager.warn_incorrect_peers(&peers_served_in(&store, &*lockfile, Some(&linked)));
+     }
+ 
+-    let global_store_path: Option<Vec<u8>> = if manager.options.enable.global_virtual_store() {
++    #[cfg(target_os = "wasi")]
++    let use_global_store = manager.options.enable.global_virtual_store()
++        && !crate::wasi_platform::has_ephemeral_cache();
++    #[cfg(not(target_os = "wasi"))]
++    let use_global_store = manager.options.enable.global_virtual_store();
++    let global_store_path: Option<Vec<u8>> = if use_global_store {
+         'global_store_path: {
+             let mut entries = store.entries.slice();
+             let store::entry::EntryColumnsMut {
+diff --git a/src/install/wasi_platform.rs b/src/install/wasi_platform.rs
+index fb158e74..d1df22cc 100644
+--- a/src/install/wasi_platform.rs
++++ b/src/install/wasi_platform.rs
+@@ -32,6 +32,13 @@ unsafe extern "Rust" {
+         version: &[u8],
+         existing_deps: &[(&[u8], &[u8], bool)],
+     ) -> Vec<(&'static str, String)>;
++
++    fn __bun_wasi_has_ephemeral_cache() -> bool;
++}
++
++pub(crate) fn has_ephemeral_cache() -> bool {
++    // SAFETY: linked by `bunwasm-pm`.
++    unsafe { __bun_wasi_has_ephemeral_cache() }
+ }
+ 
+ thread_local! {
+diff --git a/src/runtime/cli/package_manager_command.rs b/src/runtime/cli/package_manager_command.rs
+index 348752e8..179ce0f6 100644
+--- a/src/runtime/cli/package_manager_command.rs
++++ b/src/runtime/cli/package_manager_command.rs
+@@ -512,6 +512,8 @@ impl PackageManagerCommand {
+                     let tmp = Fs::RealFS::platform_temp_dir();
+                     let tmp_dir = match Dir::open(tmp) {
+                         Ok(d) => d,
++                        #[cfg(target_os = "wasi")]
++                        Err(err) if err.get_errno() == bun_sys::E::ENOENT => break 'bunx,
+                         Err(err) => {
+                             Output::err(
+                                 crate::Error::from(err),

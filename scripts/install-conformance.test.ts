@@ -1101,6 +1101,38 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     });
     const leakedRelTmp = readdirSync(join(relTmpDir, "tmp")).filter(entry => entry.startsWith("bun-wasm-early-pm-"));
     assert.deepEqual(leakedRelTmp, [], `leaked relative-TMPDIR staging dirs: ${leakedRelTmp.join(", ")}`);
+
+    // Isolated linker with globalStore=true and BUN_WASM_INSTALL_CACHE=off must keep its store project-local.
+    const isolatedGlobalDir = join(directory, "isolated-global-store-nocache");
+    mkdirSync(isolatedGlobalDir, { recursive: true });
+    writeFileSync(join(isolatedGlobalDir, "bunfig.toml"), '[install]\nlinker = "isolated"\nglobalStore = true\n');
+    writeFileSync(join(isolatedGlobalDir, "package.json"), JSON.stringify({
+      name: "isolated-global-store-nocache",
+      dependencies: { "is-number": "7.0.0" },
+    }, null, 2));
+    await runPm(target, isolatedGlobalDir, ["install"], {
+      NPM_CONFIG_REGISTRY: registry.base,
+      BUN_WASM_INSTALL_CACHE: "off",
+    });
+    const isolatedRunOut = await runPm(target, isolatedGlobalDir, ["-e", 'console.log(require("is-number")(7))']);
+    assert.equal(isolatedRunOut.trim(), "true");
+
+    // `bun pm cache rm` must succeed without `/tmp` and still clear the configured cache under BUN_WASM_INSTALL_CACHE=off.
+    const cacheRmNoTmpDir = join(directory, "cache-rm-no-tmp");
+    mkdirSync(join(cacheRmNoTmpDir, "configured-cache"), { recursive: true });
+    writeFileSync(join(cacheRmNoTmpDir, "configured-cache/stale.txt"), "remove-me");
+    await runPm(target, cacheRmNoTmpDir, ["pm", "cache", "rm"], {
+      BUN_INSTALL_CACHE_DIR: "/configured-cache",
+    });
+    assert.deepEqual(readdirSync(join(cacheRmNoTmpDir, "configured-cache")), []);
+
+    mkdirSync(join(cacheRmNoTmpDir, "tmp"), { recursive: true });
+    writeFileSync(join(cacheRmNoTmpDir, "configured-cache/stale-nocache.txt"), "remove-me-too");
+    await runPm(target, cacheRmNoTmpDir, ["pm", "cache", "rm"], {
+      BUN_INSTALL_CACHE_DIR: "/configured-cache",
+      BUN_WASM_INSTALL_CACHE: "off",
+    });
+    assert.deepEqual(readdirSync(join(cacheRmNoTmpDir, "configured-cache")), []);
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
