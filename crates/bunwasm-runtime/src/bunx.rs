@@ -1036,7 +1036,7 @@ fn lock_file_is_dead(lock_path: &Path) -> Option<String> {
     let trimmed = content.trim();
     if let Some(port_str) = trimmed.strip_prefix("tcp:") {
         let port = port_str.split(':').next()?.parse::<u16>().ok()?;
-        return (!probe_tcp_lease(port)).then_some(content);
+        return (!lease_socket_is_alive(port)).then_some(content);
     }
     let age_secs = fs::metadata(lock_path)
         .and_then(|m| m.modified())
@@ -1149,7 +1149,7 @@ fn open_tcp_lease_listener() -> Option<(i32, u16)> {
     None
 }
 
-fn probe_tcp_lease(port: u16) -> bool {
+fn lease_socket_is_alive(port: u16) -> bool {
     if !host::provided(9) || !host::provided(11) || !host::provided(3) || !host::provided(5) {
         return true;
     }
@@ -1185,9 +1185,26 @@ fn lease_is_live(path: &Path) -> bool {
         let Ok(port) = port_str.parse::<u16>() else {
             return false;
         };
-        return probe_tcp_lease(port);
+        return lease_socket_is_alive(port);
     }
     trimmed == "marker"
+}
+
+fn leases_dir_writable(bucket: &Path) -> bool {
+    let leases_dir = bucket.join(BUNX_LEASES_DIR);
+    if fs::create_dir_all(&leases_dir).is_err() {
+        return false;
+    }
+    let mut random = [0u8; 8];
+    if getrandom::fill(&mut random).is_err() {
+        return false;
+    }
+    let check_path = leases_dir.join(format!(".write-check-{:016x}", u64::from_le_bytes(random)));
+    if fs::write(&check_path, b"").is_err() {
+        return false;
+    }
+    let _ = fs::remove_file(&check_path);
+    true
 }
 
 fn has_active_lease_locked(bucket: &Path, entry_name: &str) -> bool {
@@ -1412,6 +1429,9 @@ fn resolved_install_fingerprint(staging: &Path, name: &str) -> Result<Option<Str
 }
 
 fn prune_old_ready_entries_locked(bucket: &Path, name: &str, keep: usize) {
+    if !leases_dir_writable(bucket) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(bucket) else {
         return;
     };
