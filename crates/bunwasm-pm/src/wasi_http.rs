@@ -685,6 +685,7 @@ fn has_forbidden_package_url_parts(url: &url::Url) -> bool {
     !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
+        || url.fragment().is_some()
         || has_embedded_npm_auth(url.as_str())
 }
 

@@ -932,6 +932,40 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
       await runPm(target, envFileDir, argv, { NPM_CONFIG_REGISTRY: registry.base });
       assert.equal(readFileSync(join(envFileDir, "seen.txt"), "utf8"), "from-custom-file", `argv=${argv.join(" ")}`);
     }
+
+    // Incomplete cache entries must be repaired on reinstall, and `bun pm cache rm` must empty the cache.
+    const cacheRecoveryDir = join(directory, "cache-recovery");
+    mkdirSync(cacheRecoveryDir, { recursive: true });
+    writeFileSync(join(cacheRecoveryDir, "package.json"), JSON.stringify({
+      name: "cache-recovery-test",
+      dependencies: { versioned: "1.0.0" },
+    }, null, 2));
+    const cacheEnv = { NPM_CONFIG_REGISTRY: registry.base, BUN_INSTALL_CACHE_DIR: "/recovery-cache" };
+    await runPm(target, cacheRecoveryDir, ["install"], cacheEnv);
+    assert.equal(readVersion(join(cacheRecoveryDir, "node_modules/versioned/package.json")), "1.0.0");
+    const recoveryCacheHost = join(cacheRecoveryDir, "recovery-cache");
+    const cachedPkgEntry = readdirSync(recoveryCacheHost).find(entry => entry.startsWith("versioned@1.0.0"));
+    assert.ok(cachedPkgEntry, "expected versioned@1.0.0 entry in recovery-cache");
+    rmSync(join(recoveryCacheHost, cachedPkgEntry, "package.json"));
+    rmSync(join(cacheRecoveryDir, "node_modules"), { recursive: true, force: true });
+    await runPm(target, cacheRecoveryDir, ["install"], cacheEnv);
+    assert.equal(readVersion(join(cacheRecoveryDir, "node_modules/versioned/package.json")), "1.0.0");
+    assert.equal(existsSync(join(recoveryCacheHost, cachedPkgEntry, "package.json")), true);
+    await runPm(target, cacheRecoveryDir, ["pm", "cache", "rm"], cacheEnv);
+    assert.deepEqual(readdirSync(recoveryCacheHost), []);
+
+    // Direct tarball URLs with fragments must be rejected before download and without writing bun.lock.
+    const fragmentDir = join(directory, "fragment-url");
+    mkdirSync(fragmentDir, { recursive: true });
+    writeFileSync(join(fragmentDir, "package.json"), JSON.stringify({
+      name: "fragment-url-test",
+      dependencies: { versioned: `${registry.base}/versioned-1.0.0.tgz#fixture` },
+    }, null, 2));
+    const requestsBeforeFragment = registry.requests.length;
+    await runPm(target, fragmentDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base }, 1);
+    assert.equal(registry.requests.length, requestsBeforeFragment, "fragment tarball URL must not be requested");
+    assert.equal(existsSync(join(fragmentDir, "bun.lock")), false);
+    assert.equal(existsSync(join(fragmentDir, "node_modules/versioned")), false);
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });

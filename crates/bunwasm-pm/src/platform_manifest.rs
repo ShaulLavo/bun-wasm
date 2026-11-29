@@ -303,7 +303,7 @@ fn sanitize_dist_tarball(meta: &mut Map<String, Value>) -> Result<bool, ()> {
     let Ok(mut parsed) = url::Url::parse(raw) else {
         return Ok(false);
     };
-    if parsed.query().is_some() {
+    if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(());
     }
     if parsed.username().is_empty() && parsed.password().is_none() {
@@ -339,6 +339,7 @@ fn validate_dependency_urls(meta: &Map<String, Value>) -> Result<(), ()> {
             if !parsed.username().is_empty()
                 || parsed.password().is_some()
                 || parsed.query().is_some()
+                || parsed.fragment().is_some()
             {
                 return Err(());
             }

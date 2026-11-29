@@ -305,7 +305,7 @@ mod tests {
         // `us_wakeup_loop` makes the next blocking tick non-blocking even if a
         // non-blocking tick runs in between, then clears the wakeup for subsequent ticks.
         us_wakeup_loop(core::ptr::null_mut());
-        let non_null = 1usize as *const c_void;
+        let non_null = core::ptr::dangling::<c_void>();
         us_loop_run_bun_tick(core::ptr::null_mut(), non_null, 0);
         assert_eq!(LAST_BLOCKING.load(Ordering::SeqCst), 0);
         us_loop_run_bun_tick(core::ptr::null_mut(), core::ptr::null(), 0);
