@@ -136,6 +136,19 @@ function resolveFileTime(value: bigint, setBit: number, nowBit: number, fstFlags
   return fallback;
 }
 
+const NODE_FS_ERRNOS: Record<string, number> = {
+  EACCES: 2,
+  EBADF: 8,
+  EINVAL: 28,
+  EPERM: 63,
+  EROFS: 69,
+};
+
+function nodeFsErrno(error: unknown): number {
+  const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+  return NODE_FS_ERRNOS[code] ?? 29;
+}
+
 function sharedNodeFile(token: NodeFileToken): OpenDescription {
   const ctrl = new Int32Array(token.state, 0, 4);
   const pos = new BigInt64Array(token.state, 16, 1);
@@ -230,9 +243,9 @@ function sharedNodeFile(token: NodeFileToken): OpenDescription {
       catch { return 29; }
     },
     setTimes(atim, mtim, fstFlags) {
-      if (!token.writable) return 76;
       if (closed()) return 8;
       if ((fstFlags & ~0b1111) !== 0 || (fstFlags & 0b0011) === 0b0011 || (fstFlags & 0b1100) === 0b1100) return 28;
+      if (fstFlags === 0) return 0;
       try {
         const stat = fstatSync(token.osFd);
         const now = Date.now() / 1000;
@@ -240,7 +253,7 @@ function sharedNodeFile(token: NodeFileToken): OpenDescription {
         const mtime = resolveFileTime(mtim, 4, 8, fstFlags, now, stat.mtimeMs / 1000);
         futimesSync(token.osFd, atime, mtime);
         return 0;
-      } catch { return 29; }
+      } catch (error) { return nodeFsErrno(error); }
     },
     allocate(offset, len) {
       if (!token.writable) return 76;

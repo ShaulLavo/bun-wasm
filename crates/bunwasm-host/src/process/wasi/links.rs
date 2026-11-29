@@ -483,42 +483,6 @@ impl Roots {
             _ => Ok(resolved.guest),
         }
     }
-
-    /// Open a regular file in the guest namespace at `path_open` time so the parent and any
-    /// later spawned children share one kernel open file description and inode across renames.
-    /// Directories, non-regular entries, and the synthetic read-only virtual `/` mount return `None`.
-    pub fn open_regular_file(
-        &mut self,
-        guest: &str,
-        rights: i64,
-        inheriting: i64,
-        fdflags: i32,
-        virtual_root: Option<i32>,
-    ) -> Option<std::sync::Arc<crate::process::descriptors::Endpoint>> {
-        let readable = (rights as u64 & (1 << 1)) != 0;
-        let writable = (rights as u64 & (1 << 6)) != 0;
-        if !readable && !writable {
-            return None;
-        }
-        let resolved = self.resolve("/", guest, true).ok()?;
-        if virtual_root == Some(3 + resolved.root as i32) || resolved.relative == "." {
-            return None;
-        }
-        let dir = self.dir(resolved.root)?;
-        if !dir.symlink_metadata(&resolved.relative).ok()?.is_file() {
-            return None;
-        }
-        let append = writable && (fdflags & 1) != 0;
-        let mut options = cap_std::fs::OpenOptions::new();
-        options.read(readable).write(writable).append(append);
-        let file = dir.open_with(&resolved.relative, &options).ok()?.into_std();
-        Some(crate::process::descriptors::Endpoint::file(
-            file,
-            rights as u64,
-            inheriting as u64,
-            append,
-        ))
-    }
 }
 
 /// A walk mark: never a component, since [`parts`] drops every `.`.

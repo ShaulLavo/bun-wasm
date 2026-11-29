@@ -29,6 +29,12 @@ try {
   try {
     fs.fdatasyncSync(roFd);
     fs.fsyncSync(roFd);
+    const fdStat = fs.fstatSync(roFd, { bigint: true });
+    const pathStat = fs.statSync(syncPath, { bigint: true });
+    assert.equal(fdStat.dev, pathStat.dev);
+    assert.equal(fdStat.ino, pathStat.ino);
+    fs.futimesSync(roFd, 1500000000, 1500000001);
+    assert.equal(Math.trunc(fs.statSync(syncPath).mtimeMs), 1500000001000);
   } finally {
     fs.closeSync(roFd);
   }

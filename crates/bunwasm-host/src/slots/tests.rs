@@ -430,8 +430,24 @@ impl Fixture {
             kind,
         )
     }
+    fn with_mounts(dirs: Vec<(std::path::PathBuf, String)>) -> Self {
+        Self::with_dirs_memory_stdio_and_kind(dirs, false, Stdio::inherited(), None)
+    }
     fn with_memory_stdio_and_kind(
         directory: &std::path::Path,
+        shared: bool,
+        stdio: Stdio,
+        kind: Option<process::ProcessKind>,
+    ) -> Self {
+        Self::with_dirs_memory_stdio_and_kind(
+            vec![(directory.into(), "/".into())],
+            shared,
+            stdio,
+            kind,
+        )
+    }
+    fn with_dirs_memory_stdio_and_kind(
+        dirs: Vec<(std::path::PathBuf, String)>,
         shared: bool,
         stdio: Stdio,
         kind: Option<process::ProcessKind>,
@@ -440,8 +456,7 @@ impl Fixture {
         config.epoch_interruption(true);
         let engine = Engine::new(&config).unwrap();
         let module = Module::new(&engine,b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x07\x0a\x01\x06_start\0\0\x0a\x04\x01\x02\0\x0b").unwrap();
-        let runtime =
-            Runtime::new(engine.clone(), module, vec![(directory.into(), "/".into())]).unwrap();
+        let runtime = Runtime::new(engine.clone(), module, dirs).unwrap();
         let net = crate::net::Net::new();
         let cancel = Arc::new(Cancellation::default());
         let mut wasi = wasmtime_wasi::WasiCtxBuilder::new();

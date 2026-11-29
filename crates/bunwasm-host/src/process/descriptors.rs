@@ -30,7 +30,23 @@ const RIGHT_SET_TIMES: u64 = 1 << 23;
 struct FileState {
     rights_base: u64,
     rights_inheriting: u64,
-    append: bool,
+    fdflags: u16,
+}
+
+fn set_fd_append(file: &std::fs::File, append: bool) -> bool {
+    let raw = file.as_raw_fd();
+    // SAFETY: `raw` is a live owned file descriptor held by `file`.
+    let current = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+    if current < 0 {
+        return false;
+    }
+    let next = if append {
+        current | libc::O_APPEND
+    } else {
+        current & !libc::O_APPEND
+    };
+    // SAFETY: `raw` is a live owned file descriptor held by `file`.
+    unsafe { libc::fcntl(raw, libc::F_SETFL, next) >= 0 }
 }
 
 fn unix_ns(secs: i64, nsecs: i64) -> u64 {
@@ -115,15 +131,18 @@ impl Endpoint {
         file: std::fs::File,
         rights_base: u64,
         rights_inheriting: u64,
-        append: bool,
+        fdflags: u16,
     ) -> Arc<Self> {
+        if (fdflags & 1) != 0 && (rights_base & RIGHT_WRITE) != 0 {
+            let _ = set_fd_append(&file, true);
+        }
         Arc::new(Self {
             stream: Stream::File {
                 file: Mutex::new(file),
                 state: Mutex::new(FileState {
                     rights_base,
                     rights_inheriting,
-                    append,
+                    fdflags,
                 }),
             },
             pipe: None,
@@ -241,12 +260,7 @@ impl Endpoint {
             Stream::Output { .. } => (self.filetype(), 0, RIGHT_WRITE | (1u64 << 27), 0),
             Stream::File { state, .. } => {
                 let state = state.lock().unwrap();
-                (
-                    4,
-                    u16::from(state.append),
-                    state.rights_base,
-                    state.rights_inheriting,
-                )
+                (4, state.fdflags, state.rights_base, state.rights_inheriting)
             }
         }
     }
@@ -347,7 +361,8 @@ impl Endpoint {
         let Stream::File { file, state } = &self.stream else {
             return NOTCAPABLE;
         };
-        if state.lock().unwrap().rights_base & RIGHT_SET_SIZE == 0 {
+        let rights = state.lock().unwrap().rights_base;
+        if rights & RIGHT_WRITE == 0 || rights & RIGHT_SET_SIZE == 0 {
             return NOTCAPABLE;
         }
         if file.lock().unwrap().set_len(size).is_ok() {
@@ -361,7 +376,8 @@ impl Endpoint {
         let Stream::File { file, state } = &self.stream else {
             return NOTCAPABLE;
         };
-        if state.lock().unwrap().rights_base & RIGHT_ALLOCATE == 0 {
+        let rights = state.lock().unwrap().rights_base;
+        if rights & RIGHT_WRITE == 0 || rights & RIGHT_ALLOCATE == 0 {
             return NOTCAPABLE;
         }
         let Some(end) = offset.checked_add(len) else {
@@ -386,23 +402,10 @@ impl Endpoint {
             return NOTCAPABLE;
         }
         let append = (flags & 1) != 0;
-        let guard = file.lock().unwrap();
-        let raw = guard.as_raw_fd();
-        // SAFETY: `raw` is a live owned file descriptor held behind `guard`.
-        let current = unsafe { libc::fcntl(raw, libc::F_GETFL) };
-        if current < 0 {
+        if !set_fd_append(&file.lock().unwrap(), append) {
             return IO;
         }
-        let next = if append {
-            current | libc::O_APPEND
-        } else {
-            current & !libc::O_APPEND
-        };
-        // SAFETY: `raw` is a live owned file descriptor held behind `guard`.
-        if unsafe { libc::fcntl(raw, libc::F_SETFL, next) } < 0 {
-            return IO;
-        }
-        state.append = append;
+        state.fdflags = (state.fdflags & !1) | u16::from(append);
         0
     }
 
@@ -462,7 +465,9 @@ impl Endpoint {
         let Ok(meta) = file.lock().unwrap().metadata() else {
             return output;
         };
-        output[0..8].copy_from_slice(&meta.dev().to_le_bytes());
+        // Match wasmtime-wasi's preview1 `path_filestat_get`/`fd_filestat_get`: dev is always 1
+        // and `ino` hashes `(st_dev, st_ino)` via `node_identity`.
+        output[0..8].copy_from_slice(&1u64.to_le_bytes());
         output[8..16].copy_from_slice(&crate::fs_watch::node_identity(&meta).to_le_bytes());
         output[24..32].copy_from_slice(&meta.nlink().to_le_bytes());
         output[32..40].copy_from_slice(&meta.len().to_le_bytes());

@@ -273,3 +273,75 @@ fn nofollow_and_exclusive_creation_never_follow_a_final_link() {
     }
     assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
 }
+
+#[test]
+fn adopted_path_open_writes_to_the_opened_preopen_not_a_nested_mount() {
+    let (scratch, root) = scratch("nested-mount");
+    let nested = scratch.0.join("nested");
+    fs::create_dir_all(root.join("overlay")).unwrap();
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(root.join("overlay/value"), "ROOT").unwrap();
+    fs::write(nested.join("value"), "NEST").unwrap();
+
+    let mut f = Fixture::with_mounts(vec![
+        (root.clone(), "/".into()),
+        (nested.clone(), "/overlay".into()),
+    ]);
+    let (path, length) = put(&mut f, 1024, "overlay/value");
+    let oflags_trunc = 8i32;
+    let right_write = 1i64 << 6;
+    assert_eq!(
+        f.call(
+            PREVIEW1,
+            "path_open",
+            (3, 1, path, length, oflags_trunc, right_write, 0i64, 0, 128),
+        ),
+        0
+    );
+    let fd = f.word(128);
+    f.write(512, b"X");
+    f.iovec(512, 1);
+    assert_eq!(f.call(PREVIEW1, "fd_write", (fd, 32, 1, 128)), 0);
+    assert_eq!(f.word(128), 1);
+    assert_eq!(f.call(PREVIEW1, "fd_close", fd), 0);
+
+    assert_eq!(fs::read_to_string(root.join("overlay/value")).unwrap(), "X");
+    assert_eq!(fs::read_to_string(nested.join("value")).unwrap(), "NEST");
+}
+
+#[test]
+fn adopted_regular_file_matches_path_filestat_dev_ino_and_allows_readonly_futimes() {
+    let (_scratch, root) = scratch("filestat-times");
+    for mut f in fixtures(&root) {
+        let (path, length) = put(&mut f, 1024, "tmp/d/a.txt");
+        assert_eq!(
+            f.call(PREVIEW1, "path_filestat_get", (3, 1, path, length, 2048)),
+            0
+        );
+        let path_dev = u64::from_le_bytes(f.bytes(2048, 8).try_into().unwrap());
+        let path_ino = u64::from_le_bytes(f.bytes(2056, 8).try_into().unwrap());
+
+        let ro_fd = open(&mut f, 3, true, "tmp/d/a.txt", 0).unwrap();
+        assert_eq!(f.call(PREVIEW1, "fd_filestat_get", (ro_fd, 2200)), 0);
+        let fd_dev = u64::from_le_bytes(f.bytes(2200, 8).try_into().unwrap());
+        let fd_ino = u64::from_le_bytes(f.bytes(2208, 8).try_into().unwrap());
+        assert_eq!(fd_dev, path_dev);
+        assert_eq!(fd_dev, 1);
+        assert_eq!(fd_ino, path_ino);
+
+        let atim = 1_500_000_000_000_000_000i64;
+        let mtim = 1_500_000_001_000_000_000i64;
+        assert_eq!(
+            f.call(
+                PREVIEW1,
+                "fd_filestat_set_times",
+                (ro_fd, atim, mtim, 1 | 4)
+            ),
+            0
+        );
+        assert_eq!(f.call(PREVIEW1, "fd_filestat_get", (ro_fd, 2200)), 0);
+        let updated_mtim = u64::from_le_bytes(f.bytes(2248, 8).try_into().unwrap());
+        assert_eq!(updated_mtim, mtim as u64);
+        assert_eq!(f.call(PREVIEW1, "fd_close", ro_fd), 0);
+    }
+}

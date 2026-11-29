@@ -6,9 +6,94 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use wasmtime::{Caller, Func, Linker, Store, Val, ValType};
 
+use super::descriptors::Endpoint;
 use super::{AGAIN, BADF, FAULT, INVAL};
 use crate::Host;
 use crate::guest::GuestMemory;
+use wasmtime_wasi::WasiView as _;
+use wasmtime_wasi::filesystem::{Descriptor, FilePerms, OpenMode};
+
+const ALL_FILE_RIGHTS: u64 = (1u64 << 29) - 1;
+const RIGHT_READ: u64 = 1 << 1;
+const RIGHT_WRITE: u64 = 1 << 6;
+const RIGHT_ALLOCATE: u64 = 1 << 8;
+const RIGHT_READDIR: u64 = 1 << 14;
+const RIGHT_SET_SIZE: u64 = 1 << 22;
+const RIGHT_SET_TIMES: u64 = 1 << 23;
+
+fn file_descriptor_ptrs(caller: &mut Caller<'_, Host>) -> Vec<usize> {
+    caller
+        .data_mut()
+        .wasi
+        .ctx()
+        .table
+        .iter_mut()
+        .filter_map(|entry| match entry.downcast_ref::<Descriptor>() {
+            Some(Descriptor::File(file)) => Some(Arc::as_ptr(&file.file) as usize),
+            _ => None,
+        })
+        .collect()
+}
+
+fn file_rights(perms: FilePerms, open_mode: OpenMode) -> u64 {
+    let mut rights = ALL_FILE_RIGHTS;
+    if !open_mode.contains(OpenMode::READ) {
+        rights &= !(RIGHT_READ | RIGHT_READDIR);
+    }
+    if !open_mode.contains(OpenMode::WRITE) {
+        rights &= !RIGHT_WRITE;
+    }
+    if !perms.contains(FilePerms::WRITE) {
+        rights &= !(RIGHT_WRITE | RIGHT_SET_SIZE | RIGHT_SET_TIMES | RIGHT_ALLOCATE);
+    }
+    rights
+}
+
+/// Adopt the exact regular file handle that Wasmtime's `path_open` just opened into
+/// `WasiP1Ctx`'s resource table, without re-resolving the pathname or reopening it.
+fn adopt_opened_regular_file(
+    caller: &mut Caller<'_, Host>,
+    closing: &Delegated,
+    opened: i32,
+    existing: &[usize],
+    fdflags: i32,
+) -> Result<Option<Arc<Endpoint>>> {
+    let mut found = None;
+    for entry in caller.data_mut().wasi.ctx().table.iter_mut() {
+        let Some(Descriptor::File(file)) = entry.downcast_ref::<Descriptor>() else {
+            continue;
+        };
+        let ptr = Arc::as_ptr(&file.file) as usize;
+        if existing.contains(&ptr) {
+            continue;
+        }
+        if !file.file.metadata().ok().is_some_and(|meta| meta.is_file()) {
+            return Ok(None);
+        }
+        if found.is_some() {
+            return Ok(None);
+        }
+        found = Some((Arc::clone(&file.file), file.perms, file.open_mode));
+    }
+    let Some((file, perms, open_mode)) = found else {
+        return Ok(None);
+    };
+    let _ = call(closing, caller, &[opened])?;
+    let std_file = match Arc::try_unwrap(file) {
+        Ok(file) => file.into_std(),
+        Err(arc) => match arc.try_clone() {
+            Ok(cloned) => cloned.into_std(),
+            Err(_) => return Ok(None),
+        },
+    };
+    let rights = file_rights(perms, open_mode);
+    Ok(Some(Endpoint::file(
+        std_file,
+        rights,
+        rights,
+        (fdflags as u16) & 0b11111,
+    )))
+}
 
 pub(crate) mod links;
 
@@ -1014,6 +1099,11 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             ];
             links::follow_trailing_slash(&mut caller, &links::OPEN, &mut args)?;
             args[0] = Val::I32(actual);
+            let existing = if flags & 2 == 0 {
+                file_descriptor_ptrs(&mut caller)
+            } else {
+                Vec::new()
+            };
             let mut result = call_values(&open, &mut caller, &args)?;
             let mut guest = None;
             if result == links::PERM || (result != 0 && state.is_virtual_root(fd)) {
@@ -1036,6 +1126,19 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                 .read(&caller, output.clone())
                 .context("validated descriptor output")?;
             let opened = i32::from_le_bytes(opened.try_into().unwrap());
+            if flags & 2 == 0
+                && let Some(endpoint) = adopt_opened_regular_file(
+                    &mut caller,
+                    &state.closing,
+                    opened,
+                    &existing,
+                    fdflags,
+                )?
+            {
+                caller.data_mut().processes.adopt_file(external, endpoint);
+                store_word(&memory, &mut caller, output.start, external as u32)?;
+                return Ok(0);
+            }
             let guest = match (guest, state.paths.get(&fd)) {
                 (Some(guest), _) => Some(guest),
                 (None, Some(base)) => links::read_path(&mut caller, path, length)?
@@ -1043,22 +1146,6 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                     .map(|path| links::join(base, &path)),
                 (None, None) => None,
             };
-            let virtual_root = state.virtual_root;
-            if flags & 2 == 0
-                && let Some(guest_path) = guest.as_deref()
-                && let Some(endpoint) = state.roots.open_regular_file(
-                    guest_path,
-                    rights,
-                    inheriting,
-                    fdflags,
-                    virtual_root,
-                )
-            {
-                let _ = call(&state.closing, &mut caller, &[opened])?;
-                caller.data_mut().processes.adopt_file(external, endpoint);
-                store_word(&memory, &mut caller, output.start, external as u32)?;
-                return Ok(0);
-            }
             if let Some(guest) = guest {
                 state.paths.insert(external, guest);
             }
