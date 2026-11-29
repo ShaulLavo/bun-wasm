@@ -1197,6 +1197,24 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
       BUN_WASM_INSTALL_CACHE: "off",
     });
     assert.deepEqual(readdirSync(join(cacheRmNoTmpDir, "configured-cache")), []);
+
+    writeFileSync(join(cacheRmNoTmpDir, "configured-cache/stale-dashdash.txt"), "remove-me-dashdash");
+    await runPm(target, cacheRmNoTmpDir, ["pm", "--", "cache", "rm"], {
+      BUN_INSTALL_CACHE_DIR: "/configured-cache",
+      BUN_WASM_INSTALL_CACHE: "off",
+    });
+    assert.deepEqual(readdirSync(join(cacheRmNoTmpDir, "configured-cache")), []);
+
+    // `bun x` with isolated+globalStore and a relative `BUN_INSTALL_CACHE_DIR` must resolve
+    // the cache path against the caller's cwd so published symlinks remain valid after rename.
+    const relCacheBunxDir = join(directory, "bunx-rel-cache-global-store");
+    mkdirSync(relCacheBunxDir, { recursive: true });
+    writeFileSync(join(relCacheBunxDir, "bunfig.toml"), '[install]\nlinker = "isolated"\nglobalStore = true\n');
+    const relCacheBunxOut = await runPm(target, relCacheBunxDir, ["x", "ver-helper-pkg@1.0.0"], {
+      NPM_CONFIG_REGISTRY: registry.base,
+      BUN_INSTALL_CACHE_DIR: "local-cache",
+    });
+    assert.match(relCacheBunxOut, /helper-ok:/);
   } finally {
     await registry.close();
     rmSync(directory, { recursive: true, force: true });

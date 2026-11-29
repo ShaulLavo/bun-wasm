@@ -323,3 +323,66 @@ test("publication rejects package manager guest when a recorded patch is removed
   await rm(join(root, pmPatch));
   await expect(verifySiteGuests(root, {})).rejects.toThrow(pmPatch);
 });
+
+test("publication rejects package manager guest when Waffle libc pins drift from the receipt", async () => {
+  const root = await fixture();
+  const builderDigest = hash("builder-v1");
+  const patchDigest = hash("patch-v1");
+  const pinsPath = "scripts/waffle-release-inputs.json";
+  const pinsJson = JSON.stringify({
+    files: {
+      "scripts/build-wasi-libc.sh": builderDigest,
+      "patches/wasi-libc/preopen-scan.patch": patchDigest,
+    },
+  });
+  await put(root, pinsPath, pinsJson);
+  const pmReceiptPath = join(root, "dist/bun-pm.wasm.build.json");
+  const receipt: unknown = JSON.parse(await readFile(pmReceiptPath, "utf8"));
+  verifyGuestBuildReceipt(wasm, receipt);
+  const pinsBytes = Buffer.from(pinsJson);
+  const sourceManifest = {
+    ...receipt.sourceManifest,
+    groups: receipt.sourceManifest.groups.map(group => {
+      if (group.name === "repository") {
+        return { ...group, files: group.files.concat([{ path: pinsPath, sha256: hash(pinsBytes), bytes: pinsBytes.byteLength }]) };
+      }
+      if (group.name === "waffle-libc") {
+        return {
+          ...group,
+          files: [
+            { path: "scripts/build-wasi-libc.sh", sha256: builderDigest, bytes: 10 },
+            { path: "patches/wasi-libc/preopen-scan.patch", sha256: patchDigest, bytes: 10 },
+          ],
+        };
+      }
+      return group;
+    }),
+  };
+  await writeFile(pmReceiptPath, JSON.stringify({ ...receipt, sourceManifest, sourceManifestSha256: hash(JSON.stringify(sourceManifest)) }));
+  await expect(verifySiteGuests(root, {})).resolves.toBeUndefined();
+
+  // Mutating the builder pin in scripts/waffle-release-inputs.json must reject the PM guest.
+  const stalePinsJson = JSON.stringify({
+    files: {
+      "scripts/build-wasi-libc.sh": hash("builder-v2"),
+      "patches/wasi-libc/preopen-scan.patch": patchDigest,
+    },
+  });
+  await put(root, pinsPath, stalePinsJson);
+  await expect(verifySiteGuests(root, {})).rejects.toThrow(pinsPath);
+
+  // Even if repository metadata matched, a stale waffle-libc group must still fail verification.
+  const staleBytes = Buffer.from(stalePinsJson);
+  const mismatchedManifest = {
+    ...sourceManifest,
+    groups: sourceManifest.groups.map(group => {
+      if (group.name !== "repository") return group;
+      return {
+        ...group,
+        files: group.files.map(file => file.path === pinsPath ? { ...file, sha256: hash(staleBytes), bytes: staleBytes.byteLength } : file),
+      };
+    }),
+  };
+  await writeFile(pmReceiptPath, JSON.stringify({ ...receipt, sourceManifest: mismatchedManifest, sourceManifestSha256: hash(JSON.stringify(mismatchedManifest)) }));
+  await expect(verifySiteGuests(root, {})).rejects.toThrow("waffle-libc:scripts/build-wasi-libc.sh");
+});

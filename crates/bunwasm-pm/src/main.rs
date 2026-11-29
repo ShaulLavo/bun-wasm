@@ -196,62 +196,26 @@ pub fn __bun_wasi_has_ephemeral_cache() -> bool {
     EPHEMERAL_CACHE_DIR.lock().is_ok_and(|slot| slot.is_some())
 }
 
-fn is_cache_management_command(cmd: DispatchCommand, normalized: &[String]) -> bool {
+fn is_pm_cache_positionals(positionals: &[&[u8]]) -> bool {
+    let mut rest = positionals;
+    if rest.first().copied() == Some(b"pm".as_slice()) {
+        rest = &rest[1..];
+    }
+    rest.first().copied() == Some(b"cache".as_slice())
+}
+
+fn is_cache_management_command(cmd: DispatchCommand) -> bool {
     if cmd != DispatchCommand::Pm {
         return false;
     }
-    let mut skip_next = false;
-    let mut seen_pm = false;
-    for arg in normalized {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        if arg == "--" {
-            return false;
-        }
-        if matches!(
-            arg.as_str(),
-            "-c" | "--config"
-                | "--cwd"
-                | "--cache-dir"
-                | "--env-file"
-                | "--backend"
-                | "--linker"
-                | "--filter"
-                | "-F"
-                | "--registry"
-                | "--os"
-                | "--cpu"
-                | "--libc"
-                | "--minimum-release-age"
-                | "--network-concurrency"
-        ) {
-            skip_next = true;
-            continue;
-        }
-        if arg.starts_with('-') {
-            continue;
-        }
-        if !seen_pm {
-            seen_pm = true;
-            continue;
-        }
-        return arg == "cache";
-    }
-    false
+    bun_install::package_manager_real::CommandLineArguments::parse(Subcommand::Pm)
+        .is_ok_and(|cli| is_pm_cache_positionals(cli.positionals))
 }
 
 struct EphemeralCacheGuard;
 
 impl EphemeralCacheGuard {
-    fn maybe_enter(allow_ephemeral: bool) -> Self {
-        // SAFETY: `cleanup_on_exit` is a valid C-ABI function that runs before
-        // process termination, including when upstream `Global::exit`/`crash`
-        // invokes `libc::exit` directly and bypasses Rust stack unwinding.
-        unsafe {
-            libc::atexit(cleanup_on_exit);
-        }
+    fn maybe_enter(allow_ephemeral: bool, initial_cwd: &std::path::Path) -> Self {
         if !allow_ephemeral {
             return Self;
         }
@@ -262,11 +226,10 @@ impl EphemeralCacheGuard {
             return Self;
         }
         let nonce = bun_core::time::nano_timestamp();
-        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
-        let base = resolve_ephemeral_base(std::env::var("TMPDIR").ok(), &cwd);
+        let base = resolve_ephemeral_base(std::env::var("TMPDIR").ok(), initial_cwd);
         let mut tmp = base.join(format!("bun-wasm-early-pm-{nonce}"));
         if std::fs::create_dir_all(&tmp).is_err() {
-            tmp = cwd.join(format!("bun-wasm-early-pm-{nonce}"));
+            tmp = initial_cwd.join(format!("bun-wasm-early-pm-{nonce}"));
             let _ = std::fs::create_dir_all(&tmp);
         }
         if let Ok(mut slot) = EPHEMERAL_CACHE_DIR.lock() {
@@ -357,11 +320,18 @@ fn main() {
         eprintln!("error: unsupported package-manager subcommand");
         std::process::exit(2);
     };
-    let _ephemeral_cache =
-        EphemeralCacheGuard::maybe_enter(!is_cache_management_command(cmd, &normalized));
+    // SAFETY: `cleanup_on_exit` is a valid C-ABI function that runs before
+    // process termination, including when upstream `Global::exit`/`crash`
+    // invokes `libc::exit` directly and bypasses Rust stack unwinding.
+    unsafe {
+        libc::atexit(cleanup_on_exit);
+    }
     if normalized.as_slice() != args.as_slice() {
         install_normalized_argv(argv0, &normalized);
     }
+    let initial_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
+    let _ephemeral_cache =
+        EphemeralCacheGuard::maybe_enter(!is_cache_management_command(cmd), &initial_cwd);
 
     let log_ptr = Cli::init_log();
     let mut ctx = ContextData {
@@ -389,7 +359,7 @@ fn main() {
 
 #[cfg(test)]
 mod ephemeral_cache_tests {
-    use super::{DispatchCommand, is_cache_management_command, resolve_ephemeral_base};
+    use super::{is_pm_cache_positionals, resolve_ephemeral_base};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -417,39 +387,13 @@ mod ephemeral_cache_tests {
     }
 
     #[test]
-    fn skips_ephemeral_cache_override_for_pm_cache_commands() {
-        let to_vec = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert!(is_cache_management_command(
-            DispatchCommand::Pm,
-            &to_vec(&["pm", "cache", "rm"])
-        ));
-        assert!(is_cache_management_command(
-            DispatchCommand::Pm,
-            &to_vec(&["pm", "--cwd", "/app", "cache", "prune"])
-        ));
-        assert!(is_cache_management_command(
-            DispatchCommand::Pm,
-            &to_vec(&["--cwd", "/", "pm", "cache", "rm"])
-        ));
-        assert!(is_cache_management_command(
-            DispatchCommand::Pm,
-            &to_vec(&["-c", "bunfig.toml", "pm", "--cwd", "/app", "cache", "rm"])
-        ));
-        assert!(is_cache_management_command(
-            DispatchCommand::Pm,
-            &to_vec(&["pm", "cache"])
-        ));
-        assert!(!is_cache_management_command(
-            DispatchCommand::Pm,
-            &to_vec(&["--cwd", "/", "pm", "ls"])
-        ));
-        assert!(!is_cache_management_command(
-            DispatchCommand::Pm,
-            &to_vec(&["pm", "ls"])
-        ));
-        assert!(!is_cache_management_command(
-            DispatchCommand::Install,
-            &to_vec(&["install", "cache"])
-        ));
+    fn skips_ephemeral_cache_override_for_pm_cache_positionals() {
+        assert!(is_pm_cache_positionals(&[b"pm", b"cache", b"rm"]));
+        assert!(is_pm_cache_positionals(&[b"pm", b"cache", b"prune"]));
+        assert!(is_pm_cache_positionals(&[b"pm", b"cache"]));
+        assert!(is_pm_cache_positionals(&[b"cache", b"rm"]));
+        assert!(!is_pm_cache_positionals(&[b"pm", b"ls"]));
+        assert!(!is_pm_cache_positionals(&[b"pm"]));
+        assert!(!is_pm_cache_positionals(&[]));
     }
 }

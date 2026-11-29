@@ -98,6 +98,11 @@ fn run_bun_install_with_cache(
             "npm_config_userconfig",
             "NPM_CONFIG_GLOBALCONFIG",
             "npm_config_globalconfig",
+            "BUN_INSTALL_CACHE_DIR",
+            "BUN_INSTALL",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "TMPDIR",
         ] {
             if let Some(val) = env.get(key)
                 && !val.is_empty()
