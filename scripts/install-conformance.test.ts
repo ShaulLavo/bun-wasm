@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1710,39 +1710,56 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
   const retainedReady = readdirSync(bucketDir).filter(n => n.startsWith("ready-")).sort();
   assert.equal(retainedReady.length, 2, "SIGKILLed caller lease must not pin older cache tree");
 
-  // Warm `--no-install` must succeed when the ready directory or entire bucket is read-only,
-  // and when `.leases` alone is read-only, concurrent refreshes must not evict an active caller's tree.
+  // Warm `--no-install` must succeed when the ready directory or entire bucket is read-only
+  // (including with a stale `.bunx-lock`), and concurrent refreshes must not evict an active
+  // caller's tree even when cache-local lease dirs start read-only or write-only across different TMPDIRs.
   const newestReadyDir = join(bucketDir, retainedReady.at(-1)!);
   const leasesDir = join(bucketDir, ".leases");
+  const cacheRootDir = join(killedDir, "killed-cache");
+  const cacheLeasesDir = join(cacheRootDir, ".bunx-leases");
+  const staleLockPath = join(bucketDir, ".bunx-lock");
+  const callerTmp = join(killedDir, "caller-tmp");
+  const refreshTmp = join(killedDir, "refresh-tmp");
+  mkdirSync(callerTmp, { recursive: true });
+  mkdirSync(refreshTmp, { recursive: true });
   try {
     chmodSync(newestReadyDir, 0o555);
     assert.equal(
       (await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], killedEnv)).trim(),
       "payload:3.0.0",
     );
+    writeFileSync(staleLockPath, "marker:stale\n");
+    const staleDate = new Date(Date.now() - 60_000);
+    utimesSync(staleLockPath, staleDate, staleDate);
     chmodSync(bucketDir, 0o555);
     assert.equal(
       (await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], killedEnv)).trim(),
       "payload:3.0.0",
     );
     chmodSync(bucketDir, 0o755);
+    rmSync(staleLockPath, { force: true });
     chmodSync(newestReadyDir, 0o755);
 
     rmSync(join(killedDir, "ready.txt"), { force: true });
     rmSync(join(killedDir, "go.txt"), { force: true });
+    mkdirSync(cacheLeasesDir, { recursive: true });
     chmodSync(leasesDir, 0o555);
-    const roLeaseHold = runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], killedEnv);
+    chmodSync(cacheLeasesDir, 0o555);
+    const callerEnv = { ...killedEnv, TMPDIR: callerTmp };
+    const refreshEnv = { ...killedEnv, TMPDIR: refreshTmp };
+    const roLeaseHold = runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], callerEnv);
     const roDeadline = Date.now() + 30_000;
     while (!existsSync(join(killedDir, "ready.txt"))) {
       assert.ok(Date.now() < roDeadline, "timed out waiting for read-only-.leases hold-cli to start");
       await new Promise(resolveWait => setTimeout(resolveWait, 25));
     }
-    // Restoring 0755 on .leases while the caller is still running must still keep its tree intact.
+    // Restoring 0755 on lease dirs while the caller is still running must keep its tree intact even when TMPDIR differs.
     chmodSync(leasesDir, 0o755);
+    chmodSync(cacheLeasesDir, 0o755);
     holdTags["hold-cli"] = "1.0.0";
-    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:1.0.0");
+    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], refreshEnv)).trim(), "payload:1.0.0");
     holdTags["hold-cli"] = "2.0.0";
-    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:2.0.0");
+    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], refreshEnv)).trim(), "payload:2.0.0");
     writeFileSync(join(killedDir, "go.txt"), "go");
     assert.equal((await roLeaseHold).trim(), "payload:3.0.0");
 
@@ -1766,6 +1783,8 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     if (existsSync(bucketDir)) chmodSync(bucketDir, 0o755);
     if (existsSync(newestReadyDir)) chmodSync(newestReadyDir, 0o755);
     if (existsSync(leasesDir)) chmodSync(leasesDir, 0o755);
+    if (existsSync(cacheLeasesDir)) chmodSync(cacheLeasesDir, 0o755);
+    rmSync(staleLockPath, { force: true });
   }
 }
 

@@ -1010,6 +1010,7 @@ const BUCKET_LOCK_WAIT_SECS: u64 = 30;
 const MAX_FINGERPRINT_ENTRIES: usize = 4096;
 const MAX_FINGERPRINT_BYTES: u64 = 16 * 1024 * 1024;
 
+#[derive(Debug)]
 struct BucketLock {
     path: PathBuf,
     listener: Option<i32>,
@@ -1031,28 +1032,76 @@ fn is_read_only_error(error: &std::io::Error) -> bool {
     )
 }
 
-fn lock_file_is_dead(lock_path: &Path) -> Option<String> {
-    let content = fs::read_to_string(lock_path).ok()?;
-    let trimmed = content.trim();
-    if let Some(port_str) = trimmed.strip_prefix("tcp:") {
-        let port = port_str.split(':').next()?.parse::<u16>().ok()?;
-        return (!lease_socket_is_alive(port)).then_some(content);
-    }
+fn lock_file_is_stale(lock_path: &Path) -> bool {
     let age_secs = fs::metadata(lock_path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
         .map_or(0, |age| age.as_secs());
-    (age_secs >= BUCKET_LOCK_STALE_SECS).then_some(content)
+    age_secs >= BUCKET_LOCK_STALE_SECS
 }
 
-fn try_reclaim_dead_lock(lock_path: &Path, expected: &str) {
+fn lock_file_is_dead(lock_path: &Path) -> Option<Option<String>> {
+    match fs::read_to_string(lock_path) {
+        Ok(content) => {
+            let trimmed = content.trim();
+            if let Some(port_str) = trimmed.strip_prefix("tcp:")
+                && let Some(port) = port_str
+                    .split(':')
+                    .next()
+                    .and_then(|s| s.parse::<u16>().ok())
+                && port > 0
+            {
+                return (!lease_socket_is_alive(port)).then_some(Some(content));
+            }
+            lock_file_is_stale(lock_path).then_some(Some(content))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => lock_file_is_stale(lock_path).then_some(None),
+    }
+}
+
+fn try_reclaim_dead_lock(lock_path: &Path, expected: Option<&str>) -> std::io::Result<()> {
     let mut jitter = [0u8; 1];
     let _ = getrandom::fill(&mut jitter);
     host::idle(5 + i32::from(jitter[0] % 15));
-    if fs::read_to_string(lock_path).ok().as_deref() == Some(expected) {
-        let _ = fs::remove_file(lock_path);
+    if let Some(expected) = expected
+        && fs::read_to_string(lock_path).ok().as_deref() != Some(expected)
+    {
+        return Ok(());
     }
+    fs::remove_file(lock_path)
+}
+
+enum LockRetry {
+    Retry,
+    ReadOnly,
+}
+
+fn handle_existing_bucket_lock(lock_path: &Path, deadline: SystemTime) -> Result<LockRetry> {
+    if let Some(dead) = lock_file_is_dead(lock_path) {
+        match try_reclaim_dead_lock(lock_path, dead.as_deref()) {
+            Ok(()) => {}
+            Err(err) if is_read_only_error(&err) => return Ok(LockRetry::ReadOnly),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
+        }
+        if SystemTime::now() >= deadline {
+            return Err(format!(
+                "Timed out waiting for bunx cache lock: {}",
+                lock_path.display()
+            ));
+        }
+        return Ok(LockRetry::Retry);
+    }
+    if SystemTime::now() >= deadline {
+        return Err(format!(
+            "Timed out waiting for bunx cache lock: {}",
+            lock_path.display()
+        ));
+    }
+    host::idle(5);
+    Ok(LockRetry::Retry)
 }
 
 fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLock>> {
@@ -1105,17 +1154,12 @@ fn try_lock_bucket_with_wait(
             Err(err) if is_read_only_error(&err) => return Ok(None),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                if let Some(dead_content) = lock_file_is_dead(&lock_path) {
-                    try_reclaim_dead_lock(&lock_path, &dead_content);
-                    continue;
+                if matches!(
+                    handle_existing_bucket_lock(&lock_path, deadline)?,
+                    LockRetry::ReadOnly
+                ) {
+                    return Ok(None);
                 }
-                if SystemTime::now() >= deadline {
-                    return Err(format!(
-                        "Timed out waiting for bunx cache lock: {}",
-                        lock_path.display()
-                    ));
-                }
-                host::idle(5);
             }
             Err(err) => return Err(err.to_string()),
         }
@@ -1193,28 +1237,34 @@ fn lease_is_live(path: &Path) -> bool {
     trimmed == "marker"
 }
 
-fn fallback_tmp_leases_dir() -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("TMPDIR") {
-        let dir = PathBuf::from(raw);
-        if dir.is_absolute() && dir.is_dir() {
-            return Some(dir.join(".bunx-leases"));
-        }
+fn bucket_lease_key(canonical_bucket: &Path) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"bunx-lease-bucket-v1\0");
+    hasher.update(canonical_bucket.to_string_lossy().as_bytes());
+    let hex = sha256_hex(hasher);
+    hex[..16].to_owned()
+}
+
+fn cache_fallback_leases_dir(canonical_bucket: &Path) -> Option<PathBuf> {
+    let parent = canonical_bucket.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) == Some("bunx")
+        && let Some(cache_root) = parent.parent()
+    {
+        return Some(cache_root.join(".bunx-leases"));
     }
-    let tmp = Path::new("/tmp");
-    tmp.is_dir().then(|| tmp.join(".bunx-leases"))
+    Some(parent.join(".bunx-leases"))
 }
 
 fn lease_locations(bucket: &Path, entry_name: &str) -> Vec<(PathBuf, String)> {
+    let canonical = fs::canonicalize(bucket).unwrap_or_else(|_| bucket.to_path_buf());
     let mut locations = vec![(bucket.join(BUNX_LEASES_DIR), format!("{entry_name}--"))];
-    let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
-        return locations;
-    };
-    let scoped_prefix = format!("{bucket_name}--{entry_name}--");
-    if let Some(parent) = bucket.parent() {
-        locations.push((parent.join(BUNX_LEASES_DIR), scoped_prefix.clone()));
+    let scoped_prefix = format!("{}--{entry_name}--", bucket_lease_key(&canonical));
+    if let Some(cache_leases) = cache_fallback_leases_dir(&canonical) {
+        locations.push((cache_leases, scoped_prefix.clone()));
     }
-    if let Some(tmp_dir) = fallback_tmp_leases_dir() {
-        locations.push((tmp_dir, scoped_prefix));
+    let tmp = Path::new("/tmp");
+    if tmp.is_dir() {
+        locations.push((tmp.join(".bunx-leases"), scoped_prefix));
     }
     locations
 }
@@ -2248,5 +2298,56 @@ mod tests {
             Some(bin_root.join("aaa.js"))
         );
         let _ = fs::remove_dir_all(&bin_root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_bucket_with_stale_lock_returns_none_without_hanging() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = std::env::temp_dir().join(format!("bunx-ro-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bucket = root.join("bunx").join("bucket-a");
+        fs::create_dir_all(&bucket).unwrap();
+        let lock_path = bucket.join(BUNX_LOCK_FILE);
+        let file = fs::File::create(&lock_path).unwrap();
+        file.set_times(
+            fs::FileTimes::new()
+                .set_modified(SystemTime::now() - std::time::Duration::from_secs(60)),
+        )
+        .unwrap();
+        drop(file);
+
+        fs::set_permissions(&bucket, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = try_lock_bucket_with_wait(&bucket, false, std::time::Duration::from_secs(5));
+        fs::set_permissions(&bucket, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(result.is_ok(), "unexpected error: {result:?}");
+        assert!(result.unwrap().is_none());
+    }
+
+    #[test]
+    fn lease_locations_are_deterministic_and_cache_scoped() {
+        let root = std::env::temp_dir().join(format!("bunx-lease-loc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bucket = root.join("cache").join("bunx").join("same-name");
+        let other = root.join("other-cache").join("bunx").join("same-name");
+        fs::create_dir_all(&bucket).unwrap();
+        fs::create_dir_all(&other).unwrap();
+
+        let locs_a = lease_locations(&bucket, "ready-0001");
+        let locs_b = lease_locations(&other, "ready-0001");
+        assert_eq!(locs_a[0].0, bucket.join(BUNX_LEASES_DIR));
+        assert_eq!(locs_a[1].0, root.join("cache").join(".bunx-leases"));
+        assert_eq!(locs_b[1].0, root.join("other-cache").join(".bunx-leases"));
+        // Shared fallback locations scope prefixes by canonical bucket path, never colliding across caches.
+        assert_ne!(locs_a[1].1, locs_b[1].1);
+        if locs_a.len() > 2 {
+            assert_eq!(locs_a[2].0, Path::new("/tmp").join(".bunx-leases"));
+            assert_ne!(locs_a[2].1, locs_b[2].1);
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

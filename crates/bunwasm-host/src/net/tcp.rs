@@ -60,10 +60,33 @@ pub struct Listener {
     thread: Option<JoinHandle<()>>,
 }
 
+struct ListenerPending {
+    queue: VecDeque<Conn>,
+    discard: bool,
+}
+
 struct ListenerShared {
-    pending: Mutex<VecDeque<Conn>>,
+    pending: Mutex<ListenerPending>,
     closed: AtomicBool,
-    discard: AtomicBool,
+}
+
+impl ListenerShared {
+    fn is_discarding(&self) -> bool {
+        self.pending.lock().unwrap().discard
+    }
+
+    /// Enqueues `conn` unless discard or close has already been requested, in
+    /// which case `conn` is closed outside the lock and `false` is returned.
+    fn enqueue_or_close(&self, conn: Conn) -> bool {
+        let mut pending = self.pending.lock().unwrap();
+        if pending.discard || self.closed.load(Ordering::SeqCst) {
+            drop(pending);
+            conn.close();
+            return false;
+        }
+        pending.queue.push_back(conn);
+        true
+    }
 }
 
 impl Listener {
@@ -112,9 +135,11 @@ impl Listener {
             _ => local,
         };
         let shared = Arc::new(ListenerShared {
-            pending: Mutex::new(VecDeque::new()),
+            pending: Mutex::new(ListenerPending {
+                queue: VecDeque::new(),
+                discard: false,
+            }),
             closed: AtomicBool::new(false),
-            discard: AtomicBool::new(false),
         });
         let accept_shared = shared.clone();
         let thread = spawn("bun-wasm-accept", move || {
@@ -139,13 +164,17 @@ impl Listener {
     }
 
     pub fn accept(&self) -> Option<Conn> {
-        self.shared.pending.lock().unwrap().pop_front()
+        self.shared.pending.lock().unwrap().queue.pop_front()
     }
 
     /// Close incoming connections immediately on accept without spawning per-connection threads.
     pub fn discard_accepted(&self) {
-        self.shared.discard.store(true, Ordering::SeqCst);
-        for conn in self.shared.pending.lock().unwrap().drain(..) {
+        let drained: Vec<Conn> = {
+            let mut pending = self.shared.pending.lock().unwrap();
+            pending.discard = true;
+            pending.queue.drain(..).collect()
+        };
+        for conn in drained {
             conn.close();
         }
     }
@@ -160,7 +189,12 @@ impl Listener {
         if let Some(thread) = self.thread.take().filter(|_| woke) {
             let _ = thread.join();
         }
-        for conn in self.shared.pending.lock().unwrap().drain(..) {
+        let drained: Vec<Conn> = {
+            let mut pending = self.shared.pending.lock().unwrap();
+            pending.discard = true;
+            pending.queue.drain(..).collect()
+        };
+        for conn in drained {
             conn.close();
         }
     }
@@ -177,14 +211,15 @@ fn accept_loop(listener: TcpListener, shared: Arc<ListenerShared>, notify: Arc<N
         }
         match accepted {
             Ok((stream, _)) => {
-                if shared.discard.load(Ordering::SeqCst) {
+                if shared.is_discarding() {
                     let _ = stream.shutdown(Shutdown::Both);
                     drop(stream);
                     continue;
                 }
                 let conn = Conn::accepted(stream, notify.clone());
-                shared.pending.lock().unwrap().push_back(conn);
-                notify.bump();
+                if shared.enqueue_or_close(conn) {
+                    notify.bump();
+                }
             }
             // Out of file descriptors and the like: back off and retry.
             Err(_) => thread::sleep(Duration::from_millis(10)),
@@ -531,11 +566,36 @@ mod close_tests {
         client.write_all(b"pending request").unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         let shared = Arc::new(ListenerShared {
-            pending: Mutex::new(VecDeque::new()),
+            pending: Mutex::new(ListenerPending {
+                queue: VecDeque::new(),
+                discard: false,
+            }),
             closed: AtomicBool::new(true),
-            discard: AtomicBool::new(false),
         });
         accept_loop(listener, shared, Notify::new());
+        assert_eq!(client.read(&mut [0u8; 1]).unwrap(), 0);
+    }
+
+    #[test]
+    fn in_flight_accept_after_discard_closes_without_queuing() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let shared = Arc::new(ListenerShared {
+            pending: Mutex::new(ListenerPending {
+                queue: VecDeque::new(),
+                discard: false,
+            }),
+            closed: AtomicBool::new(false),
+        });
+        // Simulate accept_loop constructing Conn before discard_accepted sets the flag.
+        let conn = Conn::accepted(server, Notify::new());
+        shared.pending.lock().unwrap().discard = true;
+        assert!(!shared.enqueue_or_close(conn));
+        assert!(shared.pending.lock().unwrap().queue.is_empty());
         assert_eq!(client.read(&mut [0u8; 1]).unwrap(), 0);
     }
 }
