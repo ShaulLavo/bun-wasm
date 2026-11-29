@@ -431,9 +431,17 @@ test("package-manager commands resolve bun-pm.wasm from overrides, asset.pm, sib
       expectedPmUrl: "https://embed.test/assets/bun-pm.wasm",
     },
     {
-      label: "gzipped wasmUrl",
-      options: { wasmUrl: "https://embed.test/assets/bun-browser.wasm.gz?v=1" },
+      label: "gzipped wasmUrl mirroring self-hosted asset",
+      options: {
+        asset: { kind: "single" as const, core: { url: "https://embed.test/assets/guest.wasm", bytes: wasmBytes.length, sha256 } },
+        wasmUrl: "https://embed.test/assets/bun-browser.wasm.gz?v=1",
+      },
       expectedPmUrl: "https://embed.test/assets/bun-pm.wasm.gz",
+    },
+    {
+      label: "wasmUrl mirroring default BUN_WASM_ASSET preserves pre-split/post-split PM behavior",
+      options: { wasmUrl: "https://mirror.test/bun.wasm.gz" },
+      expectedPmUrl: defaultExpectedPmUrl,
     },
     {
       label: "explicit pmUrl override",

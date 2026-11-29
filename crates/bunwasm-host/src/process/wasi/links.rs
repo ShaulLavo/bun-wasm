@@ -484,13 +484,14 @@ impl Roots {
         }
     }
 
-    /// Open a regular file in the guest namespace for child descriptor inheritance.
+    /// Open a regular file in the guest namespace at `offset` for shared parent/child inheritance.
     /// Directories, non-regular entries, and the synthetic read-only virtual `/` mount return `None`.
     pub fn open_regular_file(
         &mut self,
         guest: &str,
         rights: i64,
         fdflags: i32,
+        offset: u64,
         virtual_root: Option<i32>,
     ) -> Option<std::sync::Arc<crate::process::descriptors::Endpoint>> {
         let readable = (rights as u64 & (1 << 1)) != 0;
@@ -506,12 +507,13 @@ impl Roots {
         if !dir.symlink_metadata(&resolved.relative).ok()?.is_file() {
             return None;
         }
-        let append = writable && ((fdflags & 1) != 0 || !readable);
+        let append = writable && (fdflags & 1) != 0;
         let mut options = cap_std::fs::OpenOptions::new();
         options.read(readable).write(writable).append(append);
-        let file = dir.open_with(&resolved.relative, &options).ok()?.into_std();
+        let mut file = dir.open_with(&resolved.relative, &options).ok()?.into_std();
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(offset)).ok()?;
         Some(crate::process::descriptors::Endpoint::file(
-            file, readable, writable,
+            file, readable, writable, append,
         ))
     }
 }

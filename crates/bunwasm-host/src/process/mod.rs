@@ -377,6 +377,17 @@ fn descriptor_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resul
 }
 
 impl Request {
+    pub(crate) fn parent_fds(meta: &[u8]) -> Vec<i32> {
+        let Ok(request) = Self::decode(meta) else {
+            return Vec::new();
+        };
+        request
+            .fds
+            .into_iter()
+            .map(|binding| binding.parent)
+            .collect()
+    }
+
     fn decode(meta: &[u8]) -> Result<Self, i32> {
         let request: Self = serde_json::from_slice(meta).map_err(|_| INVAL)?;
         if request.executable.is_empty()
@@ -594,7 +605,7 @@ impl Processes {
 
     pub fn readiness(&self, fd: i32, write: bool) -> Result<(bool, bool), i32> {
         let endpoint = descriptors::get(&self.fds, fd)?;
-        if endpoint.fdstat().1 & (1u64 << if write { 6 } else { 1 }) == 0 {
+        if endpoint.fdstat().2 & (1u64 << if write { 6 } else { 1 }) == 0 {
             return Err(NOTCAPABLE);
         }
         Ok(endpoint.readiness(write, &self.notify))
@@ -632,7 +643,53 @@ impl Processes {
         self.fds.get(&fd).map_or(BADF, |endpoint| endpoint.kind())
     }
 
-    pub fn fdstat(&self, fd: i32) -> Option<(u8, u64)> {
+    /// Adopt a promoted regular-file endpoint at its existing external descriptor number.
+    pub(crate) fn adopt_file(&mut self, fd: i32, endpoint: Arc<Endpoint>) {
+        self.fds.insert(fd, endpoint);
+        self.next = self.next.max(fd as u32 + 1);
+    }
+
+    pub fn is_file(&self, fd: i32) -> bool {
+        self.fds.get(&fd).is_some_and(|endpoint| endpoint.is_file())
+    }
+
+    pub fn seek(&self, fd: i32, offset: i64, whence: i32) -> Result<u64, i32> {
+        descriptors::get(&self.fds, fd)?.seek(offset, whence)
+    }
+
+    pub fn tell(&self, fd: i32) -> Result<u64, i32> {
+        descriptors::get(&self.fds, fd)?.tell()
+    }
+
+    pub fn pread(&self, fd: i32, bytes: &mut [u8], offset: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.pread(bytes, offset),
+            Err(error) => error,
+        }
+    }
+
+    pub fn pwrite(&self, fd: i32, bytes: &[u8], offset: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.pwrite(bytes, offset),
+            Err(error) => error,
+        }
+    }
+
+    pub fn sync(&self, fd: i32, data_only: bool) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.sync(data_only),
+            Err(error) => error,
+        }
+    }
+
+    pub fn set_size(&self, fd: i32, size: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.set_size(size),
+            Err(error) => error,
+        }
+    }
+
+    pub fn fdstat(&self, fd: i32) -> Option<(u8, u16, u64)> {
         self.fds.get(&fd).map(|endpoint| endpoint.fdstat())
     }
 
@@ -655,16 +712,8 @@ impl Processes {
     }
 
     pub fn spawn(&mut self, meta: &[u8]) -> i32 {
-        self.spawn_with_files(meta, |_| None)
-    }
-
-    pub fn spawn_with_files(
-        &mut self,
-        meta: &[u8],
-        resolve_file: impl FnMut(i32) -> Option<Arc<Endpoint>>,
-    ) -> i32 {
         self.spawn_detail.clear();
-        match self.start(meta, resolve_file) {
+        match self.start(meta) {
             Ok(pid) => pid,
             Err(error) => {
                 if self.spawn_detail.is_empty() {
@@ -709,11 +758,7 @@ impl Processes {
         FAULT
     }
 
-    fn start(
-        &mut self,
-        meta: &[u8],
-        mut resolve_file: impl FnMut(i32) -> Option<Arc<Endpoint>>,
-    ) -> Result<i32, i32> {
+    fn start(&mut self, meta: &[u8]) -> Result<i32, i32> {
         let mut request = Request::decode(meta)?;
         if request.job > i32::MAX as f64 {
             return Err(SRCH);
@@ -724,13 +769,10 @@ impl Processes {
                 return Err(INVAL);
             }
             // Never drop an unhandable filesystem fd (such as a directory) or substitute stdio.
-            let endpoint = self
-                .fds
-                .get(&binding.parent)
-                .cloned()
-                .or_else(|| resolve_file(binding.parent))
-                .ok_or(BADF)?;
-            fds.insert(binding.child, endpoint);
+            fds.insert(
+                binding.child,
+                descriptors::get(&self.fds, binding.parent)?.clone(),
+            );
         }
         let cwd = std::path::Path::new(&request.cwd);
         let mapped = self

@@ -402,20 +402,34 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
     return output;
   };
   try {
-    // Running install twice with postinstall (including `cd` and child stdout/stdin/append redirections) and BUN_WASM_INSTALL_CACHE=off must succeed and not leak node-gyp tempdirs.
+    // Running install twice with postinstall (including `cd`, builtin redirection, shared parent/child stdout & stdin offsets, and append) and BUN_WASM_INSTALL_CACHE=off must succeed on both hosts and not leak node-gyp tempdirs.
     mkdirSync(join(directory, "tmp"), { recursive: true });
     mkdirSync(join(directory, "cd-sub"), { recursive: true });
+    writeFileSync(join(directory, "cd-sub/lines.txt"), "first\nsecond\n");
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-root-postinstall",
       scripts: {
-        postinstall: "cd cd-sub && bun -e \"console.log(42)\" > output.txt && bun -e \"console.log(require('fs').readFileSync(0, 'utf8').trim() + '-ok')\" < output.txt >> output.txt",
+        postinstall: [
+          "echo ran > marker",
+          "cd cd-sub",
+          "{ printf A; bun -e 'process.stdout.write(\"B\")'; printf C; } > shared-out.txt",
+          "{ read line1; bun -e 'process.stdout.write(require(\"fs\").readFileSync(0, \"utf8\").trim())'; } < lines.txt > shared-in.txt",
+          "bun -e \"console.log(42)\" > output.txt",
+          "bun -e \"console.log(require('fs').readFileSync(0, 'utf8').trim() + '-ok')\" < output.txt >> output.txt",
+        ].join(" && "),
       },
     }, null, 2));
     await runPm(target, directory, ["install"], { BUN_WASM_INSTALL_CACHE: "off" });
     await runPm(target, directory, ["install"], { BUN_WASM_INSTALL_CACHE: "off" });
+    assert.equal(readFileSync(join(directory, "marker"), "utf8").trim(), "ran");
+    assert.equal(readFileSync(join(directory, "cd-sub/shared-out.txt"), "utf8"), "ABC");
+    assert.equal(readFileSync(join(directory, "cd-sub/shared-in.txt"), "utf8"), "second");
     assert.equal(readFileSync(join(directory, "cd-sub/output.txt"), "utf8").trim(), "42\n42-ok");
     const leaked = readdirSync(join(directory, "tmp")).filter(entry => entry.includes("node-gyp"));
     assert.deepEqual(leaked, [], `leaked node-gyp tempdirs in /tmp: ${leaked.join(", ")}`);
+    rmSync(join(directory, "marker"), { force: true });
+    rmSync(join(directory, "cd-sub/shared-out.txt"), { force: true });
+    rmSync(join(directory, "cd-sub/shared-in.txt"), { force: true });
     rmSync(join(directory, "cd-sub/output.txt"), { force: true });
 
     if (target.engine === "browser") return;

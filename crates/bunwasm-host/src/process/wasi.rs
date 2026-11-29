@@ -149,6 +149,39 @@ fn span(size: usize, ptr: i32, len: usize) -> Option<std::ops::Range<usize>> {
     (end <= size).then_some(start..end)
 }
 
+struct ParsedIovecs {
+    iovecs: Vec<std::ops::Range<usize>>,
+    output: std::ops::Range<usize>,
+}
+
+/// Validate and decode a preview1 iovec table together with its 4-byte output word.
+fn read_iovecs(
+    caller: &Caller<'_, Host>,
+    memory: &GuestMemory,
+    ptr: i32,
+    count: i32,
+    out: i32,
+) -> Result<Result<ParsedIovecs, i32>> {
+    let size = memory.len(caller);
+    let Some(len) = (count as u32 as usize).checked_mul(8) else {
+        return Ok(Err(-FAULT));
+    };
+    let (Some(input), Some(output)) = (span(size, ptr, len), span(size, out, 4)) else {
+        return Ok(Err(-FAULT));
+    };
+    let table = memory.read(caller, input).context("iovec table")?;
+    let mut iovecs = Vec::new();
+    for iovec in table.as_chunks::<8>().0.iter() {
+        let ptr = i32::from_le_bytes(iovec[..4].try_into().unwrap());
+        let len = u32::from_le_bytes(iovec[4..].try_into().unwrap()) as usize;
+        let Some(at) = span(size, ptr, len) else {
+            return Ok(Err(-FAULT));
+        };
+        iovecs.push(at);
+    }
+    Ok(Ok(ParsedIovecs { iovecs, output }))
+}
+
 /// WASI fd_read/fd_write block, unlike their immediate runtime_proc variants.
 /// Validate the complete iovec and output before doing any observable I/O.
 fn io(
@@ -160,23 +193,10 @@ fn io(
     out: i32,
 ) -> Result<i32> {
     let memory = memory(caller)?;
-    let size = memory.len(&*caller);
-    let Some(len) = (count as u32 as usize).checked_mul(8) else {
-        return Ok(-FAULT);
+    let ParsedIovecs { iovecs, output } = match read_iovecs(&*caller, &memory, ptr, count, out)? {
+        Ok(parsed) => parsed,
+        Err(errno) => return Ok(errno),
     };
-    let (Some(input), Some(output)) = (span(size, ptr, len), span(size, out, 4)) else {
-        return Ok(-FAULT);
-    };
-    let table = memory.read(&*caller, input).context("iovec table")?;
-    let mut iovecs = Vec::new();
-    for iovec in table.as_chunks::<8>().0.iter() {
-        let ptr = i32::from_le_bytes(iovec[..4].try_into().unwrap());
-        let len = u32::from_le_bytes(iovec[4..].try_into().unwrap()) as usize;
-        let Some(at) = span(size, ptr, len) else {
-            return Ok(-FAULT);
-        };
-        iovecs.push(at);
-    }
     let mut total = 0u32;
     for at in iovecs {
         if at.is_empty() {
@@ -232,6 +252,117 @@ fn store_word(
     memory
         .write(caller, at, &word.to_le_bytes())
         .context("validated output word")
+}
+
+/// Store one little-endian 64-bit word at an already validated guest offset.
+fn store_u64(
+    memory: &GuestMemory,
+    caller: &mut Caller<'_, Host>,
+    at: usize,
+    word: u64,
+) -> Result<()> {
+    memory
+        .write(caller, at, &word.to_le_bytes())
+        .context("validated output u64")
+}
+
+/// Positioned I/O (`fd_pread` / `fd_pwrite`) on a promoted or inherited regular file.
+fn pio(
+    caller: &mut Caller<'_, Host>,
+    write: bool,
+    fd: i32,
+    ptr: i32,
+    count: i32,
+    offset: u64,
+    out: i32,
+) -> Result<i32> {
+    let memory = memory(caller)?;
+    let ParsedIovecs { iovecs, output } = match read_iovecs(&*caller, &memory, ptr, count, out)? {
+        Ok(parsed) => parsed,
+        Err(errno) => return Ok(errno),
+    };
+    let mut total = 0u32;
+    let mut cursor = offset;
+    for at in iovecs {
+        if at.is_empty() {
+            continue;
+        }
+        let result = if write {
+            memory.view(&mut *caller, std::slice::from_ref(&at), |bytes, host| {
+                host.processes.pwrite(fd, bytes[0], cursor)
+            })
+        } else {
+            memory.fill(&mut *caller, at.clone(), |bytes, host| {
+                host.processes.pread(fd, bytes, cursor)
+            })
+        }
+        .context("validated iovec")?;
+        if result < 0 {
+            if total == 0 {
+                return Ok(-result);
+            }
+            break;
+        }
+        total += result as u32;
+        cursor = cursor.saturating_add(result as u64);
+        if result as usize != at.len() {
+            break;
+        }
+    }
+    store_word(&memory, caller, output.start, total)?;
+    Ok(0)
+}
+
+/// Dispatch preview1 file-only descriptor calls for promoted/inherited regular files.
+fn promoted_file_call(caller: &mut Caller<'_, Host>, name: &str, args: &[Val]) -> Result<i32> {
+    let fd = args[0].unwrap_i32();
+    match name {
+        "fd_seek" => {
+            let memory = memory(caller)?;
+            let Some(out) = span(memory.len(&*caller), args[3].unwrap_i32(), 8) else {
+                return Ok(-FAULT);
+            };
+            match caller
+                .data()
+                .processes
+                .seek(fd, args[1].unwrap_i64(), args[2].unwrap_i32())
+            {
+                Ok(pos) => {
+                    store_u64(&memory, caller, out.start, pos)?;
+                    Ok(0)
+                }
+                Err(error) => Ok(-error),
+            }
+        }
+        "fd_tell" => {
+            let memory = memory(caller)?;
+            let Some(out) = span(memory.len(&*caller), args[1].unwrap_i32(), 8) else {
+                return Ok(-FAULT);
+            };
+            match caller.data().processes.tell(fd) {
+                Ok(pos) => {
+                    store_u64(&memory, caller, out.start, pos)?;
+                    Ok(0)
+                }
+                Err(error) => Ok(-error),
+            }
+        }
+        "fd_pread" | "fd_pwrite" => pio(
+            caller,
+            name == "fd_pwrite",
+            fd,
+            args[1].unwrap_i32(),
+            args[2].unwrap_i32(),
+            args[3].unwrap_i64() as u64,
+            args[4].unwrap_i32(),
+        ),
+        "fd_sync" | "fd_datasync" => Ok(-caller.data().processes.sync(fd, name == "fd_datasync")),
+        "fd_filestat_set_size" => Ok(-caller
+            .data()
+            .processes
+            .set_size(fd, args[1].unwrap_i64() as u64)),
+        _ => Ok(-BADF),
+    }
 }
 
 /// Merge stream, filesystem and clock readiness with nonblocking preview1 scans.
@@ -442,10 +573,8 @@ struct Namespace {
     preopens: HashSet<i32>,
     /// Each file's guest path as opened, where a guest-namespace retry starts (`links`).
     paths: HashMap<i32, String>,
-    /// `(rights, fdflags)` recorded for non-directory `path_open` handles so child spawn can inherit them.
+    /// `(rights, fdflags)` recorded for non-directory `path_open` handles so child spawn can promote them.
     open_flags: HashMap<i32, (i64, i32)>,
-    /// Lazily opened shared file endpoints for preview1 regular files handed to child processes.
-    file_endpoints: HashMap<i32, Arc<super::descriptors::Endpoint>>,
     roots: links::Roots,
     /// Actual Wasmtime descriptor of a synthetic read-only `/` preopen for shell children.
     virtual_root: Option<i32>,
@@ -466,22 +595,50 @@ impl Namespace {
                 .zip(dirs.iter().map(|(_, guest)| guest.clone()))
                 .collect(),
             open_flags: HashMap::new(),
-            file_endpoints: HashMap::new(),
             roots: links::Roots::new(dirs),
             virtual_root,
         }
     }
-    fn open_file_endpoint(&mut self, fd: i32) -> Option<Arc<super::descriptors::Endpoint>> {
-        if let Some(endpoint) = self.file_endpoints.get(&fd) {
-            return Some(endpoint.clone());
+    /// Promote a preview1 regular file into `Processes.fds` at its exact current offset so the
+    /// parent and all spawned children share one OS open file description and file offset.
+    fn promote_file(
+        &mut self,
+        caller: &mut Caller<'_, Host>,
+        tell: &Delegated,
+        scratch: wasmtime::Memory,
+        fd: i32,
+    ) -> Result<()> {
+        if caller.data().processes.owns(fd) {
+            return Ok(());
         }
-        let &(rights, fdflags) = self.open_flags.get(&fd)?;
-        let guest = self.paths.get(&fd)?.clone();
-        let endpoint = self
-            .roots
-            .open_regular_file(&guest, rights, fdflags, self.virtual_root)?;
-        self.file_endpoints.insert(fd, endpoint.clone());
-        Some(endpoint)
+        let Some(&actual) = self.files.get(&fd) else {
+            return Ok(());
+        };
+        let Some(&(rights, fdflags)) = self.open_flags.get(&fd) else {
+            return Ok(());
+        };
+        let Some(guest) = self.paths.get(&fd).cloned() else {
+            return Ok(());
+        };
+        let result = call_values_in(
+            tell,
+            caller,
+            &[Val::I32(actual), Val::I32(0)],
+            Some(scratch),
+        )?;
+        if result != 0 {
+            return Ok(());
+        }
+        let offset = u64::from_le_bytes(scratch.data(&*caller)[..8].try_into().unwrap());
+        let Some(endpoint) =
+            self.roots
+                .open_regular_file(&guest, rights, fdflags, offset, self.virtual_root)
+        else {
+            return Ok(());
+        };
+        let _ = self.close(caller, fd)?;
+        caller.data_mut().processes.adopt_file(fd, endpoint);
+        Ok(())
     }
     pub(super) fn is_virtual_root(&self, fd: i32) -> bool {
         self.virtual_root
@@ -526,7 +683,6 @@ impl Namespace {
         self.preopens.remove(&fd);
         self.paths.remove(&fd);
         self.open_flags.remove(&fd);
-        self.file_endpoints.remove(&fd);
     }
     fn close(&mut self, caller: &mut Caller<'_, Host>, fd: i32) -> Result<i32> {
         let Some(&actual) = self.files.get(&fd) else {
@@ -577,6 +733,8 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
     // the guest memory used by ordinary WASI calls.
     let file_read = original(linker, store, "fd_read")?;
     let file_write = original(linker, store, "fd_write")?;
+    let file_tell = original(linker, store, "fd_tell")?;
+    let tell_scratch = wasmtime::Memory::new(&mut *store, wasmtime::MemoryType::new(1, None))?;
     let state = namespace.clone();
     linker.func_wrap(
         "__native_process",
@@ -598,12 +756,14 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             let meta = memory
                 .read(&caller, at)
                 .context("validated spawn request")?;
-            let mut state = state.lock().unwrap();
-            state.initialize(&mut caller)?;
-            Ok(caller
-                .data_mut()
-                .processes
-                .spawn_with_files(&meta, |parent| state.open_file_endpoint(parent)))
+            {
+                let mut state = state.lock().unwrap();
+                state.initialize(&mut caller)?;
+                for parent in super::Request::parent_fds(&meta) {
+                    state.promote_file(&mut caller, &file_tell, tell_scratch, parent)?;
+                }
+            }
+            Ok(caller.data_mut().processes.spawn(&meta))
         },
     )?;
     let kind_stat = original(linker, store, "fd_fdstat_get")?;
@@ -746,8 +906,14 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             move |mut caller, args, results| {
                 let mut state = state.lock().unwrap();
                 state.initialize(&mut caller)?;
+                let fd = args[0].unwrap_i32();
+                if caller.data().processes.is_file(fd) {
+                    drop(state);
+                    results[0] = Val::I32(promoted_file_call(&mut caller, name, args)?);
+                    return Ok(());
+                }
                 let mut args = args.to_vec();
-                let Some(&actual) = state.files.get(&args[0].unwrap_i32()) else {
+                let Some(&actual) = state.files.get(&fd) else {
                     results[0] = Val::I32(-BADF);
                     return Ok(());
                 };
@@ -849,9 +1015,6 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             }
             if let Some(flags) = state.open_flags.remove(&from) {
                 state.open_flags.insert(to, flags);
-            }
-            if let Some(endpoint) = state.file_endpoints.remove(&from) {
-                state.file_endpoints.insert(to, endpoint);
             }
             state.files.insert(to, actual);
             caller.data_mut().processes.reserve_file(to);
@@ -991,7 +1154,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         move |mut caller: Caller<'_, Host>, fd: i32, out: i32| -> Result<i32> {
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            let Some((filetype, rights)) = caller.data().processes.fdstat(fd) else {
+            let Some((filetype, fdflags, rights)) = caller.data().processes.fdstat(fd) else {
                 return match state.files.get(&fd) {
                     Some(&actual) => call(&fdstat, &mut caller, &[actual, out]),
                     None => Ok(-BADF),
@@ -1003,6 +1166,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             };
             let mut output = [0; 24];
             output[0] = filetype;
+            output[2..4].copy_from_slice(&fdflags.to_le_bytes());
             output[8..16].copy_from_slice(&rights.to_le_bytes());
             memory
                 .write(&mut caller, at.start, &output)

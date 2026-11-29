@@ -60,15 +60,13 @@ function pmLoader(options: BunAdapterOptions): (() => Promise<WebAssembly.Module
     const pmAsset = selectedAsset.pm;
     return onceLoader(() => loadBunPmWasm({ pmAsset, fetch: options.fetch }));
   }
-  if (options.wasmUrl) {
-    const derivedUrl = siblingPmUrl(options.wasmUrl);
-    return onceLoader(() => loadBunPmWasm({ pmUrl: derivedUrl, fetch: options.fetch }));
-  }
-  if (!selectedAsset) return undefined;
   // Pre-split published descriptors live at `/<core-sha256>/bun.wasm.gz` without a sibling
-  // `bun-pm.wasm.gz` and already include the installer inside the core guest.
-  if (isContentAddressedCoreUrl(selectedAsset.core.url)) return undefined;
-  const derivedUrl = siblingPmUrl(selectedAsset.core.url);
+  // `bun-pm.wasm.gz` and already include the installer inside the core guest, including when
+  // mirrored via `wasmUrl`.
+  if (selectedAsset && isContentAddressedCoreUrl(selectedAsset.core.url)) return undefined;
+  const baseUrl = options.wasmUrl ?? selectedAsset?.core.url;
+  if (!baseUrl) return undefined;
+  const derivedUrl = siblingPmUrl(baseUrl);
   return onceLoader(() => loadBunPmWasm({ pmUrl: derivedUrl, fetch: options.fetch }));
 }
 

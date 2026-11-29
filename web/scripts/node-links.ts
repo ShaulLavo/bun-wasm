@@ -214,6 +214,14 @@ class Memory {
     for (const bytes of encoded) { memory.set(bytes, at); ptrs.push(at); at += bytes.length; }
     try { return call(ptrs); } finally { this.bytes().set(saved, start); }
   }
+  /** Borrow `size` bytes at the end of guest memory (disjoint from `outputs`), restoring them after. */
+  scratch<T>(size: number, outputs: readonly (readonly [number, number])[], call: (at: number) => T): T | undefined {
+    const memory = this.bytes();
+    const start = this.region(memory.length, size, outputs);
+    if (start === undefined) return undefined;
+    const saved = memory.slice(start, start + size);
+    try { return call(start); } finally { this.bytes().set(saved, start); }
+  }
   /** The top of memory, or just below an output, whichever misses every output. */
   private region(size: number, total: number, outputs: readonly (readonly [number, number])[]): number | undefined {
     const candidates = [size - total].concat(outputs.map(([at]) => at - total));
@@ -240,6 +248,8 @@ export interface NodeLinks {
   realpath: NodeRealpath;
   permissions: NodePermissions;
   openedFile(fd: number): NodeOpenedFile | undefined;
+  tell(fd: number): bigint | undefined;
+  fileIo(fd: number, ptr: number, len: number, write: boolean): number;
 }
 
 /** Wrap uvwasi's path calls (taking Node WASI descriptors) to resolve in the guest namespace. */
@@ -249,6 +259,9 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   const paths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
   const files = new Map<number, NodeOpenedFile>();
   const original = wasi as unknown as Record<string, Call>;
+  const rawTell = original.fd_tell;
+  const rawRead = original.fd_read;
+  const rawWrite = original.fd_write;
   for (const [name, op] of Object.entries(OPS)) {
     const call = original[name];
     if (!call) continue;
@@ -276,7 +289,32 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
     realpath: (fd, path) => realpath(namespace, paths, fd, path),
     permissions: (fd, path) => permissions(namespace, paths, fd, path),
     openedFile: fd => files.get(fd),
+    tell: fd => tellDescriptor(guest, rawTell, fd),
+    fileIo: (fd, ptr, len, write) => ioDescriptor(guest, write ? rawWrite : rawRead, fd, ptr, len),
   };
+}
+
+function tellDescriptor(guest: Memory, call: Call | undefined, fd: number): bigint | undefined {
+  if (!call) return undefined;
+  return guest.scratch(8, [], at => {
+    if (call(fd, at) !== 0) return undefined;
+    return new DataView(guest.bytes().buffer, at, 8).getBigUint64(0, true);
+  });
+}
+
+function ioDescriptor(guest: Memory, call: Call | undefined, fd: number, ptr: number, len: number): number {
+  if (!guest.inside(ptr, len)) return -FAULT;
+  if (!call) return -BADF;
+  if (len === 0) return 0;
+  const result = guest.scratch(12, [[ptr, len]], at => {
+    const view = new DataView(guest.bytes().buffer);
+    view.setUint32(at, ptr, true);
+    view.setUint32(at + 4, len, true);
+    const errno = call(fd, at, 1, at + 8);
+    if (errno !== 0) return -errno;
+    return new DataView(guest.bytes().buffer).getUint32(at + 8, true);
+  });
+  return result ?? -FAULT;
 }
 
 function realpath(namespace: GuestNamespace, paths: Map<number, string>, fd: number, path: string): string | number {
@@ -373,7 +411,7 @@ function recordOpenedFile(
   const readable = (rights & FD_READ) !== 0n;
   const writable = (rights & FD_WRITE) !== 0n;
   if (!readable && !writable) return;
-  const append = writable && ((Number(args[7]) & FD_APPEND) !== 0 || !readable);
+  const append = writable && (Number(args[7]) & FD_APPEND) !== 0;
   files.set(fd, { host, readable, writable, append });
 }
 
