@@ -15,10 +15,14 @@ type Result<T> = std::result::Result<T, String>;
 const EAGAIN_NEG: i32 = -6;
 const DEFAULT_REGISTRY: &str = "https://registry.npmjs.org";
 
-/// Spawns `/bin/bun install` in `cwd` (routed by the host to `bun-pm.wasm`)
+/// Spawns `<current-bun> install` in `cwd` (routed by the host to `bun-pm.wasm`)
 /// and waits for completion.
 pub fn run_bun_install(cwd: &Path, silent: bool) -> i32 {
-    let mut argv = vec!["/bin/bun".to_owned(), "install".to_owned()];
+    let executable = std::env::var("BUNWASM_EXEC_PATH")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/bin/bun".to_owned());
+    let mut argv = vec![executable.clone(), "install".to_owned()];
     if silent {
         argv.push("--silent".to_owned());
     }
@@ -31,7 +35,7 @@ pub fn run_bun_install(cwd: &Path, silent: bool) -> i32 {
         json!({ "child": 2, "parent": 2 }),
     ];
     let request = json!({
-        "executable": "/bin/bun",
+        "executable": executable,
         "argv": argv,
         "cwd": cwd_str,
         "env": env,

@@ -38,6 +38,8 @@ const installation = await installBunAdapters(runtime, {
   // module: offlineCompiledModule,
   // wasmUrl: "https://your-immutable-store/<sha256>/bun.wasm.gz",
   // asset: { kind: "single", core: { url: "/bun-browser.wasm", sha256, bytes } },
+  // pmUrl: "/bun-pm.wasm", // optional; defaults to sibling bun-pm.wasm(.gz) next to wasmUrl/asset
+  // pmAsset: { url: "/bun-pm.wasm", sha256, bytes },
 });
 
 // Registers bun:quickjs, bun:jsc, bun:browser (plus bun:spidermonkey when selected) and the selected engine's executable paths.

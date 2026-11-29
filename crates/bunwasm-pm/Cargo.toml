@@ -46,6 +46,7 @@ bun_wyhash = { path = "../../vendor/bun/src/wyhash" }
 bstr = "1"
 const_format = "0.2"
 flate2 = "1"
+libc = "0.2"
 regex-automata = "0.4"
 serde_json = "1"
 strum = { version = "0.26", features = ["derive"] }

@@ -33,6 +33,10 @@ async function scenarios() {
   await runtime.filesystem.writeFile("/app/math.test.ts", "import { expect, test } from 'bun:test';\ntest('adds', () => { expect(1 + 2).toBe(3); });\n");
   const tests = await runBun(runtime, ["test"], { cwd: "/app" });
 
+  // Unchanged installBunAdapters options resolve sibling bun-pm.wasm on first `bun install`.
+  await runtime.filesystem.writeFile("/app/package.json", JSON.stringify({ name: "app" }));
+  const install = await runBun(runtime, ["install"], { cwd: "/app" });
+
   const chunks: string[] = [];
   const stdin = await runBun(runtime, ["-e", "process.stdin.pipe(process.stdout)"], {
     stdin: "piped input\n",
@@ -52,12 +56,59 @@ async function scenarios() {
   }).then(() => "resolved", (error: unknown) => String(error));
 
   await runtime.dispose();
+
+  // Direct tarball downloads trigger network.rewritePackageUrl with kind === "tarball".
+  const rewriteRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  const rewrittenKinds: string[] = [];
+  await installBunAdapters(rewriteRuntime, {
+    workerUrl,
+    notificationWorkerUrl,
+    asset,
+    network: {
+      rewritePackageUrl(request) {
+        rewrittenKinds.push(request.kind);
+        if (request.url.endsWith("/missing.tgz")) {
+          return { url: `${location.origin}/tarballs/rewritten.tgz`, credentials: "omit" };
+        }
+        return undefined;
+      },
+    },
+  });
+  await rewriteRuntime.filesystem.mkdirp("/rewrite-app");
+  await rewriteRuntime.filesystem.writeFile("/rewrite-app/package.json", JSON.stringify({
+    name: "rewrite-app",
+    dependencies: { "rewritten-pkg": `${location.origin}/missing.tgz` },
+  }));
+  const tarballRewrite = await runBun(rewriteRuntime, ["install"], { cwd: "/rewrite-app" });
+  const installedBytes = await rewriteRuntime.filesystem.readFile("/rewrite-app/node_modules/rewritten-pkg/package.json");
+  const installedName = JSON.parse(new TextDecoder().decode(installedBytes)).name;
+  await rewriteRuntime.dispose();
+
+  // Cold `bun x` works when Bun is registered only at a custom executable path.
+  const customRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  await installBunAdapters(customRuntime, {
+    workerUrl,
+    notificationWorkerUrl,
+    asset,
+    executables: ["/opt/bun/browser"],
+  });
+  await customRuntime.filesystem.mkdirp("/custom-app");
+  const customBunx = await runBun(customRuntime, ["x", "review-tool"], {
+    cwd: "/custom-app",
+    executable: "/opt/bun/browser",
+    env: { NPM_CONFIG_REGISTRY: `${location.origin}/registry` },
+  });
+  await customRuntime.dispose();
+
   return {
     example: { exitCode, stdout },
     inspected: summary(inspected),
     terminal: summary(terminal),
     typescript: summary(typescript),
     tests: summary(tests),
+    install: summary(install),
+    tarballRewrite: { ...summary(tarballRewrite), rewrittenKinds, installedName },
+    customBunx: summary(customBunx),
     stdin: { ...summary(stdin), chunks: chunks.join("") },
     killed: summary(killed),
     refused,

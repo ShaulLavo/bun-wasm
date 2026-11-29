@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -228,8 +228,54 @@ async function lifecycleBinsAndPmSubcommands(target: InstallFixtureTarget) {
   }
 }
 
+async function nextSwcWasmAndEphemeralCacheCleanup(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-next-"));
+  const nextPkg = packageFixture("next", "16.4.3", {
+    optionalDependencies: {
+      "@next/swc-linux-x64-gnu": "16.4.3",
+      "@next/swc-darwin-arm64": "16.4.3",
+    },
+  });
+  const nextSwcWasm = packageFixture("@next/swc-wasm-nodejs", "16.4.3", {});
+  const registry = await createRegistry([nextPkg, nextSwcWasm]);
+  const guestTmp = join(directory, "tmp");
+  mkdirSync(guestTmp, { recursive: true });
+  try {
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-next-swc",
+      dependencies: { next: "16.4.3" },
+    }, null, 2));
+
+    await runPm(target, directory, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(readVersion(join(directory, "node_modules/next/package.json")), "16.4.3");
+    assert.equal(
+      readVersion(join(directory, "node_modules/@next/swc-wasm-nodejs/package.json")),
+      "16.4.3",
+      "Next 16 install must also materialize matching @next/swc-wasm-nodejs",
+    );
+
+    // Mutate package.json so --frozen-lockfile exits 1, and confirm BUN_WASM_INSTALL_CACHE=off
+    // removes its ephemeral cache directory on early exit.
+    writeFileSync(join(directory, "package.json"), JSON.stringify({
+      name: "conformance-next-swc",
+      dependencies: { next: "16.4.3", "is-odd": "3.0.1" },
+    }, null, 2));
+    await runPm(target, directory, ["install", "--frozen-lockfile"], {
+      NPM_CONFIG_REGISTRY: registry.base,
+      BUN_WASM_INSTALL_CACHE: "off",
+      TMPDIR: "/tmp",
+    }, 1);
+    const leftovers = readdirSync(guestTmp).filter(name => name.startsWith(".bun-pm-nocache-"));
+    assert.deepEqual(leftovers, [], `ephemeral nocache dir leaked after failed install: ${leftovers.join(", ")}`);
+  } finally {
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 for (const target of installFixtureTargets()) {
   test(`workspace $pkg overrides, catalogs, and isolated linker replay (${target.engine})`, () => workspaceIsolatedOverridesAndCatalogs(target), 120_000);
   test(`.npmrc scoped auth, 302 release tarballs, file:, and npm: aliases (${target.engine})`, () => npmrcRedirectAliasesAndLocalFiles(target), 120_000);
   test(`trusted lifecycle scripts, bin links, and bun pm subcommands (${target.engine})`, () => lifecycleBinsAndPmSubcommands(target), 120_000);
+  test(`Next 16 WASM SWC companion and nocache failure cleanup (${target.engine})`, () => nextSwcWasmAndEphemeralCacheCleanup(target), 120_000);
 }

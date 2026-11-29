@@ -6,6 +6,7 @@ import { gunzipSync } from "node:zlib";
 import { chromium, webkit, type BrowserType } from "playwright";
 import { buildBrowserEntries } from "./browser-build";
 import { verifySite } from "./browser-guest-site";
+import { packageFixture, tarEntry } from "../tests/install/registry.mjs";
 
 // Runs the embed guide's example (tests/embed/main.ts) in a real browser against the real guest.
 // The limit only catches a hang.
@@ -23,6 +24,12 @@ function guestBytes(): Uint8Array<ArrayBuffer> {
   return new Uint8Array(gunzipSync(readFileSync(join(site, "site/bun-browser.wasm.gz"))));
 }
 
+function pmBytes(): Uint8Array<ArrayBuffer> {
+  const site = process.env.BUN_WASM_BROWSER_SITE;
+  if (!site) return new Uint8Array(readFileSync(process.env.BUN_WASM_TEST_PM_WASM ?? join(root, "dist/bun-pm.wasm")));
+  return new Uint8Array(gunzipSync(readFileSync(join(site, "site/bun-pm.wasm.gz"))));
+}
+
 /** The page imports only package exports. Its workers are the files those exports re-export. */
 async function bundle(out: string): Promise<void> {
   await buildBrowserEntries([
@@ -34,17 +41,41 @@ async function bundle(out: string): Promise<void> {
   await Bun.write(join(out, "index.html"), '<!doctype html><script type="module" src="/main.js"></script>');
 }
 
-function serve(out: string, guest: Uint8Array<ArrayBuffer>) {
+function serve(out: string, guest: Uint8Array<ArrayBuffer>, pm: Uint8Array<ArrayBuffer>) {
   const headers = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cache-Control": "no-store" };
   const asset = { kind: "single", core: { url: "/guest.wasm", bytes: guest.length, sha256: new Bun.CryptoHasher("sha256").update(guest).digest("hex") } };
-  return Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    const { pathname } = new URL(request.url);
+  const rewrittenPkg = packageFixture("rewritten-pkg", "1.0.0");
+  const reviewTool = packageFixture("review-tool", "1.0.0", { bin: { "review-tool": "bin.js" } }, undefined, [
+    tarEntry("package/bin.js", "#!/usr/bin/env bun\nconsole.log('review-tool-ok');\n"),
+  ]);
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const url = new URL(request.url);
+    const { pathname } = url;
     if (pathname === "/guest.json") return Response.json(asset, { headers });
     if (pathname === "/guest.wasm") return new Response(guest, { headers: { ...headers, "Content-Type": "application/wasm" } });
+    if (pathname === "/bun-pm.wasm") return new Response(pm, { headers: { ...headers, "Content-Type": "application/wasm" } });
+    if (pathname === "/missing.tgz") return new Response(null, { status: 404, headers });
+    if (pathname === "/tarballs/rewritten.tgz") return new Response(rewrittenPkg.archive, { headers: { ...headers, "Content-Type": "application/gzip" } });
+    if (pathname === "/registry/review-tool") {
+      return Response.json({
+        name: "review-tool",
+        "dist-tags": { latest: "1.0.0" },
+        versions: {
+          "1.0.0": {
+            ...reviewTool.manifest,
+            dist: { tarball: `${url.origin}/registry/review-tool/-/review-tool-1.0.0.tgz`, integrity: reviewTool.integrity },
+          },
+        },
+      }, { headers });
+    }
+    if (pathname === "/registry/review-tool/-/review-tool-1.0.0.tgz") {
+      return new Response(reviewTool.archive, { headers: { ...headers, "Content-Type": "application/gzip" } });
+    }
     const path = resolve(out, `.${pathname === "/" ? "/index.html" : pathname}`);
     if (!path.startsWith(out + sep) || !await Bun.file(path).exists()) return new Response(null, { status: 404, headers });
     return new Response(Bun.file(path), { headers });
   } });
+  return server;
 }
 
 for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").split(",")) {
@@ -56,7 +87,7 @@ for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").spl
     const browser = await type.launch({ headless: true });
     try {
       await bundle(scratch);
-      server = serve(scratch, guestBytes());
+      server = serve(scratch, guestBytes(), pmBytes());
       const page = await browser.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -74,6 +105,12 @@ for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").spl
       expect(result.tests.exitCode, result.tests.stderr).toBe(0);
       expect(result.tests.stderr).toContain("1 pass");
       expect(result.tests.stderr).toContain("0 fail");
+      expect(result.install.exitCode, result.install.stderr).toBe(0);
+      expect(result.tarballRewrite.exitCode, result.tarballRewrite.stderr).toBe(0);
+      expect(result.tarballRewrite.rewrittenKinds).toContain("tarball");
+      expect(result.tarballRewrite.installedName).toBe("rewritten-pkg");
+      expect(result.customBunx.exitCode, result.customBunx.stderr).toBe(0);
+      expect(result.customBunx.stdout.trim()).toBe("review-tool-ok");
       expect(result.stdin).toEqual({ exitCode: 0, stdout: "piped input\n", stderr: "", stopped: false, chunks: "piped input\n" });
       expect(result.killed.stopped).toBe(true);
       expect(result.killed.stdout).toBe("running\n");

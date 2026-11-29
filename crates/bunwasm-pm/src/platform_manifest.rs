@@ -114,13 +114,67 @@ pub fn lookup_package_substitution(
     None
 }
 
+const NEXT_SWC_WASM_BACKEND: &str = "@next/swc-wasm-nodejs";
+
 fn should_adapt_packument(package_name: &str) -> bool {
-    NATIVE_BINDING_PROMOTIONS
-        .iter()
-        .any(|entry| entry.package == package_name)
+    package_name == "next"
+        || NATIVE_BINDING_PROMOTIONS
+            .iter()
+            .any(|entry| entry.package == package_name)
         || DEPENDENCY_VERSION_PINS
             .iter()
             .any(|entry| entry.package == package_name)
+}
+
+/// Adds Next's official `@next/swc-wasm-nodejs` compiler to Next 15 and 16
+/// metadata when all native optional `@next/swc-*` packages match Next's exact
+/// version and no `@next/swc-wasm-nodejs` entry is already declared.
+fn promote_next_swc(package_name: &str, version_key: &str, meta: &mut Map<String, Value>) -> bool {
+    if package_name != "next" {
+        return false;
+    }
+    let version = meta
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or(version_key)
+        .to_owned();
+    if !version.starts_with("15.") && !version.starts_with("16.") {
+        return false;
+    }
+    let already_declared = ["dependencies", "optionalDependencies"]
+        .iter()
+        .any(|field| {
+            meta.get(*field)
+                .and_then(Value::as_object)
+                .is_some_and(|map| map.contains_key(NEXT_SWC_WASM_BACKEND))
+        });
+    if already_declared {
+        return false;
+    }
+    let Some(optional) = meta.get("optionalDependencies").and_then(Value::as_object) else {
+        return false;
+    };
+    let mut saw_native = false;
+    for (dep_name, dep_ver) in optional {
+        if !dep_name.starts_with("@next/swc-") || dep_name.starts_with("@next/swc-wasm-") {
+            continue;
+        }
+        if dep_ver.as_str() != Some(version.as_str()) {
+            return false;
+        }
+        saw_native = true;
+    }
+    if !saw_native {
+        return false;
+    }
+    let deps = meta
+        .entry("dependencies")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(deps_obj) = deps.as_object_mut() else {
+        return false;
+    };
+    deps_obj.insert(NEXT_SWC_WASM_BACKEND.to_owned(), Value::String(version));
+    true
 }
 
 fn promote_wasm_binding(
@@ -223,6 +277,7 @@ pub fn adapt_packument_bytes(expected_name: &str, json_buffer: &[u8]) -> Option<
         };
         changed |= apply_version_pins(expected_name, version_key, meta);
         changed |= promote_wasm_binding(expected_name, version_key, meta);
+        changed |= promote_next_swc(expected_name, version_key, meta);
     }
     if !changed {
         return None;
@@ -335,5 +390,77 @@ mod tests {
     fn leaves_unlisted_packages_untouched() {
         let raw = br#"{"name":"is-odd","versions":{"3.0.1":{"name":"is-odd","version":"3.0.1"}}}"#;
         assert!(adapt_packument_bytes("is-odd", raw).is_none());
+    }
+
+    #[test]
+    fn adds_matching_wasm_swc_for_next_15_and_16() {
+        for version in ["15.5.6", "16.4.3"] {
+            let packument = json!({
+                "name": "next",
+                "versions": {
+                    version: {
+                        "name": "next",
+                        "version": version,
+                        "dependencies": { "@next/env": version },
+                        "optionalDependencies": {
+                            "@next/swc-linux-x64-gnu": version,
+                            "@next/swc-darwin-arm64": version
+                        }
+                    }
+                }
+            });
+            let raw = serde_json::to_vec(&packument).unwrap();
+            let adapted = adapt_packument_bytes("next", &raw).expect("next packument adapted");
+            let parsed: Value = serde_json::from_slice(&adapted).unwrap();
+            assert_eq!(
+                parsed["versions"][version]["dependencies"]["@next/swc-wasm-nodejs"],
+                version
+            );
+            // Idempotent when applied again.
+            assert!(adapt_packument_bytes("next", &adapted).is_none());
+        }
+    }
+
+    #[test]
+    fn skips_unqualified_or_already_declared_next_swc() {
+        let cases = [
+            json!({
+                "name": "next",
+                "versions": {
+                    "14.2.33": {
+                        "name": "next",
+                        "version": "14.2.33",
+                        "optionalDependencies": { "@next/swc-linux-x64-gnu": "14.2.33" }
+                    }
+                }
+            }),
+            json!({
+                "name": "next",
+                "versions": {
+                    "16.4.3": {
+                        "name": "next",
+                        "version": "16.4.3",
+                        "optionalDependencies": { "@next/swc-linux-x64-gnu": "15.5.6" }
+                    }
+                }
+            }),
+            json!({
+                "name": "next",
+                "versions": {
+                    "16.4.3": {
+                        "name": "next",
+                        "version": "16.4.3",
+                        "optionalDependencies": {
+                            "@next/swc-linux-x64-gnu": "16.4.3",
+                            "@next/swc-wasm-nodejs": "16.4.3"
+                        }
+                    }
+                }
+            }),
+        ];
+        for case in cases {
+            let raw = serde_json::to_vec(&case).unwrap();
+            assert!(adapt_packument_bytes("next", &raw).is_none());
+        }
     }
 }

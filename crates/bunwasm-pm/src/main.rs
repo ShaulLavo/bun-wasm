@@ -152,9 +152,19 @@ fn pick_command(args: &[String]) -> Option<DispatchCommand> {
 /// When `BUN_WASM_INSTALL_CACHE=off`, redirect `BUN_INSTALL_CACHE_DIR` to a
 /// scratch directory that is removed on drop so no cache files persist in the
 /// workspace filesystem while extraction still works normally.
-struct EphemeralCacheGuard {
-    dir: Option<std::path::PathBuf>,
+static EPHEMERAL_CACHE_DIR: std::sync::Mutex<Option<std::path::PathBuf>> =
+    std::sync::Mutex::new(None);
+
+extern "C" fn cleanup_on_exit() {
+    wasi_http::close_all();
+    if let Ok(mut slot) = EPHEMERAL_CACHE_DIR.lock()
+        && let Some(dir) = slot.take()
+    {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
+
+struct EphemeralCacheGuard;
 
 impl EphemeralCacheGuard {
     fn maybe_enter() -> Self {
@@ -162,7 +172,7 @@ impl EphemeralCacheGuard {
             v.eq_ignore_ascii_case("off") || v == "0" || v.eq_ignore_ascii_case("false")
         });
         if !off {
-            return Self { dir: None };
+            return Self;
         }
         let nonce = bun_core::time::nano_timestamp();
         let base = std::env::var("TMPDIR")
@@ -175,20 +185,24 @@ impl EphemeralCacheGuard {
             tmp = std::path::PathBuf::from(format!(".bun-pm-nocache-{nonce}"));
             let _ = std::fs::create_dir_all(&tmp);
         }
-        // SAFETY: single-threaded WASI startup before any threads exist.
+        if let Ok(mut slot) = EPHEMERAL_CACHE_DIR.lock() {
+            *slot = Some(tmp.clone());
+        }
+        // SAFETY: `cleanup_on_exit` is a valid C-ABI function that runs before
+        // process termination, including when upstream `Global::exit`/`crash`
+        // invokes `libc::exit` directly and bypasses Rust stack unwinding.
         unsafe {
+            libc::atexit(cleanup_on_exit);
             std::env::set_var("BUN_INSTALL_CACHE_DIR", &tmp);
             std::env::set_var("BUN_CONFIG_NO_CACHE", "1");
         }
-        Self { dir: Some(tmp) }
+        Self
     }
 }
 
 impl Drop for EphemeralCacheGuard {
     fn drop(&mut self) {
-        if let Some(dir) = self.dir.take() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
+        cleanup_on_exit();
     }
 }
 

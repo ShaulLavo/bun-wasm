@@ -327,7 +327,7 @@ fn complete_request(
 
 fn start_in_flight(req: *mut AsyncHTTP<'static>) -> Result<InFlight, HttpError> {
     // SAFETY: `req` is live and initialized by `AsyncHTTP::init`.
-    let (method, url_bytes, headers, body, package_policy, follow_redirects, idle_timeout) = unsafe {
+    let (method, url_bytes, mut headers, body, package_policy, follow_redirects, idle_timeout) = unsafe {
         let http = &*req;
         let method = method_str(http.method).to_owned();
         let url_bytes = http.url.href.to_vec();
@@ -353,6 +353,21 @@ fn start_in_flight(req: *mut AsyncHTTP<'static>) -> Result<InFlight, HttpError> 
             Duration::from_secs(idle_secs.max(1)),
         )
     };
+
+    // Browser hosts (`web/src/net/install-cache.ts`) key URL rewriting (`rewritePackageUrl`)
+    // and Cache Storage on `Accept: application/vnd.bun.install-tarball` for package tarballs.
+    // Registry manifests already carry `Accept: application/vnd.npm.install-v1+json; ...`.
+    if package_policy
+        && method.eq_ignore_ascii_case("GET")
+        && !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+    {
+        headers.push((
+            "Accept".to_owned(),
+            "application/vnd.bun.install-tarball".to_owned(),
+        ));
+    }
 
     let url_str = core::str::from_utf8(&url_bytes).map_err(|_| HttpError::InvalidURL)?;
     let parsed = validate_url(url_str, package_policy)?;

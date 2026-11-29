@@ -14,9 +14,11 @@ browser and embedded-engine guests while running upstream `bun_install` on deman
 ### Original adapters
 
 - `crates/bunwasm-pm/src/main.rs`: WASI entry point, subcommand dispatch, event-loop pump,
-  and `BUN_WASM_INSTALL_CACHE=off` ephemeral cache guard.
+  and `BUN_WASM_INSTALL_CACHE=off` ephemeral cache guard with `atexit` cleanup so early
+  `Global::exit` / `Global::crash` failures do not leak temp directories.
 - `crates/bunwasm-pm/src/wasi_http.rs`: implements `bun_http`'s WASI hooks over the
-  `runtime_net` host fetch ABI with concurrency pooling, loopback redirect handling,
+  `runtime_net` host fetch ABI with concurrency pooling, `Accept: application/vnd.bun.install-tarball`
+  tagging for browser `rewritePackageUrl` and Cache Storage, loopback redirect handling,
   `.npmrc` credential forwarding, and sibling cancellation on teardown.
 - `crates/bunwasm-pm/src/wasi_archive.rs`: implements `bun_libarchive`'s WASI extraction
   hook using pure-Rust `flate2` + `tar` while calling upstream `bun_libarchive`'s own path
@@ -25,16 +27,18 @@ browser and embedded-engine guests while running upstream `bun_install` on deman
   `runtime_proc`, including `/dev/null`-equivalent pipe handling for `Stdio::Ignore` and
   POSIX `cwd` normalization.
 - `crates/bunwasm-pm/src/platform_manifest.rs`: declarative table of official WASM
-  companion packages (Next SWC, Rollup, Oxc, LightningCSS, Tailwind Oxide, esbuild,
+  companion packages (Next 15/16 SWC, Rollup, Oxc, LightningCSS, Tailwind Oxide, esbuild,
   Parcel Watcher, Rolldown) exposed to upstream `bun_install` via `__bun_wasi_extra_dependencies`.
 - `crates/bunwasm-pm/src/wasi_glue.rs`: minimal symbol shims required to link `bun_install`
   without JavaScriptCore or a native runtime.
 - `crates/bunwasm-runtime/src/bunx.rs`: thin `bun x` / `bunx` launcher that installs into
-  the bunx cache by delegating `bun install` to `bun-pm.wasm` through `runtime_proc`
-  instead of linking an installer into `bunwasm-runtime`.
-- `web/src/tool-command.ts`, `web/src/engine-loader.ts`, `web/src/bun-launcher.ts`,
-  `web/src/runner.ts`, `web/scripts/node-spawn.ts`, and `crates/bunwasm-host/src/main.rs`:
-  lazy `bun-pm.wasm` dispatch mirroring `bun-tools.wasm`.
+  the bunx cache by delegating `install` to the active `BUNWASM_EXEC_PATH` (default `/bin/bun`,
+  dispatched to `bun-pm.wasm`) through `runtime_proc` instead of linking an installer into
+  `bunwasm-runtime`.
+- `src/assets.ts`, `src/bun-adapter.ts`, `web/src/tool-command.ts`, `web/src/engine-loader.ts`,
+  `web/src/bun-launcher.ts`, `web/src/runner.ts`, `web/scripts/node-spawn.ts`, and
+  `crates/bunwasm-host/src/main.rs`: lazy `bun-pm.wasm` dispatch and default sibling-URL
+  loading mirroring `bun-tools.wasm`.
 
 ### Upstream CLI modules included via `#[path]`
 

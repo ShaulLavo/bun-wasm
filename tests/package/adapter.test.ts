@@ -417,3 +417,63 @@ test("repeated rollback cannot forget a newer registration owner", () => {
   expect(f.programs.size).toBe(0);
   expect(f.adapters.size).toBe(0);
 });
+
+test("package-manager commands derive sibling bun-pm.wasm from asset or wasmUrl when loadPm is omitted", async () => {
+  const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  const sha256 = new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex");
+  const cases = [
+    {
+      label: "uncompressed asset URL",
+      options: { asset: { kind: "single" as const, core: { url: "https://embed.test/assets/guest.wasm", bytes: wasmBytes.length, sha256 } } },
+      expectedPmUrl: "https://embed.test/assets/bun-pm.wasm",
+    },
+    {
+      label: "gzipped wasmUrl",
+      options: { wasmUrl: "https://embed.test/assets/bun-browser.wasm.gz?v=1" },
+      expectedPmUrl: "https://embed.test/assets/bun-pm.wasm.gz",
+    },
+    {
+      label: "explicit pmUrl override",
+      options: {
+        asset: { kind: "single" as const, core: { url: "https://embed.test/assets/guest.wasm", bytes: wasmBytes.length, sha256 } },
+        pmUrl: "https://cdn.test/custom-pm.wasm",
+      },
+      expectedPmUrl: "https://cdn.test/custom-pm.wasm",
+    },
+  ];
+  for (const item of cases) {
+    const f = fixture();
+    const fetched: string[] = [];
+    const launches: Parameters<ProcessService["launchWorker"]>[1][] = [];
+    const installed = await installBunAdapters(f.runtime, {
+      ...item.options,
+      fetch: async url => {
+        fetched.push(url);
+        return new Response(wasmBytes);
+      },
+    });
+    const service = {
+      networkPathScope: networkPathScopeFixture,
+      launchWorker(_context: unknown, options: Parameters<ProcessService["launchWorker"]>[1]) {
+        launches.push(options);
+        return { terminate() {} };
+      },
+    };
+    try {
+      const launch = f.adapters.get("bun:browser")!;
+      const context = {
+        outcome: outcomeWord(),
+        registerRevocation: () => () => {},
+        module,
+        request: { executable: "/bin/bun", argv: ["bun", "install"], env: { PATH: "/bin" }, cwd: "/" },
+      };
+      await launch(context as never, service as never);
+      expect(fetched, item.label).toEqual([item.expectedPmUrl]);
+      expect(launches.at(-1)?.request.module, item.label).toBeInstanceOf(WebAssembly.Module);
+      expect(launches.at(-1)?.request.module, item.label).not.toBe(module);
+    } finally {
+      for (const launched of launches) launched.cleanup?.();
+      installed.dispose();
+    }
+  }
+});

@@ -236,6 +236,32 @@ export async function loadBunWasm(options: LoadBunWasmOptions = {}): Promise<Web
   return prepareProgram({ kind: "single", core: bytes });
 }
 
+export interface LoadBunPmWasmOptions {
+  /** Verified descriptor for `bun-pm.wasm` (checks byte count and SHA-256 before compiling). */
+  readonly pmAsset?: BunWasmFile;
+  /** Direct URL to `bun-pm.wasm` (raw or gzipped) when no descriptor is provided. */
+  readonly pmUrl?: string | URL;
+  readonly fetch?: (url: string) => Promise<Response>;
+}
+
+/** Load and prepare the standalone `bun-pm.wasm` guest (verified when `pmAsset` is supplied). */
+export async function loadBunPmWasm(options: LoadBunPmWasmOptions): Promise<WebAssembly.Module> {
+  const fetcher = options.fetch ?? globalThis.fetch;
+  if (options.pmAsset) {
+    const file = options.pmUrl ? { ...options.pmAsset, url: options.pmUrl.toString() } : options.pmAsset;
+    return prepareProgram({ kind: "single", core: await loadFile(file, fetcher) });
+  }
+  if (!options.pmUrl) throw new BunWasmAssetError("Package-manager guest requires pmAsset or pmUrl");
+  const url = options.pmUrl.toString();
+  const response = await fetcher(url);
+  if (!response.ok) throw new BunWasmAssetError(`${url}: HTTP ${response.status}`);
+  const raw = new Uint8Array(await response.arrayBuffer());
+  const bytes = raw.byteLength >= 2 && raw[0] === 0x1f && raw[1] === 0x8b
+    ? new Uint8Array(await new Response(new Response(raw).body!.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+    : raw;
+  return prepareProgram({ kind: "single", core: bytes });
+}
+
 /** Verify before compilation so a changed CDN response cannot execute as the expected guest. */
 async function loadFile(asset: BunWasmFile, fetch: (url: string) => Promise<Response>): Promise<Uint8Array<ArrayBuffer>> {
   const { url, sha256: expectedHash, bytes: expectedBytes } = asset;
