@@ -18,25 +18,86 @@ use bun_options_types::schema::api;
 
 pub use bun_wyhash::hash as wyhash;
 
-fn load_npmrc_install(paths: &[&std::path::Path]) -> Option<api::BunInstall> {
-    let mut nul_paths: Vec<Vec<u8>> = Vec::with_capacity(paths.len());
-    for path in paths {
-        let bytes = path.as_os_str().as_encoded_bytes();
-        if bytes.is_empty() {
-            continue;
-        }
-        let mut nul = Vec::with_capacity(bytes.len() + 1);
-        nul.extend_from_slice(bytes);
-        nul.push(0);
-        nul_paths.push(nul);
-    }
-    if nul_paths.is_empty() {
+fn path_to_nul_bytes(path: &std::path::Path) -> Option<Vec<u8>> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() {
         return None;
     }
-    let zpaths: Vec<&bun_core::ZStr> = nul_paths
-        .iter()
-        .map(|nul| bun_core::ZStr::from_buf(nul, nul.len() - 1))
-        .collect();
+    let mut nul = Vec::with_capacity(bytes.len() + 1);
+    nul.extend_from_slice(bytes);
+    nul.push(0);
+    Some(nul)
+}
+
+fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn encode_opt_ini_expr(expr: Option<&bun_ast::Expr>, out: &mut Vec<u8>, depth: usize) {
+    match expr {
+        Some(inner) => {
+            out.push(1);
+            encode_ini_expr(inner, out, depth);
+        }
+        None => out.push(0),
+    }
+}
+
+fn encode_ini_expr(expr: &bun_ast::Expr, out: &mut Vec<u8>, depth: usize) {
+    if depth > 64 {
+        out.push(254);
+        return;
+    }
+    match &expr.data {
+        bun_ast::ExprData::EString(s) if s.is_utf16 => {
+            out.push(1);
+            let units = s.slice16();
+            out.extend_from_slice(&(units.len() as u64).to_le_bytes());
+            for unit in units {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        bun_ast::ExprData::EString(s) => {
+            out.push(0);
+            push_len_prefixed(out, s.slice8());
+        }
+        bun_ast::ExprData::EBoolean(b) | bun_ast::ExprData::EBranchBoolean(b) => {
+            out.push(2);
+            out.push(u8::from(b.value));
+        }
+        bun_ast::ExprData::ENumber(n) => {
+            out.push(3);
+            out.extend_from_slice(&n.value().to_bits().to_le_bytes());
+        }
+        bun_ast::ExprData::ENull(_) => out.push(4),
+        bun_ast::ExprData::EUndefined(_) => out.push(5),
+        bun_ast::ExprData::EArray(arr) => {
+            out.push(6);
+            let items = arr.slice();
+            out.extend_from_slice(&(items.len() as u64).to_le_bytes());
+            for item in items {
+                encode_ini_expr(item, out, depth + 1);
+            }
+        }
+        bun_ast::ExprData::EObject(obj) => {
+            out.push(7);
+            let props = obj.properties.as_slice();
+            out.extend_from_slice(&(props.len() as u64).to_le_bytes());
+            for prop in props {
+                encode_opt_ini_expr(prop.key.as_ref(), out, depth + 1);
+                encode_opt_ini_expr(prop.value.as_ref(), out, depth + 1);
+            }
+        }
+        _ => out.push(255),
+    }
+}
+
+/// Parse a `.npmrc` file with Bun's own INI loader and return its resolved
+/// `cache` directory (if any), honoring the current process environment.
+pub fn parse_npmrc_cache_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let nul = path_to_nul_bytes(path)?;
+    let zpath = bun_core::ZStr::from_buf(&nul, nul.len() - 1);
     let mut env = bun_dotenv::Loader::init();
     if env.load_process().is_err() {
         return None;
@@ -51,112 +112,47 @@ fn load_npmrc_install(paths: &[&std::path::Path]) -> Option<api::BunInstall> {
         &empty_bunfig,
         &env,
         bun_ini::NpmrcDiagnostics::Discard,
-        &zpaths,
+        &[zpath],
     );
-    Some(install)
-}
-
-fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-    out.extend_from_slice(bytes);
-}
-
-fn push_opt_bytes(out: &mut Vec<u8>, tag: &[u8], val: Option<&[u8]>) {
-    out.extend_from_slice(tag);
-    match val {
-        Some(bytes) => {
-            out.push(1);
-            push_len_prefixed(out, bytes);
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_bool(out: &mut Vec<u8>, tag: &[u8], val: Option<bool>) {
-    out.extend_from_slice(tag);
-    out.push(match val {
-        None => 0,
-        Some(false) => 1,
-        Some(true) => 2,
-    });
-}
-
-fn push_registry(out: &mut Vec<u8>, reg: &api::NpmRegistry) {
-    push_len_prefixed(out, &reg.url);
-    push_len_prefixed(out, &reg.token);
-    push_len_prefixed(out, &reg.auth);
-    push_len_prefixed(out, &reg.username);
-    push_len_prefixed(out, &reg.password);
-}
-
-/// Parse a `.npmrc` file with Bun's own INI loader and return its resolved
-/// `cache` directory (if any), honoring the current process environment.
-pub fn parse_npmrc_cache_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    let install = load_npmrc_install(&[path])?;
     let dir = install.cache_directory?;
     (!dir.is_empty()).then(|| std::path::PathBuf::from(String::from_utf8_lossy(&dir).into_owned()))
 }
 
-/// Parse `.npmrc` files with Bun's own INI loader (`bun_ini::load_npmrc_config`)
-/// and return a deterministic byte fingerprint of the resolved `api::BunInstall`
-/// (after BOM conversion, escape decoding, and environment interpolation).
+/// Parse every active `.npmrc` file with Bun's own INI parser (`bun_ini::Parser`)
+/// and serialize the complete resolved AST (after BOM conversion, JSON escape
+/// decoding, and environment-variable interpolation) into a canonical fingerprint.
 pub fn fingerprint_npmrc(paths: &[&std::path::Path]) -> Vec<u8> {
-    let Some(install) = load_npmrc_install(paths) else {
+    let mut env = bun_dotenv::Loader::init();
+    if env.load_process().is_err() {
         return Vec::new();
-    };
+    }
     let mut out = Vec::new();
-    out.extend_from_slice(b"npmrc-v1\0");
-    if let Some(reg) = install.default_registry.as_ref() {
-        out.extend_from_slice(b"reg=1");
-        push_registry(&mut out, reg);
-    } else {
-        out.extend_from_slice(b"reg=0");
-    }
-    if let Some(scoped) = install.scoped.as_ref() {
-        let mut entries: Vec<(&[u8], &api::NpmRegistry)> =
-            scoped.scopes.iter().map(|(k, v)| (k.as_ref(), v)).collect();
-        entries.sort_by(|a, b| a.0.cmp(b.0));
-        out.extend_from_slice(b"scoped");
-        out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
-        for (scope, reg) in entries {
-            push_len_prefixed(&mut out, scope);
-            push_registry(&mut out, reg);
+    out.extend_from_slice(b"npmrc-ast-v1\0");
+    let mut parsed_any = false;
+    for path in paths {
+        let Some(nul) = path_to_nul_bytes(path) else {
+            continue;
+        };
+        let zpath = bun_core::ZStr::from_buf(&nul, nul.len() - 1);
+        let Ok(source) =
+            bun_ast::source_from_file(zpath, bun_ast::ToSourceOptions { convert_bom: true })
+        else {
+            continue;
+        };
+        let arena = Arena::new();
+        let mut ast = bun_ast::ASTMemoryAllocator::borrowing(&arena);
+        let _scope = ast.enter();
+        let mut parser = bun_ini::Parser::init(&source, &env);
+        if parser.parse(&arena).is_err() {
+            continue;
         }
+        parsed_any = true;
+        push_len_prefixed(&mut out, &nul[..nul.len() - 1]);
+        encode_ini_expr(&parser.out, &mut out, 0);
     }
-    let mut auths: Vec<&api::NpmUrlAuth> = install.url_auth.iter().collect();
-    auths.sort_by(|a, b| a.key.cmp(&b.key));
-    out.extend_from_slice(b"auth");
-    out.extend_from_slice(&(auths.len() as u64).to_le_bytes());
-    for auth in auths {
-        push_len_prefixed(&mut out, &auth.key);
-        push_registry(&mut out, &auth.credentials);
+    if !parsed_any {
+        return Vec::new();
     }
-    push_opt_bytes(&mut out, b"cache", install.cache_directory.as_deref());
-    push_opt_bytes(&mut out, b"cafile", install.cafile.as_deref());
-    match install.ca.as_ref() {
-        None => out.extend_from_slice(b"ca=0"),
-        Some(api::Ca::Str(s)) => {
-            out.extend_from_slice(b"ca=1");
-            push_len_prefixed(&mut out, s);
-        }
-        Some(api::Ca::List(items)) => {
-            out.extend_from_slice(b"ca=2");
-            out.extend_from_slice(&(items.len() as u64).to_le_bytes());
-            for item in items.iter() {
-                push_len_prefixed(&mut out, item);
-            }
-        }
-    }
-    push_opt_bool(&mut out, b"ign", install.ignore_scripts);
-    push_opt_bool(&mut out, b"exact", install.exact);
-    push_opt_bool(&mut out, b"gstore", install.global_store);
-    push_opt_bool(&mut out, b"offline", install.offline);
-    push_opt_bool(&mut out, b"nocache", install.disable_cache);
-    push_opt_bool(&mut out, b"noman", install.disable_manifest_cache);
-    push_opt_bool(&mut out, b"hoist", install.hoist);
-    push_opt_bool(&mut out, b"linkws", install.link_workspace_packages);
-    out.extend_from_slice(b"linker");
-    out.push(install.node_linker.map_or(0, |l| (l as u8) + 1));
     out
 }
 

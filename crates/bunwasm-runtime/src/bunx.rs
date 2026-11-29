@@ -383,10 +383,9 @@ fn decode_utf_bom(bytes: &[u8]) -> Cow<'_, [u8]> {
     Cow::Borrowed(bytes)
 }
 
-fn collect_graph_strings(val: &Value, out: &mut Vec<u8>) {
+fn collect_graph_strings(val: &Value, out: &mut Vec<String>) {
     if let Some(text) = decode_graph_string(val) {
-        out.extend_from_slice(text.as_bytes());
-        out.push(b'\n');
+        out.push(text);
         return;
     }
     let Some(items) = val.as_array() else {
@@ -397,17 +396,59 @@ fn collect_graph_strings(val: &Value, out: &mut Vec<u8>) {
     }
 }
 
-fn bunfig_decoded_strings(bytes: &[u8], parser: &dyn Transpiler) -> Vec<u8> {
+fn bunfig_decoded_strings(bytes: &[u8], parser: &dyn Transpiler) -> Vec<String> {
     let decoded = decode_utf_bom(bytes);
     let Ok(raw) = parser.parse_data(&decoded, "TOML") else {
-        return decoded.into_owned();
+        return vec![String::from_utf8_lossy(&decoded).into_owned()];
     };
     let Ok(graph) = serde_json::from_str::<Value>(&raw) else {
-        return decoded.into_owned();
+        return vec![String::from_utf8_lossy(&decoded).into_owned()];
     };
     let mut out = Vec::new();
     if let Some(nodes) = graph.get("nodes") {
         collect_graph_strings(nodes, &mut out);
+    }
+    out
+}
+
+/// Match upstream `npm.rs:450` (`env.get(strings::trim(&url[1..], b"/"))`) plus braced/unbraced
+/// env references for every decoded TOML string in `bunfig.toml`.
+fn collect_bunfig_string_env_refs(strings: &[String]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for text in strings {
+        if let Some(rest) = text.strip_prefix('$') {
+            if !rest.is_empty() {
+                names.insert(rest.to_owned());
+            }
+            let trimmed = rest.trim_matches('/');
+            if !trimmed.is_empty() {
+                names.insert(trimmed.to_owned());
+            }
+        }
+        names.extend(collect_env_references(text.as_bytes()));
+    }
+    names
+}
+
+fn encode_bunfig_fingerprint<F>(strings: &[String], lookup_env: &F) -> Vec<u8>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut out = Vec::new();
+    for text in strings {
+        out.extend_from_slice(text.as_bytes());
+        out.push(0);
+    }
+    for var in collect_bunfig_string_env_refs(strings) {
+        out.extend_from_slice(b"\0benv\0");
+        out.extend_from_slice(var.as_bytes());
+        match lookup_env(&var) {
+            Some(val) => {
+                out.extend_from_slice(b"=1:");
+                out.extend_from_slice(val.as_bytes());
+            }
+            None => out.extend_from_slice(b"=0"),
+        }
     }
     out
 }
@@ -714,12 +755,15 @@ fn bunx_cache_hash(
     let globalconfig_path =
         env_config_path(cwd, &["NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig"]);
     let globalconfig_bytes = read_distinct_file(globalconfig_path.as_deref(), npmrc);
-    let bunfig_decoded = bunfig_bytes
-        .as_deref()
-        .map(|bytes| bunfig_decoded_strings(bytes, parser));
-    let home_bunfig_decoded = home_bunfig
-        .as_deref()
-        .map(|bytes| bunfig_decoded_strings(bytes, parser));
+    let lookup_env = |var: &str| std::env::var(var).ok();
+    let bunfig_decoded = bunfig_bytes.as_deref().map(|bytes| {
+        let strings = bunfig_decoded_strings(bytes, parser);
+        encode_bunfig_fingerprint(&strings, &lookup_env)
+    });
+    let home_bunfig_decoded = home_bunfig.as_deref().map(|bytes| {
+        let strings = bunfig_decoded_strings(bytes, parser);
+        encode_bunfig_fingerprint(&strings, &lookup_env)
+    });
     let mut npmrc_paths: Vec<&Path> = Vec::new();
     for path in [
         user_npmrc_path.as_deref(),
@@ -1289,5 +1333,12 @@ mod tests {
         assert!(refs.contains("REVIEW_REGISTRY.URL"));
         assert!(refs.contains("OPT.VAR"));
         assert!(refs.contains("DOTTED.REG"));
+        // Decoded bunfig strings starting with `$` must collect the full name (including `/`).
+        let bunfig_refs = collect_bunfig_string_env_refs(&[
+            "$REVIEW_REGISTRY/URL".to_owned(),
+            "$SLASHED/NAME/".to_owned(),
+        ]);
+        assert!(bunfig_refs.contains("REVIEW_REGISTRY/URL"));
+        assert!(bunfig_refs.contains("SLASHED/NAME"));
     }
 }

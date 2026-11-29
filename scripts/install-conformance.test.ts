@@ -1381,25 +1381,73 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
         ["dotted-escaped", "home/.npmrc", Buffer.from('registry="${REVIEW_REGISTRY\\u002eURL}"\n')],
         ["dotted-utf16le", "home/.npmrc", utf16leWithBom("registry=${REVIEW_REGISTRY.URL}\n")],
         ["dotted-bunfig", "project/bunfig.toml", Buffer.from('[install]\nregistry = "$REVIEW_REGISTRY\\u002eURL"\n')],
+        ["slashed-bunfig", "project/bunfig.toml", Buffer.from('[install]\nregistry = "$REVIEW_REGISTRY\\u002fURL"\n')],
       ] as const) {
         const dottedEnvDir = join(directory, `bunx-${label}`);
         mkdirSync(join(dottedEnvDir, "home"), { recursive: true });
         mkdirSync(join(dottedEnvDir, "project"), { recursive: true });
         writeFileSync(join(dottedEnvDir, file), content);
+        const envKey = label === "slashed-bunfig" ? "REVIEW_REGISTRY/URL" : "REVIEW_REGISTRY.URL";
         const dottedOutA = await runPm(target, dottedEnvDir, ["x", "rel-xdg-tool"], {
           HOME: "/home",
           PWD: "/project",
           BUN_INSTALL_CACHE_DIR: `/${label}-cache`,
-          "REVIEW_REGISTRY.URL": xdgRelRegA.base,
+          [envKey]: xdgRelRegA.base,
         });
         assert.equal(dottedOutA.trim(), "xdg-rel:A");
         const dottedOutB = await runPm(target, dottedEnvDir, ["x", "rel-xdg-tool"], {
           HOME: "/home",
           PWD: "/project",
           BUN_INSTALL_CACHE_DIR: `/${label}-cache`,
-          "REVIEW_REGISTRY.URL": xdgRelRegB.base,
+          [envKey]: xdgRelRegB.base,
         });
         assert.equal(dottedOutB.trim(), "xdg-rel:B");
+      }
+
+      // Escaped `.npmrc` `omit="${REVIEW_OMIT\u002eVALUE}"` must invalidate the warm `bun x` cache
+      // when `REVIEW_OMIT.VALUE` switches from `dev` to `optional`.
+      const omitReg = await createRegistry([
+        packageFixture("omit-opt-dep", "1.0.0", {}, "module.exports = 'opt-present';\n"),
+        packageFixture(
+          "omit-tool",
+          "1.0.0",
+          {
+            bin: { "omit-tool": "cli.js" },
+            optionalDependencies: { "omit-opt-dep": "1.0.0" },
+          },
+          "module.exports = 1;\n",
+          [
+            tarEntry(
+              "package/cli.js",
+              '#!/usr/bin/env bun\ntry { console.log(require("omit-opt-dep")); } catch { console.log("opt-missing"); }\n',
+            ),
+          ],
+        ),
+      ]);
+      try {
+        const omitDir = join(directory, "bunx-npmrc-omit");
+        mkdirSync(join(omitDir, "home"), { recursive: true });
+        mkdirSync(join(omitDir, "project"), { recursive: true });
+        writeFileSync(
+          join(omitDir, "home/.npmrc"),
+          `registry=${omitReg.base}\nomit="\${REVIEW_OMIT\\u002eVALUE}"\n`,
+        );
+        const omitDevOut = await runPm(target, omitDir, ["x", "omit-tool@1.0.0"], {
+          HOME: "/home",
+          PWD: "/project",
+          BUN_INSTALL_CACHE_DIR: "/omit-cache",
+          "REVIEW_OMIT.VALUE": "dev",
+        });
+        assert.equal(omitDevOut.trim(), "opt-present");
+        const omitOptOut = await runPm(target, omitDir, ["x", "omit-tool@1.0.0"], {
+          HOME: "/home",
+          PWD: "/project",
+          BUN_INSTALL_CACHE_DIR: "/omit-cache",
+          "REVIEW_OMIT.VALUE": "optional",
+        });
+        assert.equal(omitOptOut.trim(), "opt-missing");
+      } finally {
+        await omitReg.close();
       }
 
       // Escaped `cache=\${CACHE_NAME}` and quoted `"cache"=literal-cache` in `$HOME/.npmrc` must match
