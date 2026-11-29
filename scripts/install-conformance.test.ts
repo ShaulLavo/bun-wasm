@@ -748,6 +748,28 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
       });
       assert.match(fromUserCfg2, /fixture-cli-alt-registry/);
       rmSync(userConfigDir, { recursive: true, force: true });
+
+      // `bun x` with `$XDG_CONFIG_HOME/.npmrc` must also separate cache entries when that config changes.
+      const xdgDir = join(directory, "bunx-xdg-switch");
+      const xdgA = join(xdgDir, "xdg-a");
+      const xdgB = join(xdgDir, "xdg-b");
+      mkdirSync(xdgA, { recursive: true });
+      mkdirSync(xdgB, { recursive: true });
+      writeFileSync(join(xdgA, ".npmrc"), `registry=${registry.base}\n`);
+      writeFileSync(join(xdgB, ".npmrc"), `registry=${altRegistry.base}\n`);
+      const fromXdg1 = await runPm(target, directory, ["x", "fixture-cli@1.0.0"], {
+        XDG_CONFIG_HOME: "/bunx-xdg-switch/xdg-a",
+        BUN_INSTALL_CACHE_DIR: "/bunx-xdg-cache",
+        PWD: "/bunx-xdg-switch",
+      });
+      assert.match(fromXdg1, /fixture-cli-ran/);
+      const fromXdg2 = await runPm(target, directory, ["x", "fixture-cli@1.0.0"], {
+        XDG_CONFIG_HOME: "/bunx-xdg-switch/xdg-b",
+        BUN_INSTALL_CACHE_DIR: "/bunx-xdg-cache",
+        PWD: "/bunx-xdg-switch",
+      });
+      assert.match(fromXdg2, /fixture-cli-alt-registry/);
+      rmSync(xdgDir, { recursive: true, force: true });
     } finally {
       await altRegistry.close();
       rmSync(switchDir, { recursive: true, force: true });

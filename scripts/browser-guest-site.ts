@@ -21,10 +21,18 @@ import { verifyGuestBuildReceipt, type GuestBuildReceipt } from "./guest-build-r
 const root = resolve(import.meta.dir, "..");
 const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
+export interface SiteArtifactIdentity {
+  sha256: string;
+  bytes: number;
+  gzipSha256: string;
+}
+
 export interface SiteIdentity {
   source: { head: string; tree: string };
   receipt: GuestBuildReceipt;
-  guest: { sha256: string; bytes: number; gzipSha256: string };
+  guest: SiteArtifactIdentity;
+  pmReceipt: GuestBuildReceipt;
+  pm: SiteArtifactIdentity;
   files: Record<string, string>;
 }
 
@@ -47,29 +55,75 @@ export function siteInventory(dir: string): Record<string, string> {
   return files;
 }
 
-function verifiedReceipt(guest: Uint8Array, receipt: unknown, source: { head: string; tree: string }): GuestBuildReceipt {
+function verifiedReceipt(
+  guest: Uint8Array,
+  receipt: unknown,
+  source: { head: string; tree: string },
+  expectedArtifact: "bun-browser.wasm" | "bun-pm.wasm",
+): GuestBuildReceipt {
   verifyGuestBuildReceipt(guest, receipt);
-  if (guestBuilds[receipt.sourceManifest.build].artifact !== "bun-browser.wasm") throw new Error(`Not a browser guest build: ${receipt.sourceManifest.build}`);
+  if (guestBuilds[receipt.sourceManifest.build].artifact !== expectedArtifact) {
+    throw new Error(`Not a ${expectedArtifact} build: ${receipt.sourceManifest.build}`);
+  }
   const named = receipt.sourceManifest.source;
-  if (named.head !== source.head || named.tree !== source.tree) throw new Error(`Guest receipt names ${named.head}/${named.tree}, not this checkout ${source.head}/${source.tree}`);
+  if (named.head !== source.head || named.tree !== source.tree) {
+    throw new Error(`Guest receipt names ${named.head}/${named.tree}, not this checkout ${source.head}/${source.tree}`);
+  }
+  return receipt;
+}
+
+function resolveConfiguredArtifact(envVar: string, fallback: string): string {
+  const value = process.env[envVar];
+  return value ? resolve(root, value) : join(root, fallback);
+}
+
+function verifyServedArtifact(
+  site: string,
+  artifactName: "bun-browser.wasm" | "bun-pm.wasm",
+  expected: SiteArtifactIdentity,
+  receiptInput: unknown,
+  source: { head: string; tree: string },
+  builds: Record<string, string>,
+  sandboxBuilds: Record<string, string>,
+): GuestBuildReceipt {
+  const gzip = readFileSync(join(site, `${artifactName}.gz`));
+  const bytes = gunzipSync(gzip);
+  const receipt = verifiedReceipt(bytes, receiptInput, source, artifactName);
+  const digest = sha256(bytes);
+  if (digest !== expected.sha256 || bytes.byteLength !== expected.bytes || sha256(gzip) !== expected.gzipSha256) {
+    throw new Error(`Site ${artifactName} differs from site.json`);
+  }
+  if (builds[artifactName] !== digest) {
+    throw new Error(`engine-builds.json names ${builds[artifactName]}, the site's ${artifactName} is ${digest}`);
+  }
+  const sandboxGzip = readFileSync(join(site, "sandbox", `${artifactName}.gz`));
+  if (sha256(gunzipSync(sandboxGzip)) !== digest || sandboxBuilds[artifactName] !== digest) {
+    throw new Error(`Sandbox ${artifactName} differs from producer receipt`);
+  }
   return receipt;
 }
 
 export function buildSite(out: string): SiteIdentity {
   const source = checkout();
-  const guestPath = join(root, "dist/bun-browser.wasm");
+  const guestPath = resolveConfiguredArtifact("BUN_BROWSER_WASM", "dist/bun-browser.wasm");
   const guest = readFileSync(guestPath);
-  const receipt = verifiedReceipt(guest, JSON.parse(readFileSync(`${guestPath}.build.json`, "utf8")), source);
+  const receipt = verifiedReceipt(guest, JSON.parse(readFileSync(`${guestPath}.build.json`, "utf8")), source, "bun-browser.wasm");
+  const pmPath = resolveConfiguredArtifact("BUN_PM_WASM", "dist/bun-pm.wasm");
+  const pm = readFileSync(pmPath);
+  const pmReceipt = verifiedReceipt(pm, JSON.parse(readFileSync(`${pmPath}.build.json`, "utf8")), source, "bun-pm.wasm");
   mkdirSync(out, { recursive: true });
   const site = join(out, "site");
   const sandbox = join(site, "sandbox");
-  execFileSync(process.execPath, [join(root, "web/build.ts")], { cwd: root, stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, BUN_WASM_STORAGE_DIAGNOSTICS: "1", BUN_WASM_APP_OUT: site } });
-  execFileSync(process.execPath, [join(root, "sandbox/build.ts")], { cwd: root, stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, BUN_WASM_STORAGE_DIAGNOSTICS: "1", BUN_WASM_APP_OUT: sandbox } });
+  const buildEnv = { ...process.env, BUN_WASM_STORAGE_DIAGNOSTICS: "1", BUN_BROWSER_WASM: guestPath, BUN_PM_WASM: pmPath };
+  execFileSync(process.execPath, [join(root, "web/build.ts")], { cwd: root, stdio: ["ignore", "ignore", "inherit"], env: { ...buildEnv, BUN_WASM_APP_OUT: site } });
+  execFileSync(process.execPath, [join(root, "sandbox/build.ts")], { cwd: root, stdio: ["ignore", "ignore", "inherit"], env: { ...buildEnv, BUN_WASM_APP_OUT: sandbox } });
   const identity: SiteIdentity = {
     source,
     receipt,
-    guest: { sha256: sha256(guest), bytes: guest.byteLength, gzipSha256: sha256(readFileSync(join(out, "site/bun-browser.wasm.gz"))) },
-    files: siteInventory(join(out, "site")),
+    guest: { sha256: sha256(guest), bytes: guest.byteLength, gzipSha256: sha256(readFileSync(join(site, "bun-browser.wasm.gz"))) },
+    pmReceipt,
+    pm: { sha256: sha256(pm), bytes: pm.byteLength, gzipSha256: sha256(readFileSync(join(site, "bun-pm.wasm.gz"))) },
+    files: siteInventory(site),
   };
   writeFileSync(join(out, "site.json"), `${JSON.stringify(identity, null, 1)}\n`);
   return verifySite(out);
@@ -85,17 +139,11 @@ export function verifySite(out: string): SiteIdentity {
   const extra = Object.keys(files).filter(path => !(path in identity.files));
   const changed = listed.filter(path => files[path] !== identity.files[path]);
   if (extra.length || changed.length) throw new Error(`Site differs from site.json: extra ${extra.join(", ") || "none"}; changed or missing ${changed.join(", ") || "none"}`);
-  const gzip = readFileSync(join(site, "bun-browser.wasm.gz"));
-  const guest = gunzipSync(gzip);
-  const receipt = verifiedReceipt(guest, identity.receipt, source);
   const builds = JSON.parse(readFileSync(join(site, "engine-builds.json"), "utf8")) as Record<string, string>;
-  const guestSha256 = sha256(guest);
-  if (guestSha256 !== identity.guest.sha256 || guest.byteLength !== identity.guest.bytes || sha256(gzip) !== identity.guest.gzipSha256) throw new Error("Site guest differs from site.json");
-  if (builds["bun-browser.wasm"] !== guestSha256) throw new Error(`engine-builds.json names ${builds["bun-browser.wasm"]}, the site's guest is ${guestSha256}`);
-  const sandboxGzip = readFileSync(join(site, "sandbox/bun-browser.wasm.gz"));
   const sandboxBuilds = JSON.parse(readFileSync(join(site, "sandbox/engine-builds.json"), "utf8")) as Record<string, string>;
-  if (sha256(gunzipSync(sandboxGzip)) !== guestSha256 || sandboxBuilds["bun-browser.wasm"] !== guestSha256) throw new Error("Sandbox guest differs from producer receipt");
-  return { ...identity, receipt };
+  const receipt = verifyServedArtifact(site, "bun-browser.wasm", identity.guest, identity.receipt, source, builds, sandboxBuilds);
+  const pmReceipt = verifyServedArtifact(site, "bun-pm.wasm", identity.pm, identity.pmReceipt, source, builds, sandboxBuilds);
+  return { ...identity, receipt, pmReceipt };
 }
 
 if (import.meta.main) {

@@ -409,6 +409,23 @@ fn read_distinct_file(path: Option<&Path>, exclude: Option<&Path>) -> Option<Vec
     fs::read(path).ok()
 }
 
+fn user_npmrc_bytes(cwd: &Path, exclude: Option<&Path>) -> Option<Vec<u8>> {
+    if let Some(userconfig) =
+        env_config_path(cwd, &["NPM_CONFIG_USERCONFIG", "npm_config_userconfig"])
+    {
+        return read_distinct_file(Some(userconfig.as_path()), exclude);
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && Path::new(&xdg).is_absolute()
+    {
+        let candidate = PathBuf::from(xdg).join(".npmrc");
+        if candidate.exists() {
+            return read_distinct_file(Some(candidate.as_path()), exclude);
+        }
+    }
+    home_config_bytes(".npmrc", exclude)
+}
+
 fn bunx_cache_hash(
     cwd: &Path,
     name: &str,
@@ -419,11 +436,9 @@ fn bunx_cache_hash(
     let bunfig_bytes = bunfig.and_then(|path| fs::read(path).ok());
     let npmrc_bytes = npmrc.and_then(|path| fs::read(path).ok());
     let home_bunfig = user_bunfig_bytes(bunfig);
-    let home_npmrc = home_config_bytes(".npmrc", npmrc);
-    let userconfig_path = env_config_path(cwd, &["NPM_CONFIG_USERCONFIG", "npm_config_userconfig"]);
+    let user_npmrc = user_npmrc_bytes(cwd, npmrc);
     let globalconfig_path =
         env_config_path(cwd, &["NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig"]);
-    let userconfig_bytes = read_distinct_file(userconfig_path.as_deref(), npmrc);
     let globalconfig_bytes = read_distinct_file(globalconfig_path.as_deref(), npmrc);
     let mut configs: Vec<(&[u8], &[u8])> = Vec::new();
     if let Some(bytes) = bunfig_bytes.as_deref() {
@@ -435,11 +450,8 @@ fn bunx_cache_hash(
     if let Some(bytes) = home_bunfig.as_deref() {
         configs.push((b"\0home-bunfig\0", bytes));
     }
-    if let Some(bytes) = home_npmrc.as_deref() {
-        configs.push((b"\0home-npmrc\0", bytes));
-    }
-    if let Some(bytes) = userconfig_bytes.as_deref() {
-        configs.push((b"\0userconfig\0", bytes));
+    if let Some(bytes) = user_npmrc.as_deref() {
+        configs.push((b"\0user-npmrc\0", bytes));
     }
     if let Some(bytes) = globalconfig_bytes.as_deref() {
         configs.push((b"\0globalconfig\0", bytes));
