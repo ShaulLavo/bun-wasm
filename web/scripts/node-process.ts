@@ -189,6 +189,18 @@ function nodeFsErrno(error: unknown): number {
   return NODE_FS_ERRNOS[code] ?? 29;
 }
 
+function appendWrite(osFd: number, bytes: Uint8Array, kernelAppend: boolean, pos?: BigInt64Array): number {
+  if (kernelAppend) {
+    const count = writeSync(osFd, bytes, 0, bytes.length, null);
+    if (pos) Atomics.store(pos, 0, BigInt(fstatSync(osFd).size));
+    return count;
+  }
+  const end = fstatSync(osFd).size;
+  const count = writeSync(osFd, bytes, 0, bytes.length, end);
+  if (pos) Atomics.store(pos, 0, BigInt(end + count));
+  return count;
+}
+
 function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescription {
   const ctrl = new Int32Array(token.state, 0, 4);
   const pos = new BigInt64Array(token.state, 16, 1);
@@ -217,10 +229,7 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
       return withFileLock(ctrl, () => {
         if (closed()) return -8;
         if (Atomics.load(ctrl, 3) !== 0) {
-          const end = fstatSync(token.osFd).size;
-          const count = writeSync(token.osFd, bytes, 0, bytes.length, end);
-          Atomics.store(pos, 0, BigInt(end + count));
-          return count;
+          return appendWrite(token.osFd, bytes, token.append, pos);
         }
         const offset = Number(Atomics.load(pos, 0));
         const count = writeSync(token.osFd, bytes, 0, bytes.length, offset);
@@ -262,8 +271,7 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
         if (Atomics.load(ctrl, 3) !== 0) {
           return withFileLock(ctrl, () => {
             if (closed()) return -8;
-            const end = fstatSync(token.osFd).size;
-            return writeSync(token.osFd, bytes, 0, bytes.length, end);
+            return appendWrite(token.osFd, bytes, token.append);
           });
         }
         return writeSync(token.osFd, bytes, 0, bytes.length, Number(offset));
@@ -430,7 +438,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
     const file = links?.openedFile(nodeFd);
     if (!file) return;
     let osFd: number;
-    try { osFd = openSync(file.host, nodeFileFlags({ readable: file.readable, writable: file.writable, append: false })); } catch { return; }
+    try { osFd = openSync(file.host, nodeFileFlags(file)); } catch { return; }
     const slot = claimPendingFdSlot(pendingFds, osFd);
     const state = new SharedArrayBuffer(24);
     new Int32Array(state, 0, 4).set([1, 0, 0, file.append ? 1 : 0]);

@@ -89,10 +89,12 @@ Later installs verify the locked digest, including cache hits, `--force` and
 reinstalls it even when its name and version stay the same. Frozen installs
 reject lock changes before installation or writes.
 
-Explicit URL resolution and installation failures are errors even when the
-replaced edge was optional. Ordinary unavailable registry optional dependencies
-still produce warnings. A URL override does not change an outer package's loader,
-platform fallback order, or an engine's WebAssembly capabilities.
+Matching upstream Bun, resolution and download failures on required URL
+dependencies and overrides fail the install without publishing `bun.lock`, while
+failures on optional dependency edges (including optional edges overridden to a
+URL) warn, skip the optional package, and continue. A URL override does not
+change an outer package's loader, platform fallback order, or an engine's
+WebAssembly capabilities.
 
 ## Workspaces and commands
 
@@ -105,16 +107,15 @@ non-root preopens; the bounded upstream comparison records that separate limit.
 
 The installer discovers `workspaces` arrays and object-form `packages` patterns,
 along with `catalog:` and `catalog:<name>` definitions from `workspaces.catalog`/
-`workspaces.catalogs`, top-level `catalog`/`catalogs`, `pnpm-workspace.yaml`, and
-`.yarnrc.yml`. Like native Bun 1.4.5, `bun update` persists changed
-`pnpm-workspace.yaml` catalogs into root `package.json` under
+`workspaces.catalogs`, top-level `catalog`/`catalogs`, and `pnpm-workspace.yaml`.
+Matching upstream Bun, `.yarnrc.yml` catalogs are read only during `yarn.lock`
+migration (projects with standalone `.yarnrc.yml` catalogs and no `yarn.lock`
+should move those entries into root `package.json` under `workspaces.catalog`/
+`workspaces.catalogs` or migrate with `yarn.lock`), and `bun update` persists
+changed `pnpm-workspace.yaml` catalogs into root `package.json` under
 `workspaces.catalog` and `workspaces.catalogs` without modifying
-`pnpm-workspace.yaml`, and `package.json` takes precedence over external YAML
-catalogs on subsequent installs. Unlike native Bun 1.4.5, which only reads
-`.yarnrc.yml` catalogs during `yarn.lock` migration and rejects them when no
-`yarn.lock` is present, the guest also loads `.yarnrc.yml` catalogs directly
-without `yarn.lock` and persists `bun update` changes into root `package.json`
-without modifying `.yarnrc.yml`.
+`pnpm-workspace.yaml` (`package.json` takes precedence over external YAML
+catalogs on subsequent installs).
 Members are linked into `node_modules`. Local `link:` and directory `file:`
 dependencies resolve relative to the declaring manifest. Running `bun add` from
 a member updates its manifest and the root lockfile.

@@ -49,6 +49,41 @@ try {
     fs.closeSync(appendFd);
   }
   assert.equal(fs.readFileSync(appendPath, "utf8"), "abcX");
+
+  // Concurrent independent O_APPEND opens across child processes never lose writes.
+  const logPath = join(root, "concurrent-append.log");
+  const appendWorker = join(root, "append-worker.mjs");
+  const goPath = join(root, "append-go");
+  fs.writeFileSync(logPath, "");
+  fs.writeFileSync(
+    appendWorker,
+    `
+      import fs from "node:fs";
+      const [logPath, readyPath, goPath] = process.argv.slice(2);
+      const fd = fs.openSync(logPath, "a");
+      fs.writeFileSync(readyPath, "");
+      while (!fs.existsSync(goPath)) await Bun.sleep(5);
+      for (let i = 0; i < 2000; i++) {
+        if (fs.writeSync(fd, "x") !== 1) throw new Error("short write");
+      }
+      fs.closeSync(fd);
+    `,
+  );
+  const workerIds = ["0", "1", "2", "3"];
+  const appendChildren = workerIds.map(id =>
+    Bun.spawn({
+      cmd: [process.execPath, appendWorker, logPath, join(root, `append-ready-${id}`), goPath],
+      stdout: "pipe",
+      stderr: "pipe",
+    }),
+  );
+  while (!workerIds.every(id => fs.existsSync(join(root, `append-ready-${id}`)))) {
+    await Bun.sleep(5);
+  }
+  fs.writeFileSync(goPath, "");
+  const appendExits = await Promise.all(appendChildren.map(child => child.exited));
+  assert.deepEqual(appendExits, [0, 0, 0, 0]);
+  assert.equal(fs.statSync(logPath).size, 8000);
   const roHandle = await fs.promises.open(syncPath, "r");
   try {
     await roHandle.datasync();
