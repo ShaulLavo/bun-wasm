@@ -62,6 +62,25 @@ async function check(browserName: string, engine: string, url: string) {
       assert.ok(output.includes(`page-cli ${args}`), output);
       assert.ok(output.includes("/home/user/node_modules/@fixture/cli/cli.ts"), output);
     }
+    // Cached bun x runs in the browser must use abstract Unix leases and never register TCP preview listeners.
+    await page.evaluate(() => {
+      const pg = (globalThis as unknown as { playground: { previews: { registerListener: (...args: unknown[]) => unknown } } }).playground;
+      const recorded: unknown[] = [];
+      (globalThis as unknown as { __bunxRegisteredPorts?: unknown[] }).__bunxRegisteredPorts = recorded;
+      const original = pg.previews.registerListener.bind(pg.previews);
+      pg.previews.registerListener = (...args: unknown[]) => {
+        recorded.push(args[0]);
+        return original(...args);
+      };
+    });
+    const coldX = await command("bun x @fixture/cli@1.0.0 cold-x");
+    assert.ok(coldX.includes("page-cli cold-x"), coldX);
+    const warmX = await command("bun x --no-install @fixture/cli@1.0.0 warm-x");
+    assert.ok(warmX.includes("page-cli warm-x"), warmX);
+    const registeredPorts = await page.evaluate(
+      () => (globalThis as unknown as { __bunxRegisteredPorts?: unknown[] }).__bunxRegisteredPorts ?? [],
+    );
+    assert.deepEqual(registeredPorts, [], "bun x cache locks and leases must not register preview TCP listeners");
     await writeFile(page, "/home/user/fixture-tool.ts", '#!/usr/bin/env bun\nconsole.log("page-source");');
     for (const [index, target] of [42, "", "../escape.ts", "/escape.ts"].entries()) {
       await writeFile(page, `/home/user/node_modules/z-bad-${index}/package.json`, JSON.stringify({ name: `z-bad-${index}`, bin: { "fixture-tool": target } }));

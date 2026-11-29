@@ -1047,18 +1047,33 @@ fn lock_file_is_stale(lock_path: &Path) -> bool {
     age_secs >= BUCKET_LOCK_STALE_SECS
 }
 
+fn lock_payload_is_alive(text: &str) -> Option<bool> {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix("unix:")
+        && let Some(id) = rest.split(':').next()
+        && !id.is_empty()
+    {
+        return Some(abstract_lease_is_alive(id));
+    }
+    if let Some(port_str) = trimmed.strip_prefix("tcp:")
+        && let Some(port) = port_str
+            .split(':')
+            .next()
+            .and_then(|s| s.parse::<u16>().ok())
+        && port > 0
+    {
+        return Some(lease_socket_is_alive(port));
+    }
+    None
+}
+
 fn lock_file_is_dead(lock_path: &Path) -> bool {
     match fs::read(lock_path) {
         Ok(bytes) => {
             if let Ok(text) = std::str::from_utf8(&bytes)
-                && let Some(port_str) = text.trim().strip_prefix("tcp:")
-                && let Some(port) = port_str
-                    .split(':')
-                    .next()
-                    .and_then(|s| s.parse::<u16>().ok())
-                && port > 0
+                && let Some(alive) = lock_payload_is_alive(text)
             {
-                return !lease_socket_is_alive(port);
+                return !alive;
             }
             lock_file_is_stale(lock_path)
         }
@@ -1074,12 +1089,13 @@ fn create_lock_file(lock_path: &Path) -> std::io::Result<BucketLock> {
         .write(true)
         .create_new(true)
         .open(lock_path)?;
-    let tcp = open_tcp_lease_listener();
+    let lease = open_lease_listener();
     let mut nonce = [0u8; 8];
     let _ = getrandom::fill(&mut nonce);
     let token = u64::from_le_bytes(nonce);
-    let payload = match tcp {
-        Some((_, port)) => format!("tcp:{port}:{token:016x}\n"),
+    let payload = match &lease {
+        Some((_, LeaseHandle::Abstract(id))) => format!("unix:{id}:{token:016x}\n"),
+        Some((_, LeaseHandle::Tcp(port))) => format!("tcp:{port}:{token:016x}\n"),
         None => format!("marker:{token:016x}\n"),
     };
     if let Err(err) = file
@@ -1088,7 +1104,7 @@ fn create_lock_file(lock_path: &Path) -> std::io::Result<BucketLock> {
     {
         drop(file);
         let _ = fs::remove_file(lock_path);
-        if let Some((listener, _)) = tcp {
+        if let Some((listener, _)) = lease {
             let _ = host::close(listener);
         }
         return Err(err);
@@ -1096,7 +1112,7 @@ fn create_lock_file(lock_path: &Path) -> std::io::Result<BucketLock> {
     Ok(BucketLock {
         path: lock_path.to_path_buf(),
         payload,
-        listener: tcp.map(|(listener, _)| listener),
+        listener: lease.map(|(listener, _)| listener),
     })
 }
 
@@ -1237,7 +1253,28 @@ struct ActiveBunxLease {
 
 static ACTIVE_BUNX_LEASE: std::sync::Mutex<Option<ActiveBunxLease>> = std::sync::Mutex::new(None);
 
-fn open_tcp_lease_listener() -> Option<(i32, u16)> {
+enum LeaseHandle {
+    Abstract(String),
+    Tcp(u16),
+}
+
+fn open_lease_listener() -> Option<(i32, LeaseHandle)> {
+    // Prefer an abstract Unix socket when the host provides `listen_path` (slot 16),
+    // such as the Browser Waffle host, so cache locks and leases never bind a TCP port
+    // or fire dev-server preview listener callbacks.
+    if host::provided(16) && host::provided(5) {
+        let mut random = [0u8; 8];
+        if getrandom::fill(&mut random).is_err() {
+            return None;
+        }
+        let id = format!("bunx-lease-{:016x}", u64::from_le_bytes(random));
+        let abstract_name = format!("\0{id}");
+        let listener = host::listen_path(&abstract_name, 0);
+        if listener >= 0 {
+            return Some((listener, LeaseHandle::Abstract(id)));
+        }
+        return None;
+    }
     if !host::provided(6) || !host::provided(7) || !host::provided(5) {
         return None;
     }
@@ -1252,10 +1289,23 @@ fn open_tcp_lease_listener() -> Option<(i32, u16)> {
     if let Ok(port) = u16::try_from(port)
         && port > 0
     {
-        return Some((listener, port));
+        return Some((listener, LeaseHandle::Tcp(port)));
     }
     let _ = host::close(listener);
     None
+}
+
+fn abstract_lease_is_alive(id: &str) -> bool {
+    if !host::provided(16) || !host::provided(5) {
+        return true;
+    }
+    let abstract_name = format!("\0{id}");
+    let probe = host::listen_path(&abstract_name, 0);
+    if probe >= 0 {
+        let _ = host::close(probe);
+        return false;
+    }
+    true
 }
 
 fn lease_socket_is_alive(port: u16) -> bool {
@@ -1290,6 +1340,9 @@ fn lease_is_live(path: &Path) -> bool {
         return false;
     };
     let trimmed = text.trim();
+    if let Some(id) = trimmed.strip_prefix("unix:") {
+        return !id.is_empty() && abstract_lease_is_alive(id);
+    }
     if let Some(port_str) = trimmed.strip_prefix("tcp:") {
         let Ok(port) = port_str.parse::<u16>() else {
             return false;
@@ -1481,9 +1534,10 @@ fn lease_or_snapshot_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -
     if !entry_name.starts_with(BUNX_ENTRY_PREFIX) {
         return Ok(entry.to_path_buf());
     }
-    let tcp = open_tcp_lease_listener();
-    let payload = match tcp {
-        Some((_, port)) => format!("tcp:{port}\n"),
+    let lease = open_lease_listener();
+    let payload = match &lease {
+        Some((_, LeaseHandle::Abstract(id))) => format!("unix:{id}\n"),
+        Some((_, LeaseHandle::Tcp(port))) => format!("tcp:{port}\n"),
         None => "marker\n".to_owned(),
     };
     let written = lease_locations(bucket, entry_name)
@@ -1495,11 +1549,11 @@ fn lease_or_snapshot_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -
             snapshot_dir: None,
             bucket: bucket.to_path_buf(),
             name: name.to_owned(),
-            listener: tcp.map(|(listener, _)| listener),
+            listener: lease.map(|(listener, _)| listener),
         });
         return Ok(entry.to_path_buf());
     }
-    if let Some((listener, _)) = tcp {
+    if let Some((listener, _)) = lease {
         let _ = host::close(listener);
     }
     // No shared lease directory is writable, so isolate execution in a private snapshot
