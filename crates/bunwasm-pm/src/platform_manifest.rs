@@ -77,23 +77,23 @@ pub const DEPENDENCY_VERSION_PINS: &[DependencyVersionPin] = &[DependencyVersion
     ],
 }];
 
-fn matches_major_filter(version_literal: &str, major: u64) -> bool {
-    let trimmed = version_literal.trim();
-    let stripped = trimmed
-        .strip_prefix("npm:")
-        .and_then(|rest| rest.rsplit_once('@').map(|(_, v)| v))
-        .unwrap_or(trimmed);
-    let core = stripped
-        .trim_start_matches(['^', '~', '=', 'v', 'V', ' '])
-        .trim_start_matches(">=");
-    let digits_end = core.bytes().take_while(u8::is_ascii_digit).count();
-    if digits_end == 0 {
+fn matches_major_filter(resolved_version: &str, major: u64) -> bool {
+    let trimmed = resolved_version.trim();
+    if trimmed.is_empty() {
         return false;
     }
-    let Ok(parsed) = core[..digits_end].parse::<u64>() else {
+    let Some((major_str, rest)) = trimmed.split_once('.') else {
         return false;
     };
-    parsed == major
+    if major_str.is_empty()
+        || !major_str.bytes().all(|b| b.is_ascii_digit())
+        || rest.is_empty()
+        || rest.contains("||")
+        || rest.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        return false;
+    }
+    major_str.parse::<u64>().ok() == Some(major)
 }
 
 pub fn lookup_package_substitution(
@@ -527,6 +527,10 @@ mod tests {
     #[test]
     fn substitutes_declared_wasm_packages() {
         assert_eq!(
+            lookup_package_substitution("esbuild", ""),
+            Some("esbuild-wasm")
+        );
+        assert_eq!(
             lookup_package_substitution("esbuild", "^0.25.0"),
             Some("esbuild-wasm")
         );
@@ -535,15 +539,16 @@ mod tests {
             Some("lightningcss-wasm")
         );
         assert_eq!(
-            lookup_package_substitution("rollup", "^4.30.0"),
+            lookup_package_substitution("rollup", "4.30.0"),
             Some("@rollup/wasm-node")
         );
-        assert_eq!(
-            lookup_package_substitution("rollup", "npm:rollup@4.1.0"),
-            Some("@rollup/wasm-node")
-        );
-        assert_eq!(lookup_package_substitution("rollup", "^3.29.0"), None);
-        assert_eq!(lookup_package_substitution("is-odd", "^3.0.1"), None);
+        // Unresolved ranges and union ranges must not trigger major-filtered substitution before resolution.
+        assert_eq!(lookup_package_substitution("rollup", ""), None);
+        assert_eq!(lookup_package_substitution("rollup", "^4.30.0"), None);
+        assert_eq!(lookup_package_substitution("rollup", "^4 || ^3"), None);
+        assert_eq!(lookup_package_substitution("rollup", "^3 || ^4"), None);
+        assert_eq!(lookup_package_substitution("rollup", "3.29.5"), None);
+        assert_eq!(lookup_package_substitution("is-odd", "3.0.1"), None);
     }
 
     #[test]

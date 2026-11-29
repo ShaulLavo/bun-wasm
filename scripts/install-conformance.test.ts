@@ -350,6 +350,7 @@ async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget
   const rollup4 = packageFixture("rollup", "4.0.0", {});
   const rollupWasm4 = packageFixture("@rollup/wasm-node", "4.0.0", {});
   const registry = await createRegistry([rollup4, rollupWasm4]);
+  const rollup3Only = await createRegistry([packageFixture("rollup", "3.29.5", {})]);
   try {
     writeFileSync(join(directory, "package.json"), JSON.stringify({
       name: "conformance-ci-missing",
@@ -358,6 +359,35 @@ async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget
     // `bun ci` with no lockfile must fail rather than creating/installing from scratch.
     await runPm(target, directory, ["ci"], { NPM_CONFIG_REGISTRY: registry.base }, 1);
     assert.equal(existsSync(join(directory, "node_modules/is-number")), false);
+
+    // `bun install --production` on a fresh project with no lockfile must succeed and omit devDependencies.
+    const prodDir = join(directory, "fresh-production");
+    mkdirSync(join(prodDir, "prod"), { recursive: true });
+    mkdirSync(join(prodDir, "dev"), { recursive: true });
+    writeFileSync(join(prodDir, "prod/package.json"), JSON.stringify({ name: "prod", version: "1.0.0" }));
+    writeFileSync(join(prodDir, "dev/package.json"), JSON.stringify({ name: "dev", version: "1.0.0" }));
+    writeFileSync(join(prodDir, "package.json"), JSON.stringify({
+      name: "conformance-fresh-prod",
+      dependencies: { prod: "file:./prod" },
+      devDependencies: { dev: "file:./dev" },
+    }, null, 2));
+    await runPm(target, prodDir, ["install", "--production"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(existsSync(join(prodDir, "node_modules/prod/package.json")), true);
+    assert.equal(existsSync(join(prodDir, "node_modules/dev")), false);
+
+    // Equivalent Rollup union ranges (`^4 || ^3` vs `^3 || ^4`) resolve first and apply major-4 substitution only to resolved major 4.
+    for (const [label, range] of [["first-4", "^4 || ^3"], ["first-3", "^3 || ^4"]] as const) {
+      const r3Dir = join(directory, `rollup3-${label}`);
+      mkdirSync(r3Dir, { recursive: true });
+      writeFileSync(join(r3Dir, "package.json"), JSON.stringify({
+        name: `conformance-rollup3-${label}`,
+        dependencies: { rollup: range },
+      }, null, 2));
+      await runPm(target, r3Dir, ["install"], { NPM_CONFIG_REGISTRY: rollup3Only.base });
+      const installed = JSON.parse(readFileSync(join(r3Dir, "node_modules/rollup/package.json"), "utf8"));
+      assert.equal(installed.name, "rollup", `${label} must stay rollup@3.29.5`);
+      assert.equal(installed.version, "3.29.5");
+    }
 
     // `rollup@latest` resolves dist-tag `latest` -> `4.0.0` and substitutes `@rollup/wasm-node@4.0.0`.
     writeFileSync(join(directory, "package.json"), JSON.stringify({
@@ -369,6 +399,7 @@ async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget
     assert.equal(installedRollup.name, "@rollup/wasm-node", "rollup@latest must substitute @rollup/wasm-node");
     assert.equal(installedRollup.version, "4.0.0");
   } finally {
+    await rollup3Only.close();
     await registry.close();
     rmSync(directory, { recursive: true, force: true });
   }

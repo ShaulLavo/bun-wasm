@@ -7,10 +7,10 @@ Class **WASI port** and **Upstream bug fix**. Applies to `vendor/bun` on branch 
 - `vendor/bun/src/options_types/schema.rs`: under `#[cfg(target_os = "wasi")]`, `NpmRegistry::from_url` strips URL userinfo instead of promoting it into registry credentials, matching the documented credential policy in `docs/install.md`.
 - `vendor/bun/src/install/npm.rs`: under `#[cfg(target_os = "wasi")]`, `Scope::build` rejects query-bearing or embedded-auth registry URLs with clear diagnostics before making requests, and `PackageManifest::parse` passes scope secrets to `wasi_platform::adapt_packument_json` so unsafe metadata responses fail before caching or lockfile serialization.
 - `vendor/bun/src/install/migration.rs`, `vendor/bun/src/install/migration/npm_lock.rs`, `vendor/bun/src/install/yarn_berry.rs`, and `vendor/bun/src/install/lockfile/bun.lock.rs`: under `#[cfg(target_os = "wasi")]`, non-empty malformed or unsupported integrity strings reject with an integrity error (never echoing the supplied string) instead of degrading to `Integrity::default()`, and every migrated lockfile runs `sanitize_and_validate_migrated_urls` in `finish_migration` (plus early checks in `npm_lock.rs` and `yarn_berry.rs`) to strip HTTP(S) transport userinfo and reject query/fragment/embedded-auth URLs or credential-bearing resolution/dependency links before `bun.lock` is written.
-- `vendor/bun/src/install/wasi_platform.rs`, `vendor/bun/src/install/PackageManager/PackageManagerEnqueue.rs`, and `vendor/bun/src/install/PackageManager/install_with_manager.rs`:
-  - Reject `bun ci` / `--frozen-lockfile` when the lockfile is missing (`LoadResult::NotFound`) or when an existing lockfile requires Wasm platform reconciliation.
+- `vendor/bun/src/install/wasi_platform.rs`, `vendor/bun/src/install/PackageManager/PackageManagerOptions.rs`, `vendor/bun/src/install/PackageManager/PackageManagerEnqueue.rs`, and `vendor/bun/src/install/PackageManager/install_with_manager.rs`:
+  - Track explicit `--frozen-lockfile` / `bun ci` (`Enable::EXPLICIT_FROZEN_LOCKFILE`) separately from `--production`, so `bun ci` / `--frozen-lockfile` reject a missing lockfile (`LoadResult::NotFound`) or an existing lockfile needing Wasm platform reconciliation, while `bun install --production` still succeeds on a fresh project with no lockfile.
   - Strip URL userinfo from existing `bun.lock` package URLs and force-save the sanitized lockfile.
-  - Run post-resolution Wasm substitution checks (`reconcile_wasi_resolved_substitutions`) so dist-tags and wide ranges (such as `rollup@latest` resolving to `4.0.0`) substitute their Wasm package (`@rollup/wasm-node@4.0.0`) after the tag resolves.
+  - Apply only unconditional Wasm substitutions pre-resolution, and run all major-filtered Wasm substitutions (`rollup@4` -> `@rollup/wasm-node`) post-resolution in `reconcile_wasi_resolved_substitutions` on the resolved semver version so dist-tags and equivalent union ranges (`^4 || ^3` vs `^3 || ^4`) behave identically.
 
 ### Why
 
@@ -23,6 +23,6 @@ Class **WASI port** and **Upstream bug fix**. Applies to `vendor/bun` on branch 
 | Patch or source | Class | Change |
 | --- | --- | --- |
 | `patches/bun/0033-wasm-sanitize-credentials-enforce-integrity-frozen-l.patch` (`schema.rs`, `npm.rs`, `wasi_platform.rs`, `migration.rs`, `yarn_berry.rs`) | WASI port | Enforce WASI credential sanitization across installs and migrations, metadata secret filtering, and post-resolution Wasm package substitution. |
-| `patches/bun/0033-wasm-sanitize-credentials-enforce-integrity-frozen-l.patch` (`npm_lock.rs`, `bun.lock.rs`, `install_with_manager.rs`) | Upstream bug fix | Reject malformed/unsupported integrity digests and enforce frozen-lockfile presence/compatibility on WASI. |
+| `patches/bun/0033-wasm-sanitize-credentials-enforce-integrity-frozen-l.patch` (`npm_lock.rs`, `bun.lock.rs`, `PackageManagerOptions.rs`, `install_with_manager.rs`) | Upstream bug fix | Reject malformed/unsupported integrity digests and enforce explicit frozen-lockfile presence/compatibility on WASI without blocking fresh `--production` installs. |
 
 [Ledger scope and pinned revisions](scope.md).
