@@ -1773,16 +1773,21 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     assert.equal((await noTmpHold).trim(), "payload:3.0.0");
     assert.deepEqual(readdirSync(callerTmp), [], "private bunx snapshot must be removed on exit");
 
-    // An abruptly killed snapshot caller's `.bunx-snapshots/.bunx-snapshot-*` (including a
-    // partial directory interrupted immediately after mkdir) must be reclaimed on the next run,
-    // while unrelated directories with similar names (top-level or nested) are never deleted.
+    // An abruptly killed snapshot caller's `.bunx-snapshots-<hex16>/.bunx-snapshot-*` (including
+    // a partial directory interrupted immediately after mkdir) must be reclaimed on the next run,
+    // unrelated directories with similar names (top-level or nested) are never deleted, and a
+    // pre-existing read-only per-user container (simulating another OS user in shared `/tmp`)
+    // falls back to an exclusive container instead of blocking `bun x --no-install`.
     rmSync(join(killedDir, "ready.txt"), { force: true });
     rmSync(join(killedDir, "go.txt"), { force: true });
-    const snapshotsRoot = join(callerTmp, ".bunx-snapshots");
+    const snapshotsRoot = join(callerTmp, ".bunx-snapshots-0123456789abcdef");
     const unrelatedTop = join(callerTmp, ".bunx-snapshot-tcp-1-project-backup");
+    const unrelatedContainer = join(callerTmp, ".bunx-snapshots-project-backup");
     const unrelatedNested = join(snapshotsRoot, ".bunx-snapshot-tcp-1-project-backup");
     mkdirSync(unrelatedTop, { recursive: true });
     writeFileSync(join(unrelatedTop, "keep.txt"), "top-safe");
+    mkdirSync(unrelatedContainer, { recursive: true });
+    writeFileSync(join(unrelatedContainer, "keep.txt"), "container-safe");
     mkdirSync(unrelatedNested, { recursive: true });
     writeFileSync(join(unrelatedNested, "keep.txt"), "nested-safe");
     mkdirSync(join(snapshotsRoot, ".bunx-snapshot-tcp-1-deadbeef00000001"), { recursive: true });
@@ -1793,12 +1798,33 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     await waitForFile(join(killedDir, "ready.txt"), "killed snapshot hold-cli to start");
     killedSnap.kill("SIGKILL");
     await killedSnapExit;
-    assert.equal(readdirSync(snapshotsRoot).filter(n => n.startsWith(".bunx-snapshot-tcp-") && n !== ".bunx-snapshot-tcp-1-project-backup").length, 1);
+    const callerContainerName = readdirSync(callerTmp).find(
+      n => n.startsWith(".bunx-snapshots-") && n !== ".bunx-snapshots-0123456789abcdef" && n !== ".bunx-snapshots-project-backup",
+    );
+    assert.ok(callerContainerName, `expected per-user snapshot container in ${callerTmp}`);
+    const callerContainer = join(callerTmp, callerContainerName);
+    assert.equal(readdirSync(callerContainer).filter(n => n.startsWith(".bunx-snapshot-tcp-")).length, 1);
     assert.equal((await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], callerEnv)).trim(), "payload:2.0.0");
+    assert.ok(!existsSync(callerContainer), "abandoned snapshot container must be reclaimed and removed when empty");
     assert.deepEqual(readdirSync(snapshotsRoot), [".bunx-snapshot-tcp-1-project-backup"], "abandoned and partial bunx snapshots must be reclaimed while unrelated dirs stay intact");
     assert.equal(readFileSync(join(unrelatedTop, "keep.txt"), "utf8"), "top-safe");
+    assert.equal(readFileSync(join(unrelatedContainer, "keep.txt"), "utf8"), "container-safe");
     assert.equal(readFileSync(join(unrelatedNested, "keep.txt"), "utf8"), "nested-safe");
+    // Simulate another OS user owning the caller's deterministic container with 0555 permissions.
+    mkdirSync(callerContainer, { recursive: true });
+    writeFileSync(join(callerContainer, "other-user.txt"), "owned-by-other");
+    chmodSync(callerContainer, 0o555);
+    assert.equal((await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], callerEnv)).trim(), "payload:2.0.0");
+    assert.equal(readFileSync(join(callerContainer, "other-user.txt"), "utf8"), "owned-by-other");
+    assert.deepEqual(
+      readdirSync(callerTmp).sort(),
+      [".bunx-snapshot-tcp-1-project-backup", ".bunx-snapshots-0123456789abcdef", ".bunx-snapshots-project-backup", callerContainerName].sort(),
+      "fallback exclusive snapshot container must be removed on exit",
+    );
+    chmodSync(callerContainer, 0o755);
+    rmSync(callerContainer, { recursive: true, force: true });
     rmSync(unrelatedTop, { recursive: true, force: true });
+    rmSync(unrelatedContainer, { recursive: true, force: true });
     rmSync(snapshotsRoot, { recursive: true, force: true });
     chmodSync(leasesDir, 0o755);
     chmodSync(cacheLeasesDir, 0o755);

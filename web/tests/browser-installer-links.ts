@@ -226,7 +226,7 @@ async function checkCrossTabLease(browserName: string, engine: string, peerEngin
       'const ready = fs.readdirSync(bucket).filter(name => name.startsWith("ready-"));',
       'const leases = fs.existsSync(`${bucket}/.leases`) ? fs.readdirSync(`${bucket}/.leases`) : [];',
       'const topSnapshots = fs.existsSync("/tmp") ? fs.readdirSync("/tmp").filter(name => name.startsWith(".bunx-snapshot")) : [];',
-      'const nestedSnapshots = fs.existsSync("/tmp/.bunx-snapshots") ? fs.readdirSync("/tmp/.bunx-snapshots") : [];',
+      'const nestedSnapshots = topSnapshots.flatMap(name => { const p = `/tmp/${name}`; return fs.statSync(p).isDirectory() ? fs.readdirSync(p) : []; });',
       'console.log("retained:", buckets.length, ready.length, leases.length, topSnapshots.length + nestedSnapshots.length);',
     ].join("\n"));
     assert.match(await runTab2("bun run /home/user/check-retained.ts"), /retained: 1 2 0 0/);

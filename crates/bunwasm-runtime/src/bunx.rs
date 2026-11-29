@@ -1470,11 +1470,31 @@ fn snapshot_base_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-const BUNX_SNAPSHOTS_DIR: &str = ".bunx-snapshots";
+const BUNX_SNAPSHOTS_PREFIX: &str = ".bunx-snapshots-";
 const BUNX_SNAPSHOT_PREFIX: &str = ".bunx-snapshot-";
 
 fn is_hex16(text: &str) -> bool {
     text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_snapshots_container_name(name: &str) -> bool {
+    name.strip_prefix(BUNX_SNAPSHOTS_PREFIX)
+        .is_some_and(is_hex16)
+}
+
+fn user_snapshots_dir_name() -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"bunx-snapshots-user-v1\0");
+    for key in ["USER", "LOGNAME", "HOME"] {
+        hasher.update(key.as_bytes());
+        hasher.update(b"=");
+        if let Ok(val) = std::env::var(key) {
+            hasher.update(val.as_bytes());
+        }
+        hasher.update(b"\0");
+    }
+    let hex = sha256_hex(hasher);
+    format!("{BUNX_SNAPSHOTS_PREFIX}{}", &hex[..16])
 }
 
 fn snapshot_dir_name(handle: &LeaseHandle, random: u64) -> String {
@@ -1505,7 +1525,10 @@ fn snapshot_dir_lease_is_live(name: &str) -> Option<bool> {
 fn remove_snapshot_dir(snapshot_dir: &Path) {
     let _ = fs::remove_dir_all(snapshot_dir);
     if let Some(parent) = snapshot_dir.parent()
-        && parent.file_name().and_then(|n| n.to_str()) == Some(BUNX_SNAPSHOTS_DIR)
+        && parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_snapshots_container_name)
     {
         let _ = fs::remove_dir(parent);
     }
@@ -1535,9 +1558,57 @@ fn reclaim_abandoned_snapshots_in(dir: &Path) {
     let _ = fs::remove_dir(dir);
 }
 
+fn reclaim_abandoned_snapshots_under(base: &Path) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_snapshots_container_name(&name) {
+            continue;
+        }
+        if !entry.file_type().ok().is_some_and(|t| t.is_dir()) {
+            continue;
+        }
+        reclaim_abandoned_snapshots_in(&entry.path());
+    }
+}
+
 fn reclaim_abandoned_snapshots() {
     for base in snapshot_base_dirs() {
-        reclaim_abandoned_snapshots_in(&base.join(BUNX_SNAPSHOTS_DIR));
+        reclaim_abandoned_snapshots_under(&base);
+    }
+}
+
+fn try_snapshot_into_container(
+    snapshots_dir: &Path,
+    exclusive_dir: bool,
+    entry: &Path,
+    handle: &LeaseHandle,
+) -> Result<PathBuf> {
+    if exclusive_dir {
+        fs::create_dir(snapshots_dir).map_err(|e| e.to_string())?;
+    } else {
+        if let Ok(meta) = fs::symlink_metadata(snapshots_dir)
+            && !meta.file_type().is_dir()
+        {
+            return Err(format!("{} is not a directory", snapshots_dir.display()));
+        }
+        fs::create_dir_all(snapshots_dir).map_err(|e| e.to_string())?;
+    }
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    // Encode the live lease directly in the snapshot directory name so ownership is
+    // recoverable immediately upon `mkdir`, even if the caller is killed mid-copy.
+    let snapshot = snapshots_dir.join(snapshot_dir_name(handle, u64::from_le_bytes(random)));
+    match copy_tree_dir(entry, &snapshot, entry, &snapshot) {
+        Ok(()) => Ok(snapshot),
+        Err(err) => {
+            remove_snapshot_dir(&snapshot);
+            Err(err)
+        }
     }
 }
 
@@ -1550,30 +1621,25 @@ fn snapshot_ready_entry(entry: &Path, handle: &LeaseHandle) -> Result<PathBuf> {
             entry.display()
         ));
     }
+    let user_dir = user_snapshots_dir_name();
     let mut last_err = String::new();
     for base in bases {
-        let snapshots_dir = base.join(BUNX_SNAPSHOTS_DIR);
-        if let Ok(meta) = fs::symlink_metadata(&snapshots_dir)
-            && !meta.file_type().is_dir()
+        if let Ok(snapshot) =
+            try_snapshot_into_container(&base.join(&user_dir), false, entry, handle)
         {
-            last_err = format!("{} is not a directory", snapshots_dir.display());
-            continue;
+            return Ok(snapshot);
         }
-        if let Err(err) = fs::create_dir_all(&snapshots_dir) {
-            last_err = err.to_string();
-            continue;
-        }
-        let mut random = [0u8; 8];
-        getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-        // Encode the live lease directly in the snapshot directory name so ownership is
-        // recoverable immediately upon `mkdir`, even if the caller is killed mid-copy.
-        let snapshot = snapshots_dir.join(snapshot_dir_name(handle, u64::from_le_bytes(random)));
-        match copy_tree_dir(entry, &snapshot, entry, &snapshot) {
-            Ok(()) => return Ok(snapshot),
-            Err(err) => {
-                remove_snapshot_dir(&snapshot);
-                last_err = err;
-            }
+        // If the per-user container is owned by another user or non-writable inside a
+        // writable `/tmp`, create an exclusive container directory for this run.
+        let mut dir_rand = [0u8; 8];
+        getrandom::fill(&mut dir_rand).map_err(|e| e.to_string())?;
+        let fallback_dir = base.join(format!(
+            "{BUNX_SNAPSHOTS_PREFIX}{:016x}",
+            u64::from_le_bytes(dir_rand)
+        ));
+        match try_snapshot_into_container(&fallback_dir, true, entry, handle) {
+            Ok(snapshot) => return Ok(snapshot),
+            Err(err) => last_err = err,
         }
     }
     Err(format!(
@@ -2261,6 +2327,14 @@ mod tests {
         ] {
             assert_eq!(snapshot_dir_lease_is_live(invalid), None, "{invalid}");
         }
+        assert!(is_snapshots_container_name(&user_snapshots_dir_name()));
+        assert!(!is_snapshots_container_name(".bunx-snapshots"));
+        assert!(!is_snapshots_container_name(
+            ".bunx-snapshots-project-backup"
+        ));
+        assert!(!is_snapshots_container_name(
+            ".bunx-snapshots-0123456789ABCDEF"
+        ));
         let leases_dir = bucket.join(BUNX_LEASES_DIR);
         let pub_v2_name = pub_v2.file_name().unwrap().to_str().unwrap();
         let synthetic_lease = leases_dir.join(format!("{pub_v2_name}--live0001"));
