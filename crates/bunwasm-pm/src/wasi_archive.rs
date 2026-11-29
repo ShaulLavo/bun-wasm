@@ -17,6 +17,37 @@ use tar::{Archive, EntryType};
 
 type FirstDirnameCb<'a> = Option<&'a mut dyn FnMut(&[u8])>;
 
+/// Maximum cumulative expanded regular-file bytes allowed from one tarball (256 MiB).
+const MAX_EXPANDED_BYTES: u64 = 256 * 1024 * 1024;
+
+struct BoundedReader<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R> BoundedReader<R> {
+    fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+        }
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n as u64 > self.remaining {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "archive exceeds expanded size limit",
+            ));
+        }
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+
 #[unsafe(no_mangle)]
 pub fn __bun_wasi_extract_to_dir(
     file_buffer: &[u8],
@@ -24,11 +55,33 @@ pub fn __bun_wasi_extract_to_dir(
     options: ExtractOptions,
     on_first_dirname: FirstDirnameCb<'_>,
 ) -> bun_libarchive::Result<u32> {
+    extract_bytes_with_limit(
+        file_buffer,
+        dir,
+        options,
+        on_first_dirname,
+        MAX_EXPANDED_BYTES,
+    )
+}
+
+fn extract_bytes_with_limit(
+    file_buffer: &[u8],
+    dir: Fd,
+    options: ExtractOptions,
+    on_first_dirname: FirstDirnameCb<'_>,
+    max_expanded_bytes: u64,
+) -> bun_libarchive::Result<u32> {
     if is_gzip(file_buffer) {
         let decoder = MultiGzDecoder::new(Cursor::new(file_buffer));
-        extract_reader(decoder, dir, options, on_first_dirname)
+        extract_reader(decoder, dir, options, on_first_dirname, max_expanded_bytes)
     } else {
-        extract_reader(Cursor::new(file_buffer), dir, options, on_first_dirname)
+        extract_reader(
+            Cursor::new(file_buffer),
+            dir,
+            options,
+            on_first_dirname,
+            max_expanded_bytes,
+        )
     }
 }
 
@@ -41,11 +94,18 @@ fn extract_reader<R: Read>(
     dir_fd: Fd,
     options: ExtractOptions,
     mut on_first_dirname: FirstDirnameCb<'_>,
+    max_expanded_bytes: u64,
 ) -> bun_libarchive::Result<u32> {
-    let mut archive = Archive::new(reader);
+    // Allow modest tar header/padding overhead above the regular-file byte cap while
+    // still stopping header-only gzip bombs.
+    let stream_limit = max_expanded_bytes
+        .saturating_add(max_expanded_bytes / 4)
+        .saturating_add(64 * 1024);
+    let mut archive = Archive::new(BoundedReader::new(reader, stream_limit));
     let entries = archive.entries().map_err(|_| ArchiveError::Fail)?;
 
     let mut count: u32 = 0;
+    let mut extracted_bytes: u64 = 0;
     let mut deferred_symlinks: Vec<DeferredSymlink> = Vec::new();
     let mut norm_buf = path_buffer_pool::get();
     let mut join_buf: Option<bun_paths::path_buffer_pool::Guard> = None;
@@ -78,7 +138,19 @@ fn extract_reader<R: Read>(
                 create_dirs(dest_dir, clean_path, dir_mode)?;
             }
             EntryType::Regular | EntryType::Continuous => {
-                write_regular_file(dest_dir, clean_path, mode, &mut entry, &mut io_buf)?;
+                let entry_size = entry.header().size().map_err(|_| ArchiveError::Fail)?;
+                if extracted_bytes.saturating_add(entry_size) > max_expanded_bytes {
+                    return Err(ArchiveError::Fail);
+                }
+                write_regular_file(
+                    dest_dir,
+                    clean_path,
+                    mode,
+                    &mut entry,
+                    &mut io_buf,
+                    &mut extracted_bytes,
+                    max_expanded_bytes,
+                )?;
                 count += 1;
             }
             EntryType::Symlink if !options.skip_symlinks => {
@@ -169,6 +241,8 @@ fn write_regular_file<R: Read>(
     mode: u32,
     entry: &mut tar::Entry<'_, R>,
     io_buf: &mut [u8],
+    extracted_bytes: &mut u64,
+    max_expanded_bytes: u64,
 ) -> bun_libarchive::Result<()> {
     if let Some(sep) = rel_path.iter().rposition(|&b| b == b'/') {
         let parent = &rel_path[..sep];
@@ -191,6 +265,10 @@ fn write_regular_file<R: Read>(
         let n = entry.read(io_buf).map_err(|_| ArchiveError::Fail)?;
         if n == 0 {
             break;
+        }
+        *extracted_bytes = extracted_bytes.saturating_add(n as u64);
+        if *extracted_bytes > max_expanded_bytes {
+            return Err(ArchiveError::Fail);
         }
         write_all_fd(fd, &io_buf[..n])?;
     }
@@ -315,5 +393,36 @@ mod tests {
             normalize_entry_path(b"a/./b.js", true, &mut buf),
             Some(&b"a/b.js"[..])
         );
+    }
+
+    #[test]
+    fn rejects_archive_exceeding_cumulative_expanded_limit() {
+        let archive = build_tgz(&[
+            ("package/a.bin", &[b'a'; 600], 0o644),
+            ("package/b.bin", &[b'b'; 600], 0o644),
+        ]);
+        let dir = std::env::temp_dir().join(format!(
+            "bunwasm-pm-archive-limit-{}",
+            bun_core::time::nano_timestamp()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::open(&dir).unwrap();
+        let opts = ExtractOptions {
+            depth_to_skip: 1,
+            npm: true,
+            skip_symlinks: false,
+            close_handles: false,
+            log: false,
+        };
+        let result = extract_bytes_with_limit(
+            &archive,
+            Fd::from_native(file.as_raw_fd()),
+            opts,
+            None,
+            1024,
+        );
+        assert!(result.is_err());
+        assert!(!dir.join("b.bin").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

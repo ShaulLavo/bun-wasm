@@ -579,7 +579,7 @@ impl Processes {
     }
 
     pub fn dup(&mut self, fd: i32) -> i32 {
-        let Some(endpoint) = self.fds.get(&fd).cloned() else {
+        let Some(endpoint) = self.fds.get(&fd).map(Endpoint::duplicate) else {
             return BADF;
         };
         if let Err(error) = self.require_handles(1) {
@@ -799,7 +799,7 @@ impl Processes {
             // Never drop an unhandable filesystem fd (such as a directory) or substitute stdio.
             fds.insert(
                 binding.child,
-                descriptors::get(&self.fds, binding.parent)?.clone(),
+                descriptors::get(&self.fds, binding.parent)?.duplicate(),
             );
         }
         let cwd = std::path::Path::new(&request.cwd);

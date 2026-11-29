@@ -388,17 +388,30 @@ pub fn adapt_packument_with_secrets(
         return Ok(None);
     };
     let mut changed = false;
+    let mut dropped_keys: Vec<String> = Vec::new();
     for (version_key, entry) in versions.iter_mut() {
         let Some(meta) = entry.as_object_mut() else {
             continue;
         };
-        validate_dependency_urls(meta)?;
-        changed |= sanitize_dist_tarball(meta)?;
+        let valid_deps = validate_dependency_urls(meta).is_ok();
+        let tarball_sanitized = valid_deps.then(|| sanitize_dist_tarball(meta));
+        let Some(Ok(tarball_changed)) = tarball_sanitized else {
+            dropped_keys.push(version_key.clone());
+            changed = true;
+            continue;
+        };
+        changed |= tarball_changed;
         if should_adapt_packument(expected_name) {
             changed |= apply_version_pins(expected_name, version_key, meta);
             changed |= promote_wasm_binding(expected_name, version_key, meta);
             changed |= promote_next_swc(expected_name, version_key, meta);
         }
+    }
+    for key in &dropped_keys {
+        versions.remove(key);
+    }
+    if !dropped_keys.is_empty() && versions.is_empty() {
+        return Err(());
     }
     if !changed {
         return Ok(None);
@@ -714,5 +727,53 @@ mod tests {
             ("@rolldown/binding-wasm32-wasi", "1.0.0", false),
         ];
         assert!(lockfile_extra_dependencies("rolldown", "1.0.0", &rolldown_done).is_empty());
+    }
+
+    #[test]
+    fn omits_unsafe_unused_release_while_preserving_clean_versions() {
+        let packument = json!({
+            "name": "repro-dep",
+            "dist-tags": { "latest": "2.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "name": "repro-dep",
+                    "version": "1.0.0",
+                    "dist": {
+                        "tarball": "http://127.0.0.1/tarballs/repro-dep-1.0.0.tgz?download=1"
+                    }
+                },
+                "2.0.0": {
+                    "name": "repro-dep",
+                    "version": "2.0.0",
+                    "dist": {
+                        "tarball": "http://127.0.0.1/tarballs/repro-dep-2.0.0.tgz"
+                    }
+                }
+            }
+        });
+        let raw = serde_json::to_vec(&packument).unwrap();
+        let adapted = adapt_packument_with_secrets("repro-dep", &raw, &[])
+            .unwrap()
+            .expect("unsafe 1.0.0 entry should be pruned");
+        let text = String::from_utf8(adapted).unwrap();
+        assert!(!text.contains("download=1"));
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert!(parsed["versions"].get("1.0.0").is_none());
+        assert!(parsed["versions"].get("2.0.0").is_some());
+
+        let only_unsafe = json!({
+            "name": "only-bad",
+            "versions": {
+                "1.0.0": {
+                    "name": "only-bad",
+                    "version": "1.0.0",
+                    "dist": {
+                        "tarball": "http://127.0.0.1/tarballs/only-bad-1.0.0.tgz?token=secret"
+                    }
+                }
+            }
+        });
+        let raw_bad = serde_json::to_vec(&only_unsafe).unwrap();
+        assert!(adapt_packument_with_secrets("only-bad", &raw_bad, &[]).is_err());
     }
 }

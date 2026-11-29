@@ -1,10 +1,12 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createGzip } from "node:zlib";
 import { installFixtureTargets, type InstallFixtureTarget } from "./install-fixture-command";
 import { createRegistry, packageFixture, tarEntry } from "../tests/install/registry.mjs";
 
@@ -345,6 +347,130 @@ async function nativeLockfileReconcilesWasmSubstitutions(target: InstallFixtureT
   }
 }
 
+function tarHeader(name: string, size: number): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name, 0, "utf8");
+  header.write("0000644\0", 100, "ascii");
+  header.write("0000000\0", 108, "ascii");
+  header.write("0000000\0", 116, "ascii");
+  header.write(`${size.toString(8).padStart(11, "0")}\0`, 124, "ascii");
+  header.write("00000000000\0", 136, "ascii");
+  header.write("        ", 148, "ascii");
+  header[156] = 0x30;
+  header.write("ustar\0", 257, "ascii");
+  header.write("00", 263, "ascii");
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "ascii");
+  return header;
+}
+
+let cachedOversizedTgz: Promise<Buffer> | undefined;
+function oversizedTarball(): Promise<Buffer> {
+  if (cachedOversizedTgz) return cachedOversizedTgz;
+  cachedOversizedTgz = new Promise<Buffer>((resolveBuf, reject) => {
+    const gzip = createGzip({ level: 1 });
+    const chunks: Buffer[] = [];
+    gzip.on("data", chunk => chunks.push(chunk as Buffer));
+    gzip.on("error", reject);
+    gzip.on("end", () => resolveBuf(Buffer.concat(chunks)));
+    const pkgJson = Buffer.from(JSON.stringify({ name: "oversized-pkg", version: "1.0.0" }));
+    gzip.write(tarHeader("package/package.json", pkgJson.length));
+    gzip.write(pkgJson);
+    const pad = (512 - (pkgJson.length % 512)) % 512;
+    if (pad > 0) gzip.write(Buffer.alloc(pad));
+    const bigSize = 257 * 1024 * 1024;
+    gzip.write(tarHeader("package/big.bin", bigSize));
+    const zeroMb = Buffer.alloc(1024 * 1024);
+    for (let i = 0; i < 257; i++) gzip.write(zeroMb);
+    gzip.end(Buffer.alloc(1024));
+  });
+  return cachedOversizedTgz;
+}
+
+async function unusedReleaseAndExpandedLimit(target: InstallFixtureTarget, directory: string) {
+  const cleanDep = packageFixture("repro-dep", "2.0.0", {});
+  const bigTgz = await oversizedTarball();
+  const bigIntegrity = `sha512-${createHash("sha512").update(bigTgz).digest("base64")}`;
+  let baseUrl = "";
+  const server = createServer((req, res) => {
+    if (req.url === "/repro-dep") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        name: "repro-dep",
+        "dist-tags": { latest: "2.0.0" },
+        versions: {
+          "1.0.0": {
+            name: "repro-dep",
+            version: "1.0.0",
+            dist: { tarball: `${baseUrl}/tarballs/repro-dep-1.0.0.tgz?download=1`, integrity: cleanDep.integrity },
+          },
+          "2.0.0": {
+            name: "repro-dep",
+            version: "2.0.0",
+            dist: { tarball: `${baseUrl}/tarballs/repro-dep-2.0.0.tgz`, integrity: cleanDep.integrity },
+          },
+        },
+      }));
+      return;
+    }
+    if (req.url === "/tarballs/repro-dep-2.0.0.tgz") {
+      res.writeHead(200, { "content-type": "application/gzip" });
+      res.end(cleanDep.archive);
+      return;
+    }
+    if (req.url === "/oversized-pkg") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        name: "oversized-pkg",
+        "dist-tags": { latest: "1.0.0" },
+        versions: {
+          "1.0.0": {
+            name: "oversized-pkg",
+            version: "1.0.0",
+            dist: { tarball: `${baseUrl}/tarballs/oversized-pkg-1.0.0.tgz`, integrity: bigIntegrity },
+          },
+        },
+      }));
+      return;
+    }
+    if (req.url === "/tarballs/oversized-pkg-1.0.0.tgz") {
+      res.writeHead(200, { "content-type": "application/gzip" });
+      res.end(bigTgz);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>(resolveReady => server.listen(0, "127.0.0.1", resolveReady));
+  const addr = server.address();
+  assert(addr && typeof addr === "object");
+  baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    // Unused 1.0.0 with `?download=1` must not block installing clean pinned 2.0.0.
+    const cleanDir = join(directory, "unused-query-release");
+    mkdirSync(cleanDir, { recursive: true });
+    writeFileSync(join(cleanDir, "package.json"), JSON.stringify({
+      name: "conformance-unused-query",
+      dependencies: { "repro-dep": "2.0.0" },
+    }, null, 2));
+    await runPm(target, cleanDir, ["install"], { NPM_CONFIG_REGISTRY: baseUrl });
+    assert.equal(readVersion(join(cleanDir, "node_modules/repro-dep/package.json")), "2.0.0");
+
+    // Archive whose expanded files exceed 256 MiB must fail and leave no installed package.
+    const oversizedDir = join(directory, "oversized-extract");
+    mkdirSync(oversizedDir, { recursive: true });
+    writeFileSync(join(oversizedDir, "package.json"), JSON.stringify({
+      name: "conformance-oversized-extract",
+      dependencies: { "oversized-pkg": "1.0.0" },
+    }, null, 2));
+    await runPm(target, oversizedDir, ["install"], { NPM_CONFIG_REGISTRY: baseUrl }, 1);
+    assert.equal(existsSync(join(oversizedDir, "node_modules/oversized-pkg")), false);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+  }
+}
+
 async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget) {
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-rollup-ci-"));
   const rollup4 = packageFixture("rollup", "4.0.0", {});
@@ -471,6 +597,8 @@ async function frozenMissingLockfileAndRollupLatest(target: InstallFixtureTarget
     const installedLightning = JSON.parse(readFileSync(join(lightningTagDir, "node_modules/lightningcss/package.json"), "utf8"));
     assert.equal(installedLightning.name, "lightningcss-wasm");
     assert.equal(installedLightning.version, "1.0.0");
+
+    await unusedReleaseAndExpandedLimit(target, directory);
   } finally {
     await rollup3Only.close();
     await registry.close();

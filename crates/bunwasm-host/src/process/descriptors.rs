@@ -27,10 +27,15 @@ const RIGHT_ALLOCATE: u64 = 1 << 8;
 const RIGHT_SET_SIZE: u64 = 1 << 22;
 const RIGHT_SET_TIMES: u64 = 1 << 23;
 
-struct FileState {
-    rights_base: u64,
-    rights_inheriting: u64,
-    fdflags: u16,
+struct SharedFile {
+    file: Mutex<std::fs::File>,
+    fdflags: Mutex<u16>,
+}
+
+#[derive(Clone, Copy)]
+struct FileRights {
+    base: u64,
+    inheriting: u64,
 }
 
 fn set_fd_append(file: &std::fs::File, append: bool) -> bool {
@@ -95,8 +100,8 @@ enum Stream {
         terminal: bool,
     },
     File {
-        file: Mutex<std::fs::File>,
-        state: Mutex<FileState>,
+        open: Arc<SharedFile>,
+        rights: Mutex<FileRights>,
     },
 }
 
@@ -138,12 +143,30 @@ impl Endpoint {
         }
         Arc::new(Self {
             stream: Stream::File {
-                file: Mutex::new(file),
-                state: Mutex::new(FileState {
-                    rights_base,
-                    rights_inheriting,
-                    fdflags,
+                open: Arc::new(SharedFile {
+                    file: Mutex::new(file),
+                    fdflags: Mutex::new(fdflags),
                 }),
+                rights: Mutex::new(FileRights {
+                    base: rights_base,
+                    inheriting: rights_inheriting,
+                }),
+            },
+            pipe: None,
+        })
+    }
+
+    /// Duplicates a descriptor entry, sharing the open file description (OS file,
+    /// offset, and status flags) while giving the duplicate independent rights.
+    pub fn duplicate(self: &Arc<Self>) -> Arc<Self> {
+        let Stream::File { open, rights } = &self.stream else {
+            return Arc::clone(self);
+        };
+        let copied = *rights.lock().unwrap();
+        Arc::new(Self {
+            stream: Stream::File {
+                open: Arc::clone(open),
+                rights: Mutex::new(copied),
             },
             pipe: None,
         })
@@ -179,14 +202,14 @@ impl Endpoint {
                     Poll::Ready(Err(_)) => IO,
                 }
             }
-            Stream::File { file, state } => {
-                if state.lock().unwrap().rights_base & RIGHT_READ == 0 {
+            Stream::File { open, rights } => {
+                if rights.lock().unwrap().base & RIGHT_READ == 0 {
                     return NOTCAPABLE;
                 }
                 if buf.is_empty() {
                     return 0;
                 }
-                match io::Read::read(&mut *file.lock().unwrap(), buf) {
+                match io::Read::read(&mut *open.file.lock().unwrap(), buf) {
                     Ok(count) => count as i32,
                     Err(_) => IO,
                 }
@@ -213,14 +236,14 @@ impl Endpoint {
                     Poll::Ready(Err(_)) => IO,
                 }
             }
-            Stream::File { file, state } => {
-                if state.lock().unwrap().rights_base & RIGHT_WRITE == 0 {
+            Stream::File { open, rights } => {
+                if rights.lock().unwrap().base & RIGHT_WRITE == 0 {
                     return NOTCAPABLE;
                 }
                 if bytes.is_empty() {
                     return 0;
                 }
-                match io::Write::write(&mut *file.lock().unwrap(), bytes) {
+                match io::Write::write(&mut *open.file.lock().unwrap(), bytes) {
                     Ok(count) => count as i32,
                     Err(_) => IO,
                 }
@@ -244,11 +267,11 @@ impl Endpoint {
                 .pipe
                 .as_ref()
                 .map_or((true, false), Pipe::write_readiness),
-            (Stream::File { state, .. }, false) => {
-                (state.lock().unwrap().rights_base & RIGHT_READ != 0, false)
+            (Stream::File { rights, .. }, false) => {
+                (rights.lock().unwrap().base & RIGHT_READ != 0, false)
             }
-            (Stream::File { state, .. }, true) => {
-                (state.lock().unwrap().rights_base & RIGHT_WRITE != 0, false)
+            (Stream::File { rights, .. }, true) => {
+                (rights.lock().unwrap().base & RIGHT_WRITE != 0, false)
             }
             _ => (false, false),
         }
@@ -258,9 +281,10 @@ impl Endpoint {
         match &self.stream {
             Stream::Input(_) => (self.filetype(), 0, RIGHT_READ | (1u64 << 27), 0),
             Stream::Output { .. } => (self.filetype(), 0, RIGHT_WRITE | (1u64 << 27), 0),
-            Stream::File { state, .. } => {
-                let state = state.lock().unwrap();
-                (4, state.fdflags, state.rights_base, state.rights_inheriting)
+            Stream::File { open, rights } => {
+                let fdflags = *open.fdflags.lock().unwrap();
+                let rights = *rights.lock().unwrap();
+                (4, fdflags, rights.base, rights.inheriting)
             }
         }
     }
@@ -270,10 +294,11 @@ impl Endpoint {
     }
 
     pub fn file_inode(&self) -> Option<u64> {
-        let Stream::File { file, .. } = &self.stream else {
+        let Stream::File { open, .. } = &self.stream else {
             return None;
         };
-        file.lock()
+        open.file
+            .lock()
             .unwrap()
             .metadata()
             .ok()
@@ -281,10 +306,10 @@ impl Endpoint {
     }
 
     pub fn seek(&self, offset: i64, whence: i32) -> Result<u64, i32> {
-        let Stream::File { file, state } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             return Err(ESPIPE);
         };
-        if state.lock().unwrap().rights_base & RIGHT_SEEK == 0 {
+        if rights.lock().unwrap().base & RIGHT_SEEK == 0 {
             return Err(NOTCAPABLE);
         }
         let target = match whence {
@@ -293,7 +318,7 @@ impl Endpoint {
             2 => SeekFrom::End(offset),
             _ => return Err(INVAL),
         };
-        file.lock().unwrap().seek(target).map_err(|error| {
+        open.file.lock().unwrap().seek(target).map_err(|error| {
             if error.kind() == io::ErrorKind::InvalidInput {
                 INVAL
             } else {
@@ -303,52 +328,52 @@ impl Endpoint {
     }
 
     pub fn tell(&self) -> Result<u64, i32> {
-        let Stream::File { file, state } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             return Err(ESPIPE);
         };
-        if state.lock().unwrap().rights_base & RIGHT_TELL == 0 {
+        if rights.lock().unwrap().base & RIGHT_TELL == 0 {
             return Err(NOTCAPABLE);
         }
-        file.lock().unwrap().stream_position().map_err(|_| IO)
+        open.file.lock().unwrap().stream_position().map_err(|_| IO)
     }
 
     pub fn pread(&self, buf: &mut [u8], offset: u64) -> i32 {
-        let Stream::File { file, state } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             return NOTCAPABLE;
         };
-        if state.lock().unwrap().rights_base & RIGHT_READ == 0 {
+        if rights.lock().unwrap().base & RIGHT_READ == 0 {
             return NOTCAPABLE;
         }
         if buf.is_empty() {
             return 0;
         }
-        match file.lock().unwrap().read_at(buf, offset) {
+        match open.file.lock().unwrap().read_at(buf, offset) {
             Ok(count) => count as i32,
             Err(_) => IO,
         }
     }
 
     pub fn pwrite(&self, bytes: &[u8], offset: u64) -> i32 {
-        let Stream::File { file, state } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             return NOTCAPABLE;
         };
-        if state.lock().unwrap().rights_base & RIGHT_WRITE == 0 {
+        if rights.lock().unwrap().base & RIGHT_WRITE == 0 {
             return NOTCAPABLE;
         }
         if bytes.is_empty() {
             return 0;
         }
-        match file.lock().unwrap().write_at(bytes, offset) {
+        match open.file.lock().unwrap().write_at(bytes, offset) {
             Ok(count) => count as i32,
             Err(_) => IO,
         }
     }
 
     pub fn sync(&self, data_only: bool) -> i32 {
-        let Stream::File { file, .. } = &self.stream else {
+        let Stream::File { open, .. } = &self.stream else {
             return NOTCAPABLE;
         };
-        let guard = file.lock().unwrap();
+        let guard = open.file.lock().unwrap();
         let result = if data_only {
             guard.sync_data()
         } else {
@@ -358,14 +383,14 @@ impl Endpoint {
     }
 
     pub fn set_size(&self, size: u64) -> i32 {
-        let Stream::File { file, state } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             return NOTCAPABLE;
         };
-        let rights = state.lock().unwrap().rights_base;
-        if rights & RIGHT_WRITE == 0 || rights & RIGHT_SET_SIZE == 0 {
+        let base = rights.lock().unwrap().base;
+        if base & RIGHT_WRITE == 0 || base & RIGHT_SET_SIZE == 0 {
             return NOTCAPABLE;
         }
-        if file.lock().unwrap().set_len(size).is_ok() {
+        if open.file.lock().unwrap().set_len(size).is_ok() {
             0
         } else {
             IO
@@ -373,17 +398,17 @@ impl Endpoint {
     }
 
     pub fn allocate(&self, offset: u64, len: u64) -> i32 {
-        let Stream::File { file, state } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             return NOTCAPABLE;
         };
-        let rights = state.lock().unwrap().rights_base;
-        if rights & RIGHT_WRITE == 0 || rights & RIGHT_ALLOCATE == 0 {
+        let base = rights.lock().unwrap().base;
+        if base & RIGHT_WRITE == 0 || base & RIGHT_ALLOCATE == 0 {
             return NOTCAPABLE;
         }
         let Some(end) = offset.checked_add(len) else {
             return INVAL;
         };
-        let guard = file.lock().unwrap();
+        let guard = open.file.lock().unwrap();
         let Ok(meta) = guard.metadata() else {
             return IO;
         };
@@ -394,39 +419,39 @@ impl Endpoint {
     }
 
     pub fn set_flags(&self, flags: u16) -> i32 {
-        let Stream::File { file, state } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             return NOTCAPABLE;
         };
-        let mut state = state.lock().unwrap();
-        if state.rights_base & RIGHT_SET_FLAGS == 0 {
+        if rights.lock().unwrap().base & RIGHT_SET_FLAGS == 0 {
             return NOTCAPABLE;
         }
+        let mut fdflags = open.fdflags.lock().unwrap();
         let append = (flags & 1) != 0;
-        if !set_fd_append(&file.lock().unwrap(), append) {
+        if !set_fd_append(&open.file.lock().unwrap(), append) {
             return IO;
         }
-        state.fdflags = (state.fdflags & !1) | u16::from(append);
+        *fdflags = (*fdflags & !1) | u16::from(append);
         0
     }
 
     pub fn set_rights(&self, base: u64, inheriting: u64) -> i32 {
-        let Stream::File { state, .. } = &self.stream else {
+        let Stream::File { rights, .. } = &self.stream else {
             return NOTCAPABLE;
         };
-        let mut state = state.lock().unwrap();
-        if (base & !state.rights_base) != 0 || (inheriting & !state.rights_inheriting) != 0 {
+        let mut rights = rights.lock().unwrap();
+        if (base & !rights.base) != 0 || (inheriting & !rights.inheriting) != 0 {
             return NOTCAPABLE;
         }
-        state.rights_base = base;
-        state.rights_inheriting = inheriting;
+        rights.base = base;
+        rights.inheriting = inheriting;
         0
     }
 
     pub fn set_times(&self, atim: u64, mtim: u64, fst_flags: u32) -> i32 {
-        let Stream::File { file, state } = &self.stream else {
+        let Stream::File { open, rights } = &self.stream else {
             return NOTCAPABLE;
         };
-        if state.lock().unwrap().rights_base & RIGHT_SET_TIMES == 0 {
+        if rights.lock().unwrap().base & RIGHT_SET_TIMES == 0 {
             return NOTCAPABLE;
         }
         if fst_flags & !0b1111 != 0
@@ -446,7 +471,7 @@ impl Endpoint {
         } else if fst_flags & 8 != 0 {
             times = times.set_modified(SystemTime::now());
         }
-        if file.lock().unwrap().set_times(times).is_ok() {
+        if open.file.lock().unwrap().set_times(times).is_ok() {
             0
         } else {
             IO
@@ -455,14 +480,14 @@ impl Endpoint {
 
     pub fn filestat(&self) -> [u8; 64] {
         let mut output = [0; 64];
-        let Stream::File { file, .. } = &self.stream else {
+        let Stream::File { open, .. } = &self.stream else {
             output[16] = self.filetype();
             output[24..32].copy_from_slice(&1u64.to_le_bytes());
             return output;
         };
         output[16] = 4;
         output[24..32].copy_from_slice(&1u64.to_le_bytes());
-        let Ok(meta) = file.lock().unwrap().metadata() else {
+        let Ok(meta) = open.file.lock().unwrap().metadata() else {
             return output;
         };
         // Match wasmtime-wasi's preview1 `path_filestat_get`/`fd_filestat_get`: dev is always 1
@@ -538,13 +563,13 @@ impl StdioEndpoint {
             .ok_or(wasmtime_wasi::p2::StreamError::Closed)?;
         match &endpoint.stream {
             Stream::Input(input) => input.read(size),
-            Stream::File { file, state } => {
-                if state.lock().unwrap().rights_base & RIGHT_READ == 0 {
+            Stream::File { open, rights } => {
+                if rights.lock().unwrap().base & RIGHT_READ == 0 {
                     return Err(wasmtime_wasi::p2::StreamError::Closed);
                 }
                 let mut buf = vec![0; size];
                 let count =
-                    io::Read::read(&mut *file.lock().unwrap(), &mut buf).map_err(|error| {
+                    io::Read::read(&mut *open.file.lock().unwrap(), &mut buf).map_err(|error| {
                         wasmtime_wasi::p2::StreamError::LastOperationFailed(error.into())
                     })?;
                 if count == 0 {
@@ -586,11 +611,12 @@ impl AsyncRead for StdioEndpoint {
         };
         match &endpoint.stream {
             Stream::Input(input) => Pin::new(&mut input.clone()).poll_read(cx, buf),
-            Stream::File { file, state } => {
-                if state.lock().unwrap().rights_base & RIGHT_READ == 0 {
+            Stream::File { open, rights } => {
+                if rights.lock().unwrap().base & RIGHT_READ == 0 {
                     return Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)));
                 }
-                let count = io::Read::read(&mut *file.lock().unwrap(), buf.initialize_unfilled())?;
+                let count =
+                    io::Read::read(&mut *open.file.lock().unwrap(), buf.initialize_unfilled())?;
                 buf.advance(count);
                 Poll::Ready(Ok(()))
             }
@@ -609,11 +635,11 @@ impl AsyncWrite for StdioEndpoint {
         };
         match &endpoint.stream {
             Stream::Output { writer, .. } => writer.lock().unwrap().write(cx, bytes),
-            Stream::File { file, state } => {
-                if state.lock().unwrap().rights_base & RIGHT_WRITE == 0 {
+            Stream::File { open, rights } => {
+                if rights.lock().unwrap().base & RIGHT_WRITE == 0 {
                     return Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)));
                 }
-                Poll::Ready(io::Write::write(&mut *file.lock().unwrap(), bytes))
+                Poll::Ready(io::Write::write(&mut *open.file.lock().unwrap(), bytes))
             }
             _ => Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF))),
         }
@@ -624,11 +650,11 @@ impl AsyncWrite for StdioEndpoint {
         };
         match &endpoint.stream {
             Stream::Output { writer, .. } => writer.lock().unwrap().flush(cx),
-            Stream::File { file, state } => {
-                if state.lock().unwrap().rights_base & RIGHT_WRITE == 0 {
+            Stream::File { open, rights } => {
+                if rights.lock().unwrap().base & RIGHT_WRITE == 0 {
                     return Poll::Ready(Ok(()));
                 }
-                Poll::Ready(io::Write::flush(&mut *file.lock().unwrap()))
+                Poll::Ready(io::Write::flush(&mut *open.file.lock().unwrap()))
             }
             _ => Poll::Ready(Ok(())),
         }
@@ -746,5 +772,39 @@ mod tests {
             assert!(matches!(writer.flush(&mut cx), Poll::Ready(Ok(()))));
             assert_eq!(*visible.lock().unwrap(), b"prompt>reply");
         }
+    }
+
+    #[test]
+    fn duplicate_file_shares_offset_and_flags_but_isolates_rights() {
+        let path = std::env::temp_dir().join(format!(
+            "bunwasm-host-dup-rights-{}.txt",
+            std::process::id()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let all = RIGHT_READ | RIGHT_WRITE | RIGHT_SEEK | RIGHT_TELL | RIGHT_SET_FLAGS;
+        let orig = Endpoint::file(file, all, 0, 0);
+        let dup = orig.duplicate();
+        let notify = crate::net::Net::new().notify();
+
+        // Removing FD_WRITE from dup must not strip FD_WRITE from orig.
+        assert_eq!(dup.set_rights(all & !RIGHT_WRITE, 0), 0);
+        assert_eq!(dup.fdstat().2 & RIGHT_WRITE, 0);
+        assert_ne!(orig.fdstat().2 & RIGHT_WRITE, 0);
+        assert_eq!(dup.write(b"x", &notify), NOTCAPABLE);
+        assert_eq!(dup.pwrite(b"x", 0), NOTCAPABLE);
+        assert_eq!(orig.write(b"ab", &notify), 2);
+        // Offset and status flags stay shared across the open file description.
+        assert_eq!(dup.tell(), Ok(2));
+        assert_eq!(dup.set_flags(1), 0);
+        assert_eq!(orig.fdstat().1, 1);
+        assert_eq!(orig.write(b"cd", &notify), 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abcd");
+        let _ = std::fs::remove_file(&path);
     }
 }
