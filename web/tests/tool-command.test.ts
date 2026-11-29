@@ -17,13 +17,13 @@ test("only a CLI package-manager subcommand selects the pm artifact", () => {
   for (const args of [
     ["install"], ["i"], ["ci"], ["add", "is-odd"], ["a", "is-odd"], ["remove", "is-odd"], ["rm", "is-odd"], ["r", "is-odd"], ["uninstall", "is-odd"],
     ["update"], ["up"], ["pm", "ls"], ["list"], ["whoami"], ["why", "is-odd"], ["outdated"], ["link"], ["unlink"], ["patch", "pkg"], ["patch-commit", "dir"], ["dedupe"], ["prune"],
-    ["--cwd", "/app", "install"], ["--cwd=/app", "add", "pkg"], ["--silent", "install"], ["--", "install"],
+    ["--cwd", "/app", "install"], ["--cwd=/app", "add", "pkg"], ["--silent", "install"], ["--conditions", "development", "install", "--ignore-scripts"],
   ]) {
     expect(isPmCommand(args)).toBe(true);
   }
   for (const args of [
     [], ["run", "install"], ["test", "add"], ["build", "pm"], ["x", "install"], ["init"], ["-e", "install"], ["--eval", "add"], ["-p", "pm"],
-    ["--cwd", "install"], ["--conditions", "install", "run", "./entry.ts"], ["-r", "install", "entry.ts"], ["-", "install"], ["index.ts", "install"],
+    ["--", "install"], ["--hot", "install"], ["--cwd", "install"], ["--conditions", "install", "run", "./entry.ts"], ["-r", "install", "entry.ts"], ["-", "install"], ["index.ts", "install"],
   ]) {
     expect(isPmCommand(args)).toBe(false);
   }

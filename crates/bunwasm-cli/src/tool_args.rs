@@ -144,24 +144,82 @@ fn is_pm_word(word: &str) -> bool {
     )
 }
 
-/// Whether `bun <args>` is a package-manager command handled by `bun-pm.wasm`.
+/// Index of the package-manager subcommand in `args`, matching `bunwasm-cli`'s
+/// pre-subcommand flag scan and refusing `--` (which runs a file).
 #[allow(dead_code)]
-pub fn is_pm_command(args: &[String]) -> bool {
+pub fn pm_command_index(args: &[String]) -> Option<usize> {
     let mut at = 0;
     while let Some(arg) = args.get(at) {
         match arg.as_str() {
-            word if is_pm_word(word) => return true,
-            "--" => return args.get(at + 1).is_some_and(|w| is_pm_word(w)),
-            "-" | "-v" | "--version" | "--revision" => return false,
+            word if is_pm_word(word) => return Some(at),
+            "--" | "-" | "-v" | "--version" | "--revision" | "--hot" => return None,
             "--cwd" => at += 1,
-            flag if evaluates(flag) => return false,
+            flag if evaluates(flag) => return None,
             flag if takes_next_argument(flag) => at += 1,
             flag if flag.starts_with('-') => {}
-            _ => return false,
+            _ => return None,
         }
         at += 1;
     }
-    false
+    None
+}
+
+/// Whether `bun <args>` is a package-manager command handled by `bun-pm.wasm`.
+#[allow(dead_code)]
+pub fn is_pm_command(args: &[String]) -> bool {
+    pm_command_index(args).is_some()
+}
+
+#[allow(dead_code)]
+fn is_pm_runtime_only_long(flag: &str) -> bool {
+    let name = flag.split_once('=').map_or(flag, |(name, _)| name);
+    name != "--filter" && LONG_WITH_VALUE.contains(&name)
+}
+
+#[allow(dead_code)]
+fn is_pm_runtime_only_short(flag: &str) -> bool {
+    matches!(short_with_value(flag), Some((letter, _)) if letter != b'F')
+}
+
+/// Locate the package-manager subcommand and strip leading JS-runtime-only flags
+/// (such as `--conditions development`) before forwarding argv to upstream `bun_install`.
+#[allow(dead_code)]
+pub fn normalize_pm_args(args: &[String]) -> Option<(&str, Vec<String>)> {
+    let cmd_at = pm_command_index(args)?;
+    let command = args[cmd_at].as_str();
+    let mut normalized = Vec::with_capacity(args.len());
+    let mut at = 0;
+    while at < cmd_at {
+        let arg = args[at].as_str();
+        if arg == "--cwd" {
+            normalized.push(args[at].clone());
+            if let Some(val) = args.get(at + 1) {
+                normalized.push(val.clone());
+            }
+            at += 2;
+            continue;
+        }
+        if is_pm_runtime_only_long(arg) {
+            at += if arg.contains('=') { 1 } else { 2 };
+            continue;
+        }
+        if is_pm_runtime_only_short(arg) {
+            let takes_next = short_with_value(arg).is_some_and(|(_, next)| next);
+            at += if takes_next { 2 } else { 1 };
+            continue;
+        }
+        if matches!(
+            arg,
+            "-b" | "--bun" | "--smol" | "--no-install" | "--experimental-stream-iter"
+        ) {
+            at += 1;
+            continue;
+        }
+        normalized.push(args[at].clone());
+        at += 1;
+    }
+    normalized.extend_from_slice(&args[cmd_at..]);
+    Some((command, normalized))
 }
 
 /// What `bun <args>` passes to the tool. `bun lint` and `bun fmt` get the flags before them that
@@ -397,5 +455,27 @@ mod forwarding_tests {
         assert_eq!(forwarded, ["--unknown", "--help"]);
         assert_eq!(globals.cwd_before.as_deref(), Some("project"));
         assert_eq!(globals.bunfig.as_deref(), Some("bunfig.toml"));
+    }
+
+    #[test]
+    fn routes_and_normalizes_pm_commands() {
+        let mk = |items: &[&str]| items.iter().map(|s| String::from(*s)).collect::<Vec<_>>();
+        assert!(!super::is_pm_command(&mk(&["--", "install"])));
+        assert!(!super::is_pm_command(&mk(&["--hot", "install"])));
+        assert!(super::is_pm_command(&mk(&[
+            "--conditions",
+            "development",
+            "install",
+            "--ignore-scripts"
+        ])));
+        let with_cond = mk(&["--conditions", "development", "install", "--ignore-scripts"]);
+        let (cmd, normalized) = super::normalize_pm_args(&with_cond).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["install", "--ignore-scripts"]);
+
+        let with_cwd = mk(&["--cwd", "/sub", "--conditions=dev", "install"]);
+        let (cmd, normalized) = super::normalize_pm_args(&with_cwd).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["--cwd", "/sub", "install"]);
     }
 }

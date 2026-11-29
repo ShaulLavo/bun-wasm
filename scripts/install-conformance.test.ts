@@ -408,6 +408,57 @@ async function defaultNativeLauncherRootPostinstall(target: InstallFixtureTarget
   }
 }
 
+async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-cli-platform-"));
+  const badCpu = packageFixture("only-x64", "1.0.0", { cpu: ["x64"] });
+  const badOs = packageFixture("only-darwin", "1.0.0", { os: ["darwin"] });
+  const registry = await createRegistry([badCpu, badOs]);
+  try {
+    // `bun -- install` executes an extensionless JS file named `install`, never the package manager.
+    writeFileSync(join(directory, "install"), 'console.log("file-install-ran");\n');
+    writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "cli-routing-test", dependencies: {} }, null, 2));
+    const sepOutput = await runPm(target, directory, ["--", "install"]);
+    assert.match(sepOutput, /file-install-ran/);
+
+    // Leading `--conditions development` before `install` strips runtime flags and runs `bun install`.
+    const condOutput = await runPm(target, directory, ["--conditions", "development", "install", "--ignore-scripts"]);
+    assert.match(condOutput, /bun install/);
+
+    // Required dependencies with mismatched `os`/`cpu` match upstream native Bun: warn and exit 0.
+    const nativeDir = join(directory, "native-platform");
+    const guestDir = join(directory, "guest-platform");
+    mkdirSync(nativeDir, { recursive: true });
+    mkdirSync(guestDir, { recursive: true });
+    const osManifest = JSON.stringify({ name: "platform-mismatch", dependencies: { "only-darwin": "1.0.0" } }, null, 2);
+    writeFileSync(join(nativeDir, "package.json"), osManifest);
+    writeFileSync(join(guestDir, "package.json"), JSON.stringify({
+      name: "platform-mismatch",
+      dependencies: { "only-x64": "1.0.0" },
+    }, null, 2));
+    const nativeChild = spawn(process.execPath, ["install"], {
+      cwd: nativeDir,
+      env: { ...process.env, BUN_CONFIG_REGISTRY: registry.base, BUN_INSTALL_CACHE_DIR: join(nativeDir, ".cache") },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let nativeOut = "";
+    nativeChild.stdout.on("data", bytes => { nativeOut += bytes; });
+    nativeChild.stderr.on("data", bytes => { nativeOut += bytes; });
+    const nativeCode = await new Promise<number | null>((resolveExit, reject) => {
+      nativeChild.once("error", reject);
+      nativeChild.once("close", resolveExit);
+    });
+    assert.equal(nativeCode, 0, nativeOut);
+    assert.match(nativeOut, /unsupported platform/);
+
+    const guestOut = await runPm(target, guestDir, ["install"], { NPM_CONFIG_REGISTRY: registry.base }, nativeCode ?? 0);
+    assert.match(guestOut, /unsupported platform/);
+    assert.equal(existsSync(join(guestDir, "node_modules/only-x64")), false);
+  } finally {
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 for (const target of installFixtureTargets()) {
   test(`workspace $pkg overrides, catalogs, and isolated linker replay (${target.engine})`, () => workspaceIsolatedOverridesAndCatalogs(target), 120_000);
   test(`.npmrc scoped auth, 302 release tarballs, file:, and npm: aliases (${target.engine})`, () => npmrcRedirectAliasesAndLocalFiles(target), 120_000);
@@ -416,4 +467,5 @@ for (const target of installFixtureTargets()) {
   test(`existing native bun.lock replays with Wasm substitutions and companions (${target.engine})`, () => nativeLockfileReconcilesWasmSubstitutions(target), 120_000);
   test(`bun ci rejects missing lockfile and rollup@latest substitutes @rollup/wasm-node (${target.engine})`, () => frozenMissingLockfileAndRollupLatest(target), 120_000);
   test(`default native launcher runs root postinstall and honors --ignore-scripts (${target.engine})`, () => defaultNativeLauncherRootPostinstall(target), 120_000);
+  test(`CLI routing (-- install, --conditions) and upstream platform-mismatch parity (${target.engine})`, () => cliRoutingAndUpstreamPlatformParity(target), 120_000);
 }

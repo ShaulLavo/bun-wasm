@@ -9,6 +9,9 @@ mod cli;
 #[allow(dead_code)]
 mod host;
 mod platform_manifest;
+#[path = "../../bunwasm-cli/src/tool_args.rs"]
+#[allow(dead_code)]
+mod tool_args;
 mod wasi_archive;
 #[cfg(target_os = "wasi")]
 mod wasi_glue;
@@ -101,52 +104,50 @@ fn configure_output() {
     );
 }
 
-fn pick_command(args: &[String]) -> Option<DispatchCommand> {
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if arg == "--cwd" {
-            i += 2;
-            continue;
+fn dispatch_command_for(word: &str, args: &[String]) -> Option<DispatchCommand> {
+    match word {
+        "install" | "i" => {
+            let global = args.iter().any(|a| a == "-g" || a == "--global");
+            Some(if global {
+                DispatchCommand::Add
+            } else {
+                DispatchCommand::Install
+            })
         }
-        if arg.starts_with("--cwd=") {
-            i += 1;
-            continue;
-        }
-        if arg == "--" {
-            i += 1;
-            continue;
-        }
-        if arg.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        return match arg {
-            "install" | "i" => {
-                let global = args.iter().any(|a| a == "-g" || a == "--global");
-                Some(if global {
-                    DispatchCommand::Add
-                } else {
-                    DispatchCommand::Install
-                })
-            }
-            "ci" => Some(DispatchCommand::Install),
-            "add" | "a" => Some(DispatchCommand::Add),
-            "remove" | "rm" | "r" | "uninstall" => Some(DispatchCommand::Remove),
-            "update" | "up" => Some(DispatchCommand::Update),
-            "pm" | "list" | "whoami" => Some(DispatchCommand::Pm),
-            "why" => Some(DispatchCommand::Why),
-            "outdated" => Some(DispatchCommand::Outdated),
-            "link" => Some(DispatchCommand::Link),
-            "unlink" => Some(DispatchCommand::Unlink),
-            "patch" => Some(DispatchCommand::Patch),
-            "patch-commit" => Some(DispatchCommand::PatchCommit),
-            "dedupe" => Some(DispatchCommand::Dedupe),
-            "prune" => Some(DispatchCommand::Prune),
-            _ => None,
-        };
+        "ci" => Some(DispatchCommand::Install),
+        "add" | "a" => Some(DispatchCommand::Add),
+        "remove" | "rm" | "r" | "uninstall" => Some(DispatchCommand::Remove),
+        "update" | "up" => Some(DispatchCommand::Update),
+        "pm" | "list" | "whoami" => Some(DispatchCommand::Pm),
+        "why" => Some(DispatchCommand::Why),
+        "outdated" => Some(DispatchCommand::Outdated),
+        "link" => Some(DispatchCommand::Link),
+        "unlink" => Some(DispatchCommand::Unlink),
+        "patch" => Some(DispatchCommand::Patch),
+        "patch-commit" => Some(DispatchCommand::PatchCommit),
+        "dedupe" => Some(DispatchCommand::Dedupe),
+        "prune" => Some(DispatchCommand::Prune),
+        _ => None,
     }
-    None
+}
+
+fn install_normalized_argv(argv0: &str, normalized: &[String]) {
+    let mut cstrings: Vec<std::ffi::CString> = Vec::with_capacity(normalized.len() + 1);
+    cstrings.push(
+        std::ffi::CString::new(argv0.replace('\0', "")).unwrap_or_else(|_| c"bun".to_owned()),
+    );
+    for arg in normalized {
+        if let Ok(cs) = std::ffi::CString::new(arg.as_str()) {
+            cstrings.push(cs);
+        }
+    }
+    let leaked: &'static [std::ffi::CString] = Box::leak(cstrings.into_boxed_slice());
+    let ptrs: Vec<*const core::ffi::c_char> = leaked.iter().map(|s| s.as_ptr()).collect();
+    let leaked_ptrs: &'static [*const core::ffi::c_char] = Box::leak(ptrs.into_boxed_slice());
+    // SAFETY: `leaked_ptrs` and every CString it points to are leaked for process lifetime.
+    unsafe {
+        bun_core::util::init_argv(leaked_ptrs.len() as core::ffi::c_int, leaked_ptrs.as_ptr());
+    }
 }
 
 /// When `BUN_WASM_INSTALL_CACHE=off`, redirect `BUN_INSTALL_CACHE_DIR` to a
@@ -251,11 +252,20 @@ fn main() {
     }
     let _ephemeral_cache = EphemeralCacheGuard::maybe_enter();
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = pick_command(&args) else {
+    let raw_args: Vec<String> = std::env::args().collect();
+    let argv0 = raw_args.first().map_or("bun", String::as_str);
+    let args = raw_args.get(1..).unwrap_or_default();
+    let Some((word, normalized)) = tool_args::normalize_pm_args(args) else {
         eprintln!("error: unsupported package-manager subcommand");
         std::process::exit(2);
     };
+    let Some(cmd) = dispatch_command_for(word, &normalized) else {
+        eprintln!("error: unsupported package-manager subcommand");
+        std::process::exit(2);
+    };
+    if normalized.as_slice() != args {
+        install_normalized_argv(argv0, &normalized);
+    }
 
     let log_ptr = Cli::init_log();
     let mut ctx = ContextData {

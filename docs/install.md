@@ -32,7 +32,8 @@ verifies SHA-512 integrity (SHA-1 for older registry records), and extracts tarb
 through upstream `bun_libarchive`'s path normalization and deferred-symlink checks. Both hoisted and isolated linkers
 are supported. Platform selection uses the guest's advertised `linux` OS and `wasm32` architecture and substitutes
 official WASM companion packages (such as `esbuild-wasm`, `@rollup/wasm-node`, and `@next/swc-wasm-nodejs`) when
-applicable.
+applicable. Matching upstream Bun, required dependencies whose `os`/`cpu` metadata excludes `linux`/`wasm32` produce
+an `unsupported platform` warning and are skipped without failing the install.
 
 New lockfiles use Bun's text `bun.lock` format. Existing locked resolutions and integrity hashes are reused, including
 when a dist-tag changes. `--frozen-lockfile` and `bun ci` reject missing or out-of-date lockfiles (including native

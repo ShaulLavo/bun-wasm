@@ -45,13 +45,15 @@ function matchesSubcommand(
   executable: string,
   words: ReadonlySet<string>,
   allowShortPBeforeCheck: boolean,
+  allowAfterDoubleDash: boolean,
 ): boolean {
   if (isNonBunExecutable(executable)) return false;
   for (let at = 0; at < args.length; at++) {
     const arg = args[at]!;
     if (words.has(arg)) return true;
-    // What follows `--` is the command or the file to run, even if it looks like a flag.
-    if (arg === "--") return words.has(args[at + 1] ?? "");
+    // What follows `--` is a tool subcommand for tools, or always a file for PM routing.
+    if (arg === "--") return allowAfterDoubleDash && words.has(args[at + 1] ?? "");
+    if (!allowAfterDoubleDash && arg === "--hot") return false;
     // `bun -` runs standard input: `bun - check` passes it `check`.
     if (arg === "-") return false;
     // `bun -ptsconfig.json check`: before `check`, `-p` is its `--project`, as upstream.
@@ -66,10 +68,10 @@ function matchesSubcommand(
 
 /** `args` follows the executable; `executable` is argv[0]. */
 export function isToolCommand(args: readonly string[], executable = "bun"): boolean {
-  return matchesSubcommand(args, executable, toolWords, true);
+  return matchesSubcommand(args, executable, toolWords, true, true);
 }
 
 /** Whether `bun <args>` runs in `bun-pm.wasm`. */
 export function isPmCommand(args: readonly string[], executable = "bun"): boolean {
-  return matchesSubcommand(args, executable, pmWords, false);
+  return matchesSubcommand(args, executable, pmWords, false, false);
 }
