@@ -203,16 +203,19 @@ async function checkCrossTabLease(browserName: string, engine: string, peerEngin
     holdReg.setLatest("2.0.0");
     assert.match(await runTab2(`${cacheEnv} bun x rv-hold-cli@latest`), /payload:2\.0\.0/);
 
-    // When Web Locks are unavailable, cached bun x must fail closed without creating
-    // unowned leases or orphaned snapshots in persistent storage.
+    // When Web Locks are unavailable, both warm and refresh bun x paths must fail closed
+    // without publishing extra ready-* entries, unowned leases, or orphaned snapshots.
     const tab3 = await context.newPage();
     await navigateTestPage(tab3, `${url}?engine=${engine}&prompt=off`);
     assert.match(await ready(tab3), /ready/);
     await tab3.evaluate(() => {
       Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
     });
-    const noLocksResult = await run(tab3, `${cacheEnv} bun x --no-install rv-hold-cli@latest`);
-    assert.equal(noLocksResult.code, 1, `expected fail-closed exit without Web Locks\n${noLocksResult.output}`);
+    const noLocksWarm = await run(tab3, `${cacheEnv} bun x --no-install rv-hold-cli@latest`);
+    assert.equal(noLocksWarm.code, 1, `expected fail-closed warm exit without Web Locks\n${noLocksWarm.output}`);
+    holdReg.setLatest("3.0.0");
+    const noLocksRefresh = await run(tab3, `${cacheEnv} bun x rv-hold-cli@latest`);
+    assert.equal(noLocksRefresh.code, 1, `expected fail-closed refresh exit without Web Locks\n${noLocksRefresh.output}`);
     await tab3.close();
 
     await writeFile(tab2, "/home/user/check-retained.ts", [
@@ -222,8 +225,9 @@ async function checkCrossTabLease(browserName: string, engine: string, peerEngin
       'const bucket = `${root}/${buckets[0]}`;',
       'const ready = fs.readdirSync(bucket).filter(name => name.startsWith("ready-"));',
       'const leases = fs.existsSync(`${bucket}/.leases`) ? fs.readdirSync(`${bucket}/.leases`) : [];',
-      'const snapshots = fs.existsSync("/tmp") ? fs.readdirSync("/tmp").filter(name => name.startsWith(".bunx-snapshot-")) : [];',
-      'console.log("retained:", buckets.length, ready.length, leases.length, snapshots.length);',
+      'const topSnapshots = fs.existsSync("/tmp") ? fs.readdirSync("/tmp").filter(name => name.startsWith(".bunx-snapshot")) : [];',
+      'const nestedSnapshots = fs.existsSync("/tmp/.bunx-snapshots") ? fs.readdirSync("/tmp/.bunx-snapshots") : [];',
+      'console.log("retained:", buckets.length, ready.length, leases.length, topSnapshots.length + nestedSnapshots.length);',
     ].join("\n"));
     assert.match(await runTab2("bun run /home/user/check-retained.ts"), /retained: 1 2 0 0/);
     console.log(`ok ${browserName}/${engine}: cross-tab bunx lease`);
