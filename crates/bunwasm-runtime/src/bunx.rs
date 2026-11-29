@@ -1006,15 +1006,20 @@ const MAX_RETAINED_BUNX_ENTRIES: usize = 2;
 const BUNX_LOCK_FILE: &str = ".bunx-lock";
 const BUNX_LEASES_DIR: &str = ".leases";
 const BUCKET_LOCK_STALE_SECS: u64 = 10;
+const BUCKET_LOCK_WAIT_SECS: u64 = 30;
 const MAX_FINGERPRINT_ENTRIES: usize = 4096;
 const MAX_FINGERPRINT_BYTES: u64 = 16 * 1024 * 1024;
 
 struct BucketLock {
     path: PathBuf,
+    listener: Option<i32>,
 }
 
 impl Drop for BucketLock {
     fn drop(&mut self) {
+        if let Some(listener) = self.listener.take() {
+            let _ = host::close(listener);
+        }
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -1026,7 +1031,43 @@ fn is_read_only_error(error: &std::io::Error) -> bool {
     )
 }
 
+fn lock_file_is_dead(lock_path: &Path) -> Option<String> {
+    let content = fs::read_to_string(lock_path).ok()?;
+    let trimmed = content.trim();
+    if let Some(port_str) = trimmed.strip_prefix("tcp:") {
+        let port = port_str.split(':').next()?.parse::<u16>().ok()?;
+        return (!probe_tcp_lease(port)).then_some(content);
+    }
+    let age_secs = fs::metadata(lock_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
+        .map_or(0, |age| age.as_secs());
+    (age_secs >= BUCKET_LOCK_STALE_SECS).then_some(content)
+}
+
+fn try_reclaim_dead_lock(lock_path: &Path, expected: &str) {
+    let mut jitter = [0u8; 1];
+    let _ = getrandom::fill(&mut jitter);
+    host::idle(5 + i32::from(jitter[0] % 15));
+    if fs::read_to_string(lock_path).ok().as_deref() == Some(expected) {
+        let _ = fs::remove_file(lock_path);
+    }
+}
+
 fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLock>> {
+    try_lock_bucket_with_wait(
+        bucket,
+        create_bucket,
+        std::time::Duration::from_secs(BUCKET_LOCK_WAIT_SECS),
+    )
+}
+
+fn try_lock_bucket_with_wait(
+    bucket: &Path,
+    create_bucket: bool,
+    wait: std::time::Duration,
+) -> Result<Option<BucketLock>> {
     if create_bucket && let Err(err) = fs::create_dir_all(bucket) {
         if is_read_only_error(&err) {
             return Ok(None);
@@ -1037,25 +1078,42 @@ fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLo
         return Ok(None);
     }
     let lock_path = bucket.join(BUNX_LOCK_FILE);
-    let deadline = SystemTime::now() + std::time::Duration::from_secs(5);
+    let deadline = SystemTime::now() + wait;
     loop {
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&lock_path)
         {
-            Ok(_) => return Ok(Some(BucketLock { path: lock_path })),
+            Ok(mut file) => {
+                use std::io::Write as _;
+
+                let tcp = open_tcp_lease_listener();
+                let mut nonce = [0u8; 8];
+                let _ = getrandom::fill(&mut nonce);
+                let token = u64::from_le_bytes(nonce);
+                let payload = match tcp {
+                    Some((_, port)) => format!("tcp:{port}:{token:016x}\n"),
+                    None => format!("marker:{token:016x}\n"),
+                };
+                let _ = file.write_all(payload.as_bytes());
+                return Ok(Some(BucketLock {
+                    path: lock_path,
+                    listener: tcp.map(|(listener, _)| listener),
+                }));
+            }
             Err(err) if is_read_only_error(&err) => return Ok(None),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = fs::metadata(&lock_path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
-                    .is_some_and(|age| age.as_secs() >= BUCKET_LOCK_STALE_SECS);
-                if stale || SystemTime::now() >= deadline {
-                    let _ = fs::remove_file(&lock_path);
+                if let Some(dead_content) = lock_file_is_dead(&lock_path) {
+                    try_reclaim_dead_lock(&lock_path, &dead_content);
                     continue;
+                }
+                if SystemTime::now() >= deadline {
+                    return Err(format!(
+                        "Timed out waiting for bunx cache lock: {}",
+                        lock_path.display()
+                    ));
                 }
                 host::idle(5);
             }
@@ -1392,7 +1450,12 @@ fn publish_staging_inner(
     force_fresh: bool,
     acquire_lease: bool,
 ) -> Result<PathBuf> {
-    let _lock = try_lock_bucket(bucket, true)?;
+    let Some(_lock) = try_lock_bucket(bucket, true)? else {
+        return Err(format!(
+            "Failed to lock bunx cache bucket: {}",
+            bucket.display()
+        ));
+    };
     if !force_fresh && let Some(ready) = find_ready_entry(bucket, name) {
         if acquire_lease {
             lease_entry_under_lock(bucket, &ready, name)?;
@@ -1743,6 +1806,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_ne!(fp_a, fp_b);
+
+        // 6. A live bucket lock must never be deleted on wait timeout.
+        let lock_dir = root.join("bucket-live-lock");
+        let held = try_lock_bucket(&lock_dir, true).unwrap().unwrap();
+        let waited =
+            try_lock_bucket_with_wait(&lock_dir, false, std::time::Duration::from_millis(40));
+        assert!(
+            waited.is_err(),
+            "waiter must time out instead of breaking a live lock"
+        );
+        assert!(lock_dir.join(BUNX_LOCK_FILE).is_file());
+        drop(held);
+        assert!(!lock_dir.join(BUNX_LOCK_FILE).exists());
 
         let _ = fs::remove_dir_all(&root);
     }

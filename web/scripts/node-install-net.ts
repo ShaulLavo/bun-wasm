@@ -140,7 +140,7 @@ function serve({ port, wake }: InstallWorkerData): void {
     notify(wake);
   }
   function listenTcp(message: TcpMessage): void {
-    const server = net.createServer(socket => socket.destroy());
+    const server = net.createServer(socket => socket.end());
     server.unref();
     listeners.set(message.id, server);
     server.once("error", error => {
@@ -157,7 +157,9 @@ function serve({ port, wake }: InstallWorkerData): void {
     const socket = net.connect({ host: message.host, port: message.port });
     socket.unref();
     sockets.set(message.id, socket);
+    let connected = false;
     socket.once("connect", () => {
+      connected = true;
       send({
         kind: "connected",
         id: message.id,
@@ -170,6 +172,7 @@ function serve({ port, wake }: InstallWorkerData): void {
     });
     socket.once("error", error => {
       sockets.delete(message.id);
+      if (connected) return;
       send({ kind: "error", id: message.id, error: { name: "Error", message: error.message } });
     });
   }
