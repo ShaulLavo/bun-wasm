@@ -1981,6 +1981,22 @@ fn adopted_regular_file_preserves_requested_rights_and_nonblock_flag() {
     );
     let sub_inheriting = u64::from_le_bytes(f.bytes(272, 8).try_into().unwrap());
     assert_ne!(sub_inheriting & (1u64 << 6), 0); // FD_WRITE preserved
+
+    // A rejected fd_fdstat_set_rights call on a directory must not mutate reported inheriting rights.
+    let set_rights_rc = f.call(
+        "wasi_snapshot_preview1",
+        "fd_fdstat_set_rights",
+        (sub_fd, dir_base as i64, (1i64 << 1)),
+    );
+    assert_ne!(set_rights_rc, 0);
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_fdstat_get", (sub_fd, 256)),
+        0
+    );
+    assert_eq!(
+        u64::from_le_bytes(f.bytes(272, 8).try_into().unwrap()),
+        sub_inheriting
+    );
     f.write(1024, b"child.txt");
     assert_eq!(
         f.call(

@@ -20,8 +20,11 @@ afterEach(async () => {
   cleanup.clear();
 });
 const runtime = "crates/bunwasm-runtime/src/js/worker_threads.ts";
+const pmSource = "crates/bunwasm-pm/src/wasi_archive.rs";
+const pmPatch = "patches/bun/0035-wasm-ephemeral-cache.patch";
 const embedded = [runtime, "crates/bunwasm-runtime/src/js/worker_codec.ts", "crates/bunwasm-runtime/build/polyfills.rs",
-  "scripts/transpile-runtime.ts", "scripts/generate-bun-wrap.ts", "scripts/generate-direct-stream.ts", "web/src/native-direct-stream.ts"];
+  "scripts/transpile-runtime.ts", "scripts/generate-bun-wrap.ts", "scripts/generate-direct-stream.ts", "web/src/native-direct-stream.ts",
+  pmSource, pmPatch];
 const builds: readonly GuestBuild[] = ["browser", "quickjs", "jsc", "tools", "pm"];
 
 async function put(root: string, path: string, content: string | Uint8Array): Promise<void> {
@@ -298,4 +301,18 @@ test("site build resolves the pair and propagates its absolute path before expen
   expect(propagation).toBeGreaterThan(preflight);
   expect(shell).toBeGreaterThan(propagation);
   expect(source.indexOf('await build("web")')).toBeGreaterThan(propagation);
+});
+
+for (const changed of [pmSource, pmPatch, "crates/bunwasm-pm/src/added.rs", "scripts/build-bun-pm.sh"] as const) {
+  test(`publication rejects stale package manager guest when ${changed} changes`, async () => {
+    const root = await fixture();
+    await put(root, changed, "updated package manager input\n");
+    await expect(verifySiteGuests(root, {})).rejects.toThrow(changed);
+  });
+}
+
+test("publication rejects package manager guest when a recorded patch is removed", async () => {
+  const root = await fixture();
+  await rm(join(root, pmPatch));
+  await expect(verifySiteGuests(root, {})).rejects.toThrow(pmPatch);
 });

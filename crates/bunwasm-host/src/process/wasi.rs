@@ -979,14 +979,20 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                     return Ok(());
                 };
                 if name == "fd_fdstat_set_rights"
-                    && let Some(current) = state.dir_inheriting.get_mut(&fd)
+                    && let Some(&current) = state.dir_inheriting.get(&fd)
                 {
                     let next = args[2].unwrap_i64() as u64;
-                    if (next & !*current) != 0 {
+                    if (next & !current) != 0 {
                         results[0] = Val::I32(-super::NOTCAPABLE);
                         return Ok(());
                     }
-                    *current = next;
+                    args[0] = Val::I32(actual);
+                    let result = call_values(&delegate, &mut caller, &args)?;
+                    if result == 0 {
+                        state.dir_inheriting.insert(fd, next);
+                    }
+                    results[0] = Val::I32(result);
+                    return Ok(());
                 }
                 args[0] = Val::I32(actual);
                 results[0] = Val::I32(call_values(&delegate, &mut caller, &args)?);
