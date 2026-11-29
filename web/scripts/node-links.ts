@@ -9,7 +9,7 @@
 // stored as the guest wrote them. Node has no `openat2(RESOLVE_BENEATH)`, so a link swapped in
 // by another process between this walk and uvwasi's call is the one gap left.
 // docs/bun-patches/node-wasi-guest-symlinks.md describes the contract.
-import { lstatSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
+import { accessSync, constants, lstatSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
 
 type Preview1 = Record<string, (...args: never[]) => number>;
 type Call = (...args: unknown[]) => number;
@@ -224,8 +224,17 @@ class Memory {
  * `runtime_fs.path_realpath`, docs/host-abi.md): the absolute guest path, or a WASI errno. */
 export type NodeRealpath = (fd: number, path: string) => string | number;
 
+/** Inode permission query in the guest namespace from a Node WASI descriptor (Waffle's
+ * `runtime_fs.path_permissions_get`, docs/host-abi.md): `[mode, modeSupported, access, accessSupported]` or a WASI errno. */
+export type NodePermissions = (fd: number, path: string) => readonly [number, number, number, number] | number;
+
+export interface NodeLinks {
+  realpath: NodeRealpath;
+  permissions: NodePermissions;
+}
+
 /** Wrap uvwasi's path calls (taking Node WASI descriptors) to resolve in the guest namespace. */
-export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memory, preopens: Record<string, string>): NodeRealpath {
+export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memory, preopens: Record<string, string>): NodeLinks {
   const namespace = new GuestNamespace(preopens);
   const guest = new Memory(memory);
   const paths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
@@ -249,7 +258,10 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
     if (result === 0) paths.delete(args[0] as number);
     return result;
   };
-  return (fd, path) => realpath(namespace, paths, fd, path);
+  return {
+    realpath: (fd, path) => realpath(namespace, paths, fd, path),
+    permissions: (fd, path) => permissions(namespace, paths, fd, path),
+  };
 }
 
 function realpath(namespace: GuestNamespace, paths: Map<number, string>, fd: number, path: string): string | number {
@@ -260,6 +272,31 @@ function realpath(namespace: GuestNamespace, paths: Map<number, string>, fd: num
   const resolved = namespace.resolve(start, path, true, true);
   if (typeof resolved === "number") return resolved;
   return namespace.kind(resolved.guest).kind === "missing" ? NOENT : resolved.guest;
+}
+
+function canAccess(host: string, flag: number): boolean {
+  try { accessSync(host, flag); return true; } catch { return false; }
+}
+
+function permissions(
+  namespace: GuestNamespace,
+  paths: Map<number, string>,
+  fd: number,
+  path: string,
+): readonly [number, number, number, number] | number {
+  const start = paths.get(fd);
+  if (start === undefined) return BADF;
+  if (namespace.kind(joinGuest(start, ".")).kind !== "directory") return NOTDIR;
+  const resolved = namespace.resolve(start, path, true);
+  if (typeof resolved === "number") return resolved;
+  const host = resolved.relative === "." ? resolved.mount.host : `${resolved.mount.host}/${resolved.relative}`;
+  let stat;
+  try { stat = lstatSync(host); } catch (error) { return errnoOf(error); }
+  const isDir = stat.isDirectory();
+  const readBit = canAccess(host, constants.R_OK) ? 4 : 0;
+  const writeBit = canAccess(host, constants.W_OK) ? 2 : 0;
+  const execBit = isDir && canAccess(host, constants.X_OK) ? 1 : 0;
+  return [stat.mode & 0o7777, 0o7777, readBit | writeBit | execBit, isDir ? 7 : 6] as const;
 }
 
 /** A call's errno and the guest paths of its path arguments. */

@@ -10,12 +10,14 @@
 //! lookup goes through cap-std directories opened on the preopens, so a link never reaches a
 //! host path outside them. Links are stored on the host as the guest wrote them.
 use std::collections::VecDeque;
+use std::ffi::CString;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use cap_std::fs::Dir;
+use cap_std::fs::{Dir, MetadataExt};
 use wasmtime::{Caller, Linker, Memory, Store, Val};
 
 use super::{Delegated, Namespace, call_values, call_values_in, memory, original, span};
@@ -813,6 +815,7 @@ pub(super) fn install(
     install_readlink(linker, store, namespace)?;
     install_probe(linker, namespace)?;
     install_realpath(linker, namespace)?;
+    install_permissions(linker, namespace)?;
     install_symlink(linker, store, namespace)
 }
 
@@ -1017,6 +1020,105 @@ fn install_realpath(
             memory
                 .write(&mut caller, buffer.start, real.as_bytes())
                 .ok_or_else(|| anyhow::anyhow!("validated realpath buffer"))?;
+            Ok(0)
+        },
+    )?;
+    Ok(())
+}
+
+/// Query Unix mode and effective caller access bits within a preopen directory.
+fn query_dir_permissions(dir: &Dir, relative: &str) -> Result<[u32; 4], i32> {
+    let metadata = dir
+        .symlink_metadata(relative)
+        .map_err(|error| wasi_errno(&error))?;
+    let mode = metadata.mode() & 0o7777;
+    let is_dir = metadata.is_dir();
+    let c_rel = CString::new(relative).map_err(|_| 28)?;
+    let raw_fd = dir.as_raw_fd();
+    let can = |flag: libc::c_int| -> bool {
+        // SAFETY: `raw_fd` is a live directory descriptor and `c_rel` is NUL-terminated.
+        unsafe { libc::faccessat(raw_fd, c_rel.as_ptr(), flag, 0) == 0 }
+    };
+    let mut access = 0u32;
+    if can(libc::R_OK) {
+        access |= 4;
+    }
+    if can(libc::W_OK) {
+        access |= 2;
+    }
+    if is_dir && can(libc::X_OK) {
+        access |= 1;
+    }
+    let access_supported = if is_dir { 7 } else { 6 };
+    Ok([mode, 0o7777, access, access_supported])
+}
+
+/// Waffle's `runtime_fs.path_permissions_get` (docs/host-abi.md, "Inode permission query").
+fn install_permissions(
+    linker: &mut Linker<Host>,
+    namespace: &std::sync::Arc<std::sync::Mutex<Namespace>>,
+) -> Result<()> {
+    const INVAL: i32 = 28;
+    const NOTSUP: i32 = 58;
+    let state = namespace.clone();
+    linker.func_wrap(
+        "runtime_fs",
+        "path_permissions_get",
+        move |mut caller: Caller<'_, Host>,
+              fd: i32,
+              path: i32,
+              length: i32,
+              flags: i32,
+              out: i32|
+              -> Result<i32> {
+            let memory = memory(&mut caller)?;
+            let size = memory.len(&caller);
+            let Some(output) = span(size, out, 16) else {
+                return Ok(FAULT);
+            };
+            let path = match read_path(&mut caller, path, length)? {
+                Ok(path) if !path.is_empty() && !path.contains('\0') => path,
+                Ok(_) | Err(ILSEQ) => return Ok(INVAL),
+                Err(errno) => return Ok(errno),
+            };
+            if flags != 0 {
+                return Ok(NOTSUP);
+            }
+            let mut state = state.lock().unwrap();
+            state.initialize(&mut caller)?;
+            let start = state.paths.get(&fd).cloned();
+            let Some(start) = start.filter(|_| state.files.contains_key(&fd)) else {
+                return Ok(BADF);
+            };
+            let resolved = match state.roots.resolve(&start, &path, true) {
+                Ok(resolved) => resolved,
+                Err(errno) => return Ok(errno),
+            };
+            let words = if state.virtual_root == Some(3 + resolved.root as i32) {
+                if resolved.relative == "."
+                    || matches!(state.roots.kind(&resolved.guest), Kind::Directory)
+                {
+                    [0o555, 0o7777, 5, 7]
+                } else {
+                    return Ok(NOENT);
+                }
+            } else {
+                let Some(dir) = state.roots.dir(resolved.root) else {
+                    return Ok(PERM);
+                };
+                match query_dir_permissions(dir, &resolved.relative) {
+                    Ok(words) => words,
+                    Err(errno) => return Ok(errno),
+                }
+            };
+            drop(state);
+            let mut bytes = [0u8; 16];
+            for (index, word) in words.into_iter().enumerate() {
+                bytes[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            memory
+                .write(&mut caller, output.start, &bytes)
+                .ok_or_else(|| anyhow::anyhow!("validated permissions buffer"))?;
             Ok(0)
         },
     )?;

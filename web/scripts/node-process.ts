@@ -12,7 +12,7 @@ import type { PipePublicationRegistryHandle } from "waffle/proc/pipes";
 import { HOST_CALL_FD, installHostSlotsViaImport, type SlotImpls } from "../src/net/trampoline.ts";
 import { writeStdio } from "./node-stdio.ts";
 import { createNodeSignalController } from "./node-signals.ts";
-import { installNodeLinks, type NodeRealpath } from "./node-links.ts";
+import { installNodeLinks, type NodePermissions, type NodeRealpath } from "./node-links.ts";
 import { nodePathProbe } from "./node-probe.ts";
 import type { EngineNet } from "../src/net/host.ts";
 
@@ -161,7 +161,6 @@ export function createNodeProcess(options: NodeProcessOptions) {
       imports.runtime_proc = proc;
       imports.bun_package_scripts = { handoff: guard(() => -58) };
       imports.runtime_fs = watchImports(memory, descriptors, guard);
-      imports.runtime_fs.path_permissions_get = guard(() => 58);
       imports.runtime_fs.path_probe = guard(nodePathProbe(memory, () => imports.wasi_snapshot_preview1.path_filestat_get as never));
       imports.shell_terminal = {
         inherited_fd: guard(index => index >= 0 && index < 3 ? index : -1),
@@ -173,8 +172,9 @@ export function createNodeProcess(options: NodeProcessOptions) {
       // Startup failure can dispose Bun's host before Node WASI binds guest memory.
       const wasi = imports.wasi_snapshot_preview1;
       // Below Waffle's descriptor layer, on Node WASI's own descriptors.
-      const realpath = options.preopens ? installNodeLinks(wasi, memory, options.preopens) : undefined;
-      imports.runtime_fs.path_realpath = guard(realpathImport(memory, descriptors, realpath));
+      const links = options.preopens ? installNodeLinks(wasi, memory, options.preopens) : undefined;
+      imports.runtime_fs.path_permissions_get = guard(permissionsImport(memory, descriptors, links?.permissions));
+      imports.runtime_fs.path_realpath = guard(realpathImport(memory, descriptors, links?.realpath));
       wasi.fd_close = allowUnstartedWasiClose(wasi.fd_close!);
       installNodeWasiDescriptors(imports, memory, descriptors, preopenCount, client, isSignalPending, guard);
       const original = imports.wasi_snapshot_preview1.sock_send!;
@@ -204,6 +204,32 @@ export function createNodeProcess(options: NodeProcessOptions) {
       return { natives: net?.natives ?? {}, caps: { ...net?.caps, signal: true, proc_spawn: true }, onNews: notify => net?.onNews(notify) };
     },
     dispose() { descriptors.dispose(); },
+  };
+}
+
+/** `runtime_fs.path_permissions_get` (Waffle docs/host-abi.md, "Inode permission query") over Node WASI. */
+function permissionsImport(memory: () => WebAssembly.Memory, descriptors: DescriptorTable, permissions: NodePermissions | undefined) {
+  const EBADF = 8, EFAULT = 21, EINVAL = 28, ENOTSUP = 58;
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  return (fd: number, pathPtr: number, pathLen: number, flags: number, outPtr: number): number => {
+    if (!permissions) return ENOTSUP;
+    const ptr = pathPtr >>> 0, len = pathLen >>> 0, out = outPtr >>> 0;
+    const size = memory().buffer.byteLength;
+    if (ptr + len > size || out + 16 > size) return EFAULT;
+    if ((flags >>> 0) !== 0) return ENOTSUP;
+    let path: string;
+    try { path = decoder.decode(new Uint8Array(memory().buffer, ptr, len)); } catch { return EINVAL; }
+    if (!path || path.includes("\0")) return EINVAL;
+    const nodeFd = nodeWasiDescriptor(descriptors.get(fd >>> 0));
+    if (nodeFd === undefined) return EBADF;
+    const result = permissions(nodeFd, path);
+    if (typeof result === "number") return result;
+    const view = new DataView(memory().buffer);
+    view.setUint32(out, result[0], true);
+    view.setUint32(out + 4, result[1], true);
+    view.setUint32(out + 8, result[2], true);
+    view.setUint32(out + 12, result[3], true);
+    return 0;
   };
 }
 
