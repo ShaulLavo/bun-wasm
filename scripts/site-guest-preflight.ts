@@ -30,8 +30,12 @@ const pmDirectories = [
 ];
 const pmFiles = [
   "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "env.sh",
+  "crates/bunwasm-cli/src/tool_args.rs", "crates/bunwasm-runtime/src/host.rs",
+  "crates/bunwasm-cli/wasi_guest_build.rs", "crates/bunwasm-cli/max_memory.rs",
+  "crates/bunwasm-cli/max-memory.txt", "jsc/wasi-jsc.cmake",
   "scripts/build-bun-pm.sh", "scripts/build-wasi-sysroot.ts",
-  "scripts/optimize-tools.ts", "scripts/sync-bun.sh", "scripts/wasm-name-sections.ts",
+  "scripts/check-cmake-cache.cmake", "scripts/optimize-tools.ts",
+  "scripts/sync-bun.sh", "scripts/sync-crypto.sh", "scripts/wasm-name-sections.ts",
 ];
 function pmInput(path: string): boolean {
   return pmFiles.includes(path) || pmDirectories.some(directory => path.startsWith(`${directory}/`));
