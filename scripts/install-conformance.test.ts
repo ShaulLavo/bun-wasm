@@ -1243,7 +1243,10 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     await runPm(target, defaultCacheBunxDir, ["pm", "cache", "rm"], unsetCacheEnv);
     await runPm(target, defaultCacheBunxDir, ["x", "--no-install", "ver-helper-pkg@1.0.0"], unsetCacheEnv, 1);
 
-    // Relative `XDG_CONFIG_HOME` must participate in the `bun x` cache key just as in the delegated install.
+    // Upstream XDG rules:
+    // 1. Relative `XDG_CONFIG_HOME` is ignored in favor of `$HOME/.npmrc`, and changes to `$HOME/.npmrc` invalidate `bun x`.
+    // 2. Absolute `XDG_CONFIG_HOME` with `.npmrc` but no `.bunfig.toml` must NOT fall back to `$HOME/.bunfig.toml`,
+    //    so `bun pm cache rm` clears the cached `bun x` tool and `bun x --no-install` then fails.
     const xdgRelRegA = await createRegistry([
       packageFixture("rel-xdg-tool", "1.0.0", { bin: { "rel-xdg-tool": "cli.js" } }, "module.exports = 1;\n", [
         tarEntry("package/cli.js", '#!/usr/bin/env bun\nconsole.log("xdg-rel:A");\n'),
@@ -1257,18 +1260,40 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
     try {
       const xdgRelDir = join(directory, "bunx-rel-xdg");
       mkdirSync(join(xdgRelDir, "config"), { recursive: true });
-      writeFileSync(join(xdgRelDir, "config/.npmrc"), `registry=${xdgRelRegA.base}\n`);
+      mkdirSync(join(xdgRelDir, "home"), { recursive: true });
+      writeFileSync(join(xdgRelDir, "config/.npmrc"), `registry=${xdgRelRegB.base}\n`);
+      writeFileSync(join(xdgRelDir, "home/.npmrc"), `registry=${xdgRelRegA.base}\n`);
       const outA = await runPm(target, xdgRelDir, ["x", "rel-xdg-tool"], {
+        HOME: "/home",
         XDG_CONFIG_HOME: "config",
         BUN_INSTALL_CACHE_DIR: "/rel-xdg-cache",
       });
       assert.equal(outA.trim(), "xdg-rel:A");
-      writeFileSync(join(xdgRelDir, "config/.npmrc"), `registry=${xdgRelRegB.base}\n`);
+      writeFileSync(join(xdgRelDir, "home/.npmrc"), `registry=${xdgRelRegB.base}\n`);
       const outB = await runPm(target, xdgRelDir, ["x", "rel-xdg-tool"], {
+        HOME: "/home",
         XDG_CONFIG_HOME: "config",
         BUN_INSTALL_CACHE_DIR: "/rel-xdg-cache",
       });
       assert.equal(outB.trim(), "xdg-rel:B");
+
+      const xdgCacheRmDir = join(directory, "bunx-xdg-cache-rm");
+      mkdirSync(join(xdgCacheRmDir, "xdg"), { recursive: true });
+      mkdirSync(join(xdgCacheRmDir, "home"), { recursive: true });
+      writeFileSync(join(xdgCacheRmDir, "xdg/.npmrc"), `registry=${xdgRelRegA.base}\n`);
+      writeFileSync(join(xdgCacheRmDir, "home/.bunfig.toml"), '[install.cache]\ndir = "/home-only-cache"\n');
+      const xdgCacheEnv = {
+        HOME: "/home",
+        XDG_CONFIG_HOME: "/xdg",
+        BUN_INSTALL_CACHE_DIR: "",
+        BUN_INSTALL: "",
+        XDG_CACHE_HOME: "",
+      };
+      const xdgRunOut = await runPm(target, xdgCacheRmDir, ["x", "rel-xdg-tool"], xdgCacheEnv);
+      assert.equal(xdgRunOut.trim(), "xdg-rel:A");
+      const xdgRmOut = await runPm(target, xdgCacheRmDir, ["pm", "cache", "rm"], xdgCacheEnv);
+      assert.match(xdgRmOut, /Cleared 1 cached 'bunx' package/);
+      await runPm(target, xdgCacheRmDir, ["x", "--no-install", "rel-xdg-tool"], xdgCacheEnv, 1);
     } finally {
       await xdgRelRegA.close();
       await xdgRelRegB.close();

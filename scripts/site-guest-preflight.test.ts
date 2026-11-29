@@ -21,6 +21,7 @@ afterEach(async () => {
 });
 const runtime = "crates/bunwasm-runtime/src/js/worker_threads.ts";
 const pmSource = "crates/bunwasm-pm/src/wasi_archive.rs";
+const pmTarSource = "third_party/tar/src/archive.rs";
 const pmPatch = "patches/bun/0035-wasm-ephemeral-cache.patch";
 const pmShared = [
   "crates/bunwasm-cli/src/tool_args.rs",
@@ -31,7 +32,7 @@ const pmShared = [
 ] as const;
 const embedded = [runtime, "crates/bunwasm-runtime/src/js/worker_codec.ts", "crates/bunwasm-runtime/build/polyfills.rs",
   "scripts/transpile-runtime.ts", "scripts/generate-bun-wrap.ts", "scripts/generate-direct-stream.ts", "web/src/native-direct-stream.ts",
-  pmSource, pmPatch].concat(pmShared);
+  pmSource, pmTarSource, pmPatch].concat(pmShared);
 const builds: readonly GuestBuild[] = ["browser", "quickjs", "jsc", "tools", "pm"];
 
 async function put(root: string, path: string, content: string | Uint8Array): Promise<void> {
@@ -310,7 +311,7 @@ test("site build resolves the pair and propagates its absolute path before expen
   expect(source.indexOf('await build("web")')).toBeGreaterThan(propagation);
 });
 
-for (const changed of [pmSource, pmPatch].concat(pmShared, ["crates/bunwasm-pm/src/added.rs", "scripts/build-bun-pm.sh"])) {
+for (const changed of [pmSource, pmTarSource, pmPatch].concat(pmShared, ["crates/bunwasm-pm/src/added.rs", "scripts/build-bun-pm.sh"])) {
   test(`publication rejects stale package manager guest when ${changed} changes`, async () => {
     const root = await fixture();
     await put(root, changed, "updated package manager input\n");

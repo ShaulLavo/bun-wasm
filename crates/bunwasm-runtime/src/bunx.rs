@@ -101,7 +101,6 @@ fn run_bun_install_with_cache(
             "npm_config_globalconfig",
             "BUN_INSTALL_CACHE_DIR",
             "BUN_INSTALL",
-            "XDG_CONFIG_HOME",
             "XDG_CACHE_HOME",
             "TMPDIR",
         ] {
@@ -358,13 +357,8 @@ where
     cwd.join("node_modules/.bun-cache")
 }
 
-fn cache_dir(cwd: &Path, bunfig: Option<&Path>) -> PathBuf {
-    let configured = bunfig
-        .and_then(|path| fs::read(path).ok())
-        .and_then(|bytes| parse_bunfig_cache_dir(&bytes))
-        .or_else(|| {
-            user_bunfig_bytes(cwd, bunfig).and_then(|bytes| parse_bunfig_cache_dir(&bytes))
-        });
+fn cache_dir(cwd: &Path) -> PathBuf {
+    let configured = user_bunfig_bytes(None).and_then(|bytes| parse_bunfig_cache_dir(&bytes));
     resolve_cache_dir_with(cwd, configured.as_deref(), |name| std::env::var(name).ok())
 }
 
@@ -440,18 +434,6 @@ fn is_registry_config_env(key: &str) -> bool {
     lower.starts_with("npm_config_") || lower.starts_with("bun_config_")
 }
 
-fn home_config_bytes(filename: &str, exclude: Option<&Path>) -> Option<Vec<u8>> {
-    let home = std::env::var("HOME").ok()?;
-    if home.is_empty() {
-        return None;
-    }
-    let candidate = PathBuf::from(home).join(filename);
-    if exclude.is_some_and(|path| path == candidate) {
-        return None;
-    }
-    fs::read(candidate).ok()
-}
-
 fn bunx_cache_hash_with<F>(
     name: &str,
     range: &str,
@@ -480,9 +462,12 @@ where
     format!("{:x}", hasher.finalize())
 }
 
-fn env_config_path(cwd: &Path, keys: &[&str]) -> Option<PathBuf> {
+fn env_config_path_with<F>(cwd: &Path, keys: &[&str], lookup_env: &F) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
     for key in keys {
-        if let Ok(val) = std::env::var(key)
+        if let Some(val) = lookup_env(key)
             && !val.is_empty()
         {
             return Some(cwd.join(val));
@@ -491,16 +476,32 @@ fn env_config_path(cwd: &Path, keys: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn user_bunfig_bytes(cwd: &Path, exclude: Option<&Path>) -> Option<Vec<u8>> {
-    if let Some(xdg) = env_config_path(cwd, &["XDG_CONFIG_HOME"]) {
-        let candidate = xdg.join(".bunfig.toml");
-        if exclude.is_none_or(|path| path != candidate)
-            && let Ok(bytes) = fs::read(candidate)
-        {
-            return Some(bytes);
-        }
+fn env_config_path(cwd: &Path, keys: &[&str]) -> Option<PathBuf> {
+    env_config_path_with(cwd, keys, &|key| std::env::var(key).ok())
+}
+
+fn absolute_env_path_with<F>(key: &str, lookup_env: &F) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let val = lookup_env(key)?;
+    if val.is_empty() {
+        return None;
     }
-    home_config_bytes(".bunfig.toml", exclude)
+    let path = PathBuf::from(val);
+    path.is_absolute().then_some(path)
+}
+
+/// Match upstream `bun_bunfig::arguments::get_home_config_path`:
+/// ignore empty or relative `$XDG_CONFIG_HOME` / `$HOME`, and select only the
+/// first absolute directory's `.bunfig.toml` without falling back to `$HOME`.
+fn user_bunfig_path_with<F>(lookup_env: &F) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let dir = absolute_env_path_with("XDG_CONFIG_HOME", lookup_env)
+        .or_else(|| absolute_env_path_with("HOME", lookup_env))?;
+    Some(dir.join(".bunfig.toml"))
 }
 
 fn read_distinct_file(path: Option<&Path>, exclude: Option<&Path>) -> Option<Vec<u8>> {
@@ -511,19 +512,39 @@ fn read_distinct_file(path: Option<&Path>, exclude: Option<&Path>) -> Option<Vec
     fs::read(path).ok()
 }
 
-fn user_npmrc_bytes(cwd: &Path, exclude: Option<&Path>) -> Option<Vec<u8>> {
-    if let Some(userconfig) =
-        env_config_path(cwd, &["NPM_CONFIG_USERCONFIG", "npm_config_userconfig"])
-    {
-        return read_distinct_file(Some(userconfig.as_path()), exclude);
+fn user_bunfig_bytes(exclude: Option<&Path>) -> Option<Vec<u8>> {
+    let candidate = user_bunfig_path_with(&|key| std::env::var(key).ok())?;
+    read_distinct_file(Some(candidate.as_path()), exclude)
+}
+
+/// Match upstream `PackageManager::load_npmrc_files`:
+/// `$NPM_CONFIG_USERCONFIG` replaces both candidates; otherwise an absolute
+/// `$XDG_CONFIG_HOME/.npmrc` counts only when that file exists, else absolute `$HOME/.npmrc`.
+fn user_npmrc_path_with<F, E>(cwd: &Path, lookup_env: &F, exists: &E) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+    E: Fn(&Path) -> bool,
+{
+    if let Some(userconfig) = env_config_path_with(
+        cwd,
+        &["NPM_CONFIG_USERCONFIG", "npm_config_userconfig"],
+        lookup_env,
+    ) {
+        return Some(userconfig);
     }
-    if let Some(xdg) = env_config_path(cwd, &["XDG_CONFIG_HOME"]) {
+    if let Some(xdg) = absolute_env_path_with("XDG_CONFIG_HOME", lookup_env) {
         let candidate = xdg.join(".npmrc");
-        if candidate.exists() {
-            return read_distinct_file(Some(candidate.as_path()), exclude);
+        if exists(&candidate) {
+            return Some(candidate);
         }
     }
-    home_config_bytes(".npmrc", exclude)
+    let home = absolute_env_path_with("HOME", lookup_env)?;
+    Some(home.join(".npmrc"))
+}
+
+fn user_npmrc_bytes(cwd: &Path, exclude: Option<&Path>) -> Option<Vec<u8>> {
+    let candidate = user_npmrc_path_with(cwd, &|key| std::env::var(key).ok(), &Path::exists)?;
+    read_distinct_file(Some(candidate.as_path()), exclude)
 }
 
 fn bunx_cache_hash(
@@ -535,7 +556,7 @@ fn bunx_cache_hash(
 ) -> String {
     let bunfig_bytes = bunfig.and_then(|path| fs::read(path).ok());
     let npmrc_bytes = npmrc.and_then(|path| fs::read(path).ok());
-    let home_bunfig = user_bunfig_bytes(cwd, bunfig);
+    let home_bunfig = user_bunfig_bytes(bunfig);
     let user_npmrc = user_npmrc_bytes(cwd, npmrc);
     let globalconfig_path =
         env_config_path(cwd, &["NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig"]);
@@ -574,7 +595,7 @@ fn ensure_bunx_install(
     let bunfig = find_ancestor_file(cwd, "bunfig.toml");
     let npmrc = find_ancestor_file(cwd, ".npmrc");
     let hash = bunx_cache_hash(cwd, name, range, bunfig.as_deref(), npmrc.as_deref());
-    let cache_root = cache_dir(cwd, bunfig.as_deref());
+    let cache_root = cache_dir(cwd);
     let cache = cache_root.join("bunx");
     let bucket = cache.join(hash);
     if let Some(ready) = find_ready_entry(&bucket, name) {
@@ -957,6 +978,63 @@ mod tests {
         assert_eq!(
             parse_bunfig_cache_dir(b"[install]\ncache.dir = 'local-cache'\n").as_deref(),
             Some("local-cache")
+        );
+    }
+
+    #[test]
+    fn user_config_lookup_matches_upstream_xdg_rules() {
+        let cwd = Path::new("/proj");
+        // Absolute XDG_CONFIG_HOME selects only XDG .bunfig.toml without falling back to HOME.
+        let abs_xdg = |k: &str| match k {
+            "XDG_CONFIG_HOME" => Some("/xdg".to_owned()),
+            "HOME" => Some("/home/u".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            user_bunfig_path_with(&abs_xdg),
+            Some(PathBuf::from("/xdg/.bunfig.toml"))
+        );
+        // Relative XDG_CONFIG_HOME is ignored per XDG spec and falls back to absolute HOME.
+        let rel_xdg = |k: &str| match k {
+            "XDG_CONFIG_HOME" => Some("config".to_owned()),
+            "HOME" => Some("/home/u".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            user_bunfig_path_with(&rel_xdg),
+            Some(PathBuf::from("/home/u/.bunfig.toml"))
+        );
+        // Relative HOME is also ignored.
+        let rel_both = |k: &str| match k {
+            "XDG_CONFIG_HOME" => Some("config".to_owned()),
+            "HOME" => Some("rel-home".to_owned()),
+            _ => None,
+        };
+        assert_eq!(user_bunfig_path_with(&rel_both), None);
+
+        // User .npmrc uses absolute XDG only when the file exists, else falls back to absolute HOME.
+        assert_eq!(
+            user_npmrc_path_with(cwd, &abs_xdg, &|p| p == Path::new("/xdg/.npmrc")),
+            Some(PathBuf::from("/xdg/.npmrc"))
+        );
+        assert_eq!(
+            user_npmrc_path_with(cwd, &abs_xdg, &|_| false),
+            Some(PathBuf::from("/home/u/.npmrc"))
+        );
+        assert_eq!(
+            user_npmrc_path_with(cwd, &rel_xdg, &|_| true),
+            Some(PathBuf::from("/home/u/.npmrc"))
+        );
+        // NPM_CONFIG_USERCONFIG resolves relative to cwd and replaces XDG and HOME.
+        let userconfig = |k: &str| match k {
+            "NPM_CONFIG_USERCONFIG" => Some("custom.npmrc".to_owned()),
+            "XDG_CONFIG_HOME" => Some("/xdg".to_owned()),
+            "HOME" => Some("/home/u".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            user_npmrc_path_with(cwd, &userconfig, &|_| true),
+            Some(PathBuf::from("/proj/custom.npmrc"))
         );
     }
 }

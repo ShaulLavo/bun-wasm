@@ -26,7 +26,7 @@ function embeddedInput(path: string): boolean {
 }
 const pmDirectories = [
   "crates/bunwasm-pm", "crates/bunwasm-glue", "crates/bunwasm-posix",
-  "crates/bunwasm-crypto-sys", "third_party/libc", "patches/bun", ".cargo",
+  "crates/bunwasm-crypto-sys", "third_party/libc", "third_party/tar", "patches/bun", ".cargo",
 ];
 const pmFiles = [
   "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "env.sh",
