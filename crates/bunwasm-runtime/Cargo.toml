@@ -35,8 +35,12 @@ bunwasm-semver = { path = "../bunwasm-semver" }
 bun_sys = { path = "../../vendor/bun/src/sys" }
 bun_node_path = { path = "../../vendor/bun/src/node_path" }
 bytemuck = "1"
+bun_alloc = { path = "../../vendor/bun/src/bun_alloc" }
+bun_ast = { path = "../../vendor/bun/src/ast" }
 bun_core = { path = "../../vendor/bun/src/bun_core" }
+bun_options_types = { path = "../../vendor/bun/src/options_types" }
 bun_paths = { path = "../../vendor/bun/src/paths" }
+bun_resolver = { path = "../../vendor/bun/src/resolver" }
 bun_wyhash = { path = "../../vendor/bun/src/wyhash" }
 bun_zstd = { path = "../../vendor/bun/src/zstd" }
 zstd-sys = { version = "=2.0.16", default-features = false, features = ["no_asm"] }
@@ -86,7 +90,7 @@ spki = { version = "0.7", features = ["alloc"] }
 
 
 [dev-dependencies]
-bunwasm-glue = { path = "../bunwasm-glue" }
+bunwasm-glue = { path = "../bunwasm-glue", features = ["resolver-stubs"] }
 bunwasm-posix = { path = "../bunwasm-posix" }
 rquickjs = { version = "0.13", default-features = false, features = ["std", "loader", "array-buffer"] }
 

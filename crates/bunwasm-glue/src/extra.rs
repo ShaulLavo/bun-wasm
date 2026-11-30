@@ -246,6 +246,23 @@ fn __bun_resolver_parse_dependency(
     None
 }
 
+/// Auto-install factory stub for binaries that link `bun_resolver` without `bun_install`.
+/// Weak linkage lets `bun-pm.wasm` resolve the real upstream factory instead.
+#[cfg(feature = "resolver-stubs")]
+#[linkage = "weak"]
+#[unsafe(no_mangle)]
+unsafe fn __bun_resolver_init_package_manager(
+    _log: core::ptr::NonNull<bun_ast::Log>,
+    _install: Option<core::ptr::NonNull<bun_options_types::schema::api::BunInstall>>,
+    _env: core::ptr::NonNull<bun_dotenv::Loader>,
+    _prefer_offline: bool,
+    _importer_dir: &[u8],
+) -> bun_resolver::CrateResult<
+    core::ptr::NonNull<dyn bun_install_types::resolver_hooks::AutoInstaller>,
+> {
+    Err(bun_resolver::Error::Sys(bun_errno::SystemErrno::ENOSYS))
+}
+
 /// Macro evaluation requires a JS engine, not the standalone parser adapter.
 #[allow(clippy::too_many_arguments)] // Exact ABI declared by bun_js_parser::Macro.
 #[unsafe(no_mangle)]

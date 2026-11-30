@@ -1,15 +1,27 @@
-//! Module resolution: Bun/Node rules for relative paths, extension and index
-//! probing, `node_modules` packages (`exports`, `imports`, `module`, `main`) and
-//! built-in module names.
+//! Module resolution backed by upstream `bun_resolver`: relative paths,
+//! extension and index probing, `tsconfig.json` `paths`/`baseUrl`, `node_modules`
+//! packages (`exports`, `imports`, `main`, `module`), plus runtime builtin,
+//! plugin object-module, and `mock.module()` hooks.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
-use std::rc::Rc;
+use std::ptr::NonNull;
+use std::sync::Once;
 
-use serde_json::Value as Json;
+use bun_alloc::Arena;
+use bun_ast::{ASTMemoryAllocator, ImportKind, Log, Target};
+use bun_options_types::bundle_enums::ModuleType;
+use bun_options_types::global_cache::GlobalCache;
+use bun_options_types::offline_mode::OfflineMode;
+use bun_resolver::options::{
+    BundleOptions, Conditions, ExtensionOrder, ExtensionOrderGroup, ExternalModules, ForceNodeEnv,
+    Packages, jsx,
+};
+use bun_resolver::package_json::ConditionsMap;
 
-use crate::host::{self, ProbeKind};
+use crate::host;
 
 /// Remembered require() targets; the cache starts over when it reaches this many.
 const REQUIRED_LIMIT: usize = 4096;
@@ -106,11 +118,6 @@ const BUN_BUILTINS: &[&str] = &[
     "@vercel/fetch",
 ];
 
-/// Extensions probed for extensionless specifiers, in Bun's order.
-const EXTENSIONS: &[&str] = &[
-    ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts", ".json",
-];
-
 pub fn builtin_name(spec: &str) -> Option<String> {
     if spec.starts_with("bun:plugin:") || BUN_BUILTINS.contains(&spec) {
         return Some(spec.to_owned());
@@ -155,65 +162,13 @@ fn is_file(path: &str) -> bool {
     fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
 }
 
-fn is_dir(path: &str) -> bool {
-    fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
-}
-
-/// The first of `candidates` that is a regular file, checked in one filesystem request.
-fn first_file(mut candidates: Vec<String>) -> Option<String> {
-    let found = host::probe(&candidates, ProbeKind::File)?;
-    Some(candidates.swap_remove(found))
-}
-
-/// What `path` may name as a file, in Bun's order: itself, then each extension, then the
-/// TypeScript source of a `.js`-style import ("./foo.js" may name "./foo.ts").
-fn file_candidates(path: &str) -> Vec<String> {
-    let mut candidates = Vec::with_capacity(1 + EXTENSIONS.len() + 2);
-    candidates.push(path.to_owned());
-    candidates.extend(EXTENSIONS.iter().map(|ext| format!("{path}{ext}")));
-    let Some((stem, ext)) = path.rsplit_once('.') else {
-        return candidates;
-    };
-    let alternates: &[&str] = match ext {
-        "js" => &["ts", "tsx"],
-        "jsx" => &["tsx", "ts"],
-        "mjs" => &["mts"],
-        "cjs" => &["cts"],
-        _ => &[],
-    };
-    candidates.extend(alternates.iter().map(|alt| format!("{stem}.{alt}")));
-    candidates
-}
-
-/// `dir/index` with each extension, in Bun's order.
-fn index_candidates(dir: &str) -> impl Iterator<Item = String> + '_ {
-    EXTENSIONS
-        .iter()
-        .map(move |ext| format!("{dir}/index{ext}"))
-}
-
-/// `node_modules/<name>` in `from_dir` and each of its ancestors up to `/`, nearest first.
-fn package_candidates(from_dir: &str, name: &str) -> Vec<String> {
-    let mut candidates = Vec::new();
-    let mut dir = from_dir;
-    loop {
-        candidates.push(format!("{}/node_modules/{name}", dir.trim_end_matches('/')));
-        let parent = dirname(dir);
-        if dir == "/" || parent == dir {
-            return candidates;
-        }
-        dir = parent;
-    }
-}
-
 /// File URL → path, for `import "file:///x.js"`.
 fn file_url_to_path(spec: &str) -> Option<String> {
     let url = url::Url::parse(spec).ok()?;
     if url.scheme() != "file" {
         return None;
     }
-    let decoded = percent_decode(url.path());
-    Some(decoded)
+    Some(percent_decode(url.path()))
 }
 
 pub fn percent_decode(s: &str) -> String {
@@ -241,9 +196,219 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+// Extension and main-field tables match upstream `vendor/bun/src/bundler/options.rs`
+// (`Target::Bun` defaults).
+const DEFAULT_EXT_BUN: &[&[u8]] = &[
+    b".tsx", b".ts", b".jsx", b".cts", b".cjs", b".js", b".mjs", b".mts", b".json", b".node",
+];
+const MODULE_EXT: &[&[u8]] = &[
+    b".tsx", b".jsx", b".mts", b".ts", b".mjs", b".js", b".cts", b".cjs", b".json",
+];
+const NM_EXT_BUN: &[&[u8]] = &[
+    b".jsx", b".cjs", b".js", b".mjs", b".mts", b".tsx", b".ts", b".cts", b".json", b".node",
+];
+const NM_MODULE_EXT: &[&[u8]] = &[
+    b".mjs", b".jsx", b".mts", b".js", b".cjs", b".tsx", b".ts", b".cts", b".json",
+];
+const MAIN_FIELD_EXT: &[&[u8]] = &[b".js", b".cjs", b".cts", b".tsx", b".ts", b".jsx", b".json"];
+const MAIN_FIELDS_BUN: &[&[u8]] = &[b"module", b"main", b"jsnext:main"];
+
+fn owned_byte_list(items: &[&[u8]]) -> Box<[Box<[u8]>]> {
+    items.iter().map(|s| Box::<[u8]>::from(*s)).collect()
+}
+
+fn build_conditions(custom: &[String]) -> Conditions {
+    let mut import = ConditionsMap::default();
+    let mut require = ConditionsMap::default();
+    let mut style = ConditionsMap::default();
+
+    import.insert(b"import".as_slice(), ());
+    require.insert(b"require".as_slice(), ());
+    style.insert(b"style".as_slice(), ());
+
+    for condition in custom {
+        let bytes = condition.as_bytes();
+        import.insert(bytes, ());
+        require.insert(bytes, ());
+    }
+
+    for builtin in [b"bun".as_slice(), b"node".as_slice()] {
+        import.insert(builtin, ());
+        require.insert(builtin, ());
+        style.insert(builtin, ());
+    }
+
+    for map in [&mut import, &mut require] {
+        map.insert(b"node-addons".as_slice(), ());
+    }
+
+    for map in [&mut import, &mut require, &mut style] {
+        map.insert(b"default".as_slice(), ());
+    }
+
+    Conditions {
+        import,
+        require,
+        style,
+    }
+}
+
+fn runtime_bundle_options(custom_conditions: &[String]) -> BundleOptions {
+    BundleOptions {
+        target: Target::Bun,
+        packages: Packages::Bundle,
+        jsx: jsx::Pragma::default(),
+        extension_order: ExtensionOrder {
+            default: ExtensionOrderGroup {
+                default: owned_byte_list(DEFAULT_EXT_BUN),
+                esm: owned_byte_list(MODULE_EXT),
+            },
+            node_modules: ExtensionOrderGroup {
+                default: owned_byte_list(NM_EXT_BUN),
+                esm: owned_byte_list(NM_MODULE_EXT),
+            },
+            css: owned_byte_list(&[b".css"]),
+        },
+        conditions: build_conditions(custom_conditions),
+        external: ExternalModules::default(),
+        extra_cjs_extensions: Box::default(),
+        framework: None,
+        global_cache: GlobalCache::disable,
+        install: None,
+        load_package_json: true,
+        load_tsconfig_json: true,
+        main_field_extension_order: owned_byte_list(MAIN_FIELD_EXT),
+        main_fields: owned_byte_list(MAIN_FIELDS_BUN),
+        main_fields_is_default: true,
+        mark_builtins_as_external: false,
+        polyfill_node_globals: false,
+        install_preference: OfflineMode::Online,
+        preserve_symlinks: false,
+        rewrite_jest_for_tests: false,
+        tsconfig_override: None,
+        tsconfig_override_json: None,
+        production: false,
+        force_node_env: ForceNodeEnv::Unspecified,
+        output_dir: Box::default(),
+        root_dir: Box::default(),
+        public_path: Box::default(),
+        compile: false,
+        supports_multiple_outputs: false,
+        tree_shaking: false,
+        allow_runtime: false,
+    }
+}
+
+fn init_resolver_fs() -> *mut bun_resolver::fs::FileSystem {
+    static FS_INIT: Once = Once::new();
+    FS_INIT.call_once(|| {
+        let _ = bun_resolver::fs::FileSystem::init(None);
+    });
+    bun_resolver::fs::FileSystem::init(None).expect("bun_resolver FileSystem::init failed")
+}
+
+struct UpstreamResolver {
+    // Field order matters: `resolver` borrows `_log`, so `resolver` drops first.
+    resolver: bun_resolver::Resolver<'static>,
+    _log: Box<Log>,
+    arena: Arena,
+}
+
+impl UpstreamResolver {
+    fn new(custom_conditions: &[String]) -> Self {
+        let mut log = Box::new(Log::init());
+        let log_ptr = NonNull::from(&mut *log);
+        let fs = init_resolver_fs();
+        let opts = runtime_bundle_options(custom_conditions);
+        let mut resolver = bun_resolver::Resolver::init1(log_ptr, fs, opts);
+        // Match upstream runtime `jsc_hooks.rs`: `"main"` wins over `"module"`.
+        resolver.prefer_module_field = false;
+        // Start with a fresh view of the global dir/entries cache for each new Resolver.
+        resolver.clear_dir_caches();
+        Self {
+            resolver,
+            _log: log,
+            arena: Arena::new(),
+        }
+    }
+
+    fn with_ast_scope<R>(
+        &mut self,
+        f: impl FnOnce(&mut bun_resolver::Resolver<'static>) -> R,
+    ) -> R {
+        let mut ast = ASTMemoryAllocator::borrowing(&self.arena);
+        let _scope = ast.enter();
+        f(&mut self.resolver)
+    }
+
+    fn clear_log(&mut self) {
+        let log = self.resolver.log_mut();
+        log.msgs.clear();
+        log.errors = 0;
+        log.warnings = 0;
+    }
+
+    fn take_notes(&mut self) -> Vec<ResolveNote> {
+        let log = self.resolver.log_mut();
+        let notes = log.msgs.drain(..).filter_map(msg_to_note).collect();
+        log.errors = 0;
+        log.warnings = 0;
+        notes
+    }
+
+    fn bust_dir(&mut self, path: &str) -> bool {
+        let norm = normalize(path);
+        self.resolver.bust_dir_cache(norm.as_bytes())
+    }
+
+    fn bust_for_result(&mut self, result: &bun_resolver::Result, from_dir: &str) {
+        let path = String::from_utf8_lossy(result.path_pair.primary.text());
+        let _ = self.bust_dir(dirname(&path));
+        let _ = self.bust_dir(from_dir);
+    }
+
+    fn bust_for_miss(&mut self, from_dir: &str, spec: &str) -> bool {
+        let mut busted = self.bust_dir(from_dir);
+        if is_relative_or_absolute(spec) {
+            let joined = join(from_dir, spec);
+            busted |= self.bust_dir(&joined);
+            busted |= self.bust_dir(dirname(&joined));
+        }
+        busted
+    }
+}
+
+fn msg_to_note(msg: bun_ast::Msg) -> Option<ResolveNote> {
+    let loc = msg.data.location?;
+    let file = String::from_utf8_lossy(&loc.file).into_owned();
+    let line_text = loc
+        .line_text
+        .as_deref()
+        .map(|text| String::from_utf8_lossy(text).into_owned())
+        .unwrap_or_default();
+    let line = usize::try_from(loc.line.max(0)).unwrap_or(0);
+    let column = usize::try_from(loc.column.max(0)).unwrap_or(0);
+    let message = String::from_utf8_lossy(&msg.data.text).into_owned();
+    Some(ResolveNote {
+        file,
+        line_text,
+        line,
+        column,
+        message,
+    })
+}
+
+fn is_stale_file_result(result: &bun_resolver::Result) -> bool {
+    if result.flags.is_external() {
+        return false;
+    }
+    let path = String::from_utf8_lossy(result.path_pair.primary.text());
+    !is_file(&path)
+}
+
 pub struct Resolver {
-    custom_conditions: Rc<[String]>,
     experimental_stream_iter: bool,
+    inner: RefCell<UpstreamResolver>,
     object_modules: RefCell<HashMap<String, String>>,
     /// `mock.module()` replacements by resolved (or, for a missing file, normalized) path.
     mocked_files: RefCell<HashMap<String, String>>,
@@ -254,9 +419,6 @@ pub struct Resolver {
     /// Mock keys resolution ignores while `register_mock` looks up the real target.
     suspended_mocks: RefCell<Vec<String>>,
     next_object_module: Cell<u64>,
-    /// package.json contents by directory (`None` = no package.json there).
-    package_json: RefCell<HashMap<String, Option<Rc<Json>>>>,
-    package_errors: RefCell<HashMap<String, ResolveNote>>,
     notes: RefCell<Vec<ResolveNote>>,
     /// Found require() targets by importing directory and specifier (see `resolve`).
     required: RefCell<HashMap<String, String>>,
@@ -282,16 +444,14 @@ impl Resolver {
 
     pub fn with_conditions(conditions: Vec<String>) -> Self {
         Self {
-            custom_conditions: conditions.into(),
             experimental_stream_iter: false,
+            inner: RefCell::new(UpstreamResolver::new(&conditions)),
             object_modules: RefCell::new(HashMap::new()),
             mocked_files: RefCell::new(HashMap::new()),
             mock_targets: RefCell::new(HashMap::new()),
             mocked_builtins: RefCell::new(HashMap::new()),
             suspended_mocks: RefCell::new(Vec::new()),
             next_object_module: Cell::new(0),
-            package_json: RefCell::new(HashMap::new()),
-            package_errors: RefCell::new(HashMap::new()),
             notes: RefCell::new(Vec::new()),
             required: RefCell::new(HashMap::new()),
             generation: Cell::new(0),
@@ -399,10 +559,11 @@ impl Resolver {
         self.forget_required();
     }
 
-    /// Drop every remembered require() target: a path was added, removed or renamed, or the
-    /// plugin modules changed, so an earlier resolution may no longer be the one Bun would make.
+    /// Drop every remembered require() target and cached directory/package/tsconfig lookup:
+    /// a path was added, removed, edited or renamed, or the plugin modules changed.
     pub fn forget_required(&self) {
         self.required.borrow_mut().clear();
+        self.inner.borrow_mut().resolver.clear_dir_caches();
         self.generation.set(self.generation.get() + 1);
     }
 
@@ -440,17 +601,22 @@ impl Resolver {
             .map_or(resolved, Resolved::Builtin))
     }
 
+    fn resolve_plugin_or_builtin(&self, spec: &str, kind: Kind) -> Option<Resolved> {
+        if let Some(key) = self.active_mock(self.object_modules.borrow().get(spec)) {
+            return Some(Resolved::Builtin(key));
+        }
+        let name = self.builtin_name(spec)?;
+        // A builtin mock covers every import spelling; require() keeps the real builtin, as in Bun.
+        let mocked = (kind == Kind::Import)
+            .then(|| self.active_mock(self.mocked_builtins.borrow().get(&name)))
+            .flatten();
+        Some(Resolved::Builtin(mocked.unwrap_or(name)))
+    }
+
     fn resolve_unmocked(&self, spec: &str, from: &str, kind: Kind) -> Result<Resolved, String> {
         self.notes.borrow_mut().clear();
-        if let Some(key) = self.active_mock(self.object_modules.borrow().get(spec)) {
-            return Ok(Resolved::Builtin(key));
-        }
-        if let Some(name) = self.builtin_name(spec) {
-            // A builtin mock covers every import spelling; require() keeps the real builtin, as in Bun.
-            let mocked = (kind == Kind::Import)
-                .then(|| self.active_mock(self.mocked_builtins.borrow().get(&name)))
-                .flatten();
-            return Ok(Resolved::Builtin(mocked.unwrap_or(name)));
+        if let Some(resolved) = self.resolve_plugin_or_builtin(spec, kind) {
+            return Ok(resolved);
         }
         if spec.starts_with("node:") {
             return Err(format!("No such built-in module: {spec}"));
@@ -463,18 +629,12 @@ impl Resolver {
                 "Cannot resolve invalid data URL '{spec}' from '{from}'"
             ));
         }
-        let from_dir = if from.ends_with('/') {
-            from.trim_end_matches('/')
-        } else {
-            dirname(from)
-        };
-        let from_dir = if from_dir.is_empty() { "/" } else { from_dir };
+        let from_dir = directory_of(from);
         if kind == Kind::Import {
             return self.resolve_in(spec, from, from_dir, kind);
         }
-        // Callers re-resolve on every require(), and each resolution probes many paths, so a
-        // found target is kept until this process changes a path or a plugin module
-        // (`forget_required`). Failures are never kept.
+        // Callers re-resolve on every require(), so a found target is kept until this process
+        // changes a path or a plugin module (`forget_required`). Failures are never kept.
         let key = format!("{from_dir}\0{spec}");
         if let Some(path) = self.required.borrow().get(&key) {
             return Ok(Resolved::File(path.clone()));
@@ -511,261 +671,134 @@ impl Resolver {
         from_dir: &str,
         kind: Kind,
     ) -> Result<Resolved, String> {
-        if spec.starts_with("file:") {
-            let path = file_url_to_path(spec).ok_or_else(|| format!("Invalid file URL: {spec}"))?;
-            return self
-                .resolve_path(&path, kind)
-                .ok_or_else(|| not_found_module(spec, from));
+        let import_kind = match kind {
+            Kind::Import => ImportKind::Stmt,
+            Kind::Require => ImportKind::Require,
+        };
+        let target_spec: Cow<'_, str> = if spec.starts_with("file:") {
+            Cow::Owned(file_url_to_path(spec).ok_or_else(|| format!("Invalid file URL: {spec}"))?)
+        } else {
+            Cow::Borrowed(spec)
+        };
+
+        // Honor plugin/object-module and mocked-builtin overrides for `#imports` aliases
+        // before falling through to on-disk package resolution.
+        if target_spec.starts_with('#')
+            && (!self.object_modules.borrow().is_empty()
+                || (kind == Kind::Import && !self.mocked_builtins.borrow().is_empty()))
+            && let Some(mapped) = self.resolve_import_alias(from_dir, &target_spec, import_kind)
+            && let Some(resolved) = self.resolve_plugin_or_builtin(&mapped, kind)
+        {
+            return Ok(resolved);
         }
-        if is_relative_or_absolute(spec) {
-            let path = join(from_dir, spec);
-            return self
-                .resolve_path(&path, kind)
-                .ok_or_else(|| not_found_module(spec, from));
+
+        if let Some(resolved) = self.resolve_upstream(from_dir, &target_spec, import_kind, kind) {
+            return Ok(resolved);
         }
-        if spec.starts_with('#') {
-            return self
-                .resolve_imports_field(spec, from_dir, kind)
-                .ok_or_else(|| not_found_module(spec, from));
+
+        // If `from_dir` passes through a symlink, retry from its canonical directory so
+        // sibling isolated-store dependencies resolve from the real package root.
+        if let Ok(real_dir) = host::realpath(from_dir)
+            && real_dir != from_dir
+            && let Some(resolved) =
+                self.resolve_upstream(&real_dir, &target_spec, import_kind, kind)
+        {
+            return Ok(resolved);
         }
-        self.resolve_package(spec, from_dir, kind)
-            .or_else(|| {
-                let real_dir = host::realpath(from_dir).ok()?;
-                (real_dir != from_dir)
-                    .then(|| self.resolve_package(spec, &real_dir, kind))
-                    .flatten()
-            })
-            .ok_or_else(|| {
-                if spec.contains('/') {
-                    not_found_module(spec, from)
-                } else {
-                    format!("Cannot find package '{spec}' from '{from}'")
-                }
-            })
+
+        Err(not_found_error(spec, from))
+    }
+
+    fn resolve_import_alias(
+        &self,
+        from_dir: &str,
+        spec: &str,
+        import_kind: ImportKind,
+    ) -> Option<String> {
+        let mut inner = self.inner.borrow_mut();
+        let bytes = inner.with_ast_scope(|resolver| {
+            resolver.resolve_package_import_alias(from_dir.as_bytes(), spec.as_bytes(), import_kind)
+        })?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn resolve_upstream(
+        &self,
+        from_dir: &str,
+        spec: &str,
+        import_kind: ImportKind,
+        kind: Kind,
+    ) -> Option<Resolved> {
+        let mut inner = self.inner.borrow_mut();
+        inner.clear_log();
+        let attempt = inner.with_ast_scope(|resolver| {
+            resolver.resolve(from_dir.as_bytes(), spec.as_bytes(), import_kind)
+        });
+        let result = match attempt {
+            Ok(res) if is_stale_file_result(&res) => {
+                inner.bust_for_result(&res, from_dir);
+                inner.clear_log();
+                inner
+                    .with_ast_scope(|resolver| {
+                        resolver.resolve(from_dir.as_bytes(), spec.as_bytes(), import_kind)
+                    })
+                    .ok()?
+            }
+            Ok(res) => res,
+            Err(_) => self.retry_upstream_miss(&mut inner, from_dir, spec, import_kind)?,
+        };
+        drop(inner);
+        self.translate_result(result, kind)
+    }
+
+    fn retry_upstream_miss(
+        &self,
+        inner: &mut UpstreamResolver,
+        from_dir: &str,
+        spec: &str,
+        import_kind: ImportKind,
+    ) -> Option<bun_resolver::Result> {
+        let first_notes = inner.take_notes();
+        if !first_notes.is_empty() || !inner.bust_for_miss(from_dir, spec) {
+            self.notes.borrow_mut().extend(first_notes);
+            return None;
+        }
+        inner.clear_log();
+        match inner.with_ast_scope(|resolver| {
+            resolver.resolve(from_dir.as_bytes(), spec.as_bytes(), import_kind)
+        }) {
+            Ok(res) => Some(res),
+            Err(_) => {
+                self.notes.borrow_mut().extend(inner.take_notes());
+                None
+            }
+        }
+    }
+
+    fn translate_result(&self, result: bun_resolver::Result, kind: Kind) -> Option<Resolved> {
+        let text = String::from_utf8_lossy(result.path_pair.primary.text()).into_owned();
+        if result.flags.is_external() {
+            return self.resolve_plugin_or_builtin(&text, kind);
+        }
+        Some(Resolved::File(text))
     }
 
     pub fn notes(&self) -> Vec<ResolveNote> {
         self.notes.borrow().clone()
     }
 
-    /// Resolve an absolute path as a file or directory.
-    fn resolve_path(&self, path: &str, kind: Kind) -> Option<Resolved> {
-        self.resolve_file(path)
-            .or_else(|| self.resolve_directory(path, kind))
-            .map(Resolved::File)
-    }
-
-    fn resolve_file(&self, path: &str) -> Option<String> {
-        first_file(file_candidates(path))
-    }
-
-    fn resolve_directory(&self, dir: &str, kind: Kind) -> Option<String> {
-        if !is_dir(dir) {
-            return None;
-        }
-        if let Some(pkg) = self.package_json_in(dir)
-            && let Some(found) = self.resolve_main_fields(dir, &pkg, kind)
-        {
-            return Some(found);
-        }
-        self.resolve_index(dir)
-    }
-
-    fn resolve_index(&self, dir: &str) -> Option<String> {
-        first_file(index_candidates(dir).collect())
-    }
-
-    /// `main` field of a package without `exports`. Like Bun's runtime,
-    /// `module` is only a fallback for packages with no `main`.
-    fn resolve_main_fields(&self, dir: &str, pkg: &Json, kind: Kind) -> Option<String> {
-        let fields: &[&str] = match kind {
-            Kind::Import => &["main", "module"],
-            Kind::Require => &["main"],
-        };
-        for field in fields {
-            let Some(main) = pkg.get(*field).and_then(Json::as_str) else {
-                continue;
-            };
-            // The file probes, then `main/index.*`, in one batch and in that order.
-            let path = join(dir, main);
-            let mut candidates = file_candidates(&path);
-            candidates.extend(index_candidates(&path));
-            if let Some(found) = first_file(candidates) {
-                return Some(found);
-            }
-        }
-        None
-    }
-
-    fn resolve_package(&self, spec: &str, from_dir: &str, kind: Kind) -> Option<Resolved> {
-        let (name, subpath) = package_name(spec);
-        // A package can import itself by name through its own `exports`.
-        if let Some((pkg_dir, pkg)) = self.self_reference_package(name, from_dir) {
-            return self
-                .resolve_in_package(&pkg_dir, Some(&pkg), &subpath, kind)
-                .map(Resolved::File);
-        }
-        // `node_modules/<name>` in every ancestor, nearest first. One probe finds the next one
-        // that exists; a candidate that doesn't select the package continues the walk after it.
-        let candidates = package_candidates(from_dir, name);
-        let mut start = 0;
-        while let Some(found) = host::probe(&candidates[start..], ProbeKind::Directory) {
-            let candidate = &candidates[start + found];
-            match self.resolve_package_candidate(candidate, &subpath, kind) {
-                PackageCandidate::Selected(selected) => return selected.map(Resolved::File),
-                PackageCandidate::Unresolved => start += found + 1,
-            }
-        }
-        None
-    }
-
-    /// Package selection in `dir`, an existing directory.
-    fn resolve_package_candidate(&self, dir: &str, subpath: &str, kind: Kind) -> PackageCandidate {
-        let pkg = self.package_json_in(dir);
-        let found = self.resolve_in_package(dir, pkg.as_deref(), subpath, kind);
-        // Exports select this package even when its chosen target cannot resolve.
-        // Bun still searches ancestors for unresolved legacy main/index lookups.
-        if found.is_some() || pkg.as_deref().and_then(package_exports).is_some() {
-            return PackageCandidate::Selected(found);
-        }
-        PackageCandidate::Unresolved
-    }
-
-    fn self_reference_package(&self, name: &str, from_dir: &str) -> Option<(String, Rc<Json>)> {
-        let (pkg_dir, pkg) = self.nearest_package_json(from_dir)?;
-        if pkg.get("name").and_then(Json::as_str) != Some(name) || package_exports(&pkg).is_none() {
-            return None;
-        }
-        Some((pkg_dir, pkg))
-    }
-
-    fn resolve_in_package(
-        &self,
-        pkg_dir: &str,
-        pkg: Option<&Json>,
-        subpath: &str,
-        kind: Kind,
-    ) -> Option<String> {
-        if let Some(exports) = pkg.and_then(package_exports) {
-            return resolve_exports(pkg_dir, exports, subpath, kind, &self.custom_conditions)
-                .filter(|p| is_file(p));
-        }
-        if subpath == "." {
-            if let Some(found) = pkg.and_then(|p| self.resolve_main_fields(pkg_dir, p, kind)) {
-                return Some(found);
-            }
-            return self.resolve_index(pkg_dir);
-        }
-        let path = join(pkg_dir, subpath);
-        match self.resolve_path(&path, kind)? {
-            Resolved::File(f) => Some(f),
-            Resolved::Builtin(_) => None,
-        }
-    }
-
-    /// `#internal` specifiers via the nearest package.json `imports` field.
-    fn resolve_imports_field(&self, spec: &str, from_dir: &str, kind: Kind) -> Option<Resolved> {
-        let (pkg_dir, pkg) = self.nearest_package_json(from_dir)?;
-        let imports = pkg.get("imports")?.as_object()?;
-        let target = match_subpath_map(
-            imports,
-            spec,
-            kind,
-            TargetMap::Imports,
-            &self.custom_conditions,
-        )
-        .into_path()?;
-        if target.starts_with("./") {
-            return Some(Resolved::File(join(&pkg_dir, &target)))
-                .filter(|r| matches!(r, Resolved::File(p) if is_file(p)));
-        }
-        // An import map entry may point at a package or built-in.
-        self.resolve(&target, &format!("{pkg_dir}/"), kind).ok()
-    }
-
-    pub fn package_json_in(&self, dir: &str) -> Option<Rc<Json>> {
-        if let Some(cached) = self.package_json.borrow().get(dir) {
-            if let Some(note) = self.package_errors.borrow().get(dir) {
-                self.notes.borrow_mut().push(note.clone());
-            }
-            return cached.clone();
-        }
-        let parsed = self.read_package_json(dir).map(Rc::new);
-        self.package_json
-            .borrow_mut()
-            .insert(dir.to_owned(), parsed.clone());
-        parsed
-    }
-
-    fn read_package_json(&self, dir: &str) -> Option<Json> {
-        let file = format!("{dir}/package.json");
-        let text = fs::read_to_string(&file).ok()?;
-        match serde_json::from_str::<Json>(&text) {
-            Ok(value) => Some(value),
-            Err(error) => {
-                let prefix = if error.is_eof() {
-                    text.trim_end()
-                } else {
-                    &text
-                };
-                let line = if error.is_eof() {
-                    prefix.lines().count().max(1)
-                } else {
-                    error.line()
-                };
-                let line_text = prefix
-                    .lines()
-                    .nth(line.saturating_sub(1))
-                    .unwrap_or("")
-                    .to_owned();
-                let column = if error.is_eof() {
-                    line_text.len() + 1
-                } else {
-                    error.column()
-                };
-                let message = if error.is_eof() {
-                    "Unexpected end of file".to_owned()
-                } else {
-                    error.to_string()
-                };
-                let note = ResolveNote {
-                    file,
-                    line_text,
-                    line,
-                    column,
-                    message,
-                };
-                self.notes.borrow_mut().push(note.clone());
-                self.package_errors
-                    .borrow_mut()
-                    .insert(dir.to_owned(), note);
-                None
-            }
-        }
-    }
-
-    /// Nearest package.json at or above `dir`.
-    pub fn nearest_package_json(&self, dir: &str) -> Option<(String, Rc<Json>)> {
-        let mut dir = dir.to_owned();
-        loop {
-            if let Some(pkg) = self.package_json_in(&dir) {
-                return Some((dir, pkg));
-            }
-            if dir == "/" || dir.is_empty() || dir == "." {
-                return None;
-            }
-            dir = dirname(&dir).to_owned();
-        }
-    }
-
     /// The `type` field governing a file: `Some(true)` for "module",
     /// `Some(false)` for "commonjs", `None` when unspecified.
     pub fn package_type_is_module(&self, file: &str) -> Option<bool> {
-        let (_, pkg) = self.nearest_package_json(dirname(file))?;
-        match pkg.get("type").and_then(Json::as_str)? {
-            "module" => Some(true),
-            "commonjs" => Some(false),
-            _ => None,
+        let dir = normalize(dirname(file));
+        let mut inner = self.inner.borrow_mut();
+        let info = inner
+            .with_ast_scope(|resolver| resolver.read_dir_info(dir.as_bytes()))
+            .ok()??;
+        match info.package_json_for_module_type?.module_type {
+            ModuleType::Esm => Some(true),
+            ModuleType::Cjs => Some(false),
+            ModuleType::Unknown => None,
         }
     }
 }
@@ -794,244 +827,15 @@ fn is_relative_or_absolute(spec: &str) -> bool {
         || spec == ".."
 }
 
-fn not_found_module(spec: &str, from: &str) -> String {
-    format!("Cannot find module '{spec}' from '{from}'")
-}
-
-/// Split `@scope/pkg/sub/path` into (`@scope/pkg`, `./sub/path`).
-fn package_name(spec: &str) -> (&str, String) {
-    let mut slashes = spec.match_indices('/').map(|(i, _)| i);
-    let end = if spec.starts_with('@') {
-        slashes.nth(1)
-    } else {
-        slashes.next()
-    };
-    match end {
-        Some(i) => (&spec[..i], format!(".{}", &spec[i..])),
-        None => (spec, ".".to_owned()),
-    }
-}
-
-fn builtin_condition(kind: Kind, condition: &str) -> bool {
-    match kind {
-        Kind::Import => matches!(condition, "bun" | "node" | "import" | "default"),
-        Kind::Require => matches!(condition, "bun" | "node" | "require" | "default"),
-    }
-}
-
-fn package_exports(pkg: &Json) -> Option<&Json> {
-    pkg.get("exports").filter(|exports| !exports.is_null())
-}
-
-enum PackageCandidate {
-    Unresolved,
-    Selected(Option<String>),
-}
-
-#[derive(Clone, Copy)]
-enum TargetMap {
-    Exports,
-    Imports,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum PackageTarget {
-    Unmatched,
-    Null,
-    Invalid,
-    Path(String),
-}
-
-impl PackageTarget {
-    fn into_path(self) -> Option<String> {
-        match self {
-            Self::Path(path) => Some(path),
-            Self::Unmatched | Self::Null | Self::Invalid => None,
-        }
-    }
-}
-
-/// Node's PACKAGE_EXPORTS_RESOLVE.
-fn resolve_exports(
-    pkg_dir: &str,
-    exports: &Json,
-    subpath: &str,
-    kind: Kind,
-    custom_conditions: &[String],
-) -> Option<String> {
-    let is_subpath_map = exports
-        .as_object()
-        .is_some_and(|map| map.keys().next().is_some_and(|k| k.starts_with('.')));
-    let target = if is_subpath_map {
-        match_subpath_map(
-            exports.as_object()?,
-            subpath,
-            kind,
-            TargetMap::Exports,
-            custom_conditions,
-        )
-    } else if subpath == "." {
-        resolve_target(exports, kind, None, TargetMap::Exports, custom_conditions)
-    } else {
-        return None;
-    };
-    Some(join(pkg_dir, &target.into_path()?))
-}
-
-/// Match exact keys before patterns, ordered by prefix length then full key length.
-fn match_subpath_map(
-    map: &serde_json::Map<String, Json>,
-    key: &str,
-    kind: Kind,
-    target_map: TargetMap,
-    custom_conditions: &[String],
-) -> PackageTarget {
-    if let Some(target) = map.get(key).filter(|_| !key.contains('*')) {
-        return resolve_target(target, kind, None, target_map, custom_conditions);
-    }
-    let mut best: Option<(&str, &Json, &str)> = None;
-    for (pattern, target) in map {
-        let Some((prefix, suffix)) = pattern.split_once('*') else {
-            continue;
-        };
-        if suffix.contains('*')
-            || !key.starts_with(prefix)
-            || !key.ends_with(suffix)
-            || key.len() <= prefix.len() + suffix.len()
-        {
-            continue;
-        }
-        let captured = &key[prefix.len()..key.len() - suffix.len()];
-        if best
-            .as_ref()
-            .is_none_or(|(p, _, _)| pattern_priority(pattern) > pattern_priority(p))
-        {
-            best = Some((pattern, target, captured));
-        }
-    }
-    if let Some((_, target, captured)) = best {
-        return resolve_pattern_target(target, captured, kind, target_map, custom_conditions);
-    }
-    // Legacy folder mappings: "./dir/": "./lib/dir/".
-    let folder = map
-        .iter()
-        .filter(|(k, _)| k.ends_with('/') && key.starts_with(k.as_str()))
-        .max_by_key(|(k, _)| k.len());
-    let Some((folder, target)) = folder else {
-        return PackageTarget::Unmatched;
-    };
-    match resolve_target(target, kind, None, target_map, custom_conditions) {
-        PackageTarget::Path(path) => PackageTarget::Path(format!("{path}{}", &key[folder.len()..])),
-        other => other,
-    }
-}
-
-fn resolve_pattern_target(
-    target: &Json,
-    captured: &str,
-    kind: Kind,
-    target_map: TargetMap,
-    custom_conditions: &[String],
-) -> PackageTarget {
-    if invalid_target_segments(captured) {
-        return PackageTarget::Invalid;
-    }
-    resolve_target(target, kind, Some(captured), target_map, custom_conditions)
-}
-
-fn pattern_priority(pattern: &str) -> (usize, usize) {
-    (pattern.find('*').unwrap_or(pattern.len()), pattern.len())
-}
-
-fn resolve_target(
-    target: &Json,
-    kind: Kind,
-    captured: Option<&str>,
-    target_map: TargetMap,
-    custom_conditions: &[String],
-) -> PackageTarget {
-    match target {
-        Json::Null => PackageTarget::Null,
-        Json::String(path) => resolve_string_target(path, captured, target_map),
-        Json::Array(items) => {
-            resolve_target_array(items, kind, captured, target_map, custom_conditions)
-        }
-        Json::Object(map) => {
-            resolve_target_conditions(map, kind, captured, target_map, custom_conditions)
-        }
-        _ => PackageTarget::Invalid,
-    }
-}
-
-fn resolve_string_target(
-    path: &str,
-    captured: Option<&str>,
-    target_map: TargetMap,
-) -> PackageTarget {
-    let path = match captured {
-        Some(captured) => path.replace('*', captured),
-        None => path.to_owned(),
-    };
-    if let Some(relative) = path.strip_prefix("./") {
-        return if invalid_target_segments(relative) {
-            PackageTarget::Invalid
-        } else {
-            PackageTarget::Path(path)
-        };
-    }
-    if matches!(target_map, TargetMap::Exports) || is_relative_or_absolute(&path) || path.is_empty()
+fn not_found_error(spec: &str, from: &str) -> String {
+    if is_relative_or_absolute(spec)
+        || spec.starts_with("file:")
+        || spec.starts_with('#')
+        || spec.contains('/')
     {
-        return PackageTarget::Invalid;
+        return format!("Cannot find module '{spec}' from '{from}'");
     }
-    PackageTarget::Path(path)
-}
-
-fn invalid_target_segments(path: &str) -> bool {
-    percent_decode(path)
-        .split(['/', '\\'])
-        .any(|part| part == "." || part == ".." || part.eq_ignore_ascii_case("node_modules"))
-}
-
-fn resolve_target_array(
-    items: &[Json],
-    kind: Kind,
-    captured: Option<&str>,
-    target_map: TargetMap,
-    custom_conditions: &[String],
-) -> PackageTarget {
-    if items.is_empty() {
-        return PackageTarget::Null;
-    }
-    let mut last = PackageTarget::Unmatched;
-    for target in items {
-        match resolve_target(target, kind, captured, target_map, custom_conditions) {
-            PackageTarget::Path(path) => return PackageTarget::Path(path),
-            PackageTarget::Unmatched => (),
-            other => last = other,
-        }
-    }
-    last
-}
-
-fn resolve_target_conditions(
-    map: &serde_json::Map<String, Json>,
-    kind: Kind,
-    captured: Option<&str>,
-    target_map: TargetMap,
-    custom_conditions: &[String],
-) -> PackageTarget {
-    map.iter()
-        .filter(|(condition, _)| {
-            builtin_condition(kind, condition)
-                || custom_conditions.iter().any(|custom| custom == *condition)
-        })
-        .find_map(|(_, target)| {
-            match resolve_target(target, kind, captured, target_map, custom_conditions) {
-                PackageTarget::Unmatched => None,
-                selected => Some(selected),
-            }
-        })
-        .unwrap_or(PackageTarget::Unmatched)
+    format!("Cannot find package '{spec}' from '{from}'")
 }
 
 #[cfg(test)]
@@ -1040,18 +844,16 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(package_name("lodash"), ("lodash", ".".to_owned()));
-        assert_eq!(
-            package_name("lodash/fp/map"),
-            ("lodash", "./fp/map".to_owned())
-        );
-        assert_eq!(package_name("@a/b/c"), ("@a/b", "./c".to_owned()));
         assert_eq!(normalize("/a/./b/../c//d"), "/a/c/d");
         assert_eq!(dirname("/a/b.js"), "/a");
         assert_eq!(dirname("/b.js"), "/");
+        assert_eq!(builtin_name("fs"), Some("node:fs".into()));
+        assert_eq!(builtin_name("node:fs"), Some("node:fs".into()));
+        assert_eq!(builtin_name("bun:test"), Some("bun:test".into()));
+        assert_eq!(builtin_name("lodash"), None);
     }
 }
 
 #[cfg(test)]
 #[path = "resolve_tests.rs"]
-mod package_tests;
+mod resolve_tests;

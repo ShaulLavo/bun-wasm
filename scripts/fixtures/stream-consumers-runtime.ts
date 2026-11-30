@@ -52,7 +52,7 @@ export function runOwned(command: string, args: string[], timeout = 4000) {
 export function sourceModuleTools(scratch: string) {
   const resolver = readFileSync(join(sourceRoot, "crates/bunwasm-runtime/src/resolve.rs"), "utf8");
   const modules = readFileSync(join(sourceRoot, "crates/bunwasm-runtime/src/modules.rs"), "utf8");
-  const tables = resolver.slice(resolver.indexOf("pub const NODE_BUILTINS:"), resolver.indexOf("/// Extensions probed"));
+  const tables = resolver.slice(resolver.indexOf("pub const NODE_BUILTINS:"), resolver.indexOf("pub fn builtin_name("));
   const builtin = resolver.slice(resolver.indexOf("pub fn builtin_name("), resolver.indexOf("/// Lexically normalize"));
   const wrapper = modules.slice(modules.indexOf("fn is_plain_identifier("), modules.indexOf("/// ESM source for a module file:"));
   if (!tables || !builtin || !wrapper) throw new Error("Missing production module functions");

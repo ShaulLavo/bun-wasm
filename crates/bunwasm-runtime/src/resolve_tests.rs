@@ -286,15 +286,23 @@ fn unmatched_conditions_and_array_fallbacks_are_preserved() {
         r#"{"browser":null,"default":"./fallback.js"}"#,
         r#"{"bun":{"browser":null},"default":"./fallback.js"}"#,
         r#"{"default":"./fallback.js","bun":null}"#,
-        r#"[null,"./fallback.js"]"#,
-        r#"[42,"./fallback.js"]"#,
-        r#"[true,"./fallback.js"]"#,
-        r#"[{"bun":null},"./fallback.js"]"#,
+        r#"[{"browser":"./missing.js"},"./fallback.js"]"#,
         r#"{"bun":[{"browser":null}],"default":"./fallback.js"}"#,
     ] {
         let fixture = target_fixture(target);
         fixture.resolves("p", "index.ts", "node_modules/p/fallback.js");
         fixture.resolves("#target", "index.ts", "fallback.js");
+    }
+    // Native Bun rejects non-string/null/matched-null array entries rather than falling through.
+    for target in [
+        r#"[null,"./fallback.js"]"#,
+        r#"[42,"./fallback.js"]"#,
+        r#"[true,"./fallback.js"]"#,
+        r#"[{"bun":null},"./fallback.js"]"#,
+    ] {
+        let fixture = target_fixture(target);
+        fixture.rejects("p", "index.ts");
+        fixture.rejects("#target", "index.ts");
     }
 }
 
@@ -333,18 +341,11 @@ fn import_and_require_conditions_keep_manifest_order() {
 }
 
 #[test]
-fn invalid_target_arrays_fall_back_but_conditions_do_not() {
+fn invalid_targets_in_arrays_and_conditions_are_rejected() {
     for target in [
         r#"["../outside.js","./fallback.js"]"#,
         r#"["./nested/../fallback.js","./fallback.js"]"#,
         r#"["./node_modules/hidden.js","./fallback.js"]"#,
-    ] {
-        let fixture = target_fixture(target);
-        fixture.file("node_modules/outside.js");
-        fixture.resolves("p", "index.ts", "node_modules/p/fallback.js");
-        fixture.resolves("#target", "index.ts", "fallback.js");
-    }
-    for target in [
         r#"{"bun":"./nested/../fallback.js","default":"./fallback.js"}"#,
         r#"{"bun":"../outside.js","default":"./fallback.js"}"#,
     ] {
@@ -393,24 +394,21 @@ fn pattern_captures_flow_through_import_and_require_conditions() {
 }
 
 #[test]
-fn patterns_require_one_star_and_nonempty_captures() {
+fn patterns_match_upstream_bun_star_rules_and_reject_empty_captures() {
     let fixture = Fixture::new();
     fixture.write(
         "node_modules/p/package.json",
         r#"{"exports":{
-        "./feature/*b*":"./wrong.js",
+        "./feature/*b*":"./matched.js",
         "./feature/*":"./general/*.js",
         "./empty/*.js":"./empty/*.js"
     }}"#,
     );
-    fixture.file("node_modules/p/wrong.js");
+    fixture.file("node_modules/p/matched.js");
     fixture.file("node_modules/p/general/axb*.js");
     fixture.file("node_modules/p/empty/.js");
-    fixture.resolves(
-        "p/feature/axb*",
-        "index.ts",
-        "node_modules/p/general/axb*.js",
-    );
+    // Native Bun matches the `./feature/*b*` key for `p/feature/axb*`.
+    fixture.resolves("p/feature/axb*", "index.ts", "node_modules/p/matched.js");
     fixture.rejects("p/empty/.js", "index.ts");
 }
 
@@ -812,5 +810,88 @@ fn canonicalizes_isolated_store_symlinks_for_transitive_dependencies() {
     assert_eq!(
         resolver.resolve("is-number", &symlink_entry, Kind::Require),
         Ok(Resolved::File(canonical_num))
+    );
+}
+
+#[test]
+fn tsconfig_paths_and_base_url_resolve_aliases() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "tsconfig.json",
+        r#"{
+  "compilerOptions": {
+    "baseUrl": "./src",
+    "paths": {
+      "@/*": ["./*"],
+      "@multi/*": ["./missing/*", "./features/*"],
+      "app-config": ["./config.ts"]
+    }
+  }
+}"#,
+    );
+    fixture.file("src/utils/math.ts");
+    fixture.file("src/features/widget.tsx");
+    fixture.file("src/config.ts");
+    fixture.file("src/base_only.ts");
+    fixture.file("src/nested/entry.ts");
+
+    fixture.resolves("@/utils/math", "src/nested/entry.ts", "src/utils/math.ts");
+    fixture.resolves(
+        "@multi/widget",
+        "src/nested/entry.ts",
+        "src/features/widget.tsx",
+    );
+    fixture.resolves("app-config", "src/nested/entry.ts", "src/config.ts");
+    fixture.resolves("base_only", "src/nested/entry.ts", "src/base_only.ts");
+}
+
+#[test]
+fn manifest_and_tsconfig_mutations_take_effect_after_forget_required() {
+    let fixture = Fixture::new();
+    fixture.write("package.json", r#"{"type":"commonjs"}"#);
+    fixture.write("node_modules/p/package.json", r#"{"exports":"./v1.js"}"#);
+    fixture.file("node_modules/p/v1.js");
+    fixture.file("node_modules/p/v2.js");
+    fixture.write(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@alias/*":["./v1/*"]}}}"#,
+    );
+    fixture.file("v1/mod.ts");
+    fixture.file("v2/mod.ts");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(resolver.package_type_is_module(&from), Some(false));
+    assert_eq!(
+        resolver.resolve("p", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/p/v1.js")))
+    );
+    assert_eq!(
+        resolver.resolve("@alias/mod", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("v1/mod.ts")))
+    );
+
+    // Mutate package.json ("type" and exports) and tsconfig.json paths, then invalidate.
+    fixture.write("package.json", r#"{"type":"module"}"#);
+    fixture.write("node_modules/p/package.json", r#"{"exports":"./v2.js"}"#);
+    fixture.write(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@alias/*":["./v2/*"]}}}"#,
+    );
+    resolver.forget_required();
+
+    assert_eq!(resolver.package_type_is_module(&from), Some(true));
+    assert_eq!(
+        resolver.resolve("p", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/p/v2.js")))
+    );
+    assert_eq!(
+        resolver.resolve("p", &from, Kind::Require),
+        Ok(Resolved::File(fixture.path("node_modules/p/v2.js")))
+    );
+    assert_eq!(
+        resolver.resolve("@alias/mod", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("v2/mod.ts")))
     );
 }
