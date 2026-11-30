@@ -302,23 +302,9 @@ fn init_resolver_fs() -> *mut bun_resolver::fs::FileSystem {
     bun_resolver::fs::FileSystem::init(None).expect("bun_resolver FileSystem::init failed")
 }
 
-#[cfg(not(target_os = "wasi"))]
-fn lock_native_resolver() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[cfg(target_os = "wasi")]
-struct NativeResolveGuard;
-
-#[cfg(target_os = "wasi")]
-fn lock_native_resolver() -> NativeResolveGuard {
-    NativeResolveGuard
-}
-
 struct UpstreamResolver {
     // Field order matters: `resolver` borrows `_log`, so `resolver` drops first.
-    resolver: bun_resolver::Resolver<'static>,
+    resolver: bun_resolver::RefreshableResolver<'static>,
     _log: Box<Log>,
 }
 
@@ -328,10 +314,9 @@ impl UpstreamResolver {
         let log_ptr = NonNull::from(&mut *log);
         let fs = init_resolver_fs();
         let opts = runtime_bundle_options(custom_conditions);
-        let mut resolver = bun_resolver::Resolver::init1(log_ptr, fs, opts);
+        let mut resolver = bun_resolver::RefreshableResolver::init(log_ptr, fs, opts);
         // Match upstream runtime `jsc_hooks.rs`: `"main"` wins over `"module"`.
-        resolver.prefer_module_field = false;
-        resolver.bump_generation();
+        resolver.set_prefer_module_field(false);
         Self {
             resolver,
             _log: log,
@@ -340,7 +325,7 @@ impl UpstreamResolver {
 
     fn with_ast_scope<R>(
         &mut self,
-        f: impl FnOnce(&mut bun_resolver::Resolver<'static>) -> R,
+        f: impl FnOnce(&mut bun_resolver::RefreshableResolver<'static>) -> R,
     ) -> R {
         let arena = Arena::new();
         let mut ast = ASTMemoryAllocator::borrowing(&arena);
@@ -541,7 +526,6 @@ impl Resolver {
     /// a path was added, removed, edited or renamed, or the plugin modules changed.
     pub fn forget_required(&self) {
         self.required.borrow_mut().clear();
-        let _native_guard = lock_native_resolver();
         self.inner.borrow_mut().resolver.bump_generation();
         self.generation.set(self.generation.get() + 1);
     }
@@ -660,7 +644,6 @@ impl Resolver {
             Cow::Borrowed(spec)
         };
 
-        let _native_guard = lock_native_resolver();
         // Refresh cached directory listings and manifests in place so external
         // filesystem mutations and repeated malformed-manifest diagnostics are
         // always observed without leaking cache slots.
@@ -728,7 +711,7 @@ impl Resolver {
         let mut inner = self.inner.borrow_mut();
         inner.clear_log();
         let result = match inner.with_ast_scope(|resolver| {
-            resolver.resolve(from_dir.as_bytes(), spec.as_bytes(), import_kind)
+            resolver.resolve_owned(from_dir.as_bytes(), spec.as_bytes(), import_kind)
         }) {
             Ok(res) => res,
             Err(_) => {
@@ -743,9 +726,9 @@ impl Resolver {
         self.translate_result(result, kind)
     }
 
-    fn translate_result(&self, result: bun_resolver::Result, kind: Kind) -> Option<Resolved> {
-        let text = String::from_utf8_lossy(result.path_pair.primary.text()).into_owned();
-        if result.flags.is_external() {
+    fn translate_result(&self, result: bun_resolver::ResolvedPath, kind: Kind) -> Option<Resolved> {
+        let text = String::from_utf8_lossy(&result.path).into_owned();
+        if result.is_external {
             return self.resolve_plugin_or_builtin(&text, kind);
         }
         Some(Resolved::File(text))
@@ -759,13 +742,11 @@ impl Resolver {
     /// `Some(false)` for "commonjs", `None` when unspecified.
     pub fn package_type_is_module(&self, file: &str) -> Option<bool> {
         let dir = normalize(dirname(file));
-        let _native_guard = lock_native_resolver();
         let mut inner = self.inner.borrow_mut();
         inner.resolver.bump_generation();
-        let info = inner
-            .with_ast_scope(|resolver| resolver.read_dir_info(dir.as_bytes()))
-            .ok()??;
-        match info.package_json_for_module_type?.module_type {
+        let module_type =
+            inner.with_ast_scope(|resolver| resolver.package_module_type(dir.as_bytes()))?;
+        match module_type {
             ModuleType::Esm => Some(true),
             ModuleType::Cjs => Some(false),
             ModuleType::Unknown => None,

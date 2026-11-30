@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -105,6 +105,25 @@ try {
   );
   assert.equal(Bun.resolveSync("./sub/order", freshFrom), join(root, "fresh-app/sub/order.ts"));
   console.log("fresh additions and extension priority: ok");
+
+  // 3b. Case-only rename and file-to-directory replacement refresh stale directory entries
+  write("fresh-app/Case.ts", "export const c = 'upper';\n");
+  write("fresh-app/change", "not a directory\n");
+  assert.equal(Bun.resolveSync("./Case.ts", freshFrom), join(root, "fresh-app/Case.ts"));
+  assert.throws(() => Bun.resolveSync("./change/child.ts", freshFrom));
+
+  renameSync(join(root, "fresh-app/Case.ts"), join(root, "fresh-app/case.ts"));
+  rmSync(join(root, "fresh-app/change"));
+  write("fresh-app/change/child.ts", "export const child = true;\n");
+
+  const renamed = Bun.resolveSync("./case.ts", freshFrom);
+  assert.equal(renamed, join(root, "fresh-app/case.ts"));
+  assert.equal(existsSync(renamed), true);
+  assert.equal(
+    Bun.resolveSync("./change/child.ts", freshFrom),
+    join(root, "fresh-app/change/child.ts"),
+  );
+  console.log("case rename and file-to-dir replacement: ok");
 
   // 4. Repeated invalidation and manifest edits keep linear memory bounded
   const pkgCount = 30;

@@ -1,4 +1,5 @@
 tsconfig paths and baseUrl: ok
 manifest and tsconfig invalidation: ok
 fresh additions and extension priority: ok
+case rename and file-to-dir replacement: ok
 bounded invalidation memory: ok

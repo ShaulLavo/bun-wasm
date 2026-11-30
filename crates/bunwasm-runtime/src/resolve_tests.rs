@@ -1062,3 +1062,52 @@ fn directory_delete_recreate_and_tsconfig_extends_stay_fresh() {
         Ok(Resolved::File(fixture.path("v2/item.ts")))
     );
 }
+
+#[test]
+fn case_only_rename_and_file_to_directory_replacement_refresh_cleanly() {
+    let fixture = Fixture::new();
+    fixture.file("Case.ts");
+    fixture.file("change");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    assert_eq!(
+        resolver.resolve("./Case.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Case.ts")))
+    );
+    assert!(
+        resolver
+            .resolve("./change/child.ts", &from, Kind::Import)
+            .is_err()
+    );
+
+    fs::rename(fixture.path("Case.ts"), fixture.path("case.ts")).unwrap();
+    fs::remove_file(fixture.path("change")).unwrap();
+    fixture.file("change/child.ts");
+
+    assert_eq!(
+        resolver.resolve("./case.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("case.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("./change/child.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("change/child.ts")))
+    );
+
+    // Directory replaced back by a file and then back to a directory.
+    fs::remove_dir_all(fixture.path("change")).unwrap();
+    fixture.file("change");
+    assert!(
+        resolver
+            .resolve("./change/child.ts", &from, Kind::Import)
+            .is_err()
+    );
+    fs::remove_file(fixture.path("change")).unwrap();
+    fixture.file("change/child.ts");
+    assert_eq!(
+        resolver.resolve("./change/child.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("change/child.ts")))
+    );
+}
