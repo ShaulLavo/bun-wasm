@@ -201,8 +201,9 @@ fn evaluates(flag: &str) -> bool {
         || matches!(short_with_value(flag), Some((b'e' | b'p', _)))
 }
 
-/// If `flag` is `--eval`/`--print` or a short chain reaching `-e`/`-p`, returns
-/// `(is_print, inline_value)` where `None` means the code is in the next argument.
+/// If `flag` is `--eval`/`--print` or a short chain reaching `-e`/`-p` (without an earlier `-v`
+/// or `-h` short flag taking precedence), returns `(is_print, inline_value)` where `None` means
+/// the code is in the next argument.
 #[allow(dead_code)]
 pub fn eval_or_print(flag: &str) -> Option<(bool, Option<&str>)> {
     if let Some(rest) = flag.strip_prefix("--eval=") {
@@ -221,13 +222,35 @@ pub fn eval_or_print(flag: &str) -> Option<(bool, Option<&str>)> {
     if !matches!(letter, b'e' | b'p') {
         return None;
     }
+    let pos = flag[1..].bytes().position(|b| b == letter)?;
+    if flag[1..1 + pos].bytes().any(|b| matches!(b, b'v' | b'h')) {
+        return None;
+    }
     let is_print = letter == b'p';
     if next {
         return Some((is_print, None));
     }
-    let pos = flag[1..].bytes().position(|b| b == letter)?;
     let tail = &flag[2 + pos..];
     Some((is_print, Some(tail.strip_prefix('=').unwrap_or(tail))))
+}
+
+/// If `flag` is a Bun short flag chain whose first terminal flag before any value-taking short
+/// is `-v` or `-h`, returns that byte (`b'v'` or `b'h'`).
+#[allow(dead_code)]
+pub fn short_version_or_help(flag: &str) -> Option<u8> {
+    let shorts = flag.strip_prefix('-')?.as_bytes();
+    if shorts.first().is_none_or(|first| *first == b'-') {
+        return None;
+    }
+    for short in shorts {
+        if matches!(short, b'v' | b'h') {
+            return Some(*short);
+        }
+        if SHORT_WITH_VALUE.contains(short) || !SHORT_WITHOUT_VALUE.contains(short) {
+            return None;
+        }
+    }
+    None
 }
 
 /// Whether `flag` is one of Bun's whose value is the next argument.
@@ -332,30 +355,40 @@ const NON_SCRIPT_BUILTINS: &[&str] = &[
     "whoami",
 ];
 
+/// Mirrors `vendor/bun/src/lint/driver/args.rs` optionator short-flag parsing for a single
+/// standalone flag token (`lint` and `fmt` require `=` before an inline value).
 #[allow(dead_code)]
-fn is_lint_short_flag(flag: &str) -> bool {
-    let bytes = &flag.as_bytes()[1..];
-    for (idx, &b) in bytes.iter().enumerate() {
-        match b {
-            b'v' | b'h' => continue,
-            b'p' | b'c' | b'f' | b'o' => return idx + 1 < bytes.len(),
-            _ => return false,
-        }
+fn is_optionator_short_flag(flag: &str, bools: &[u8], values: &[u8], allow_c_eq: bool) -> bool {
+    let rest = &flag.as_bytes()[1..];
+    if !rest.first().is_some_and(u8::is_ascii_alphabetic) {
+        return false;
     }
-    true
-}
-
-#[allow(dead_code)]
-fn is_fmt_short_flag(flag: &str) -> bool {
-    let bytes = &flag.as_bytes()[1..];
-    for (idx, &b) in bytes.iter().enumerate() {
-        match b {
-            b'c' | b'l' | b'u' | b'w' | b'v' | b'h' => continue,
-            b'f' => return idx + 1 < bytes.len(),
-            _ => return false,
-        }
+    if allow_c_eq && rest.starts_with(b"c=") {
+        return true;
     }
-    true
+    let name_len = rest
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-')
+        .count();
+    let (name, tail) = rest.split_at(name_len);
+    let value = match tail {
+        [] => None,
+        [b'=', val @ ..] => Some(val),
+        _ => return false,
+    };
+    let Some((&last, prefix)) = name.split_last() else {
+        return false;
+    };
+    if !prefix.iter().all(|b| bools.contains(b)) {
+        return false;
+    }
+    if values.contains(&last) {
+        return value.is_some();
+    }
+    if bools.contains(&last) {
+        return value.is_none_or(|v| v == b"true" || v == b"false");
+    }
+    false
 }
 
 /// Whether `flag`, directly before `command` (`check`, `lint`, `fmt`), is a short flag
@@ -368,8 +401,8 @@ pub fn is_flag_of_tool(command: &str, flag: &str) -> bool {
     }
     match command {
         "check" => matches!(short_with_value(flag), Some((b'p', _))),
-        "lint" => is_lint_short_flag(flag),
-        "fmt" => is_fmt_short_flag(flag),
+        "lint" => is_optionator_short_flag(flag, b"vh", b"pcfo", false),
+        "fmt" => is_optionator_short_flag(flag, b"cluwvh", b"f", true),
         _ => false,
     }
 }
@@ -928,7 +961,10 @@ mod forwarding_tests {
             &["--filter", "*", "fmt", "--doctor"],
             &["--filter", "*", "-l", "fmt", "--help"],
             &["--filter", "build*", "-v", "fmt", "--help"],
+            &["--filter", "build*", "-v", "check", "--help"],
+            &["-v", "check", "--help"],
             &["--filter", "build", "-ptsconfig.json", "check", "--help"],
+            &["--filter", "build", "-p=tsconfig.json", "lint", "--help"],
             &["--filter", "*", "check", "--no-script"],
             &["--filter", "build", "lint", "--help"],
         ] {
@@ -947,7 +983,9 @@ mod forwarding_tests {
             );
         }
         for args in [
-            &["-bp1+1", "lint", "--help"][..],
+            &["-p1+1", "lint", "--help"][..],
+            &["-bp1+1", "lint", "--help"],
+            &["-bvp1+1", "lint", "--help"],
             &["--filter", "build*", "-v", "fmt"],
         ] {
             let owned = mk(args);

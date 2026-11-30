@@ -87,34 +87,56 @@ function firstRawNonFlag(args: readonly string[]): string | undefined {
 }
 
 const fmtShortFlags = new Set(["c", "l", "u", "w", "v", "h"]);
+const fmtValueShortFlags = new Set(["f"]);
 const lintBoolShortFlags = new Set(["v", "h"]);
 const lintValueShortFlags = new Set(["p", "c", "f", "o"]);
 
-function isLintShortFlag(flag: string): boolean {
-  for (let i = 1; i < flag.length; i++) {
-    const ch = flag[i]!;
-    if (lintBoolShortFlags.has(ch)) continue;
-    if (lintValueShortFlags.has(ch)) return i + 1 < flag.length;
-    return false;
-  }
-  return true;
+function isAsciiAlpha(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z");
 }
 
-function isFmtShortFlag(flag: string): boolean {
-  for (let i = 1; i < flag.length; i++) {
-    const ch = flag[i]!;
-    if (fmtShortFlags.has(ch)) continue;
-    if (ch === "f") return i + 1 < flag.length;
-    return false;
+function isOptionatorNameChar(ch: string): boolean {
+  return isAsciiAlpha(ch) || (ch >= "0" && ch <= "9") || ch === "-";
+}
+
+function isOptionatorShortFlag(
+  flag: string,
+  bools: ReadonlySet<string>,
+  values: ReadonlySet<string>,
+  allowCEq: boolean,
+): boolean {
+  const rest = flag.slice(1);
+  if (rest.length === 0 || !isAsciiAlpha(rest[0]!)) return false;
+  if (allowCEq && rest.startsWith("c=")) return true;
+  let nameLen = 0;
+  while (nameLen < rest.length && isOptionatorNameChar(rest[nameLen]!)) nameLen++;
+  const name = rest.slice(0, nameLen);
+  const tail = rest.slice(nameLen);
+  if (tail.length > 0 && !tail.startsWith("=")) return false;
+  const value = tail.startsWith("=") ? tail.slice(1) : undefined;
+  if (name.length === 0) return false;
+  for (let i = 0; i < name.length - 1; i++) {
+    if (!bools.has(name[i]!)) return false;
   }
+  const last = name[name.length - 1]!;
+  if (values.has(last)) return value !== undefined;
+  if (bools.has(last)) return value === undefined || value === "true" || value === "false";
+  return false;
+}
+
+function isChainOfCheck(arg: string): boolean {
+  if (arg.length < 2 || arg.startsWith("--") || !arg.startsWith("-")) return false;
+  const short = shortValue(arg);
+  if (short?.letter === "p") return true;
+  if (short?.letter === "e" || short?.next) return false;
   return true;
 }
 
 function isFlagOfTool(command: string | undefined, flag: string): boolean {
   if (command === undefined || flag.length < 2 || !flag.startsWith("-") || flag.startsWith("--")) return false;
   if (command === "check") return shortValue(flag)?.letter === "p";
-  if (command === "lint") return isLintShortFlag(flag);
-  if (command === "fmt") return isFmtShortFlag(flag);
+  if (command === "lint") return isOptionatorShortFlag(flag, lintBoolShortFlags, lintValueShortFlags, false);
+  if (command === "fmt") return isOptionatorShortFlag(flag, fmtShortFlags, fmtValueShortFlags, true);
   return false;
 }
 
@@ -205,8 +227,8 @@ function matchesSubcommand(
     }
     // `bun -` runs standard input: `bun - check` passes it `check`.
     if (arg === "-") return false;
-    // `bun -ptsconfig.json check`, `bun -l fmt`: tool flags count before the tool, as upstream.
-    if (allowShortPBeforeCheck && isFlagOfTool(args[at + 1], arg)) continue;
+    // `bun -ptsconfig.json check`, `bun -v check`, `bun -l fmt`: tool flags count before the tool.
+    if (allowShortPBeforeCheck && ((args[at + 1] === "check" && isChainOfCheck(arg)) || isFlagOfTool(args[at + 1], arg))) continue;
     if (arg === "--cwd") { at++; continue; }
     if (["-v", "--version", "--revision"].includes(arg) || evaluates(arg)) return false;
     if (longWithValue.has(arg) || shortValue(arg)?.next) { at++; continue; }

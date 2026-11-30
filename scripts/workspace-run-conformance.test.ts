@@ -180,8 +180,17 @@ async function workspacesIfPresentLintAndEnvPassthrough(target: InstallFixtureTa
     const fmtVersionHelpOut = await runGuest(target, directory, ["--filter", "build*", "-v", "fmt", "--help"]);
     assert.match(fmtVersionHelpOut, /Usage: bun fmt/);
     assert.doesNotMatch(fmtVersionHelpOut, /build-pkg-fmt-script/);
+    const checkVersionHelpOut = await runGuest(target, directory, ["--filter", "build*", "-v", "check", "--help"], { expected: 1 });
+    assert.match(checkVersionHelpOut, /Invalid Argument '-v'/);
     const evalPrintOut = await runGuest(target, directory, ["-bp1+1", "lint", "--help"]);
     assert.equal(evalPrintOut.trim(), "2");
+    const barePrintOut = await runGuest(target, directory, ["-p1+1", "lint", "--help"]);
+    assert.equal(barePrintOut.trim(), "2");
+    const versionChainOut = await runGuest(target, directory, ["-bvp1+1", "lint", "--help"]);
+    assert.match(versionChainOut.trim(), /^\d+\.\d+\.\d+$/);
+    const runBeFileOut = await runGuest(target, directory, ["run", "-be", 'console.log("eval-only")', "a.ts"]);
+    assert.match(runBeFileOut, /file-a: 5/);
+    assert.doesNotMatch(runBeFileOut, /eval-only/);
     const noScriptLintOut = await runGuest(target, directory, ["--no-script", "--filter", "*", "lint"]);
     assert.doesNotMatch(noScriptLintOut, /lib-lint-script/);
     assert.doesNotMatch(noScriptLintOut, /app-lint-script/);

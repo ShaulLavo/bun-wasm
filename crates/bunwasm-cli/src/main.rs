@@ -819,6 +819,54 @@ fn eval_command(
     run_command(Entry::Eval(code), args, conditions, exec_argv, flags)
 }
 
+fn resolve_eval_or_print_arg(
+    arg: String,
+    spec: (bool, Option<&str>),
+    after_run: bool,
+    rest: &mut std::vec::IntoIter<String>,
+    exec_argv: &mut Vec<String>,
+) -> Option<Result<(bool, String), String>> {
+    let (is_print, inline) = spec;
+    let skip_count = usize::from(inline.is_none());
+    let has_entry = rest
+        .as_slice()
+        .iter()
+        .skip(skip_count)
+        .any(|next| next == "-" || !next.starts_with('-'));
+    if after_run && has_entry {
+        if inline.is_some() {
+            exec_argv.push(arg);
+            return None;
+        }
+        let Some(v) = rest.next() else {
+            return Some(Err(format!("{arg} requires a value")));
+        };
+        exec_argv.push(arg);
+        exec_argv.push(v);
+        return None;
+    }
+    match take_eval_code(is_print, inline, rest) {
+        Ok(code) => Some(Ok((is_print, code))),
+        Err(message) => Some(Err(message.to_owned())),
+    }
+}
+
+fn finish_eval_outcome(
+    outcome: Result<(bool, String), String>,
+    rest: std::vec::IntoIter<String>,
+    conditions: Vec<String>,
+    exec_argv: Vec<String>,
+    flags: RunFlags,
+) -> Command {
+    match outcome {
+        Ok((is_print, code)) => {
+            let tail = if is_print { Vec::new() } else { rest.collect() };
+            eval_command(is_print, code, tail, conditions, exec_argv, flags)
+        }
+        Err(message) => usage_error(&message),
+    }
+}
+
 fn parse_command(args: Vec<String>, run_file: bool) -> Command {
     parse_command_with_flags(
         args,
@@ -952,12 +1000,26 @@ fn parse_command_with_flags(
                 };
                 return eval_command(true, code, Vec::new(), conditions, exec_argv, flags);
             }
+            _ if let Some(ch) = tool_args::short_version_or_help(arg.as_str()) => {
+                if ch == b'v' {
+                    println!("{}", bunwasm_runtime::BUN_VERSION);
+                } else {
+                    print!("{HELP}");
+                }
+                return Command::Exit(0);
+            }
             _ if let Some((is_print, inline)) = tool_args::eval_or_print(arg.as_str()) => {
-                let code = match take_eval_code(is_print, inline, &mut rest) {
-                    Ok(code) => code,
-                    Err(message) => return usage_error(message),
+                let inline_owned = inline.map(str::to_owned);
+                let Some(outcome) = resolve_eval_or_print_arg(
+                    arg,
+                    (is_print, inline_owned.as_deref()),
+                    after_run,
+                    &mut rest,
+                    &mut exec_argv,
+                ) else {
+                    continue;
                 };
-                return eval_command(is_print, code, rest.collect(), conditions, exec_argv, flags);
+                return finish_eval_outcome(outcome, rest, conditions, exec_argv, flags);
             }
             "lint" | "fmt" | "check" => return Command::Lint,
             "test" => {

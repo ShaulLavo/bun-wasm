@@ -98,7 +98,10 @@ test("workspace filter and multi-run commands select bun-pm.wasm instead of core
     ["--filter", "*", "fmt", "--doctor"],
     ["--filter", "*", "-l", "fmt", "--help"],
     ["--filter", "build*", "-v", "fmt", "--help"],
+    ["--filter", "build*", "-v", "check", "--help"],
+    ["-v", "check", "--help"],
     ["--filter", "build", "-ptsconfig.json", "check", "--help"],
+    ["--filter", "build", "-p=tsconfig.json", "lint", "--help"],
     ["--filter", "*", "check", "--no-script"],
     ["--filter", "build", "lint", "--help"],
   ]) {
@@ -106,7 +109,9 @@ test("workspace filter and multi-run commands select bun-pm.wasm instead of core
     expect(isPmCommand(args)).toBe(false);
   }
   for (const args of [
+    ["-p1+1", "lint", "--help"],
     ["-bp1+1", "lint", "--help"],
+    ["-bvp1+1", "lint", "--help"],
     ["--filter", "build*", "-v", "fmt"],
   ]) {
     expect(isToolCommand(args)).toBe(false);
