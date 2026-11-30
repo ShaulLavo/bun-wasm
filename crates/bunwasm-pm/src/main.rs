@@ -367,7 +367,8 @@ fn apply_short_workspace_flag(
         }
         break;
     }
-    if tool_args::takes_next_argument(arg) {
+    let is_of_tool = next.is_some_and(|word| tool_args::is_flag_of_tool(word, arg));
+    if !is_of_tool && tool_args::takes_next_argument(arg) {
         return Some(2);
     }
     Some(1)
@@ -474,13 +475,20 @@ fn push_after_double_dash(rest: &[String], ctx: &mut ContextData) {
 
 fn parse_workspace_run_args(args: &[String], ctx: &mut ContextData) {
     let mut cwd_override: Option<String> = None;
+    let is_run_command = tool_args::first_raw_non_flag(args) == Some("run");
     let mut saw_run = false;
     let mut saw_script = false;
+    let mut saw_double_dash = false;
     let mut at = 0;
 
     while let Some(arg) = args.get(at) {
         let s = arg.as_str();
         if saw_script {
+            if !saw_double_dash && ctx.passthrough.is_empty() && s == "--" {
+                saw_double_dash = true;
+                at += 1;
+                continue;
+            }
             ctx.passthrough
                 .push(s.as_bytes().to_vec().into_boxed_slice());
             at += 1;
@@ -508,7 +516,7 @@ fn parse_workspace_run_args(args: &[String], ctx: &mut ContextData) {
         }
         ctx.positionals
             .push(s.as_bytes().to_vec().into_boxed_slice());
-        if s == "run" && !saw_run {
+        if s == "run" && is_run_command && !saw_run {
             saw_run = true;
         } else {
             saw_script = true;

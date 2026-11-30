@@ -303,6 +303,24 @@ const NON_SCRIPT_BUILTINS: &[&str] = &[
     "whoami",
 ];
 
+/// Whether `flag`, directly before `command` (`check`, `lint`, `fmt`), is a short flag
+/// accepted by that tool rather than a Bun global flag consuming `command` as its value
+/// (`vendor/bun/src/runtime/cli/script_or_command.rs::has_flag`).
+#[allow(dead_code)]
+pub fn is_flag_of_tool(command: &str, flag: &str) -> bool {
+    if flag.len() < 2 || flag.starts_with("--") || !flag.starts_with('-') {
+        return false;
+    }
+    match command {
+        "check" => matches!(short_with_value(flag), Some((b'p', _))),
+        "lint" => matches!(short_with_value(flag), Some((b'p', false))),
+        "fmt" => flag[1..]
+            .bytes()
+            .all(|b| matches!(b, b'c' | b'l' | b'u' | b'w' | b'v' | b'h')),
+        _ => false,
+    }
+}
+
 #[allow(dead_code)]
 fn asks_tool_command(command: &str, arg: &str) -> bool {
     let name = long_flag_name(arg);
@@ -340,7 +358,7 @@ fn is_workspace_run_flag(flag: &str) -> Option<bool> {
 }
 
 #[allow(dead_code)]
-fn first_raw_non_flag(args: &[String]) -> Option<&str> {
+pub fn first_raw_non_flag(args: &[String]) -> Option<&str> {
     for arg in args {
         if arg == "--" {
             return None;
@@ -353,34 +371,45 @@ fn first_raw_non_flag(args: &[String]) -> Option<&str> {
     None
 }
 
+#[allow(dead_code)]
+fn tool_after_double_dash(
+    args: &[String],
+    at: usize,
+    starts_with_flag: bool,
+    saw_run: bool,
+) -> Option<(&str, usize, usize)> {
+    if !starts_with_flag || saw_run {
+        return None;
+    }
+    let next = args.get(at + 1).map(String::as_str)?;
+    is_tool(next).then_some((next, at, at + 2))
+}
+
 /// Whether `bun <args>` is a workspace/multi-script runner command
 /// (`--filter`, `-F`, `--workspaces`, `--parallel`, `--sequential`) handled by `bun-pm.wasm`.
 #[allow(dead_code)]
 pub fn is_workspace_run_command(args: &[String]) -> bool {
     let starts_with_flag = args.first().is_some_and(|arg| arg.starts_with('-'));
+    let is_run_command = first_raw_non_flag(args) == Some("run");
     let mut seen_flag = false;
     let mut saw_run = false;
     let mut after_flags_tool: Option<(&str, usize, usize)> = None;
     let mut at = 0;
     while let Some(arg) = args.get(at) {
         let s = arg.as_str();
+        let next = args.get(at + 1).map(String::as_str);
         if s == "--" {
-            if let Some(next) = args.get(at + 1).map(String::as_str)
-                && starts_with_flag
-                && !saw_run
-                && is_tool(next)
-            {
-                after_flags_tool = Some((next, at, at + 2));
-            }
+            after_flags_tool = tool_after_double_dash(args, at, starts_with_flag, saw_run);
             break;
         }
         if s == "-" {
             break;
         }
+        let is_of_tool = next.is_some_and(|word| is_flag_of_tool(word, s));
         if matches!(
             s,
             "-h" | "--help" | "-v" | "--version" | "--revision" | "--hot" | "--watch"
-        ) || evaluates(s)
+        ) || (evaluates(s) && !is_of_tool)
         {
             return false;
         }
@@ -389,7 +418,7 @@ pub fn is_workspace_run_command(args: &[String]) -> bool {
             at += if takes_next { 2 } else { 1 };
             continue;
         }
-        if s == "--cwd" || takes_next_argument(s) {
+        if !is_of_tool && (s == "--cwd" || takes_next_argument(s)) {
             at += 2;
             continue;
         }
@@ -397,7 +426,7 @@ pub fn is_workspace_run_command(args: &[String]) -> bool {
             at += 1;
             continue;
         }
-        if s == "run" && !saw_run {
+        if s == "run" && is_run_command && !saw_run {
             saw_run = true;
             at += 1;
             continue;
@@ -538,8 +567,9 @@ pub fn before_command(args: &[String]) -> Option<(String, Vec<String>, ToolGloba
     let mut at = 0;
     while let Some(arg) = args.get(at) {
         let next = args.get(at + 1).map(String::as_str);
-        // `bun -ptsconfig.json check`, `bun -h check`: the check command parses the chain.
+        // `bun -ptsconfig.json check`, `bun -h check`, `bun -l fmt`: tool flags count before the tool.
         let is_of_check = next == Some("check") && is_chain_of_check(arg);
+        let is_of_tool = next.is_some_and(|word| is_flag_of_tool(word, arg));
         match arg.as_str() {
             word if is_tool(word) => {
                 if saw_script_only_flag
@@ -594,6 +624,7 @@ pub fn before_command(args: &[String]) -> Option<(String, Vec<String>, ToolGloba
                 globals.check_chain = Some(for_check.len());
                 for_check.extend(check_chain(arg));
             }
+            _ if is_of_tool => unknown.push(arg.clone()),
             flag if evaluates(flag) => return None,
             flag if takes_next_argument(flag) => at += 1,
             flag if is_check_option(flag) => {
@@ -815,7 +846,10 @@ mod forwarding_tests {
             &["--filter", "*", "lint"],
             &["--filter=*", "lint"],
             &["--filter", "build", "lint"],
+            &["--filter", "build", "-ptsconfig.json", "check"],
+            &["--filter", "*", "-l", "fmt"],
             &["--filter", "*", "list"],
+            &["--filter", "*", "run", "task"],
             &["--filter", "*", "check", "--doctor"],
             &["--filter", "*", "fmt", "--explain"],
             &["--filter", "*", "lint", "--", "--help"],
@@ -839,6 +873,8 @@ mod forwarding_tests {
             &["--no-script", "--filter", "*", "lint"],
             &["--filter", "*", "lint", "--explain=no-unused-vars"],
             &["--filter", "*", "fmt", "--doctor"],
+            &["--filter", "*", "-l", "fmt", "--help"],
+            &["--filter", "build", "-ptsconfig.json", "check", "--help"],
             &["--filter", "*", "check", "--no-script"],
             &["--filter", "build", "lint", "--help"],
         ] {

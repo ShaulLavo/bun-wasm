@@ -64,7 +64,11 @@ function createMonorepo(directory: string): void {
     name: "build",
     scripts: {
       build: "echo build-pkg-build",
+      check: "echo build-pkg-check-script",
+      fmt: "echo build-pkg-fmt-script",
       lint: "echo build-pkg-lint-script",
+      run: "echo build-pkg-run-script",
+      task: "echo build-pkg-task-script",
     },
   }, null, 2));
 
@@ -143,15 +147,34 @@ async function workspacesIfPresentLintAndEnvPassthrough(target: InstallFixtureTa
     const listScriptOut = await runGuest(target, directory, ["--filter", "*", "list"]);
     assert.match(listScriptOut, /lib-list-script/);
 
-    // `--filter build lint` recognizes `lint` after the selector value and runs the workspace script.
+    // `--filter build lint` and `--filter build -ptsconfig.json check` run the workspace scripts.
     const buildPkgLintOut = await runGuest(target, directory, ["--filter", "build", "lint"]);
     assert.match(buildPkgLintOut, /build-pkg-lint-script/);
     assert.doesNotMatch(buildPkgLintOut, /lib-lint-script/);
+    const buildPkgCheckOut = await runGuest(target, directory, ["--filter", "build", "-ptsconfig.json", "check"]);
+    assert.match(buildPkgCheckOut, /build-pkg-check-script/);
 
-    // Tool-specific overrides (`--help`, `--no-script`) route to built-in `bun lint`, never the script.
+    // `--filter build* run task` runs the script named `run` with `task` as its argument (unlike `run --filter`).
+    const filterRunScript = await runGuest(target, directory, ["--filter", "build*", "run", "task"]);
+    assert.match(filterRunScript, /build-pkg-run-script task/);
+    assert.doesNotMatch(filterRunScript, /build-pkg-task-script/);
+    const runFilterTask = await runGuest(target, directory, ["run", "--filter", "build*", "task"]);
+    assert.match(runFilterTask, /build-pkg-task-script/);
+    assert.doesNotMatch(runFilterTask, /build-pkg-run-script/);
+
+    // First `--` immediately after a script name is consumed as a separator; a second `--` passes through.
+    const sepConsumed = await runGuest(target, directory, ["--filter", "@mono/app", "echo-args", "--", "--flag"]);
+    assert.match(sepConsumed, /ARGS=\["--flag"\]/);
+    const secondSepKept = await runGuest(target, directory, ["--filter", "@mono/app", "echo-args", "--", "--", "--flag"]);
+    assert.match(secondSepKept, /ARGS=\["--","--flag"\]/);
+
+    // Tool-specific overrides (`--help`, `--no-script`, `-l fmt --help`) route to `bun-tools.wasm`.
     const lintHelpOut = await runGuest(target, directory, ["--filter", "*", "lint", "--help"]);
     assert.match(lintHelpOut, /Usage: bun lint/);
     assert.doesNotMatch(lintHelpOut, /lib-lint-script/);
+    const fmtHelpOut = await runGuest(target, directory, ["--filter", "*", "-l", "fmt", "--help"]);
+    assert.match(fmtHelpOut, /Usage: bun fmt/);
+    assert.doesNotMatch(fmtHelpOut, /build-pkg-fmt-script/);
     const noScriptLintOut = await runGuest(target, directory, ["--no-script", "--filter", "*", "lint"]);
     assert.doesNotMatch(noScriptLintOut, /lib-lint-script/);
     assert.doesNotMatch(noScriptLintOut, /app-lint-script/);

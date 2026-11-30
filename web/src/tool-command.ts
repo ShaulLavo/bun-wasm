@@ -86,23 +86,53 @@ function firstRawNonFlag(args: readonly string[]): string | undefined {
   return undefined;
 }
 
+const fmtShortFlags = new Set(["c", "l", "u", "w", "v", "h"]);
+
+function isFlagOfTool(command: string | undefined, flag: string): boolean {
+  if (command === undefined || flag.length < 2 || !flag.startsWith("-") || flag.startsWith("--")) return false;
+  if (command === "check") return shortValue(flag)?.letter === "p";
+  if (command === "lint") {
+    const short = shortValue(flag);
+    return short?.letter === "p" && !short.next;
+  }
+  if (command === "fmt") {
+    for (let i = 1; i < flag.length; i++) {
+      if (!fmtShortFlags.has(flag[i]!)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function toolAfterDoubleDash(
+  args: readonly string[],
+  at: number,
+  startsWithFlag: boolean,
+  sawRun: boolean,
+): { word: string; beforeEnd: number; afterStart: number } | undefined {
+  if (!startsWithFlag || sawRun) return undefined;
+  const next = args[at + 1];
+  if (next === undefined || !toolWords.has(next)) return undefined;
+  return { word: next, beforeEnd: at, afterStart: at + 2 };
+}
+
 function isWorkspaceRunCommand(args: readonly string[], executable: string): boolean {
   if (isNonBunExecutable(executable)) return false;
   const startsWithFlag = args[0]?.startsWith("-") ?? false;
+  const isRunCommand = firstRawNonFlag(args) === "run";
   let seenFlag = false;
   let sawRun = false;
   let afterFlagsTool: { word: string; beforeEnd: number; afterStart: number } | undefined;
   for (let at = 0; at < args.length; at++) {
     const arg = args[at]!;
+    const next = args[at + 1];
     if (arg === "--") {
-      const next = args[at + 1];
-      if (startsWithFlag && !sawRun && next !== undefined && toolWords.has(next)) {
-        afterFlagsTool = { word: next, beforeEnd: at, afterStart: at + 2 };
-      }
+      afterFlagsTool = toolAfterDoubleDash(args, at, startsWithFlag, sawRun);
       break;
     }
     if (arg === "-") break;
-    if (["-h", "--help", "-v", "--version", "--revision", "--hot", "--watch"].includes(arg) || evaluates(arg)) {
+    const isOfTool = isFlagOfTool(next, arg);
+    if (["-h", "--help", "-v", "--version", "--revision", "--hot", "--watch"].includes(arg) || (evaluates(arg) && !isOfTool)) {
       return false;
     }
     const wsTakesNext = workspaceRunFlagTakesNext(arg);
@@ -111,9 +141,9 @@ function isWorkspaceRunCommand(args: readonly string[], executable: string): boo
       if (wsTakesNext) at++;
       continue;
     }
-    if (arg === "--cwd" || longWithValue.has(arg) || shortValue(arg)?.next) { at++; continue; }
+    if (!isOfTool && (arg === "--cwd" || longWithValue.has(arg) || shortValue(arg)?.next)) { at++; continue; }
     if (arg.startsWith("-")) continue;
-    if (arg === "run" && !sawRun) { sawRun = true; continue; }
+    if (arg === "run" && isRunCommand && !sawRun) { sawRun = true; continue; }
     if (startsWithFlag && !sawRun && toolWords.has(arg)) {
       afterFlagsTool = { word: arg, beforeEnd: at, afterStart: at + 1 };
     }
@@ -161,8 +191,8 @@ function matchesSubcommand(
     }
     // `bun -` runs standard input: `bun - check` passes it `check`.
     if (arg === "-") return false;
-    // `bun -ptsconfig.json check`: before `check`, `-p` is its `--project`, as upstream.
-    if (allowShortPBeforeCheck && args[at + 1] === "check" && shortValue(arg)?.letter === "p") continue;
+    // `bun -ptsconfig.json check`, `bun -l fmt`: tool flags count before the tool, as upstream.
+    if (allowShortPBeforeCheck && isFlagOfTool(args[at + 1], arg)) continue;
     if (arg === "--cwd") { at++; continue; }
     if (["-v", "--version", "--revision"].includes(arg) || evaluates(arg)) return false;
     if (longWithValue.has(arg) || shortValue(arg)?.next) { at++; continue; }
