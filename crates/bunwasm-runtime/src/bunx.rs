@@ -1003,8 +1003,6 @@ fn next_ready_generation(bucket: &Path) -> u64 {
 }
 
 const MAX_RETAINED_BUNX_ENTRIES: usize = 2;
-const BUNX_LOCK_FILE: &str = ".bunx-lock";
-const BUNX_RECLAIM_LOCK_FILE: &str = ".bunx-lock.reclaim";
 const BUNX_LEASES_DIR: &str = ".leases";
 const BUCKET_LOCK_STALE_SECS: u64 = 10;
 const BUCKET_LOCK_WAIT_SECS: u64 = 30;
@@ -1013,17 +1011,19 @@ const MAX_FINGERPRINT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug)]
 struct BucketLock {
-    path: PathBuf,
-    payload: String,
+    choosing_path: Option<PathBuf>,
+    lock_path: Option<PathBuf>,
     listener: Option<i32>,
 }
 
 impl Drop for BucketLock {
     fn drop(&mut self) {
-        // Remove the lock file while the liveness listener is still open so no waiter
-        // can observe a closed socket, replace `.bunx-lock`, and have us delete theirs.
-        if fs::read(&self.path).ok().as_deref() == Some(self.payload.as_bytes()) {
-            let _ = fs::remove_file(&self.path);
+        // Remove our unique choosing/ticket files while the liveness listener is still open.
+        if let Some(choosing_path) = self.choosing_path.take() {
+            let _ = fs::remove_file(choosing_path);
+        }
+        if let Some(lock_path) = self.lock_path.take() {
+            let _ = fs::remove_file(lock_path);
         }
         if let Some(listener) = self.listener.take() {
             let _ = host::close(listener);
@@ -1062,201 +1062,197 @@ fn lease_token_is_alive(text: &str) -> Option<bool> {
     }
 }
 
-fn lock_file_is_dead(lock_path: &Path) -> bool {
-    match fs::read(lock_path) {
+fn check_bucket_lock_file(path: &Path) -> LeaseStatus {
+    match fs::read(path) {
         Ok(bytes) => {
             if let Ok(text) = std::str::from_utf8(&bytes)
                 && let Some(alive) = lease_token_is_alive(text)
             {
-                return !alive;
+                return if alive {
+                    LeaseStatus::Live
+                } else {
+                    LeaseStatus::Dead
+                };
             }
-            lock_file_is_stale(lock_path)
+            if lock_file_is_stale(path) {
+                LeaseStatus::Dead
+            } else {
+                LeaseStatus::Live
+            }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => lock_file_is_stale(lock_path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => LeaseStatus::Missing,
+        Err(_) if lock_file_is_stale(path) => LeaseStatus::Dead,
+        Err(_) => LeaseStatus::Live,
     }
 }
 
-fn create_lock_file(lock_path: &Path) -> std::io::Result<BucketLock> {
-    use std::io::Write as _;
+struct BakeryPrefixes {
+    dir: PathBuf,
+    choosing: String,
+    lock: String,
+    tmp: String,
+}
 
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(lock_path)?;
-    let lease = open_lease_listener();
-    let mut nonce = [0u8; 8];
-    let _ = getrandom::fill(&mut nonce);
-    let token = u64::from_le_bytes(nonce);
-    let payload = match &lease {
-        Some((_, LeaseHandle::Abstract(id))) => format!("unix:{id}:{token:016x}\n"),
-        Some((_, LeaseHandle::Tcp(port))) => format!("tcp:{port}:{token:016x}\n"),
-        None => format!("marker:{token:016x}\n"),
+fn canonical_bucket_lock_prefixes(bucket: &Path) -> BakeryPrefixes {
+    let (dir, key) = match (
+        cache_fallback_leases_dir(bucket),
+        bucket.file_name().and_then(|n| n.to_str()),
+    ) {
+        (Some(cache_leases), Some(bucket_name)) => (cache_leases, bucket_name.to_owned()),
+        _ => (bucket.to_path_buf(), "bucket".to_owned()),
     };
-    if let Err(err) = file
-        .write_all(payload.as_bytes())
-        .and_then(|()| file.flush())
-    {
-        drop(file);
-        let _ = fs::remove_file(lock_path);
-        if let Some((listener, _)) = lease {
-            let _ = host::close(listener);
+    BakeryPrefixes {
+        dir,
+        choosing: format!(".choosing-{key}--"),
+        lock: format!(".lock-{key}--"),
+        tmp: format!(".tmp-lock-{key}--"),
+    }
+}
+
+fn parse_bakery_ticket<'a>(name: &'a str, lock_prefix: &str) -> Option<(u64, &'a str)> {
+    let rest = name.strip_prefix(lock_prefix)?;
+    let Some((gen_str, id)) = rest.split_once('-') else {
+        return Some((0, rest));
+    };
+    let generation = gen_str.parse::<u64>().unwrap_or(0);
+    Some((generation, id))
+}
+
+fn max_bakery_generation(dir: &Path, lock_prefix: &str) -> std::io::Result<u64> {
+    let mut max_gen = 0u64;
+    for entry in fs::read_dir(dir)? {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if let Some((generation, _)) = parse_bakery_ticket(&name, lock_prefix) {
+            max_gen = max_gen.max(generation);
         }
+    }
+    Ok(max_gen)
+}
+
+fn has_live_bakery_lock(prefixes: &BakeryPrefixes) -> bool {
+    let Ok(entries) = fs::read_dir(&prefixes.dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !name.starts_with(&prefixes.choosing) && !name.starts_with(&prefixes.lock) {
+            continue;
+        }
+        if matches!(check_bucket_lock_file(&entry.path()), LeaseStatus::Live) {
+            return true;
+        }
+    }
+    false
+}
+
+fn wait_while_read_only_lock_live(prefixes: &BakeryPrefixes, deadline: SystemTime) -> Result<()> {
+    while has_live_bakery_lock(prefixes) {
+        if SystemTime::now() >= deadline {
+            return Err(format!(
+                "Timed out waiting for bunx cache lock in {}",
+                prefixes.dir.display()
+            ));
+        }
+        host::idle(5);
+    }
+    Ok(())
+}
+
+fn write_atomic_lock_file(
+    tmp_path: &Path,
+    dest_path: &Path,
+    payload: &[u8],
+) -> std::io::Result<()> {
+    if let Err(err) = fs::write(tmp_path, payload) {
+        let _ = fs::remove_file(tmp_path);
         return Err(err);
     }
-    Ok(BucketLock {
-        path: lock_path.to_path_buf(),
-        payload,
-        listener: lease.map(|(listener, _)| listener),
-    })
+    if let Err(err) = fs::rename(tmp_path, dest_path) {
+        let _ = fs::remove_file(tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
-enum ReclaimOutcome {
-    Acquired(BucketLock),
-    Retry,
-    ReadOnly,
-}
-
-fn try_clear_dead_reclaim_lock(reclaim_path: &Path) -> Result<bool> {
-    if !lock_file_is_dead(reclaim_path) {
-        return Ok(false);
+fn open_lock_payload(bucket: &Path, id: &str) -> Result<(Option<i32>, String)> {
+    let host_supports_locks = host::provided(16) || host::provided(6);
+    if let Some((listener, handle)) = open_lease_listener() {
+        let payload = match handle {
+            LeaseHandle::Abstract(lease_id) => format!("unix:{lease_id}:{id}\n"),
+            LeaseHandle::Tcp(port) => format!("tcp:{port}:{id}\n"),
+        };
+        return Ok((Some(listener), payload));
     }
-    let snapshot = fs::read(reclaim_path).ok();
-    let mut jitter = [0u8; 1];
-    let _ = getrandom::fill(&mut jitter);
-    host::idle(5 + i32::from(jitter[0] % 15));
-    if snapshot.is_some() && fs::read(reclaim_path).ok() != snapshot {
-        return Ok(false);
-    }
-    if !lock_file_is_dead(reclaim_path) {
-        return Ok(false);
-    }
-    match fs::remove_file(reclaim_path) {
-        Ok(()) => Ok(false),
-        Err(err) if is_read_only_error(&err) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-fn try_reclaim_and_acquire_lock(lock_path: &Path, reclaim_path: &Path) -> Result<ReclaimOutcome> {
-    let reclaim_guard = match create_lock_file(reclaim_path) {
-        Ok(guard) => guard,
-        Err(err) if is_read_only_error(&err) => return Ok(ReclaimOutcome::ReadOnly),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ReclaimOutcome::ReadOnly);
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            if try_clear_dead_reclaim_lock(reclaim_path)? {
-                return Ok(ReclaimOutcome::ReadOnly);
-            }
-            return Ok(ReclaimOutcome::Retry);
-        }
-        Err(err) => return Err(err.to_string()),
-    };
-    if !lock_file_is_dead(lock_path) {
-        drop(reclaim_guard);
-        return Ok(ReclaimOutcome::Retry);
-    }
-    match fs::remove_file(lock_path) {
-        Ok(()) => {}
-        Err(err) if is_read_only_error(&err) => return Ok(ReclaimOutcome::ReadOnly),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err.to_string()),
-    }
-    let outcome = match create_lock_file(lock_path) {
-        Ok(lock) => ReclaimOutcome::Acquired(lock),
-        Err(err) if is_read_only_error(&err) => ReclaimOutcome::ReadOnly,
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => ReclaimOutcome::Retry,
-        Err(err) => return Err(err.to_string()),
-    };
-    drop(reclaim_guard);
-    Ok(outcome)
-}
-
-fn handle_existing_bucket_lock(
-    lock_path: &Path,
-    reclaim_path: &Path,
-    deadline: SystemTime,
-) -> Result<ReclaimOutcome> {
-    if lock_file_is_dead(lock_path) {
-        match try_reclaim_and_acquire_lock(lock_path, reclaim_path)? {
-            ReclaimOutcome::Acquired(lock) => return Ok(ReclaimOutcome::Acquired(lock)),
-            ReclaimOutcome::ReadOnly => return Ok(ReclaimOutcome::ReadOnly),
-            ReclaimOutcome::Retry => {}
-        }
-    }
-    if SystemTime::now() >= deadline {
+    if host_supports_locks {
         return Err(format!(
-            "Timed out waiting for bunx cache lock: {}",
-            lock_path.display()
+            "Failed to lock bunx cache bucket {}: process-lifetime lock support is unavailable",
+            bucket.display()
         ));
     }
-    host::idle(5);
-    Ok(ReclaimOutcome::Retry)
+    Ok((None, format!("marker:{id}\n")))
 }
 
-fn canonical_bucket_lock_location(bucket: &Path) -> (PathBuf, String, String) {
-    if let Some(cache_leases) = cache_fallback_leases_dir(bucket)
-        && let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str())
-    {
-        return (
-            cache_leases,
-            format!(".lock-{bucket_name}"),
-            format!(".lock-{bucket_name}.reclaim"),
-        );
-    }
-    (
-        bucket.to_path_buf(),
-        BUNX_LOCK_FILE.to_owned(),
-        BUNX_RECLAIM_LOCK_FILE.to_owned(),
-    )
+fn snapshot_other_choosing(prefixes: &BakeryPrefixes, my_choosing: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(&prefixes.dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with(&prefixes.choosing) && name != my_choosing)
+        .collect()
 }
 
-fn try_lock_file_in_dir(
-    dir: &Path,
-    lock_name: &str,
-    reclaim_name: &str,
-    create_dir: bool,
-    deadline: SystemTime,
-) -> Result<Option<BucketLock>> {
-    if create_dir && let Err(err) = fs::create_dir_all(dir) {
-        if is_read_only_error(&err) {
-            return Ok(None);
+fn has_live_earlier_ticket(
+    prefixes: &BakeryPrefixes,
+    my_ticket: (u64, &str),
+    my_lock_name: &str,
+) -> Result<bool> {
+    let entries = fs::read_dir(&prefixes.dir).map_err(|e| e.to_string())?;
+    let mut blocked = false;
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name == my_lock_name {
+            continue;
         }
-        return Err(err.to_string());
-    }
-    if !dir.is_dir() {
-        return Ok(None);
-    }
-    let lock_path = dir.join(lock_name);
-    let reclaim_path = dir.join(reclaim_name);
-    loop {
-        match create_lock_file(&lock_path) {
-            Ok(lock) => return Ok(Some(lock)),
-            Err(err) if is_read_only_error(&err) => {
-                if !lock_path.exists() || lock_file_is_dead(&lock_path) {
-                    return Ok(None);
-                }
-                if SystemTime::now() >= deadline {
-                    return Err(format!(
-                        "Timed out waiting for bunx cache lock: {}",
-                        lock_path.display()
-                    ));
-                }
-                host::idle(5);
+        let Some(other) = parse_bakery_ticket(&name, &prefixes.lock) else {
+            continue;
+        };
+        if other >= my_ticket {
+            continue;
+        }
+        match check_bucket_lock_file(&entry.path()) {
+            LeaseStatus::Live => blocked = true,
+            LeaseStatus::Dead => {
+                let _ = fs::remove_file(entry.path());
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                match handle_existing_bucket_lock(&lock_path, &reclaim_path, deadline)? {
-                    ReclaimOutcome::Acquired(lock) => return Ok(Some(lock)),
-                    ReclaimOutcome::ReadOnly => return Ok(None),
-                    ReclaimOutcome::Retry => {}
-                }
-            }
-            Err(err) => return Err(err.to_string()),
+            LeaseStatus::Missing => {}
         }
     }
+    Ok(blocked)
+}
+
+fn drain_initial_choosing(dir: &Path, pending: &mut Vec<String>) {
+    pending.retain(|name| {
+        let path = dir.join(name);
+        match check_bucket_lock_file(&path) {
+            LeaseStatus::Live => true,
+            LeaseStatus::Dead => {
+                let _ = fs::remove_file(path);
+                false
+            }
+            LeaseStatus::Missing => false,
+        }
+    });
 }
 
 fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLock>> {
@@ -1275,10 +1271,76 @@ fn try_lock_bucket_with_wait(
     if !create_bucket && !bucket.is_dir() {
         return Ok(None);
     }
-    let (dir, lock_name, reclaim_name) = canonical_bucket_lock_location(bucket);
-    let create_dir = create_bucket || dir != bucket;
+    let prefixes = canonical_bucket_lock_prefixes(bucket);
+    let create_dir = create_bucket || prefixes.dir != bucket;
+    if create_dir && let Err(err) = fs::create_dir_all(&prefixes.dir) {
+        if is_read_only_error(&err) {
+            return Ok(None);
+        }
+        return Err(err.to_string());
+    }
+    if !prefixes.dir.is_dir() || fs::read_dir(&prefixes.dir).is_err() {
+        return Ok(None);
+    }
     let deadline = SystemTime::now() + wait;
-    try_lock_file_in_dir(&dir, &lock_name, &reclaim_name, create_dir, deadline)
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let id = format!("{:032x}", u128::from_le_bytes(random));
+    let (listener, payload) = open_lock_payload(bucket, &id)?;
+    let mut guard = BucketLock {
+        choosing_path: None,
+        lock_path: None,
+        listener,
+    };
+    let tmp_path = prefixes.dir.join(format!("{}{id}", prefixes.tmp));
+    let choosing_name = format!("{}{id}", prefixes.choosing);
+    let choosing_path = prefixes.dir.join(&choosing_name);
+    if let Err(err) = write_atomic_lock_file(&tmp_path, &choosing_path, payload.as_bytes()) {
+        if is_read_only_error(&err) || err.kind() == std::io::ErrorKind::NotFound {
+            drop(guard);
+            wait_while_read_only_lock_live(&prefixes, deadline)?;
+            return Ok(None);
+        }
+        return Err(err.to_string());
+    }
+    guard.choosing_path = Some(choosing_path.clone());
+
+    let max_gen =
+        max_bakery_generation(&prefixes.dir, &prefixes.lock).map_err(|e| e.to_string())?;
+    let my_gen = max_gen.saturating_add(1);
+    let my_lock_name = format!("{}{my_gen:020}-{id}", prefixes.lock);
+    let my_lock_path = prefixes.dir.join(&my_lock_name);
+    if let Err(err) = write_atomic_lock_file(&tmp_path, &my_lock_path, payload.as_bytes()) {
+        if is_read_only_error(&err) {
+            drop(guard);
+            wait_while_read_only_lock_live(&prefixes, deadline)?;
+            return Ok(None);
+        }
+        return Err(err.to_string());
+    }
+    guard.lock_path = Some(my_lock_path);
+    let _ = fs::remove_file(&choosing_path);
+    guard.choosing_path = None;
+
+    // Lamport Bakery wait: wait for peers that were already choosing before our ticket was
+    // published, plus any peer with a strictly smaller `(generation, id)` ticket. Because every
+    // ticket and choosing filename is globally unique, unlinking a proven-dead peer file can
+    // never remove another live caller's lock.
+    let mut pending_choosing = snapshot_other_choosing(&prefixes, &choosing_name);
+    loop {
+        drain_initial_choosing(&prefixes.dir, &mut pending_choosing);
+        let blocked = has_live_earlier_ticket(&prefixes, (my_gen, &id), &my_lock_name)?;
+        if pending_choosing.is_empty() && !blocked {
+            return Ok(Some(guard));
+        }
+        if SystemTime::now() >= deadline {
+            return Err(format!(
+                "Timed out waiting for bunx cache lock in {}",
+                prefixes.dir.display()
+            ));
+        }
+        host::idle(5);
+    }
 }
 
 struct ActiveBunxLease {
@@ -1368,7 +1430,7 @@ fn lease_socket_is_alive(port: u16) -> bool {
             Err(_) => break false,
         }
         if SystemTime::now() >= deadline {
-            break false;
+            break true;
         }
         let _ = host::poll(25);
     };
@@ -1487,10 +1549,29 @@ fn sweep_temp_leases_in_dir(dir: &Path, tmp_prefix: &str) {
     }
 }
 
+fn sweep_stale_temp_locks(prefixes: &BakeryPrefixes) {
+    let Ok(entries) = fs::read_dir(&prefixes.dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !file_name.starts_with(&prefixes.tmp) {
+            continue;
+        }
+        let path = entry.path();
+        if lock_file_is_stale(&path) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn sweep_dead_leases_locked(bucket: &Path) {
     let bucket_leases = bucket.join(BUNX_LEASES_DIR);
     let _ = dir_has_live_lease(&bucket_leases, BUNX_ENTRY_PREFIX);
     sweep_temp_leases_in_dir(&bucket_leases, BUNX_LEASE_TMP_PREFIX);
+    sweep_stale_temp_locks(&canonical_bucket_lock_prefixes(bucket));
     let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
         return;
     };
@@ -2206,15 +2287,16 @@ mod tests {
         // 6. A live bucket lock must never be deleted on wait timeout.
         let lock_dir = root.join("bucket-live-lock");
         let held = try_lock_bucket(&lock_dir, true).unwrap().unwrap();
+        let held_path = held.lock_path.clone().expect("expected held ticket path");
         let waited =
             try_lock_bucket_with_wait(&lock_dir, false, std::time::Duration::from_millis(40));
         assert!(
             waited.is_err(),
             "waiter must time out instead of breaking a live lock"
         );
-        assert!(lock_dir.join(BUNX_LOCK_FILE).is_file());
+        assert!(held_path.is_file());
         drop(held);
-        assert!(!lock_dir.join(BUNX_LOCK_FILE).exists());
+        assert!(!held_path.exists());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -2593,9 +2675,12 @@ mod tests {
         let cache_leases = root.join(".bunx-leases");
         fs::create_dir_all(&bucket).unwrap();
         fs::create_dir_all(&cache_leases).unwrap();
-        let (lock_dir, lock_name, _) = canonical_bucket_lock_location(&bucket);
-        assert_eq!(lock_dir, cache_leases);
-        let lock_path = lock_dir.join(&lock_name);
+        let prefixes = canonical_bucket_lock_prefixes(&bucket);
+        assert_eq!(prefixes.dir, cache_leases);
+        let lock_path = prefixes.dir.join(format!(
+            "{}00000000000000000001-00000000000000000000000000000001",
+            prefixes.lock
+        ));
         let file = fs::File::create(&lock_path).unwrap();
         file.set_times(
             fs::FileTimes::new()
@@ -2764,20 +2849,29 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
             let bucket = root.join("bunx").join("bucket");
             fs::create_dir_all(&bucket).unwrap();
-            let (lock_dir, lock_name, _) = canonical_bucket_lock_location(&bucket);
-            fs::create_dir_all(&lock_dir).unwrap();
-            let lock_path = lock_dir.join(lock_name);
-            fs::write(&lock_path, bytes).unwrap();
-            let file = fs::File::open(&lock_path).unwrap();
-            file.set_times(
-                fs::FileTimes::new()
-                    .set_modified(SystemTime::now() - std::time::Duration::from_secs(60)),
-            )
-            .unwrap();
-            drop(file);
-            fs::set_permissions(&lock_path, fs::Permissions::from_mode(mode)).unwrap();
+            let prefixes = canonical_bucket_lock_prefixes(&bucket);
+            fs::create_dir_all(&prefixes.dir).unwrap();
+            let lock_path = prefixes.dir.join(format!(
+                "{}00000000000000000001-00000000000000000000000000000001",
+                prefixes.lock
+            ));
+            let choosing_path = prefixes.dir.join(format!(
+                "{}00000000000000000000000000000001",
+                prefixes.choosing
+            ));
+            for stale in [&lock_path, &choosing_path] {
+                fs::write(stale, bytes).unwrap();
+                let file = fs::File::open(stale).unwrap();
+                file.set_times(
+                    fs::FileTimes::new()
+                        .set_modified(SystemTime::now() - std::time::Duration::from_secs(60)),
+                )
+                .unwrap();
+                drop(file);
+                fs::set_permissions(stale, fs::Permissions::from_mode(mode)).unwrap();
+            }
 
-            let contenders = 4usize;
+            let contenders = 6usize;
             let barrier = Arc::new(Barrier::new(contenders));
             let active = Arc::new(AtomicUsize::new(0));
             let max_active = Arc::new(AtomicUsize::new(0));
@@ -2800,7 +2894,7 @@ mod tests {
                     .expect("expected lock guard");
                     let now = active.fetch_add(1, Ordering::SeqCst) + 1;
                     max_active.fetch_max(now, Ordering::SeqCst);
-                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    std::thread::sleep(std::time::Duration::from_millis(25));
                     active.fetch_sub(1, Ordering::SeqCst);
                     drop(guard);
                     completed.fetch_add(1, Ordering::SeqCst);
@@ -2809,9 +2903,19 @@ mod tests {
             for handle in handles {
                 handle.join().unwrap();
             }
-            if lock_path.exists() {
-                let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644));
+            for stale in [&lock_path, &choosing_path] {
+                if stale.exists() {
+                    let _ = fs::set_permissions(stale, fs::Permissions::from_mode(0o644));
+                }
             }
+            assert!(
+                !lock_path.exists(),
+                "{label}: stale ticket must be reclaimed"
+            );
+            assert!(
+                !choosing_path.exists(),
+                "{label}: stale choosing marker must be reclaimed"
+            );
             let _ = fs::remove_dir_all(&root);
 
             assert_eq!(completed.load(Ordering::SeqCst), contenders, "{label}");
@@ -2824,22 +2928,29 @@ mod tests {
     }
 
     #[test]
-    fn bucket_lock_drop_preserves_replaced_lock() {
+    fn bucket_lock_drop_preserves_peer_ticket_lock() {
         let root = std::env::temp_dir().join(format!("bunx-lock-drop-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let bucket = root.join("bunx").join("bucket");
         fs::create_dir_all(&bucket).unwrap();
-        let lock_path = bucket.join(BUNX_LOCK_FILE);
+        let prefixes = canonical_bucket_lock_prefixes(&bucket);
 
-        let guard = create_lock_file(&lock_path).unwrap();
-        assert!(lock_path.is_file());
-        // Simulate another caller having replaced `.bunx-lock` with a newer payload.
-        fs::write(&lock_path, b"marker:newer-owner\n").unwrap();
+        let guard = try_lock_bucket_with_wait(&bucket, true, std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let my_ticket = guard.lock_path.clone().expect("expected ticket path");
+        assert!(my_ticket.is_file());
+        let peer_ticket = prefixes.dir.join(format!(
+            "{}00000000000000000002-ffffffffffffffffffffffffffffffff",
+            prefixes.lock
+        ));
+        fs::write(&peer_ticket, b"marker:newer-owner\n").unwrap();
         drop(guard);
+        assert!(!my_ticket.exists());
         assert_eq!(
-            fs::read(&lock_path).unwrap(),
+            fs::read(&peer_ticket).unwrap(),
             b"marker:newer-owner\n",
-            "dropping an older guard must not unlink a replacement lock"
+            "dropping a guard must only remove its own unique ticket"
         );
 
         let _ = fs::remove_dir_all(&root);

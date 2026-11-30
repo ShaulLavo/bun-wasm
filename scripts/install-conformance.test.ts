@@ -1727,7 +1727,10 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
   const leasesDir = join(bucketDir, ".leases");
   const cacheRootDir = join(killedDir, "killed-cache");
   const cacheLeasesDir = join(cacheRootDir, ".bunx-leases");
-  const staleLockPath = join(cacheLeasesDir, `.lock-${basename(bucketDir)}`);
+  const staleLockPath = join(
+    cacheLeasesDir,
+    `.lock-${basename(bucketDir)}--00000000000000000001-00000000000000000000000000000001`,
+  );
   const callerTmp = join(killedDir, "caller-tmp");
   const guestTmp = join(killedDir, "tmp");
   mkdirSync(callerTmp, { recursive: true });
