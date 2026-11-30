@@ -975,3 +975,90 @@ fn root_directory_refresh_does_not_create_parent_cycle() {
         );
     }
 }
+
+#[test]
+fn unrelated_plugin_does_not_suppress_malformed_imports_diagnostic() {
+    let fixture = Fixture::new();
+    fixture.write("package.json", "{");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    resolver.register_object_module("unrelated-virtual");
+    let from = fixture.path("index.ts");
+
+    assert!(resolver.resolve("#alias", &from, Kind::Import).is_err());
+    let notes = resolver.notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].message, "Expected \"}\" but found end of file");
+    assert!(notes[0].file.ends_with("/package.json"));
+}
+
+#[test]
+fn generation_wrap_around_past_u16_max_still_observes_new_sibling_files() {
+    let fixture = Fixture::new();
+    fixture.file("sub/order.js");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("./sub/order", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/order.js")))
+    );
+
+    // Advance past u16::MAX so the legacy 16-bit DirEntry generation wraps back
+    // to the exact same value it held on the first resolution.
+    for _ in 0..(usize::from(u16::MAX) - 1) {
+        resolver.forget_required();
+    }
+    fixture.file("sub/order.ts");
+
+    assert_eq!(
+        resolver.resolve("./sub/order", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/order.ts")))
+    );
+}
+
+#[test]
+fn directory_delete_recreate_and_tsconfig_extends_stay_fresh() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "tsconfig.base.json",
+        r#"{"compilerOptions":{"paths":{"@ext/*":["./v1/*"]}}}"#,
+    );
+    fixture.write("tsconfig.json", r#"{"extends":"./tsconfig.base.json"}"#);
+    fixture.file("v1/item.ts");
+    fixture.file("v2/item.ts");
+    fixture.write("node_modules/reborn/package.json", r#"{"main":"./a.js"}"#);
+    fixture.file("node_modules/reborn/a.js");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("@ext/item", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("v1/item.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("reborn", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/reborn/a.js")))
+    );
+
+    fs::remove_dir_all(fixture.path("node_modules/reborn")).unwrap();
+    assert!(resolver.resolve("reborn", &from, Kind::Import).is_err());
+
+    fixture.write("node_modules/reborn/package.json", r#"{"main":"./b.js"}"#);
+    fixture.file("node_modules/reborn/b.js");
+    fixture.write(
+        "tsconfig.base.json",
+        r#"{"compilerOptions":{"paths":{"@ext/*":["./v2/*"]}}}"#,
+    );
+    assert_eq!(
+        resolver.resolve("reborn", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/reborn/b.js")))
+    );
+    assert_eq!(
+        resolver.resolve("@ext/item", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("v2/item.ts")))
+    );
+}

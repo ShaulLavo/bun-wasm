@@ -674,10 +674,12 @@ impl Resolver {
             && let Some(mapped) = self.resolve_import_alias(from_dir, &target_spec, import_kind)
             && let Some(resolved) = self.resolve_plugin_or_builtin(&mapped, kind)
         {
+            self.notes.borrow_mut().clear();
             return Ok(resolved);
         }
 
         if let Some(resolved) = self.resolve_upstream(from_dir, &target_spec, import_kind, kind) {
+            self.notes.borrow_mut().clear();
             return Ok(resolved);
         }
 
@@ -688,6 +690,7 @@ impl Resolver {
             && let Some(resolved) =
                 self.resolve_upstream(&real_dir, &target_spec, import_kind, kind)
         {
+            self.notes.borrow_mut().clear();
             return Ok(resolved);
         }
 
@@ -701,10 +704,18 @@ impl Resolver {
         import_kind: ImportKind,
     ) -> Option<String> {
         let mut inner = self.inner.borrow_mut();
+        inner.clear_log();
         let bytes = inner.with_ast_scope(|resolver| {
             resolver.resolve_package_import_alias(from_dir.as_bytes(), spec.as_bytes(), import_kind)
-        })?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
+        });
+        let notes = inner.take_notes();
+        if let Some(bytes) = bytes {
+            return Some(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        if !notes.is_empty() && self.notes.borrow().is_empty() {
+            self.notes.borrow_mut().extend(notes);
+        }
+        None
     }
 
     fn resolve_upstream(
