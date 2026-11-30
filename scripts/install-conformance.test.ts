@@ -2108,11 +2108,13 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget)
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ name: pkgName, "dist-tags": { latest: holdTags[pkgName] }, versions }));
   });
-  await new Promise<void>(resolveListen => holdServer.listen(0, "127.0.0.1", resolveListen));
-  const holdAddr = holdServer.address();
-  holdBase = `http://127.0.0.1:${typeof holdAddr === "object" && holdAddr ? holdAddr.port : 0}`;
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-bunx-"));
+  let listening = false;
   try {
+    await new Promise<void>(resolveListen => holdServer.listen(0, "127.0.0.1", resolveListen));
+    listening = true;
+    const holdAddr = holdServer.address();
+    holdBase = `http://127.0.0.1:${typeof holdAddr === "object" && holdAddr ? holdAddr.port : 0}`;
     const holdDir = join(directory, "bunx-active-lease");
     mkdirSync(holdDir, { recursive: true });
     const holdEnv = {
@@ -2158,8 +2160,10 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget)
     holdTags["dep-leaf"] = "1.0.0";
     await verifyCacheRmGlobalStoreStagingAndConcurrency(target, directory, holdBase, armNextTarballPause);
   } finally {
-    holdServer.closeAllConnections();
-    await new Promise<void>(resolveClose => holdServer.close(() => resolveClose()));
+    if (listening) {
+      holdServer.closeAllConnections();
+      await new Promise<void>(resolveClose => holdServer.close(() => resolveClose()));
+    }
     rmSync(directory, { recursive: true, force: true });
   }
 }
