@@ -97,11 +97,19 @@ test("workspace filter and multi-run commands select bun-pm.wasm instead of core
     ["--filter", "*", "lint", "--explain=no-unused-vars"],
     ["--filter", "*", "fmt", "--doctor"],
     ["--filter", "*", "-l", "fmt", "--help"],
+    ["--filter", "build*", "-v", "fmt", "--help"],
     ["--filter", "build", "-ptsconfig.json", "check", "--help"],
     ["--filter", "*", "check", "--no-script"],
     ["--filter", "build", "lint", "--help"],
   ]) {
     expect(isToolCommand(args)).toBe(true);
+    expect(isPmCommand(args)).toBe(false);
+  }
+  for (const args of [
+    ["-bp1+1", "lint", "--help"],
+    ["--filter", "build*", "-v", "fmt"],
+  ]) {
+    expect(isToolCommand(args)).toBe(false);
     expect(isPmCommand(args)).toBe(false);
   }
   expect(isPmCommand(["one"], "/bin/bun", '--filter "@mono/app"')).toBe(true);

@@ -167,14 +167,21 @@ async function workspacesIfPresentLintAndEnvPassthrough(target: InstallFixtureTa
     assert.match(sepConsumed, /ARGS=\["--flag"\]/);
     const secondSepKept = await runGuest(target, directory, ["--filter", "@mono/app", "echo-args", "--", "--", "--flag"]);
     assert.match(secondSepKept, /ARGS=\["--","--flag"\]/);
+    const afterDoubleDashSep = await runGuest(target, directory, ["--filter", "@mono/app", "--", "echo-args", "--", "--flag"]);
+    assert.match(afterDoubleDashSep, /ARGS=\["--flag"\]/);
 
-    // Tool-specific overrides (`--help`, `--no-script`, `-l fmt --help`) route to `bun-tools.wasm`.
+    // Tool-specific overrides (`--help`, `--no-script`, `-l fmt --help`, `-v fmt --help`) route to `bun-tools.wasm`.
     const lintHelpOut = await runGuest(target, directory, ["--filter", "*", "lint", "--help"]);
     assert.match(lintHelpOut, /Usage: bun lint/);
     assert.doesNotMatch(lintHelpOut, /lib-lint-script/);
     const fmtHelpOut = await runGuest(target, directory, ["--filter", "*", "-l", "fmt", "--help"]);
     assert.match(fmtHelpOut, /Usage: bun fmt/);
     assert.doesNotMatch(fmtHelpOut, /build-pkg-fmt-script/);
+    const fmtVersionHelpOut = await runGuest(target, directory, ["--filter", "build*", "-v", "fmt", "--help"]);
+    assert.match(fmtVersionHelpOut, /Usage: bun fmt/);
+    assert.doesNotMatch(fmtVersionHelpOut, /build-pkg-fmt-script/);
+    const evalPrintOut = await runGuest(target, directory, ["-bp1+1", "lint", "--help"]);
+    assert.equal(evalPrintOut.trim(), "2");
     const noScriptLintOut = await runGuest(target, directory, ["--no-script", "--filter", "*", "lint"]);
     assert.doesNotMatch(noScriptLintOut, /lib-lint-script/);
     assert.doesNotMatch(noScriptLintOut, /app-lint-script/);

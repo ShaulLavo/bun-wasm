@@ -780,6 +780,45 @@ fn direct_file(file: &str) -> String {
         .into_owned()
 }
 
+fn take_eval_code(
+    is_print: bool,
+    inline: Option<&str>,
+    rest: &mut std::vec::IntoIter<String>,
+) -> Result<String, &'static str> {
+    if let Some(text) = inline {
+        return Ok(text.to_owned());
+    }
+    rest.next().ok_or(if is_print {
+        "--print requires code"
+    } else {
+        "--eval requires code"
+    })
+}
+
+fn eval_command(
+    is_print: bool,
+    code: String,
+    args: Vec<String>,
+    conditions: Vec<String>,
+    exec_argv: Vec<String>,
+    flags: RunFlags,
+) -> Command {
+    if is_print {
+        let wrapped = format!(
+            "const __bunwasm_print = await (0, eval)({code:?}); \
+             console.log(typeof __bunwasm_print === 'string' ? __bunwasm_print : Bun.inspect(__bunwasm_print));"
+        );
+        return run_command(
+            Entry::Eval(wrapped),
+            Vec::new(),
+            conditions,
+            exec_argv,
+            flags,
+        );
+    }
+    run_command(Entry::Eval(code), args, conditions, exec_argv, flags)
+}
+
 fn parse_command(args: Vec<String>, run_file: bool) -> Command {
     parse_command_with_flags(
         args,
@@ -905,29 +944,20 @@ fn parse_command_with_flags(
                 let Some(code) = rest.next() else {
                     return usage_error("--eval requires code");
                 };
-                return run_command(
-                    Entry::Eval(code),
-                    rest.collect(),
-                    conditions,
-                    exec_argv,
-                    flags,
-                );
+                return eval_command(false, code, rest.collect(), conditions, exec_argv, flags);
             }
             "-p" | "--print" => {
                 let Some(code) = rest.next() else {
                     return usage_error("--print requires code");
                 };
-                let wrapped = format!(
-                    "const __bunwasm_print = await (0, eval)({code:?}); \
-                     console.log(typeof __bunwasm_print === 'string' ? __bunwasm_print : Bun.inspect(__bunwasm_print));"
-                );
-                return run_command(
-                    Entry::Eval(wrapped),
-                    Vec::new(),
-                    conditions,
-                    exec_argv,
-                    flags,
-                );
+                return eval_command(true, code, Vec::new(), conditions, exec_argv, flags);
+            }
+            _ if let Some((is_print, inline)) = tool_args::eval_or_print(arg.as_str()) => {
+                let code = match take_eval_code(is_print, inline, &mut rest) {
+                    Ok(code) => code,
+                    Err(message) => return usage_error(message),
+                };
+                return eval_command(is_print, code, rest.collect(), conditions, exec_argv, flags);
             }
             "lint" | "fmt" | "check" => return Command::Lint,
             "test" => {

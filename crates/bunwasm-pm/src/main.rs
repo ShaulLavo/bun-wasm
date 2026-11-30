@@ -467,10 +467,24 @@ fn push_after_double_dash(rest: &[String], ctx: &mut ContextData) {
     };
     ctx.positionals
         .push(first.as_bytes().to_vec().into_boxed_slice());
+    let tail = if tail.first().map(String::as_str) == Some("--") {
+        &tail[1..]
+    } else {
+        tail
+    };
     for arg in tail {
         ctx.passthrough
             .push(arg.as_bytes().to_vec().into_boxed_slice());
     }
+}
+
+fn push_script_passthrough(arg: &str, saw_double_dash: &mut bool, ctx: &mut ContextData) {
+    if !*saw_double_dash && ctx.passthrough.is_empty() && arg == "--" {
+        *saw_double_dash = true;
+        return;
+    }
+    ctx.passthrough
+        .push(arg.as_bytes().to_vec().into_boxed_slice());
 }
 
 fn parse_workspace_run_args(args: &[String], ctx: &mut ContextData) {
@@ -484,13 +498,7 @@ fn parse_workspace_run_args(args: &[String], ctx: &mut ContextData) {
     while let Some(arg) = args.get(at) {
         let s = arg.as_str();
         if saw_script {
-            if !saw_double_dash && ctx.passthrough.is_empty() && s == "--" {
-                saw_double_dash = true;
-                at += 1;
-                continue;
-            }
-            ctx.passthrough
-                .push(s.as_bytes().to_vec().into_boxed_slice());
+            push_script_passthrough(s, &mut saw_double_dash, ctx);
             at += 1;
             continue;
         }

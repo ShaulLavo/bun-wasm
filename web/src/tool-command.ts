@@ -87,20 +87,34 @@ function firstRawNonFlag(args: readonly string[]): string | undefined {
 }
 
 const fmtShortFlags = new Set(["c", "l", "u", "w", "v", "h"]);
+const lintBoolShortFlags = new Set(["v", "h"]);
+const lintValueShortFlags = new Set(["p", "c", "f", "o"]);
+
+function isLintShortFlag(flag: string): boolean {
+  for (let i = 1; i < flag.length; i++) {
+    const ch = flag[i]!;
+    if (lintBoolShortFlags.has(ch)) continue;
+    if (lintValueShortFlags.has(ch)) return i + 1 < flag.length;
+    return false;
+  }
+  return true;
+}
+
+function isFmtShortFlag(flag: string): boolean {
+  for (let i = 1; i < flag.length; i++) {
+    const ch = flag[i]!;
+    if (fmtShortFlags.has(ch)) continue;
+    if (ch === "f") return i + 1 < flag.length;
+    return false;
+  }
+  return true;
+}
 
 function isFlagOfTool(command: string | undefined, flag: string): boolean {
   if (command === undefined || flag.length < 2 || !flag.startsWith("-") || flag.startsWith("--")) return false;
   if (command === "check") return shortValue(flag)?.letter === "p";
-  if (command === "lint") {
-    const short = shortValue(flag);
-    return short?.letter === "p" && !short.next;
-  }
-  if (command === "fmt") {
-    for (let i = 1; i < flag.length; i++) {
-      if (!fmtShortFlags.has(flag[i]!)) return false;
-    }
-    return true;
-  }
+  if (command === "lint") return isLintShortFlag(flag);
+  if (command === "fmt") return isFmtShortFlag(flag);
   return false;
 }
 

@@ -201,6 +201,35 @@ fn evaluates(flag: &str) -> bool {
         || matches!(short_with_value(flag), Some((b'e' | b'p', _)))
 }
 
+/// If `flag` is `--eval`/`--print` or a short chain reaching `-e`/`-p`, returns
+/// `(is_print, inline_value)` where `None` means the code is in the next argument.
+#[allow(dead_code)]
+pub fn eval_or_print(flag: &str) -> Option<(bool, Option<&str>)> {
+    if let Some(rest) = flag.strip_prefix("--eval=") {
+        return Some((false, Some(rest)));
+    }
+    if let Some(rest) = flag.strip_prefix("--print=") {
+        return Some((true, Some(rest)));
+    }
+    if flag == "--eval" {
+        return Some((false, None));
+    }
+    if flag == "--print" {
+        return Some((true, None));
+    }
+    let (letter, next) = short_with_value(flag)?;
+    if !matches!(letter, b'e' | b'p') {
+        return None;
+    }
+    let is_print = letter == b'p';
+    if next {
+        return Some((is_print, None));
+    }
+    let pos = flag[1..].bytes().position(|b| b == letter)?;
+    let tail = &flag[2 + pos..];
+    Some((is_print, Some(tail.strip_prefix('=').unwrap_or(tail))))
+}
+
 /// Whether `flag` is one of Bun's whose value is the next argument.
 pub fn takes_next_argument(flag: &str) -> bool {
     LONG_WITH_VALUE.contains(&flag) || short_with_value(flag).is_some_and(|(_, next)| next)
@@ -303,6 +332,32 @@ const NON_SCRIPT_BUILTINS: &[&str] = &[
     "whoami",
 ];
 
+#[allow(dead_code)]
+fn is_lint_short_flag(flag: &str) -> bool {
+    let bytes = &flag.as_bytes()[1..];
+    for (idx, &b) in bytes.iter().enumerate() {
+        match b {
+            b'v' | b'h' => continue,
+            b'p' | b'c' | b'f' | b'o' => return idx + 1 < bytes.len(),
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[allow(dead_code)]
+fn is_fmt_short_flag(flag: &str) -> bool {
+    let bytes = &flag.as_bytes()[1..];
+    for (idx, &b) in bytes.iter().enumerate() {
+        match b {
+            b'c' | b'l' | b'u' | b'w' | b'v' | b'h' => continue,
+            b'f' => return idx + 1 < bytes.len(),
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Whether `flag`, directly before `command` (`check`, `lint`, `fmt`), is a short flag
 /// accepted by that tool rather than a Bun global flag consuming `command` as its value
 /// (`vendor/bun/src/runtime/cli/script_or_command.rs::has_flag`).
@@ -313,10 +368,8 @@ pub fn is_flag_of_tool(command: &str, flag: &str) -> bool {
     }
     match command {
         "check" => matches!(short_with_value(flag), Some((b'p', _))),
-        "lint" => matches!(short_with_value(flag), Some((b'p', false))),
-        "fmt" => flag[1..]
-            .bytes()
-            .all(|b| matches!(b, b'c' | b'l' | b'u' | b'w' | b'v' | b'h')),
+        "lint" => is_lint_short_flag(flag),
+        "fmt" => is_fmt_short_flag(flag),
         _ => false,
     }
 }
@@ -616,15 +669,15 @@ pub fn before_command(args: &[String]) -> Option<(String, Vec<String>, ToolGloba
                 globals.cwd_before = Some(flag.split_once('=')?.1.to_owned());
             }
             "--smol" | "--silent" | "--no-install" | "--bun" | "-b" => {}
-            "-v" | "--version" | "--revision" => return None,
-            flag if flag.starts_with("--config=") || flag.starts_with("-c=") => {
-                globals.bunfig = Some(flag.split_once('=')?.1.to_owned());
-            }
             _ if is_of_check => {
                 globals.check_chain = Some(for_check.len());
                 for_check.extend(check_chain(arg));
             }
             _ if is_of_tool => unknown.push(arg.clone()),
+            "-v" | "--version" | "--revision" => return None,
+            flag if flag.starts_with("--config=") || flag.starts_with("-c=") => {
+                globals.bunfig = Some(flag.split_once('=')?.1.to_owned());
+            }
             flag if evaluates(flag) => return None,
             flag if takes_next_argument(flag) => at += 1,
             flag if is_check_option(flag) => {
@@ -874,6 +927,7 @@ mod forwarding_tests {
             &["--filter", "*", "lint", "--explain=no-unused-vars"],
             &["--filter", "*", "fmt", "--doctor"],
             &["--filter", "*", "-l", "fmt", "--help"],
+            &["--filter", "build*", "-v", "fmt", "--help"],
             &["--filter", "build", "-ptsconfig.json", "check", "--help"],
             &["--filter", "*", "check", "--no-script"],
             &["--filter", "build", "lint", "--help"],
@@ -886,6 +940,20 @@ mod forwarding_tests {
             assert!(
                 !super::is_workspace_run_command(&owned),
                 "unexpected workspace run route: {args:?}"
+            );
+            assert!(
+                !super::is_pm_command(&owned),
+                "unexpected pm route: {args:?}"
+            );
+        }
+        for args in [
+            &["-bp1+1", "lint", "--help"][..],
+            &["--filter", "build*", "-v", "fmt"],
+        ] {
+            let owned = mk(args);
+            assert!(
+                super::before_command(&owned).is_none(),
+                "expected no tool route: {args:?}"
             );
             assert!(
                 !super::is_pm_command(&owned),
