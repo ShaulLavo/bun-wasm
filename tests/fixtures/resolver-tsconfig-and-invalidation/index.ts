@@ -33,9 +33,15 @@ function exerciseDeletedTempDirs(base: string, writeFile: (rel: string, text: st
 }
 
 function exerciseDistinctMissingDirs(from: string): void {
-  for (let i = 0; i < 4000; i += 1) {
+  for (let i = 0; i < 2000; i += 1) {
+    assert.throws(() => Bun.resolveSync(`./missing-warmup-${i}/leaf.js`, from));
+  }
+  const rssBefore = process.memoryUsage().rss;
+  for (let i = 0; i < 90000; i += 1) {
     assert.throws(() => Bun.resolveSync(`./missing-dir-${i}/leaf.js`, from));
   }
+  const delta = process.memoryUsage().rss - rssBefore;
+  assert.ok(delta < 2 * 1024 * 1024, `expected bounded rss for distinct missing dirs, got ${delta} bytes`);
 }
 
 try {
