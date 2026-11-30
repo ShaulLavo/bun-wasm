@@ -24,28 +24,32 @@ Two small upstream hooks are needed without duplicating resolver logic:
    (explicitly dropping `ManuallyDrop<Resolver<'static>>` before reclaiming the
    raw `log_ptr`, avoiding Stacked Borrows invalidation on move) and initializes
    `FileSystem` through a mutex-synchronized double-checked `FileSystem::init`
-   guard (`INSTANCE_INIT_LOCK`). It allocates its own private, droppable
-   `DirInfo::HashMap` (`DirInfo::new_owned_map` / `DirInfo.owner_map` in
-   `src/resolver/dir_info.rs`), its own private, droppable `EntriesOptionMap`
-   (`new_owned_entries_map` in `src/resolver/lib.rs`), and a bounded
-   raw-pointer `OwnedBytesArena` (`ephemeral_strings`, cleared on
-   `bump_generation()` / `Drop`), exposing only
-   owned/`Copy` snapshot methods (`resolve_owned`, `resolve_owned_with_override`,
-   `package_module_type`, `bump_generation`, `check_external_freshness`) — never
-   `DirInfoRef`, `EntryLookup`, or `&'static` manifest borrows. Inside
-   `ActiveRefreshScopeGuard`, `DirEntry` owns its raw-pointer `*mut Entry` slots
-   and `>31`-byte basename buffers (`owned_entries` / `owned_strings` allocated
-   via `Box::into_raw` in `src/resolver/fs.rs` so `Vec` growth never retags
-   active pointers), freeing entries before strings on refresh, directory error,
-   or `DirEntry::drop` with zero `EntryStore` or `FilenameStore`
-   growth regardless of how many distinct names cycle through a directory.
-   `check_external_freshness()` validates unchanged directories via `DirStat`
-   (`fstat`/`stat` device, inode, size, link count, mtime, and ctime) so
-   repeated lookups in unchanged directories skip `fd_readdir` while resetting
-   any cached symlink/unknown `stat_entries` so external symlink target changes
-   remain visible, and `bump_generation()` (called on guest mutations and when
-   `ephemeral_strings` reaches its cap) forces full invalidation regardless of
-   timestamp granularity. Public `FilenameStore` and `DirnameStore` APIs remain strictly
+   guard (`INSTANCE_INIT_LOCK`) that returns raw `INSTANCE.get().cast::<FileSystem>()`
+   without creating an exclusive `&mut MaybeUninit<FileSystem>` reborrow. It
+   allocates its own private, droppable `DirInfo::HashMap`
+   (`DirInfo::new_owned_map` / `DirInfo.owner_map` in `src/resolver/dir_info.rs`),
+   its own private, droppable `EntriesOptionMap` (`new_owned_entries_map` in
+   `src/resolver/lib.rs`), and a bounded raw-pointer `OwnedBytesArena`
+   (`ephemeral_strings`, cleared together with `dir_cache` and `owned_entries`
+   via `BSSMapInner::clear_reset()` on `bump_generation()` / `Drop`), exposing
+   only owned/`Copy` snapshot methods (`resolve_owned`,
+   `resolve_owned_with_override`, `package_module_type`, `bump_generation`,
+   `check_external_freshness`) — never `DirInfoRef`, `EntryLookup`, or `&'static`
+   manifest borrows. Inside `ActiveRefreshScopeGuard`, `DirEntry` owns its
+   raw-pointer `*mut Entry` slots and `>31`-byte basename buffers
+   (`owned_entries` / `owned_strings` allocated via `Box::into_raw` in
+   `src/resolver/fs.rs` so `Vec` growth never retags active pointers) and
+   interns directory paths in `ephemeral_strings` rather than `DirnameStore`,
+   freeing entries before strings on refresh, directory error, `clear_caches()`,
+   or `DirEntry::drop` with zero `EntryStore`, `FilenameStore`, or `DirnameStore`
+   growth regardless of how many distinct names or deleted temporary directories
+   cycle through the resolver. `check_external_freshness()` validates unchanged
+   directories via `DirStat` (`fstat`/`stat` device, inode, size, link count,
+   mtime, and ctime) so repeated lookups in unchanged directories skip
+   `fd_readdir` while resetting lazy symlink/unknown `stat_entries` via shared
+   `&Entry` references, prunes deleted/cold listings once cached entries exceed
+   budget, and calls `bump_generation()` (which reclaims all retired listings via
+   `clear_caches()`) on guest mutations or when directory/string caps are hit. Public `FilenameStore` and `DirnameStore` APIs remain strictly
    process-lifetime; only crate-private resolver helpers route transient paths
    into `ephemeral_strings`, and `ActiveRefreshScopeGuard::suspend()` hides the
    private scope before entering caller-supplied override callbacks. Monotonic

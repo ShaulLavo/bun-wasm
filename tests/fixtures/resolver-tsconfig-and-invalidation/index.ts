@@ -13,6 +13,25 @@ function write(relative: string, contents: string) {
   writeFileSync(destination, contents);
 }
 
+function exerciseDeletedTempDirs(base: string, writeFile: (rel: string, text: string) => void): void {
+  const populateTempDir = (relDir: string, fileCount: number): void => {
+    for (let i = 0; i < fileCount; i += 1) {
+      writeFile(`${relDir}/file_with_long_name_0123456789_${i}.js`, `export const v = ${i};\n`);
+    }
+  };
+  for (let round = 0; round < 8; round += 1) {
+    const roundRel = `ephemeral-round-${round}`;
+    for (let d = 0; d < 8; d += 1) {
+      const dirRel = `${roundRel}/dir-${d}`;
+      populateTempDir(dirRel, 250);
+      const from = join(base, `${dirRel}/entry.js`);
+      const resolved = Bun.resolveSync("./file_with_long_name_0123456789_0.js", from);
+      assert.equal(resolved, join(base, `${dirRel}/file_with_long_name_0123456789_0.js`));
+    }
+    rmSync(join(base, roundRel), { recursive: true, force: true });
+  }
+}
+
 try {
   // 1. tsconfig.json baseUrl + paths (wildcard, fallback list, exact alias, baseUrl bare lookup)
   write(
@@ -243,6 +262,7 @@ try {
       join(root, `mem-app/cases/${prefixes[spelling]}${idx}.ts`),
     );
   }
+  exerciseDeletedTempDirs(root, write);
   const rssDelta = process.memoryUsage().rss - rssAfterWarmup;
   assert.ok(rssDelta < 4 * 1024 * 1024, `expected bounded rss growth, got ${rssDelta} bytes`);
   console.log("bounded invalidation memory: ok");
