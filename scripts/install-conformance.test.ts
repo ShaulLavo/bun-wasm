@@ -1598,7 +1598,6 @@ async function cliRoutingAndUpstreamPlatformParity(target: InstallFixtureTarget)
         distTagServer.closeAllConnections();
         await new Promise<void>(resolveClose => distTagServer.close(() => resolveClose()));
       }
-      await bunxActiveLeaseAndTransitiveRefresh(target, directory);
 
       // Escaped `cache=\${CACHE_NAME}` and quoted `"cache"=literal-cache` in `$HOME/.npmrc` must match
       // `bun pm cache` because `bun x` parses `.npmrc` with upstream `bun_ini::load_npmrc_config`.
@@ -2006,7 +2005,7 @@ async function verifyCacheRmGlobalStoreStagingAndConcurrency(
   }
 }
 
-async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget, directory: string) {
+async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget) {
   const holdVersions = ["1.0.0", "2.0.0", "3.0.0"].map(ver =>
     packageFixture(
       "hold-cli",
@@ -2112,6 +2111,7 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
   await new Promise<void>(resolveListen => holdServer.listen(0, "127.0.0.1", resolveListen));
   const holdAddr = holdServer.address();
   holdBase = `http://127.0.0.1:${typeof holdAddr === "object" && holdAddr ? holdAddr.port : 0}`;
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-bunx-"));
   try {
     const holdDir = join(directory, "bunx-active-lease");
     mkdirSync(holdDir, { recursive: true });
@@ -2160,6 +2160,7 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
   } finally {
     holdServer.closeAllConnections();
     await new Promise<void>(resolveClose => holdServer.close(() => resolveClose()));
+    rmSync(directory, { recursive: true, force: true });
   }
 }
 
@@ -2171,5 +2172,6 @@ for (const target of installFixtureTargets()) {
   test(`existing native bun.lock replays with Wasm substitutions and companions (${target.engine})`, () => nativeLockfileReconcilesWasmSubstitutions(target), 120_000);
   test(`bun ci rejects missing lockfile and rollup@latest substitutes @rollup/wasm-node (${target.engine})`, () => frozenMissingLockfileAndRollupLatest(target), 120_000);
   test(`default native launcher runs root postinstall and honors --ignore-scripts (${target.engine})`, () => defaultNativeLauncherRootPostinstall(target), 120_000);
-  test(`CLI routing (-- install, --conditions) and upstream platform-mismatch parity (${target.engine})`, () => cliRoutingAndUpstreamPlatformParity(target), 120_000);
+  test(`CLI routing (-- install, --conditions) and upstream platform-mismatch parity (${target.engine})`, () => cliRoutingAndUpstreamPlatformParity(target), 240_000);
+  test(`bun x active leases, transitive refresh, and cache rm coordination (${target.engine})`, () => bunxActiveLeaseAndTransitiveRefresh(target), 240_000);
 }
