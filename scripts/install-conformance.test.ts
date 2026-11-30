@@ -1978,6 +1978,30 @@ async function verifyCacheRmGlobalStoreStagingAndConcurrency(
     assert.ok(!existsSync(join(sharedTmpDir, ".bunx")), "shared TMPDIR .bunx must be cleared");
     assert.ok(!existsSync(join(sharedTmpDir, "bunx-old-a")), "shared TMPDIR bunx-* must be cleared");
   }
+
+  // One unreadable/unwritable legacy entry in TMPDIR must be reported by name with exit 1
+  // without preventing remaining writable legacy `bunx-*` entries from being cleared.
+  const blockedLegacy = join(sharedTmpDir, "bunx-a-blocked");
+  mkdirSync(blockedLegacy, { recursive: true });
+  writeFileSync(join(blockedLegacy, "locked.txt"), "locked\n");
+  for (const suffix of ["b", "c", "d"]) {
+    mkdirSync(join(sharedTmpDir, `bunx-${suffix}-ok`), { recursive: true });
+    writeFileSync(join(sharedTmpDir, `bunx-${suffix}-ok/cli.js`), "ok\n");
+  }
+  chmodSync(blockedLegacy, 0o555);
+  try {
+    const partialOut = await runPm(target, stagingDir, ["pm", "cache", "rm"], cacheAEnv, 1);
+    assert.match(partialOut, /Could not delete bunx-a-blocked/);
+    for (const suffix of ["b", "c", "d"]) {
+      assert.ok(
+        !existsSync(join(sharedTmpDir, `bunx-${suffix}-ok`)),
+        `writable bunx-${suffix}-ok must still be cleared when bunx-a-blocked fails`,
+      );
+    }
+  } finally {
+    chmodSync(blockedLegacy, 0o755);
+    rmSync(blockedLegacy, { recursive: true, force: true });
+  }
 }
 
 async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget, directory: string) {

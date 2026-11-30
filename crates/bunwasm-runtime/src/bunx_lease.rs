@@ -1113,22 +1113,32 @@ fn remove_path_no_follow_retrying(path: &Path) -> io::Result<bool> {
     ))
 }
 
+pub struct LegacyTmpBunxOutcome {
+    pub deleted: usize,
+    pub dry_matches: Vec<String>,
+    pub delete_errors: Vec<(String, io::Error)>,
+}
+
 /// Scan or remove legacy `.bunx-<uid>` / `bunx-<uid>-*` entries inside `tmp_dir`
 /// safely when multiple `bun pm cache rm` callers share a `TMPDIR`.
-/// Returns `Ok(None)` if `tmp_dir` does not exist.
+/// Returns `Ok(None)` if `tmp_dir` does not exist. Per-entry deletion failures are
+/// collected in `delete_errors` so remaining entries are still cleared.
 pub fn clear_legacy_tmp_bunx_entries(
     tmp_dir: &Path,
     bunx_root_name: &[u8],
     prefix: &[u8],
     dry_run: bool,
-) -> io::Result<Option<(usize, Vec<String>)>> {
+) -> io::Result<Option<LegacyTmpBunxOutcome>> {
     let entries = match read_dir_entries_retrying(tmp_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
-    let mut deleted = 0usize;
-    let mut matched = Vec::new();
+    let mut outcome = LegacyTmpBunxOutcome {
+        deleted: 0,
+        dry_matches: Vec::new(),
+        delete_errors: Vec::new(),
+    };
     for entry in entries {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
@@ -1149,15 +1159,17 @@ pub fn clear_legacy_tmp_bunx_entries(
             1
         };
         if dry_run {
-            matched.push(name);
-            deleted += packages;
+            outcome.dry_matches.push(name);
+            outcome.deleted += packages;
             continue;
         }
-        if remove_path_no_follow_retrying(&path)? {
-            deleted += packages;
+        match remove_path_no_follow_retrying(&path) {
+            Ok(true) => outcome.deleted += packages,
+            Ok(false) => {}
+            Err(err) => outcome.delete_errors.push((name, err)),
         }
     }
-    Ok(Some((deleted, matched)))
+    Ok(Some(outcome))
 }
 
 /// Clear a `bun install` cache directory while coordinating with active `bun x`

@@ -2549,6 +2549,36 @@ mod tests {
             "legacy bunx-1000-* dirs must be cleared"
         );
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let blocked = shared_tmp.join("bunx-1000-a-blocked");
+            let writable_b = shared_tmp.join("bunx-1000-b-ok");
+            let writable_c = shared_tmp.join("bunx-1000-c-ok");
+            fs::create_dir_all(&blocked).unwrap();
+            fs::write(blocked.join("locked.txt"), "x").unwrap();
+            fs::create_dir_all(&writable_b).unwrap();
+            fs::create_dir_all(&writable_c).unwrap();
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o555)).unwrap();
+            let outcome =
+                clear_legacy_tmp_bunx_entries(&shared_tmp, b".bunx-1000", b"bunx-1000-", false)
+                    .unwrap()
+                    .unwrap();
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(outcome.deleted, 2);
+            assert!(
+                outcome
+                    .delete_errors
+                    .iter()
+                    .any(|(name, _)| name == "bunx-1000-a-blocked"),
+                "failed entry name must be reported"
+            );
+            assert!(
+                !writable_b.exists() && !writable_c.exists(),
+                "writable siblings must still be cleared after a per-entry deletion failure"
+            );
+        }
+
         // Exhausted NotFound retries on an existing directory must return Interrupted (never NotFound)
         // so lease checks fail closed, while a truly missing directory returns NotFound immediately.
         let mut exhausted_calls = 0usize;

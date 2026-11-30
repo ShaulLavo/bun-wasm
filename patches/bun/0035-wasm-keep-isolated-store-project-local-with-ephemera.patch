@@ -1,4 +1,4 @@
-From d6b6119ea64d703371c9f93c961c9ad54da18181 Mon Sep 17 00:00:00 2001
+From 85d574a55b0eb9fe011d1d464be522bb7e3d22e1 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 29 Nov 2026 16:06:04 +0200
 Subject: [PATCH] wasm: keep isolated store project-local with ephemeral cache
@@ -10,8 +10,8 @@ Subject: [PATCH] wasm: keep isolated store project-local with ephemeral cache
  .../PackageManager/PackageManagerOptions.rs   |  11 +-
  src/install/isolated_install.rs               |   8 +-
  src/install/wasi_platform.rs                  |  14 ++
- src/runtime/cli/package_manager_command.rs    | 176 +++++++++++++-----
- 6 files changed, 183 insertions(+), 61 deletions(-)
+ src/runtime/cli/package_manager_command.rs    | 184 +++++++++++++-----
+ 6 files changed, 191 insertions(+), 61 deletions(-)
 
 diff --git a/src/install/PackageInstall.rs b/src/install/PackageInstall.rs
 index 2ee8de04..e79770a0 100644
@@ -155,7 +155,7 @@ index fb158e74..07fe1e50 100644
  
  thread_local! {
 diff --git a/src/runtime/cli/package_manager_command.rs b/src/runtime/cli/package_manager_command.rs
-index 348752e8..21f9384a 100644
+index 348752e8..a3f0d7a4 100644
 --- a/src/runtime/cli/package_manager_command.rs
 +++ b/src/runtime/cli/package_manager_command.rs
 @@ -489,11 +489,27 @@ impl PackageManagerCommand {
@@ -191,7 +191,7 @@ index 348752e8..21f9384a 100644
                      } else {
                          bun_core::prettyln!("Cleared 'bun install' cache");
                      }
-@@ -510,67 +526,127 @@ impl PackageManagerCommand {
+@@ -510,67 +526,135 @@ impl PackageManagerCommand {
                          break 'bunx;
                      }
                      let tmp = Fs::RealFS::platform_temp_dir();
@@ -256,9 +256,9 @@ index 348752e8..21f9384a 100644
 +                            dry_run,
 +                        ) {
 +                            Ok(None) => break 'bunx,
-+                            Ok(Some((count, dry_matches))) => {
++                            Ok(Some(outcome)) => {
 +                                if dry_run {
-+                                    for name in dry_matches {
++                                    for name in outcome.dry_matches {
 +                                        bun_core::prettyln!(
 +                                            "<r><d>dry run:<r> would delete {}{}{}",
 +                                            bstr::BStr::new(strings::without_trailing_slash(tmp)),
@@ -267,7 +267,15 @@ index 348752e8..21f9384a 100644
 +                                        );
 +                                    }
 +                                }
-+                                deleted += count;
++                                for (name, err) in outcome.delete_errors {
++                                    Output::err(
++                                        crate::Error::Io(err),
++                                        "Could not delete {s}",
++                                        (bstr::BStr::new(name.as_bytes()),),
++                                    );
++                                    had_err = true;
++                                }
++                                deleted += outcome.deleted;
 +                            }
 +                            Err(err) => {
 +                                Output::err(
