@@ -1742,6 +1742,7 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
       (await runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest"], killedEnv)).trim(),
       "payload:3.0.0",
     );
+    mkdirSync(cacheLeasesDir, { recursive: true });
     writeFileSync(staleLockPath, "marker:stale\n");
     const staleDate = new Date(Date.now() - 60_000);
     utimesSync(staleLockPath, staleDate, staleDate);
@@ -1849,6 +1850,7 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     );
     const orphanTmpBucket = join(leasesDir, ".tmp-lease-deadbeef00000003");
     const orphanTmpCache = join(cacheLeasesDir, `.tmp-lease-${basename(bucketDir)}-deadbeef00000004`);
+    mkdirSync(cacheLeasesDir, { recursive: true });
     writeFileSync(orphanBucketMarker, `tcp:${freePort}\n`);
     writeFileSync(orphanCacheMarker, `tcp:${freePort}\n`);
     writeFileSync(orphanTmpBucket, "");

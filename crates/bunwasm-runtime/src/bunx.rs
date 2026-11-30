@@ -935,7 +935,8 @@ fn ensure_bunx_install(
 use crate::bunx_lease::{
     BUNX_ENTRY_PREFIX, LeaseHandle, create_leased_staging_dir, has_active_lease_locked,
     lease_locations, lease_tmp_prefix, leases_dir_writable, open_lease_listener,
-    sweep_dead_leases_locked, try_lock_bucket, try_write_lease_in_dir,
+    remove_empty_cache_leases_dir, sweep_dead_leases_locked, try_lock_bucket,
+    try_write_lease_in_dir,
 };
 #[cfg(test)]
 use crate::bunx_lease::{
@@ -1025,6 +1026,7 @@ fn replace_active_lease(next: ActiveBunxLease) {
     };
     let _ = fs::remove_file(&prev.lease_path);
     let _ = host::close(prev.listener);
+    remove_empty_cache_leases_dir(&prev.lease_path);
 }
 
 fn open_and_write_lease(bucket: &Path, entry: &Path, entry_name: &str) -> Result<(i32, PathBuf)> {
@@ -1094,6 +1096,8 @@ fn drop_active_lease(lease: ActiveBunxLease) {
     if lock.is_some() {
         prune_old_ready_entries_locked(&lease.bucket, &lease.name, MAX_RETAINED_BUNX_ENTRIES);
     }
+    drop(lock);
+    remove_empty_cache_leases_dir(&lease.lease_path);
 }
 
 /// Release any active `bun x` cache-entry lease held by this process and prune
@@ -1269,6 +1273,7 @@ fn publish_and_lease_target(
     if let Err(err) = fs::rename(staging, target) {
         let _ = fs::remove_file(&lease_path);
         let _ = host::close(listener);
+        remove_empty_cache_leases_dir(&lease_path);
         return Err(err.to_string());
     }
     replace_active_lease(ActiveBunxLease {

@@ -30,17 +30,31 @@ pub(crate) struct BucketLock {
     pub(crate) listener: Option<i32>,
 }
 
+pub(crate) fn remove_empty_cache_leases_dir(path: &Path) {
+    if let Some(parent) = path.parent()
+        && parent.file_name().and_then(|n| n.to_str()) == Some(".bunx-leases")
+    {
+        let _ = fs::remove_dir(parent);
+    }
+}
+
 impl Drop for BucketLock {
     fn drop(&mut self) {
         // Remove our unique choosing/ticket files while the liveness listener is still open.
+        let mut lock_dir_file = None;
         if let Some(choosing_path) = self.choosing_path.take() {
-            let _ = fs::remove_file(choosing_path);
+            let _ = fs::remove_file(&choosing_path);
+            lock_dir_file = Some(choosing_path);
         }
         if let Some(lock_path) = self.lock_path.take() {
-            let _ = fs::remove_file(lock_path);
+            let _ = fs::remove_file(&lock_path);
+            lock_dir_file = Some(lock_path);
         }
         if let Some(listener) = self.listener.take() {
             let _ = host::close(listener);
+        }
+        if let Some(path) = lock_dir_file {
+            remove_empty_cache_leases_dir(&path);
         }
     }
 }
@@ -63,6 +77,7 @@ impl Drop for StagingLease {
         if let Some(listener) = self.listener.take() {
             let _ = host::close(listener);
         }
+        remove_empty_cache_leases_dir(&self.lease_path);
     }
 }
 
