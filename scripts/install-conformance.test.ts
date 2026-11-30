@@ -2,6 +2,7 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -2111,7 +2112,9 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget)
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-bunx-"));
   let listening = false;
   try {
-    await new Promise<void>(resolveListen => holdServer.listen(0, "127.0.0.1", resolveListen));
+    const ready = once(holdServer, "listening");
+    holdServer.listen(0, "127.0.0.1");
+    await ready;
     listening = true;
     const holdAddr = holdServer.address();
     holdBase = `http://127.0.0.1:${typeof holdAddr === "object" && holdAddr ? holdAddr.port : 0}`;
