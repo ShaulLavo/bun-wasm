@@ -1,19 +1,19 @@
-From f179e66e38d6dd70c5f7fdb1e358f693bcef3cdc Mon Sep 17 00:00:00 2001
+From e07394474bf0319e397d4f9dac345d031c710e6f Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 29 Nov 2026 13:45:01 +0200
 Subject: [PATCH] wasm: add WASI pipe reader hooks and enable filter_run and
  multi_run on wasi
 
 ---
- src/io/PipeReader.rs          | 127 +++++++++++++++++++++++++++-------
+ src/io/PipeReader.rs          | 129 +++++++++++++++++++++++++++-------
  src/io/pipes.rs               |   1 +
  src/resolver/resolver.rs      |   8 ++-
  src/runtime/cli/filter_run.rs |  26 ++++---
  src/runtime/cli/multi_run.rs  |  43 ++++++++----
- 5 files changed, 154 insertions(+), 51 deletions(-)
+ 5 files changed, 156 insertions(+), 51 deletions(-)
 
 diff --git a/src/io/PipeReader.rs b/src/io/PipeReader.rs
-index e68edf33..3bffc045 100644
+index e68edf33..4757f8dd 100644
 --- a/src/io/PipeReader.rs
 +++ b/src/io/PipeReader.rs
 @@ -4,7 +4,10 @@ use core::ptr::NonNull;
@@ -70,7 +70,7 @@ index e68edf33..3bffc045 100644
          // Unregister the FilePoll if it's registered
          if let PollOrFd::Poll(poll) = &mut self.handle {
              if poll.is_registered() {
-@@ -445,6 +477,27 @@ impl PosixBufferedReader {
+@@ -445,6 +477,29 @@ impl PosixBufferedReader {
          // The close callback receives the same raw pointer, so its `done` also
          // runs without a receiver borrow.
          unsafe {
@@ -87,18 +87,20 @@ index e68edf33..3bffc045 100644
 +                    __bun_wasi_pipe_close(fd);
 +                }
 +                if close_fd {
-+                    (*this).handle.close_impl(
-+                        Some(this.cast::<c_void>()),
-+                        Some(|ctx: *mut c_void| Self::done(ctx.cast::<PosixBufferedReader>())),
-+                        false,
-+                    );
++                    let had_fd = fd != Fd::INVALID;
++                    (*this)
++                        .handle
++                        .close_impl::<fn(*mut c_void)>(None, None, false);
++                    if had_fd {
++                        Self::done(this);
++                    }
 +                }
 +                return;
 +            }
              if (*this).flags.contains(PosixFlags::CLOSE_HANDLE) {
                  (*this).handle.close(
                      Some(this.cast::<c_void>()),
-@@ -517,36 +570,52 @@ impl PosixBufferedReader {
+@@ -517,36 +572,52 @@ impl PosixBufferedReader {
          if self.flags.contains(PosixFlags::IS_PAUSED) {
              return Ok(());
          }
@@ -174,7 +176,7 @@ index e68edf33..3bffc045 100644
          }
      }
  
-@@ -559,6 +628,8 @@ impl PosixBufferedReader {
+@@ -559,6 +630,8 @@ impl PosixBufferedReader {
              return sys::Result::Ok(());
          }
          self.flags.insert(PosixFlags::POLLABLE);
@@ -183,7 +185,7 @@ index e68edf33..3bffc045 100644
          if self.get_fd() != fd {
              self.handle = PollOrFd::Fd(fd);
          }
-@@ -699,8 +770,16 @@ impl PosixBufferedReader {
+@@ -699,8 +772,16 @@ impl PosixBufferedReader {
                          bun_core::Pollable::NotReady => Err(sys::Error::retry().with_fd(fd)),
                      }
                  }

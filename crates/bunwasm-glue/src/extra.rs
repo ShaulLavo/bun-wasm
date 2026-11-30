@@ -16,6 +16,10 @@ extern "C" fn errno_location() -> *mut c_int {
     unsafe { __errno_location() }
 }
 
+/// Process stdio initialization hook called by `bun_core::Output::stdio::init`.
+#[unsafe(no_mangle)]
+pub extern "C" fn bun_initialize_process() {}
+
 // ── WTF strings: never created without JavaScriptCore ─────────────────────
 
 #[unsafe(no_mangle)]

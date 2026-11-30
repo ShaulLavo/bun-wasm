@@ -76,6 +76,11 @@ test("workspace filter and multi-run commands select bun-pm.wasm instead of core
     ["--workspaces", "--sequential", "--no-exit-on-error", "one"],
     ["--filter", "*", "lint"],
     ["--filter=*", "lint"],
+    ["--filter", "build", "lint"],
+    ["--filter", "*", "list"],
+    ["--filter", "*", "check", "--doctor"],
+    ["--filter", "*", "fmt", "--explain"],
+    ["--filter", "*", "lint", "--", "--help"],
     ["--workspaces", "fmt"],
     ["--parallel", "lint", "check"],
     ["run", "--parallel", "--", "one", "two"],
@@ -83,8 +88,21 @@ test("workspace filter and multi-run commands select bun-pm.wasm instead of core
     expect(isPmCommand(args)).toBe(true);
     expect(isToolCommand(args)).toBe(false);
   }
+  for (const args of [
+    ["--filter", "*", "lint", "--help"],
+    ["--no-script", "--filter", "*", "lint"],
+    ["--filter", "*", "lint", "--explain=no-unused-vars"],
+    ["--filter", "*", "fmt", "--doctor"],
+    ["--filter", "*", "check", "--no-script"],
+    ["--filter", "build", "lint", "--help"],
+  ]) {
+    expect(isToolCommand(args)).toBe(true);
+    expect(isPmCommand(args)).toBe(false);
+  }
   expect(isPmCommand(["one"], "/bin/bun", '--filter "@mono/app"')).toBe(true);
   expect(isToolCommand(["lint"], "/bin/bun", '--filter "@mono/app"')).toBe(false);
+  expect(isToolCommand(["lint", "--help"], "/bin/bun", '--filter "@mono/app"')).toBe(true);
+  expect(isPmCommand(["lint", "--help"], "/bin/bun", '--filter "@mono/app"')).toBe(false);
   for (const args of [
     ["run", "build"],
     ["run", "foo", "--parallel"],

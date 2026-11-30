@@ -229,11 +229,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-// ── Process stdio initialization (bun_core::Output::stdio::init) ─────────
-
-#[unsafe(no_mangle)]
-pub extern "C" fn bun_initialize_process() {}
-
 // ── Event-loop and dispatch stubs (non-JSC / unused CLI handlers) ─────────
 
 #[cold]

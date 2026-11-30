@@ -304,6 +304,28 @@ const NON_SCRIPT_BUILTINS: &[&str] = &[
 ];
 
 #[allow(dead_code)]
+fn asks_tool_command(command: &str, arg: &str) -> bool {
+    let name = long_flag_name(arg);
+    match name {
+        "--help" | "-h" | "--no-script" => true,
+        "--help-all" | "--doctor" => command != "check",
+        "--explain" => command == "lint",
+        _ => false,
+    }
+}
+
+#[allow(dead_code)]
+fn tool_override_applies(command: &str, before: &[String], after: &[String]) -> bool {
+    if before.iter().any(|arg| arg == "--no-script") {
+        return true;
+    }
+    after
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| asks_tool_command(command, arg))
+}
+
+#[allow(dead_code)]
 fn is_workspace_run_flag(flag: &str) -> Option<bool> {
     if matches!(flag, "--workspaces" | "--parallel" | "--sequential") {
         return Some(false);
@@ -335,17 +357,24 @@ fn first_raw_non_flag(args: &[String]) -> Option<&str> {
 /// (`--filter`, `-F`, `--workspaces`, `--parallel`, `--sequential`) handled by `bun-pm.wasm`.
 #[allow(dead_code)]
 pub fn is_workspace_run_command(args: &[String]) -> bool {
-    if let Some(first) = first_raw_non_flag(args)
-        && NON_SCRIPT_BUILTINS.contains(&first)
-    {
-        return false;
-    }
+    let starts_with_flag = args.first().is_some_and(|arg| arg.starts_with('-'));
     let mut seen_flag = false;
     let mut saw_run = false;
+    let mut after_flags_tool: Option<(&str, usize, usize)> = None;
     let mut at = 0;
     while let Some(arg) = args.get(at) {
         let s = arg.as_str();
-        if matches!(s, "--" | "-") {
+        if s == "--" {
+            if let Some(next) = args.get(at + 1).map(String::as_str)
+                && starts_with_flag
+                && !saw_run
+                && is_tool(next)
+            {
+                after_flags_tool = Some((next, at, at + 2));
+            }
+            break;
+        }
+        if s == "-" {
             break;
         }
         if matches!(
@@ -373,9 +402,18 @@ pub fn is_workspace_run_command(args: &[String]) -> bool {
             at += 1;
             continue;
         }
+        if starts_with_flag && !saw_run && is_tool(s) {
+            after_flags_tool = Some((s, at, at + 1));
+        }
         break;
     }
-    seen_flag
+    if !seen_flag {
+        return false;
+    }
+    if let Some((tool, before_end, after_start)) = after_flags_tool {
+        return !tool_override_applies(tool, &args[..before_end], &args[after_start..]);
+    }
+    !first_raw_non_flag(args).is_some_and(|first| NON_SCRIPT_BUILTINS.contains(&first))
 }
 
 /// Whether `bun <args>` is a package-manager or workspace-runner command handled by `bun-pm.wasm`.
@@ -496,6 +534,7 @@ pub fn before_command(args: &[String]) -> Option<(String, Vec<String>, ToolGloba
     let mut unknown = Vec::new();
     let mut for_check = Vec::new();
     let mut globals = ToolGlobals::default();
+    let mut saw_script_only_flag = false;
     let mut at = 0;
     while let Some(arg) = args.get(at) {
         let next = args.get(at + 1).map(String::as_str);
@@ -503,23 +542,36 @@ pub fn before_command(args: &[String]) -> Option<(String, Vec<String>, ToolGloba
         let is_of_check = next == Some("check") && is_chain_of_check(arg);
         match arg.as_str() {
             word if is_tool(word) => {
+                if saw_script_only_flag
+                    && !tool_override_applies(word, &args[..at], &args[at + 1..])
+                {
+                    return None;
+                }
                 return Some(command(word, &args[at + 1..], unknown, for_check, globals));
             }
             // What follows `--` is the command or the file to run, even if it looks like a flag.
             "--" => {
                 let word = next.filter(|word| is_tool(word))?;
+                if saw_script_only_flag
+                    && !tool_override_applies(word, &args[..at], &args[at + 2..])
+                {
+                    return None;
+                }
                 return Some(command(word, &args[at + 2..], unknown, for_check, globals));
             }
             // `bun -` runs standard input: `bun - check` passes it `check`.
             "-" => return None,
-            // Workspace/multi-script flags select project scripts, never standalone tools
-            // (`vendor/bun/src/runtime/cli/script_or_command.rs::runs`).
-            flag if matches!(
-                flag,
-                "--workspaces" | "--parallel" | "--sequential" | "--if-present"
-            ) || is_workspace_run_flag(flag).is_some() =>
-            {
-                return None;
+            // Workspace/multi-script flags select project scripts unless a tool-specific override
+            // (`--no-script`, `--help`, `--doctor`, `--explain`) asks the built-in tool instead
+            // (`vendor/bun/src/runtime/cli/script_or_command.rs::is_of_the_project`).
+            "--workspaces" | "--parallel" | "--sequential" | "--if-present" => {
+                saw_script_only_flag = true;
+            }
+            flag if is_workspace_run_flag(flag).is_some() => {
+                saw_script_only_flag = true;
+                if is_workspace_run_flag(flag) == Some(true) {
+                    at += 1;
+                }
             }
             "--tsconfig-override" => {
                 for_check.extend(args.get(at..at + 2).unwrap_or_default().iter().cloned());
@@ -762,17 +814,51 @@ mod forwarding_tests {
             &["--workspaces", "--sequential", "--no-exit-on-error", "one"],
             &["--filter", "*", "lint"],
             &["--filter=*", "lint"],
+            &["--filter", "build", "lint"],
+            &["--filter", "*", "list"],
+            &["--filter", "*", "check", "--doctor"],
+            &["--filter", "*", "fmt", "--explain"],
+            &["--filter", "*", "lint", "--", "--help"],
             &["--workspaces", "fmt"],
             &["--parallel", "lint", "check"],
             &["run", "--parallel", "--", "one", "two"],
         ] {
             let owned = mk(args);
+            assert!(
+                super::is_workspace_run_command(&owned),
+                "expected workspace run route: {args:?}"
+            );
             assert!(super::is_pm_command(&owned), "expected pm route: {args:?}");
             assert!(
                 super::before_command(&owned).is_none(),
                 "expected no tool route: {args:?}"
             );
         }
+        for args in [
+            &["--filter", "*", "lint", "--help"][..],
+            &["--no-script", "--filter", "*", "lint"],
+            &["--filter", "*", "lint", "--explain=no-unused-vars"],
+            &["--filter", "*", "fmt", "--doctor"],
+            &["--filter", "*", "check", "--no-script"],
+            &["--filter", "build", "lint", "--help"],
+        ] {
+            let owned = mk(args);
+            assert!(
+                super::before_command(&owned).is_some(),
+                "expected tool route: {args:?}"
+            );
+            assert!(
+                !super::is_workspace_run_command(&owned),
+                "unexpected workspace run route: {args:?}"
+            );
+            assert!(
+                !super::is_pm_command(&owned),
+                "unexpected pm route: {args:?}"
+            );
+        }
+        let pm_list = mk(&["--filter=*", "list"]);
+        assert!(!super::is_workspace_run_command(&pm_list));
+        assert!(super::is_pm_command(&pm_list));
         let env_filter = super::with_bun_options(&mk(&["one"]), Some("--filter \"@mono/app\""));
         assert!(super::is_pm_command(&env_filter));
         assert!(super::before_command(&env_filter).is_none());

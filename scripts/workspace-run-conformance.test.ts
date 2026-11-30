@@ -11,6 +11,7 @@ function createMonorepo(directory: string): void {
   mkdirSync(join(directory, "packages/lib"), { recursive: true });
   mkdirSync(join(directory, "packages/app"), { recursive: true });
   mkdirSync(join(directory, "packages/tool"), { recursive: true });
+  mkdirSync(join(directory, "packages/build"), { recursive: true });
 
   writeFileSync(join(directory, "package.json"), JSON.stringify({
     name: "mono-root",
@@ -18,6 +19,7 @@ function createMonorepo(directory: string): void {
     scripts: {
       "build:a": "echo root-build-a",
       "build:b": "echo root-build-b",
+      run: "echo root-run-script-should-not-execute",
       inner: "echo inner-rewritten",
       outer: "npm run inner",
       fail: "echo fail-marker && exit 7",
@@ -33,6 +35,7 @@ function createMonorepo(directory: string): void {
       build: "echo lib-build >> ../../order.log && echo lib-build",
       postbuild: "echo lib-postbuild >> ../../order.log && echo lib-postbuild",
       lint: "echo lib-lint-script",
+      list: "echo lib-list-script",
       "fail-chain": "echo lib-fail-main",
       "prefail-chain": "echo lib-prefail && exit 5",
       "postfail-chain": "echo lib-postfail",
@@ -54,6 +57,14 @@ function createMonorepo(directory: string): void {
     name: "tool-cli",
     scripts: {
       build: "echo tool-build",
+    },
+  }, null, 2));
+
+  writeFileSync(join(directory, "packages/build/package.json"), JSON.stringify({
+    name: "build",
+    scripts: {
+      build: "echo build-pkg-build",
+      lint: "echo build-pkg-lint-script",
     },
   }, null, 2));
 
@@ -119,6 +130,31 @@ async function workspacesIfPresentLintAndEnvPassthrough(target: InstallFixtureTa
 
     const cwdOut = await runGuest(target, directory, ["--cwd", "/project/packages/app", "--filter", "@mono/app", "build"], { mountAt: "/project" });
     assert.match(cwdOut, /app-build/);
+
+    // Missing selector values must fail before invoking any runner (even when a "run" script exists).
+    const missingLong = await runGuest(target, directory, ["run", "--filter"], { expected: 1 });
+    assert.match(missingLong, /requires a value/);
+    assert.doesNotMatch(missingLong, /root-run-script-should-not-execute/);
+    const missingShort = await runGuest(target, directory, ["run", "-F"], { expected: 1 });
+    assert.match(missingShort, /requires a value/);
+    assert.doesNotMatch(missingShort, /root-run-script-should-not-execute/);
+
+    // `--filter '*' list` runs the workspace `list` script instead of `bun pm ls`.
+    const listScriptOut = await runGuest(target, directory, ["--filter", "*", "list"]);
+    assert.match(listScriptOut, /lib-list-script/);
+
+    // `--filter build lint` recognizes `lint` after the selector value and runs the workspace script.
+    const buildPkgLintOut = await runGuest(target, directory, ["--filter", "build", "lint"]);
+    assert.match(buildPkgLintOut, /build-pkg-lint-script/);
+    assert.doesNotMatch(buildPkgLintOut, /lib-lint-script/);
+
+    // Tool-specific overrides (`--help`, `--no-script`) route to built-in `bun lint`, never the script.
+    const lintHelpOut = await runGuest(target, directory, ["--filter", "*", "lint", "--help"]);
+    assert.match(lintHelpOut, /Usage: bun lint/);
+    assert.doesNotMatch(lintHelpOut, /lib-lint-script/);
+    const noScriptLintOut = await runGuest(target, directory, ["--no-script", "--filter", "*", "lint"]);
+    assert.doesNotMatch(noScriptLintOut, /lib-lint-script/);
+    assert.doesNotMatch(noScriptLintOut, /app-lint-script/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

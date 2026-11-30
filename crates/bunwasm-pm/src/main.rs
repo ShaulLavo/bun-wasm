@@ -318,6 +318,14 @@ fn dispatch_workspace_run(_ctx: &mut ContextData) -> Result<()> {
     Err(Error::Custom("WorkspaceRunUnsupportedOnHost"))
 }
 
+fn missing_flag_value(name: &str) -> ! {
+    bun_core::pretty_errorln!(
+        "<red>error<r><d>:<r> The argument '{}' requires a value but none was supplied.",
+        name
+    );
+    bun_core::Global::exit(1);
+}
+
 fn parse_elide_lines(raw: &str) -> usize {
     match raw.parse::<usize>() {
         Ok(value) => value,
@@ -326,6 +334,17 @@ fn parse_elide_lines(raw: &str) -> usize {
             bun_core::Global::exit(1);
         }
     }
+}
+
+fn push_short_filter_value(tail: &str, next: Option<&String>, ctx: &mut ContextData) -> usize {
+    if !tail.is_empty() {
+        let val = tail.strip_prefix('=').unwrap_or(tail);
+        ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
+        return 1;
+    }
+    let val = next.unwrap_or_else(|| missing_flag_value("-F"));
+    ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
+    2
 }
 
 fn apply_short_workspace_flag(
@@ -337,30 +356,21 @@ fn apply_short_workspace_flag(
     if bytes.is_empty() || bytes[0] == b'-' {
         return None;
     }
-    let mut consumed = 1;
     for (idx, &ch) in bytes.iter().enumerate() {
-        match ch {
-            b'b' => ctx.debug.run_in_bun = true,
-            b'F' => {
-                let tail = &arg[1 + idx + 1..];
-                if !tail.is_empty() {
-                    let val = tail.strip_prefix('=').unwrap_or(tail);
-                    ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
-                    return Some(1);
-                }
-                if let Some(val) = next {
-                    ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
-                    consumed = 2;
-                }
-                return Some(consumed);
-            }
-            _ => break,
+        if ch == b'b' {
+            ctx.debug.run_in_bun = true;
+            continue;
         }
+        if ch == b'F' {
+            let tail = &arg[1 + idx + 1..];
+            return Some(push_short_filter_value(tail, next, ctx));
+        }
+        break;
     }
     if tool_args::takes_next_argument(arg) {
         return Some(2);
     }
-    Some(consumed)
+    Some(1)
 }
 
 fn strip_matching_quotes(value: &str) -> &str {
@@ -397,9 +407,8 @@ fn apply_long_workspace_flag(
         return Some(1);
     }
     if arg == "--filter" {
-        if let Some(val) = next {
-            ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
-        }
+        let val = next.unwrap_or_else(|| missing_flag_value("--filter"));
+        ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
         return Some(2);
     }
     if let Some(val) = long_flag_inline_value(arg, "--elide-lines") {
@@ -409,9 +418,8 @@ fn apply_long_workspace_flag(
         return Some(1);
     }
     if arg == "--elide-lines" {
-        if let Some(val) = next
-            && !val.is_empty()
-        {
+        let val = next.unwrap_or_else(|| missing_flag_value("--elide-lines"));
+        if !val.is_empty() {
             ctx.bundler_options.elide_lines = Some(parse_elide_lines(val));
         }
         return Some(2);
@@ -421,9 +429,8 @@ fn apply_long_workspace_flag(
         return Some(1);
     }
     if arg == "--cwd" {
-        if let Some(val) = next {
-            *cwd_override = Some(val.clone());
-        }
+        let val = next.unwrap_or_else(|| missing_flag_value("--cwd"));
+        *cwd_override = Some(val.clone());
         return Some(2);
     }
     if let Some(val) = long_flag_inline_value(arg, "--env-file") {
@@ -433,11 +440,10 @@ fn apply_long_workspace_flag(
         return Some(1);
     }
     if arg == "--env-file" {
-        if let Some(val) = next {
-            ctx.args
-                .env_files
-                .push(val.as_bytes().to_vec().into_boxed_slice());
-        }
+        let val = next.unwrap_or_else(|| missing_flag_value("--env-file"));
+        ctx.args
+            .env_files
+            .push(val.as_bytes().to_vec().into_boxed_slice());
         return Some(2);
     }
     match arg {
@@ -452,6 +458,18 @@ fn apply_long_workspace_flag(
         _ => return None,
     }
     Some(1)
+}
+
+fn push_after_double_dash(rest: &[String], ctx: &mut ContextData) {
+    let Some((first, tail)) = rest.split_first() else {
+        return;
+    };
+    ctx.positionals
+        .push(first.as_bytes().to_vec().into_boxed_slice());
+    for arg in tail {
+        ctx.passthrough
+            .push(arg.as_bytes().to_vec().into_boxed_slice());
+    }
 }
 
 fn parse_workspace_run_args(args: &[String], ctx: &mut ContextData) {
@@ -469,15 +487,7 @@ fn parse_workspace_run_args(args: &[String], ctx: &mut ContextData) {
             continue;
         }
         if s == "--" {
-            for rest in &args[at + 1..] {
-                let target = if saw_script {
-                    &mut ctx.passthrough
-                } else {
-                    saw_script = true;
-                    &mut ctx.positionals
-                };
-                target.push(rest.as_bytes().to_vec().into_boxed_slice());
-            }
+            push_after_double_dash(&args[at + 1..], ctx);
             break;
         }
         if let Some(step) = apply_long_workspace_flag(s, args.get(at + 1), ctx, &mut cwd_override) {
@@ -560,22 +570,21 @@ fn main() {
         .skip(1)
         .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
         .collect();
-    let (cmd, is_workspace_run) =
-        if let Some((word, normalized)) = tool_args::normalize_pm_args(&args) {
-            let Some(cmd) = dispatch_command_for(word, &normalized) else {
-                eprintln!("error: unsupported package-manager subcommand");
-                std::process::exit(2);
-            };
-            if normalized.as_slice() != args.as_slice() {
-                install_normalized_argv(argv0, &normalized);
-            }
-            (cmd, false)
-        } else if tool_args::is_workspace_run_command(&args) {
-            (DispatchCommand::WorkspaceRun, true)
-        } else {
+    let (cmd, is_workspace_run) = if tool_args::is_workspace_run_command(&args) {
+        (DispatchCommand::WorkspaceRun, true)
+    } else if let Some((word, normalized)) = tool_args::normalize_pm_args(&args) {
+        let Some(cmd) = dispatch_command_for(word, &normalized) else {
             eprintln!("error: unsupported package-manager subcommand");
             std::process::exit(2);
         };
+        if normalized.as_slice() != args.as_slice() {
+            install_normalized_argv(argv0, &normalized);
+        }
+        (cmd, false)
+    } else {
+        eprintln!("error: unsupported package-manager subcommand");
+        std::process::exit(2);
+    };
     // SAFETY: `cleanup_on_exit` is a valid C-ABI function that runs before
     // process termination, including when upstream `Global::exit`/`crash`
     // invokes `libc::exit` directly and bypasses Rust stack unwinding.

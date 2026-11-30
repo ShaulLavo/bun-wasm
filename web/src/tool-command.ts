@@ -55,6 +55,22 @@ const nonScriptBuiltins = new Set([
 const workspaceRunFlags = new Set(["--workspaces", "--parallel", "--sequential"]);
 const scriptOnlyBeforeToolFlags = new Set(["--workspaces", "--parallel", "--sequential", "--if-present"]);
 
+function asksToolCommand(command: string, arg: string): boolean {
+  const name = longFlagName(arg);
+  if (name === "--help" || name === "-h" || name === "--no-script") return true;
+  if (name === "--help-all" || name === "--doctor") return command !== "check";
+  return name === "--explain" && command === "lint";
+}
+
+function toolOverrideApplies(command: string, before: readonly string[], after: readonly string[]): boolean {
+  if (before.includes("--no-script")) return true;
+  for (const arg of after) {
+    if (arg === "--") break;
+    if (asksToolCommand(command, arg)) return true;
+  }
+  return false;
+}
+
 function workspaceRunFlagTakesNext(flag: string): boolean | undefined {
   if (workspaceRunFlags.has(flag)) return false;
   if (longFlagName(flag) === "--filter") return flag === "--filter";
@@ -72,13 +88,20 @@ function firstRawNonFlag(args: readonly string[]): string | undefined {
 
 function isWorkspaceRunCommand(args: readonly string[], executable: string): boolean {
   if (isNonBunExecutable(executable)) return false;
-  const first = firstRawNonFlag(args);
-  if (first !== undefined && nonScriptBuiltins.has(first)) return false;
+  const startsWithFlag = args[0]?.startsWith("-") ?? false;
   let seenFlag = false;
   let sawRun = false;
+  let afterFlagsTool: { word: string; beforeEnd: number; afterStart: number } | undefined;
   for (let at = 0; at < args.length; at++) {
     const arg = args[at]!;
-    if (arg === "--" || arg === "-") break;
+    if (arg === "--") {
+      const next = args[at + 1];
+      if (startsWithFlag && !sawRun && next !== undefined && toolWords.has(next)) {
+        afterFlagsTool = { word: next, beforeEnd: at, afterStart: at + 2 };
+      }
+      break;
+    }
+    if (arg === "-") break;
     if (["-h", "--help", "-v", "--version", "--revision", "--hot", "--watch"].includes(arg) || evaluates(arg)) {
       return false;
     }
@@ -91,9 +114,21 @@ function isWorkspaceRunCommand(args: readonly string[], executable: string): boo
     if (arg === "--cwd" || longWithValue.has(arg) || shortValue(arg)?.next) { at++; continue; }
     if (arg.startsWith("-")) continue;
     if (arg === "run" && !sawRun) { sawRun = true; continue; }
+    if (startsWithFlag && !sawRun && toolWords.has(arg)) {
+      afterFlagsTool = { word: arg, beforeEnd: at, afterStart: at + 1 };
+    }
     break;
   }
-  return seenFlag;
+  if (!seenFlag) return false;
+  if (afterFlagsTool !== undefined) {
+    return !toolOverrideApplies(
+      afterFlagsTool.word,
+      args.slice(0, afterFlagsTool.beforeEnd),
+      args.slice(afterFlagsTool.afterStart),
+    );
+  }
+  const first = firstRawNonFlag(args);
+  return first === undefined || !nonScriptBuiltins.has(first);
 }
 
 function matchesSubcommand(
@@ -104,15 +139,25 @@ function matchesSubcommand(
   allowAfterDoubleDash: boolean,
 ): boolean {
   if (isNonBunExecutable(executable)) return false;
+  let sawScriptOnlyFlag = false;
   for (let at = 0; at < args.length; at++) {
     const arg = args[at]!;
-    if (words.has(arg)) return true;
+    if (words.has(arg)) {
+      return !sawScriptOnlyFlag || toolOverrideApplies(arg, args.slice(0, at), args.slice(at + 1));
+    }
     // What follows `--` is a tool subcommand for tools, or always a file for PM routing.
-    if (arg === "--") return allowAfterDoubleDash && words.has(args[at + 1] ?? "");
+    if (arg === "--") {
+      const next = args[at + 1];
+      if (!allowAfterDoubleDash || next === undefined || !words.has(next)) return false;
+      return !sawScriptOnlyFlag || toolOverrideApplies(next, args.slice(0, at), args.slice(at + 2));
+    }
     if (!allowAfterDoubleDash && (arg === "--hot" || arg === "--watch")) return false;
-    // Workspace/multi-script flags run project scripts, never standalone tools.
-    if (allowShortPBeforeCheck && (scriptOnlyBeforeToolFlags.has(arg) || workspaceRunFlagTakesNext(arg) !== undefined)) {
-      return false;
+    // Workspace/multi-script flags run project scripts unless a tool-specific override applies.
+    const wsTakesNext = workspaceRunFlagTakesNext(arg);
+    if (allowShortPBeforeCheck && (scriptOnlyBeforeToolFlags.has(arg) || wsTakesNext !== undefined)) {
+      sawScriptOnlyFlag = true;
+      if (wsTakesNext) at++;
+      continue;
     }
     // `bun -` runs standard input: `bun - check` passes it `check`.
     if (arg === "-") return false;
