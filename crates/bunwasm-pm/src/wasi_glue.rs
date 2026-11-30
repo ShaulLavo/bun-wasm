@@ -327,33 +327,33 @@ pub fn __bun_dispatch__EventLoopCtx__SpawnSync__set_after_event_loop_callback(
 }
 
 macro_rules! buffered_reader_stubs {
-    ($($fn_el:ident, $fn_loop:ident;)*) => {
+    ($($variant:ident),* $(,)?) => {
         $(
-            #[unsafe(no_mangle)]
-            pub fn $fn_el(_: *mut ()) -> EventLoopCtx {
-                no_jsc(stringify!($fn_el))
-            }
-            #[unsafe(no_mangle)]
-            pub fn $fn_loop(_: *mut ()) -> *mut bun_io::Loop {
-                no_jsc(stringify!($fn_loop))
+            #[allow(non_camel_case_types)]
+            struct $variant;
+            bun_io::impl_buffered_reader_parent! {
+                $variant for $variant;
+                has_on_read_chunk = false;
+                on_reader_done  = |_this| no_jsc(stringify!($variant));
+                on_reader_error = |_this, _err| no_jsc(stringify!($variant));
+                loop_           = |_this| no_jsc(stringify!($variant));
+                event_loop      = |_this| no_jsc(stringify!($variant));
             }
         )*
     };
 }
 
-buffered_reader_stubs! {
-    __bun_dispatch__BufferedReaderParentLink__CronRegister__event_loop, __bun_dispatch__BufferedReaderParentLink__CronRegister__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__CronRemove__event_loop, __bun_dispatch__BufferedReaderParentLink__CronRemove__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__FileReader__event_loop, __bun_dispatch__BufferedReaderParentLink__FileReader__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__FileResponseStream__event_loop, __bun_dispatch__BufferedReaderParentLink__FileResponseStream__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__FilterRunHandle__event_loop, __bun_dispatch__BufferedReaderParentLink__FilterRunHandle__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__MultiRunPipeReader__event_loop, __bun_dispatch__BufferedReaderParentLink__MultiRunPipeReader__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__ShellIoReader__event_loop, __bun_dispatch__BufferedReaderParentLink__ShellIoReader__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__ShellPipeReader__event_loop, __bun_dispatch__BufferedReaderParentLink__ShellPipeReader__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__SubprocessPipeReader__event_loop, __bun_dispatch__BufferedReaderParentLink__SubprocessPipeReader__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__Terminal__event_loop, __bun_dispatch__BufferedReaderParentLink__Terminal__loop_ptr;
-    __bun_dispatch__BufferedReaderParentLink__TestParallelWorkerPipe__event_loop, __bun_dispatch__BufferedReaderParentLink__TestParallelWorkerPipe__loop_ptr;
-}
+buffered_reader_stubs!(
+    CronRegister,
+    CronRemove,
+    FileReader,
+    FileResponseStream,
+    ShellIoReader,
+    ShellPipeReader,
+    SubprocessPipeReader,
+    Terminal,
+    TestParallelWorkerPipe,
+);
 
 macro_rules! process_exit_stubs {
     ($($name:ident),* $(,)?) => {
@@ -370,9 +370,7 @@ process_exit_stubs!(
     __bun_dispatch__ProcessExit__ChromeProcess__on_process_exit,
     __bun_dispatch__ProcessExit__CronRegister__on_process_exit,
     __bun_dispatch__ProcessExit__CronRemove__on_process_exit,
-    __bun_dispatch__ProcessExit__FilterRunHandle__on_process_exit,
     __bun_dispatch__ProcessExit__HostProcess__on_process_exit,
-    __bun_dispatch__ProcessExit__MultiRunHandle__on_process_exit,
     __bun_dispatch__ProcessExit__Shell__on_process_exit,
     __bun_dispatch__ProcessExit__Subprocess__on_process_exit,
     __bun_dispatch__ProcessExit__TestParallelWorker__on_process_exit,

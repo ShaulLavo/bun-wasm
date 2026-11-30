@@ -49,9 +49,9 @@ The architectural goal is to compile and reuse as much of upstream `vendor/bun` 
 
 Two kinds of code sit in the guest today.
 
-Bun's own Rust crates, including the transpiler, bundler, resolver, package installer (`bun_install`), `bun_semver`, data parsers and glob, compile to `wasm32-wasip1` from a pinned checkout of `oven-sh/bun`. The pin lives in `scripts/sync-bun.sh`, which rebuilds `vendor/bun` from that commit plus the 35 patches in `patches/bun/` at the v1.4.5 pin. Those patches add `target_os = "wasi"` arms and a few host hooks without rewriting Bun. [Changes to Bun and other upstream source](../bun-patches.md) lists every patch, copied file and adapter.
+Bun's own Rust crates, including the transpiler, bundler, resolver, package installer (`bun_install`), `bun_semver`, data parsers and glob, compile to `wasm32-wasip1` from a pinned checkout of `oven-sh/bun`. The pin lives in `scripts/sync-bun.sh`, which rebuilds `vendor/bun` from that commit plus the 36 patches in `patches/bun/` at the v1.4.5 pin. Those patches add `target_os = "wasi"` arms and a few host hooks without rewriting Bun. [Changes to Bun and other upstream source](../bun-patches.md) lists every patch, copied file and adapter.
 
-The runtime is ours. `crates/bunwasm-runtime` implements the module loader, event loop, `Bun.*`, `process`, `node:*` modules and web APIs. It reuses Bun's own JavaScript wherever that code runs without JavaScriptCore internals; [Bun's generated builtins](../bun-builtins.md) supply many `node:*` modules, and Rust natives plus hand-written JavaScript fill the gaps. Package-manager commands (`install`, `add`, `remove`, `update`, `pm`, `why`, `outdated`, `link`, `unlink`, `patch`, `dedupe`, `prune`) run upstream `bun_install` inside a separate lazy `bun-pm.wasm` guest (`crates/bunwasm-pm`), while `crates/bunwasm-runtime` keeps a thin `bun x` runner that delegates installs to it and a bundled SQLite behind `bun:sqlite`.
+The runtime is ours. `crates/bunwasm-runtime` implements the module loader, event loop, `Bun.*`, `process`, `node:*` modules and web APIs. It reuses Bun's own JavaScript wherever that code runs without JavaScriptCore internals; [Bun's generated builtins](../bun-builtins.md) supply many `node:*` modules, and Rust natives plus hand-written JavaScript fill the gaps. Package-manager commands (`install`, `add`, `remove`, `update`, `pm`, `why`, `outdated`, `link`, `unlink`, `patch`, `dedupe`, `prune`) and multi-script workspace runners (`--filter`, `--workspaces`, `--parallel`, `--sequential`) run upstream `bun_install` and `filter_run`/`multi_run` inside a separate lazy `bun-pm.wasm` guest (`crates/bunwasm-pm`), while `crates/bunwasm-runtime` keeps a thin `bun x` runner that delegates installs to it and a bundled SQLite behind `bun:sqlite`.
 
 That split gives a rule of thumb for bugs. Syntax, bundling and resolution behave like Bun because they are Bun. Everything else behaves like Bun to the degree our runtime matches it, measured in [Compatibility](../compatibility.md).
 
@@ -120,7 +120,7 @@ The package borrows the page's Waffle `Runtime` and never creates or disposes it
 - `crates/bunwasm-transpiler`, `bunwasm-build`: Bun's transpiler and bundler behind small APIs.
 - `crates/bunwasm-jsc`, `bunwasm-spidermonkey`: JavaScriptCore and SpiderMonkey builds and C APIs.
 - `crates/bunwasm-host`: native launcher on Wasmtime (`bun-wasm`).
-- `crates/bunwasm-pm`: lazy package-manager guest (`bun-pm.wasm`) compiling upstream `bun_install`.
+- `crates/bunwasm-pm`: lazy package-manager and workspace-runner guest (`bun-pm.wasm`) compiling upstream `bun_install`, `filter_arg`, `filter_run`, and `multi_run`.
 - `crates/bunwasm-tools`: lint and format guest (`bun-tools.wasm`).
 - `crates/bunwasm-glue`, `bunwasm-posix`: C and POSIX symbols Bun's crates expect on wasm32.
 - `src/`: the `bun-wasm` package: adapter installer and guest loader.

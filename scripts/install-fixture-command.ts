@@ -60,3 +60,55 @@ export async function installFixture(directory: string, base: string, args: stri
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   }
 }
+
+export interface RunFixtureGuestOptions {
+  readonly mountAt?: string;
+  readonly env?: Record<string, string>;
+  readonly expected?: number;
+  readonly cacheDir?: string;
+  readonly extraDirs?: readonly string[];
+}
+
+/** Runs an arbitrary `bun` invocation with the shell and env utilities mounted for `target`. */
+export async function runInstallFixtureGuest(
+  target: InstallFixtureTarget,
+  directory: string,
+  args: string[],
+  options: RunFixtureGuestOptions = {},
+): Promise<string> {
+  const mountAt = options.mountAt ?? "/";
+  const expected = options.expected ?? 0;
+  const launcher = process.env.BUN_WASM_LAUNCHER ?? join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/bun-wasm");
+  const envFlags = Object.entries(options.env ?? {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
+  const dirFlags = (options.extraDirs ?? []).flatMap(spec => ["--dir", spec]);
+  const cacheFlags = options.cacheDir ? ["--env", `BUN_INSTALL_CACHE_DIR=${options.cacheDir}`] : [];
+  const guest = [
+    "--wasm", target.wasm,
+    "--dir", `${directory}::${mountAt}`,
+  ].concat(dirFlags, [
+    "--env", `PWD=${mountAt}`,
+    "--env", `HOME=${mountAt}`,
+    "--env", "PATH=/bin:/usr/bin",
+  ], cacheFlags, envFlags, ["--"], args);
+  const shellFlags = ["--shell", resolve(root, "dist/bash-web-shell.wasm"), "--env-utility", resolve(root, "dist/bash-web-env.wasm")];
+  const program = target.engine === "browser" ? "node" : launcher;
+  const argv = target.engine === "browser"
+    ? ["--no-warnings", join(root, "web/scripts/node-host.mjs"), "--net"].concat(shellFlags, guest)
+    : shellFlags.concat(guest);
+  const child = spawn(program, argv, { cwd: directory, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.on("data", bytes => { output += bytes; });
+  child.stderr.on("data", bytes => { output += bytes; });
+  const timer = setTimeout(() => child.kill("SIGKILL"), 90_000);
+  try {
+    const code = await new Promise<number | null>((resolveExit, reject) => {
+      child.once("error", reject);
+      child.once("close", resolveExit);
+    });
+    assert.equal(code, expected, `${target.engine} bun ${args.join(" ")}\n${output}`);
+    return output;
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+}

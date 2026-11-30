@@ -56,3 +56,48 @@ test("BUN_OPTIONS participates in tool and package-manager routing", () => {
   expect(isToolCommand(["lint"], "/bin/bun", "--eval 1")).toBe(false);
   expect(isToolCommand(["lint"], "/bin/bun", "--eval '1+1'")).toBe(false);
 });
+
+test("workspace filter and multi-run commands select bun-pm.wasm instead of core or tools", () => {
+  for (const args of [
+    ["--filter", "*", "build"],
+    ["--filter=*", "one"],
+    ["-F", "app-*", "build"],
+    ["-Fapp-*", "one"],
+    ["run", "-Fapp-*", "build"],
+    ["run", "--filter", "*", "build"],
+    ["run", "--filter=*", "build"],
+    ["--workspaces", "one"],
+    ["run", "--workspaces", "build"],
+    ["--parallel", "one", "two"],
+    ["run", "--parallel", "build", "test"],
+    ["--sequential", "one", "two"],
+    ["run", "--sequential", "one", "two"],
+    ["--filter", "*", "--parallel", "one", "two"],
+    ["--workspaces", "--sequential", "--no-exit-on-error", "one"],
+    ["--filter", "*", "lint"],
+    ["--filter=*", "lint"],
+    ["--workspaces", "fmt"],
+    ["--parallel", "lint", "check"],
+    ["run", "--parallel", "--", "one", "two"],
+  ]) {
+    expect(isPmCommand(args)).toBe(true);
+    expect(isToolCommand(args)).toBe(false);
+  }
+  expect(isPmCommand(["one"], "/bin/bun", '--filter "@mono/app"')).toBe(true);
+  expect(isToolCommand(["lint"], "/bin/bun", '--filter "@mono/app"')).toBe(false);
+  for (const args of [
+    ["run", "build"],
+    ["run", "foo", "--parallel"],
+    ["test", "--parallel"],
+    ["--filter=*", "build"],
+    ["-Fapp-*", "build"],
+    ["--workspaces", "build"],
+    ["--workspaces", "test"],
+    ["--", "--filter", "*", "build"],
+    ["--filter", "*", "--help"],
+    ["--parallel", "--version"],
+    ["-e", "1", "--parallel"],
+  ]) {
+    expect(isPmCommand(args)).toBe(false);
+  }
+});

@@ -30,6 +30,8 @@ pub enum Error {
     Fmt(fmt::Error),
     InvalidPath,
     EmptyKey,
+    MissingShell,
+    CouldntReadCurrentDirectory,
     Custom(&'static str),
 }
 
@@ -43,6 +45,8 @@ impl Error {
             Error::Fmt(_) => "FmtError",
             Error::InvalidPath => "InvalidPath",
             Error::EmptyKey => "EmptyKey",
+            Error::MissingShell => "MissingShell",
+            Error::CouldntReadCurrentDirectory => "CouldntReadCurrentDirectory",
             Error::Custom(name) => name,
         }
     }
@@ -64,6 +68,8 @@ impl fmt::Display for Error {
             Error::Fmt(err) => fmt::Display::fmt(err, f),
             Error::InvalidPath => f.write_str("InvalidPath"),
             Error::EmptyKey => f.write_str("EmptyKey"),
+            Error::MissingShell => f.write_str("MissingShell"),
+            Error::CouldntReadCurrentDirectory => f.write_str("CouldntReadCurrentDirectory"),
             Error::Custom(msg) => f.write_str(msg),
         }
     }
@@ -117,6 +123,29 @@ impl From<bun_js_printer::Error> for Error {
     }
 }
 
+impl From<bun_resolver::Error> for Error {
+    fn from(value: bun_resolver::Error) -> Self {
+        Self::Custom(value.name())
+    }
+}
+
+impl From<bun_dotenv::Error> for Error {
+    fn from(_: bun_dotenv::Error) -> Self {
+        Self::Custom("DotEnvError")
+    }
+}
+
+impl From<bun_parsers::Error> for Error {
+    fn from(_: bun_parsers::Error) -> Self {
+        Self::Custom("ParseError")
+    }
+}
+
+#[cfg(target_os = "wasi")]
+pub mod shell {
+    pub use bun_shell_parser::parse::{escape_8bit, needs_escape_utf8_ascii_latin1};
+}
+
 pub mod Cli {
     use bun_ast::Log;
     use core::cell::SyncUnsafeCell;
@@ -144,7 +173,10 @@ pub use command as Command;
 pub mod api {
     pub mod bun {
         pub mod process {
-            pub use bun_spawn::process::{Status, sync};
+            pub use bun_spawn::process::{
+                ProcessHandle, Rusage, SpawnOptions, SpawnProcessResult, SpawnResultExt, Status,
+                Stdio, event_loop_handle_to_ctx, spawn_process, sync,
+            };
         }
     }
 }
@@ -154,13 +186,96 @@ pub fn cli_arena() -> &'static bun_alloc::Arena {
     ARENA.get_or_init(bun_alloc::Arena::new)
 }
 
+pub fn cli_dupe(bytes: &[u8]) -> &'static [u8] {
+    Box::leak(bytes.to_vec().into_boxed_slice())
+}
+
+#[cfg(target_os = "wasi")]
+pub mod script_or_command {
+    use bun_core::UnwrapOrOom;
+    use std::io::Write as _;
+
+    fn command_of_script(name: &[u8]) -> Option<&'static [u8]> {
+        match name {
+            b"check" | b"precheck" | b"postcheck" => Some(b"check"),
+            b"lint" | b"prelint" | b"postlint" => Some(b"lint"),
+            b"fmt" | b"prefmt" | b"postfmt" => Some(b"fmt"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_package_script<R>(
+        env: &mut bun_dotenv::Loader,
+        name: &[u8],
+        dir: &[u8],
+        with: impl FnOnce(&mut bun_dotenv::Loader) -> R,
+    ) -> R {
+        let Some(command) = command_of_script(name) else {
+            return with(env);
+        };
+        let key = b"BUN_INTERNAL_SCRIPTS_OF_COMMANDS";
+        let before = env.get(key).map(<[u8]>::to_vec);
+        let trimmed = bun_core::strings::without_trailing_slash(dir);
+        let mut entry = Vec::with_capacity(command.len() + trimmed.len() + 16);
+        entry.extend_from_slice(command);
+        let _ = write!(entry, ":{}:", trimmed.len());
+        entry.extend_from_slice(trimmed);
+        let mut running = before.clone().unwrap_or_default();
+        if !bun_core::strings::contains(&running, &entry) {
+            running.extend_from_slice(&entry);
+            env.map.put(key, &running).unwrap_or_oom();
+        }
+        let result = with(env);
+        match before {
+            Some(prev) => env.map.put(key, &prev).unwrap_or_oom(),
+            None => env.map.remove(key),
+        }
+        result
+    }
+}
+
+#[cfg_attr(not(target_os = "wasi"), allow(dead_code))]
 pub mod run_command {
-    use bun_core::{Global, Output};
+    use core::mem::MaybeUninit;
+    use core::ptr::NonNull;
+
+    use bun_core::{Global, Output, ZStr};
+
+    pub struct ConfigureEnvOptions {
+        pub log_errors: bool,
+        pub store_root_fd: bool,
+    }
+
+    pub struct RunTranspiler<'a> {
+        pub resolver: bun_resolver::Resolver<'a>,
+        pub env: *mut bun_dotenv::Loader,
+    }
+
+    impl<'a> RunTranspiler<'a> {
+        pub fn env_mut(&mut self) -> &mut bun_dotenv::Loader {
+            // SAFETY: `self.env` points to the process-lifetime `DotEnv::Loader`.
+            unsafe { &mut *self.env }
+        }
+    }
+
+    pub fn has_runnable_extension(ext: &[u8]) -> bool {
+        matches!(
+            ext,
+            b".js" | b".jsx" | b".mjs" | b".cjs" | b".ts" | b".tsx" | b".mts" | b".cts" | b".wasm"
+        )
+    }
 
     pub struct RunCommand;
 
-    fn prepend_node_modules_bin_path(cwd: &[u8], existing: Option<&[u8]>) -> Vec<u8> {
+    fn prepend_node_modules_bin_path(
+        package_json_dir: &[u8],
+        cwd: &[u8],
+        existing: Option<&[u8]>,
+    ) -> Vec<u8> {
         let mut joined = Vec::new();
+        if !package_json_dir.is_empty() {
+            joined.extend_from_slice(package_json_dir);
+        }
         let cwd_str = String::from_utf8_lossy(cwd);
         let mut dir = std::path::Path::new(cwd_str.as_ref());
         loop {
@@ -195,7 +310,205 @@ pub mod run_command {
         }
     }
 
+    fn load_explicit_env_files(
+        resolver: &mut bun_resolver::Resolver<'_>,
+        env_loader: &mut bun_dotenv::Loader,
+        top_level_dir: &[u8],
+        env_files: &[Box<[u8]>],
+    ) {
+        if env_files.is_empty() {
+            return;
+        }
+        let Ok(Some(dir_info)) = resolver.read_dir_info(top_level_dir) else {
+            return;
+        };
+        let dir = {
+            let _entries_lock = bun_resolver::fs::FileSystem::instance()
+                .fs
+                .entries_mutex
+                .lock_guard();
+            match dir_info.get_entries_ref_locked(resolver.generation) {
+                Some(entries) => bun_dotenv::DirEntryKeys(
+                    entries.data.iter().map(|(k, _)| Box::from(&**k)).collect(),
+                ),
+                None => return,
+            }
+        };
+        let slices: Vec<&[u8]> = env_files.iter().map(|f| &**f).collect();
+        let suffix = if env_loader.is_test() {
+            bun_dotenv::DotEnvFileSuffix::Test
+        } else if env_loader.is_production() {
+            bun_dotenv::DotEnvFileSuffix::Production
+        } else {
+            bun_dotenv::DotEnvFileSuffix::Development
+        };
+        let _ = env_loader.load(&dir, &slices, suffix, true);
+    }
+
     impl RunCommand {
+        pub(crate) fn find_shell(_path: &[u8], _cwd: &[u8]) -> Option<&'static ZStr> {
+            Some(ZStr::from_slice_with_nul(b"/bin/sh\0"))
+        }
+
+        pub(crate) fn replace_package_manager_run(
+            copy_script: &mut Vec<u8>,
+            script: &[u8],
+        ) -> crate::Result<()> {
+            bun_install::lifecycle_script_runner::replace_package_manager_run(copy_script, script)
+                .map_err(Into::into)
+        }
+
+        pub(crate) fn path_for_run(
+            env_loader: &mut bun_dotenv::Loader,
+            package_json_dir: &[u8],
+            original_path: Option<&mut Vec<u8>>,
+            cwd: &[u8],
+            _force_using_bun: bool,
+        ) -> crate::Result<Vec<u8>> {
+            let existing = env_loader.get(b"PATH").map(<[u8]>::to_vec);
+            if let Some(op) = original_path {
+                op.clone_from(existing.as_ref().unwrap_or(&Vec::new()));
+            }
+            Ok(prepend_node_modules_bin_path(
+                package_json_dir,
+                cwd,
+                existing.as_deref(),
+            ))
+        }
+
+        pub(crate) fn configure_env_for_run(
+            ctx: &mut crate::command::ContextData,
+            this_transpiler: &mut MaybeUninit<RunTranspiler<'static>>,
+            env: Option<*mut bun_dotenv::Loader>,
+            opts: ConfigureEnvOptions,
+        ) -> crate::Result<bun_resolver::DirInfoRef> {
+            bun_ast::initialize_store();
+            let fs = bun_resolver::fs::FileSystem::init(None)?;
+            // SAFETY: `FileSystem::init` returns the live process-lifetime singleton.
+            let top_level_dir = unsafe { (*fs).top_level_dir() };
+            let resolver_opts = bun_resolver::options::BundleOptions {
+                target: bun_ast::Target::Bun,
+                packages: bun_resolver::options::Packages::Bundle,
+                jsx: bun_resolver::options::jsx::Pragma::default(),
+                extension_order: bun_resolver::options::ExtensionOrder {
+                    default: bun_resolver::options::ExtensionOrderGroup {
+                        default: Box::default(),
+                        esm: Box::default(),
+                    },
+                    node_modules: bun_resolver::options::ExtensionOrderGroup {
+                        default: Box::default(),
+                        esm: Box::default(),
+                    },
+                    css: Box::default(),
+                },
+                conditions: bun_resolver::options::Conditions::default(),
+                external: bun_resolver::options::ExternalModules::default(),
+                extra_cjs_extensions: Box::default(),
+                framework: None,
+                global_cache: ctx.debug.global_cache,
+                install: None,
+                load_package_json: true,
+                load_tsconfig_json: false,
+                main_field_extension_order: Box::default(),
+                main_fields: Box::default(),
+                main_fields_is_default: true,
+                mark_builtins_as_external: false,
+                polyfill_node_globals: false,
+                install_preference: bun_options_types::offline_mode::OfflineMode::default(),
+                preserve_symlinks: false,
+                rewrite_jest_for_tests: false,
+                tsconfig_override: None,
+                tsconfig_override_json: None,
+                production: false,
+                force_node_env: bun_resolver::options::ForceNodeEnv::Unspecified,
+                output_dir: Box::default(),
+                root_dir: Box::default(),
+                public_path: Box::default(),
+                compile: false,
+                supports_multiple_outputs: false,
+                tree_shaking: false,
+                allow_runtime: false,
+            };
+            let log = NonNull::new(ctx.log).expect("CLI log initialized");
+            let mut resolver = bun_resolver::Resolver::init1(log, fs, resolver_opts);
+            resolver.care_about_bin_folder = true;
+            resolver.care_about_scripts = true;
+            resolver.store_fd = opts.store_root_fd;
+
+            let root_dir_info = match resolver.read_dir_info(top_level_dir) {
+                Ok(Some(info)) => info,
+                Ok(None) => {
+                    if opts.log_errors {
+                        bun_core::pretty_errorln!("error loading current directory");
+                        Output::flush();
+                    }
+                    return Err(crate::Error::CouldntReadCurrentDirectory);
+                }
+                Err(err) => {
+                    if opts.log_errors {
+                        bun_core::pretty_errorln!(
+                            "<r><red>error<r><d>:<r> <b>{}<r> loading directory {}",
+                            bstr::BStr::new(err.name().as_bytes()),
+                            bun_core::fmt::QuotedFormatter {
+                                text: top_level_dir
+                            },
+                        );
+                        Output::flush();
+                    }
+                    return Err(err.into());
+                }
+            };
+            resolver.store_fd = false;
+
+            let env_ptr = match env {
+                Some(ptr) => ptr,
+                None => {
+                    let mut loader = bun_dotenv::Loader::init();
+                    loader.quiet = true;
+                    loader.load_process()?;
+                    load_explicit_env_files(
+                        &mut resolver,
+                        &mut loader,
+                        top_level_dir,
+                        &ctx.args.env_files,
+                    );
+                    Box::into_raw(Box::new(loader))
+                }
+            };
+
+            // SAFETY: `env_ptr` is initialized above and process-lifetime.
+            let env_loader = unsafe { &mut *env_ptr };
+            let _ = env_loader
+                .map
+                .put(b"npm_config_local_prefix", top_level_dir);
+            bun_install::RunCommand::seed_script_env(env_loader);
+            if let Some(package_json) = root_dir_info.enclosing_package_json {
+                if !package_json.name.is_empty() {
+                    let _ = env_loader.map.put(b"npm_package_name", &package_json.name);
+                }
+                let _ = env_loader
+                    .map
+                    .put(b"npm_package_json", package_json.source.path.text);
+                if !package_json.version.is_empty() {
+                    let _ = env_loader
+                        .map
+                        .put(b"npm_package_version", &package_json.version);
+                }
+                if let Some(config) = package_json.config.as_deref() {
+                    for (k, v) in config.keys().iter().zip(config.values().iter()) {
+                        let key = bun_core::strings::concat(&[b"npm_package_config_", &k[..]]);
+                        let _ = env_loader.map.put(&key, *v);
+                    }
+                }
+            }
+
+            this_transpiler.write(RunTranspiler {
+                resolver,
+                env: env_ptr,
+            });
+            Ok(root_dir_info)
+        }
+
         pub fn run_lifecycle_script_foreground(
             _ctx: crate::command::Context<'_>,
             script: &[u8],
@@ -207,7 +520,7 @@ pub mod run_command {
             let original_path = env.get(b"PATH").map(<[u8]>::to_vec);
             let prev_event = env.get(b"npm_lifecycle_event").map(<[u8]>::to_vec);
             let prev_script = env.get(b"npm_lifecycle_script").map(<[u8]>::to_vec);
-            let new_path = prepend_node_modules_bin_path(cwd, original_path.as_deref());
+            let new_path = prepend_node_modules_bin_path(b"", cwd, original_path.as_deref());
             let _ = env.map.put(b"PATH", &new_path);
             let _ = env.map.put(b"npm_lifecycle_event", name);
             let _ = env.map.put(b"npm_lifecycle_script", script);
@@ -368,10 +681,19 @@ pub mod pm_update_package_json {
 
 #[path = "../../../vendor/bun/src/runtime/cli/dedupe_command.rs"]
 pub mod dedupe_command;
+#[cfg(target_os = "wasi")]
+#[path = "../../../vendor/bun/src/runtime/cli/filter_arg.rs"]
+pub mod filter_arg;
+#[cfg(target_os = "wasi")]
+#[path = "../../../vendor/bun/src/runtime/cli/filter_run.rs"]
+pub mod filter_run;
 #[path = "../../../vendor/bun/src/runtime/cli/install_command.rs"]
 pub mod install_command;
 #[path = "../../../vendor/bun/src/runtime/cli/link_command.rs"]
 pub mod link_command;
+#[cfg(target_os = "wasi")]
+#[path = "../../../vendor/bun/src/runtime/cli/multi_run.rs"]
+pub mod multi_run;
 #[path = "../../../vendor/bun/src/runtime/cli/outdated_command.rs"]
 pub mod outdated_command;
 #[path = "../../../vendor/bun/src/runtime/cli/package_manager_command.rs"]

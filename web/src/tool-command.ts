@@ -45,6 +45,57 @@ function evaluates(flag: string): boolean {
   return name === "--eval" || name === "--print" || letter === "e" || letter === "p";
 }
 
+const nonScriptBuiltins = new Set([
+  "init", "build", "bun", "discord", "upgrade", "completions", "getcompletes",
+  "link", "unlink", "x", "repl", "i", "install", "ci", "c", "create", "test",
+  "pm", "add", "a", "update", "up", "patch", "patch-commit", "r", "remove",
+  "rm", "uninstall", "help", "exec", "outdated", "publish", "audit", "info",
+  "dedupe", "prune", "list", "whoami",
+]);
+const workspaceRunFlags = new Set(["--workspaces", "--parallel", "--sequential"]);
+const scriptOnlyBeforeToolFlags = new Set(["--workspaces", "--parallel", "--sequential", "--if-present"]);
+
+function workspaceRunFlagTakesNext(flag: string): boolean | undefined {
+  if (workspaceRunFlags.has(flag)) return false;
+  if (longFlagName(flag) === "--filter") return flag === "--filter";
+  const short = shortValue(flag);
+  return short?.letter === "F" ? short.next : undefined;
+}
+
+function firstRawNonFlag(args: readonly string[]): string | undefined {
+  for (const arg of args) {
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg.startsWith("-e")) return arg;
+  }
+  return undefined;
+}
+
+function isWorkspaceRunCommand(args: readonly string[], executable: string): boolean {
+  if (isNonBunExecutable(executable)) return false;
+  const first = firstRawNonFlag(args);
+  if (first !== undefined && nonScriptBuiltins.has(first)) return false;
+  let seenFlag = false;
+  let sawRun = false;
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at]!;
+    if (arg === "--" || arg === "-") break;
+    if (["-h", "--help", "-v", "--version", "--revision", "--hot", "--watch"].includes(arg) || evaluates(arg)) {
+      return false;
+    }
+    const wsTakesNext = workspaceRunFlagTakesNext(arg);
+    if (wsTakesNext !== undefined) {
+      seenFlag = true;
+      if (wsTakesNext) at++;
+      continue;
+    }
+    if (arg === "--cwd" || longWithValue.has(arg) || shortValue(arg)?.next) { at++; continue; }
+    if (arg.startsWith("-")) continue;
+    if (arg === "run" && !sawRun) { sawRun = true; continue; }
+    break;
+  }
+  return seenFlag;
+}
+
 function matchesSubcommand(
   args: readonly string[],
   executable: string,
@@ -59,6 +110,10 @@ function matchesSubcommand(
     // What follows `--` is a tool subcommand for tools, or always a file for PM routing.
     if (arg === "--") return allowAfterDoubleDash && words.has(args[at + 1] ?? "");
     if (!allowAfterDoubleDash && (arg === "--hot" || arg === "--watch")) return false;
+    // Workspace/multi-script flags run project scripts, never standalone tools.
+    if (allowShortPBeforeCheck && (scriptOnlyBeforeToolFlags.has(arg) || workspaceRunFlagTakesNext(arg) !== undefined)) {
+      return false;
+    }
     // `bun -` runs standard input: `bun - check` passes it `check`.
     if (arg === "-") return false;
     // `bun -ptsconfig.json check`: before `check`, `-p` is its `--project`, as upstream.
@@ -138,7 +193,9 @@ export function isToolCommand(args: readonly string[], executable = "bun", bunOp
   return matchesSubcommand(effectiveArgs(args, bunOptions), executable, toolWords, true, true);
 }
 
-/** Whether `bun <args>` runs in `bun-pm.wasm`. */
+/** Whether `bun <args>` runs in `bun-pm.wasm` (package manager or workspace/multi-script runner). */
 export function isPmCommand(args: readonly string[], executable = "bun", bunOptions?: string): boolean {
-  return matchesSubcommand(effectiveArgs(args, bunOptions), executable, pmWords, false, false);
+  const effective = effectiveArgs(args, bunOptions);
+  return matchesSubcommand(effective, executable, pmWords, false, false)
+    || isWorkspaceRunCommand(effective, executable);
 }

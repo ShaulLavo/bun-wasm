@@ -1,0 +1,180 @@
+import { test } from "bun:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { installFixtureTargets, runInstallFixtureGuest, type InstallFixtureTarget } from "./install-fixture-command";
+
+const runGuest = runInstallFixtureGuest;
+
+function createMonorepo(directory: string): void {
+  mkdirSync(join(directory, "packages/lib"), { recursive: true });
+  mkdirSync(join(directory, "packages/app"), { recursive: true });
+  mkdirSync(join(directory, "packages/tool"), { recursive: true });
+
+  writeFileSync(join(directory, "package.json"), JSON.stringify({
+    name: "mono-root",
+    workspaces: ["packages/*"],
+    scripts: {
+      "build:a": "echo root-build-a",
+      "build:b": "echo root-build-b",
+      inner: "echo inner-rewritten",
+      outer: "npm run inner",
+      fail: "echo fail-marker && exit 7",
+      after: "echo after-marker",
+      slow: "bun -e 'await Bun.sleep(5000); console.log(\"slow-finished\")'",
+    },
+  }, null, 2));
+
+  writeFileSync(join(directory, "packages/lib/package.json"), JSON.stringify({
+    name: "@mono/lib",
+    scripts: {
+      prebuild: "echo lib-prebuild >> ../../order.log && echo lib-prebuild",
+      build: "echo lib-build >> ../../order.log && echo lib-build",
+      postbuild: "echo lib-postbuild >> ../../order.log && echo lib-postbuild",
+      lint: "echo lib-lint-script",
+      "fail-chain": "echo lib-fail-main",
+      "prefail-chain": "echo lib-prefail && exit 5",
+      "postfail-chain": "echo lib-postfail",
+    },
+  }, null, 2));
+
+  writeFileSync(join(directory, "packages/app/package.json"), JSON.stringify({
+    name: "@mono/app",
+    dependencies: { "@mono/lib": "workspace:*" },
+    scripts: {
+      build: "echo app-build >> ../../order.log && echo app-build",
+      lint: "echo app-lint-script",
+      "echo-env": "echo CUSTOM=$CUSTOM_FLAG",
+      "echo-args": "bun -e 'console.log(\"ARGS=\" + JSON.stringify(process.argv.slice(2)))' --",
+    },
+  }, null, 2));
+
+  writeFileSync(join(directory, "packages/tool/package.json"), JSON.stringify({
+    name: "tool-cli",
+    scripts: {
+      build: "echo tool-build",
+    },
+  }, null, 2));
+
+  writeFileSync(join(directory, ".env.custom"), "CUSTOM_FLAG=loaded-from-env-file\n");
+  writeFileSync(join(directory, "a.ts"), 'console.log("file-a:", 2 + 3);\n');
+  writeFileSync(join(directory, "b.ts"), 'console.log("file-b:", 4 + 5);\n');
+  writeFileSync(join(directory, "sample.test.ts"), 'import { expect, test } from "bun:test";\ntest("ok", () => expect(1 + 1).toBe(2));\n');
+}
+
+async function filterTopologicalPrePostAndNegation(target: InstallFixtureTarget): Promise<void> {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-ws-filter-"));
+  try {
+    createMonorepo(directory);
+    const out = await runGuest(target, directory, ["--filter", "*", "build"], { mountAt: "/project" });
+    assert.match(out, /tool-build/);
+    assert.match(out, /lib-prebuild/);
+    assert.match(out, /lib-build/);
+    assert.match(out, /lib-postbuild/);
+    assert.match(out, /app-build/);
+    const order = readFileSync(join(directory, "order.log"), "utf8").trim().split("\n");
+    assert.deepEqual(order, ["lib-prebuild", "lib-build", "lib-postbuild", "app-build"]);
+
+    const negated = await runGuest(target, directory, ["--filter", "@mono/*", "--filter", "!@mono/lib", "build"]);
+    assert.match(negated, /app-build/);
+    assert.doesNotMatch(negated, /lib-build/);
+    assert.doesNotMatch(negated, /tool-build/);
+
+    const byPath = await runGuest(target, directory, ["-F", "./packages/tool", "build"]);
+    assert.match(byPath, /tool-build/);
+    assert.doesNotMatch(byPath, /app-build/);
+
+    const failedChain = await runGuest(target, directory, ["--filter", "@mono/lib", "fail-chain"], { expected: 5 });
+    assert.match(failedChain, /lib-prefail/);
+    assert.match(failedChain, /@mono\/lib fail-chain: Skipped/);
+    assert.match(failedChain, /@mono\/lib postfail-chain: Skipped/);
+    assert.doesNotMatch(failedChain, /lib-fail-main/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function workspacesIfPresentLintAndEnvPassthrough(target: InstallFixtureTarget): Promise<void> {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-ws-workspaces-"));
+  try {
+    createMonorepo(directory);
+    const missingFail = await runGuest(target, directory, ["--workspaces", "lint"], { expected: 1 });
+    assert.match(missingFail, /Missing 'lint' script/);
+
+    const lintOut = await runGuest(target, directory, ["--workspaces", "--if-present", "lint"], { mountAt: "/project" });
+    assert.match(lintOut, /lib-lint-script/);
+    assert.match(lintOut, /app-lint-script/);
+
+    const envOut = await runGuest(target, directory, ["--env-file=.env.custom", "--filter", "@mono/app", "echo-env"], { mountAt: "/project" });
+    assert.match(envOut, /CUSTOM=loaded-from-env-file/);
+
+    const passthroughOut = await runGuest(target, directory, ["--filter", "@mono/app", "echo-args", "--flag", "hello world"]);
+    assert.match(passthroughOut, /ARGS=\["--flag","hello world"\]/);
+
+    const bunOptionsOut = await runGuest(target, directory, ["echo-args", "from-bun-options"], {
+      env: { BUN_OPTIONS: '--filter "@mono/app"' },
+    });
+    assert.match(bunOptionsOut, /ARGS=\["from-bun-options"\]/);
+
+    const cwdOut = await runGuest(target, directory, ["--cwd", "/project/packages/app", "--filter", "@mono/app", "build"], { mountAt: "/project" });
+    assert.match(cwdOut, /app-build/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function parallelSequentialAbortAndRawFiles(target: InstallFixtureTarget): Promise<void> {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-ws-multi-"));
+  try {
+    createMonorepo(directory);
+    const globOut = await runGuest(target, directory, ["run", "--parallel", "build:*"], { mountAt: "/project" });
+    assert.match(globOut, /build:a \| root-build-a/);
+    assert.match(globOut, /build:b \| root-build-b/);
+
+    const seqContinue = await runGuest(
+      target,
+      directory,
+      ["run", "--sequential", "--no-exit-on-error", "fail", "after"],
+      { expected: 7 },
+    );
+    assert.match(seqContinue, /fail\s+\| fail-marker/);
+    assert.match(seqContinue, /after\s+\| after-marker/);
+
+    const abortOut = await runGuest(target, directory, ["run", "--parallel", "fail", "slow"], { expected: 7 });
+    assert.match(abortOut, /fail \| fail-marker/);
+    assert.doesNotMatch(abortOut, /slow-finished/);
+
+    const wsParallel = await runGuest(target, directory, ["run", "--workspaces", "--parallel", "build"], { mountAt: "/project" });
+    assert.match(wsParallel, /@mono\/lib:build \| lib-prebuild/);
+    assert.match(wsParallel, /@mono\/lib:build \| lib-build/);
+    assert.match(wsParallel, /@mono\/app:build \| app-build/);
+    assert.match(wsParallel, /tool-cli:build\s+\| tool-build/);
+
+    const filesOut = await runGuest(target, directory, ["run", "--parallel", "outer", "./a.ts", "./b.ts"]);
+    assert.match(filesOut, /outer\s+\| inner-rewritten/);
+    assert.match(filesOut, /\.\/a\.ts \| file-a: 5/);
+    assert.match(filesOut, /\.\/b\.ts \| file-b: 9/);
+
+    // `bun test` must stay routed to the test runner, never hijacked by multi_run.
+    const testOut = await runGuest(target, directory, ["test", "sample.test.ts"]);
+    assert.match(testOut, /1 pass/);
+    assert.ok(existsSync(join(directory, "sample.test.ts")));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+for (const target of installFixtureTargets()) {
+  test(`workspace --filter topological order, pre/post hooks, and negation (${target.engine})`, async () => {
+    await filterTopologicalPrePostAndNegation(target);
+  }, 120_000);
+
+  test(`workspace --workspaces, --if-present, lint routing, --env-file, --cwd, passthrough (${target.engine})`, async () => {
+    await workspacesIfPresentLintAndEnvPassthrough(target);
+  }, 120_000);
+
+  test(`multi-run --parallel, --sequential, abort on failure, --workspaces, raw TS files (${target.engine})`, async () => {
+    await parallelSequentialAbortAndRawFiles(target);
+  }, 120_000);
+}

@@ -1,0 +1,5 @@
+{
+  "owner": "runtime",
+  "isolation": "process",
+  "path": "scripts/workspace-run-conformance.test.ts"
+}

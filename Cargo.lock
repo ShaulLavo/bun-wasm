@@ -1411,6 +1411,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bun_shell_parser"
+version = "0.0.0"
+dependencies = [
+ "bitflags",
+ "bstr",
+ "bun_alloc",
+ "bun_core",
+ "libc",
+ "smallvec",
+ "strum",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bun_simdutf_sys"
 version = "0.0.0"
 
@@ -1876,6 +1890,7 @@ dependencies = [
  "bun_ptr",
  "bun_resolver",
  "bun_semver",
+ "bun_shell_parser",
  "bun_spawn",
  "bun_sys",
  "bun_threading",
@@ -1890,6 +1905,7 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "regex-automata",
+ "scopeguard",
  "serde_json",
  "strum",
  "tar",

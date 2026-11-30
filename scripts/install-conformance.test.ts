@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createGzip } from "node:zlib";
-import { installFixtureTargets, type InstallFixtureTarget } from "./install-fixture-command";
+import { installFixtureTargets, runInstallFixtureGuest, type InstallFixtureTarget } from "./install-fixture-command";
 import { createRegistry, packageFixture, tarEntry } from "../tests/install/registry.mjs";
 
 const root = resolve(import.meta.dir, "..");
@@ -21,21 +21,12 @@ async function runPm(
   expected = 0,
   extraDirs: string[] = [],
 ): Promise<string> {
-  const child = spawnPmChild(target, directory, args, envExtra, extraDirs);
-  let output = "";
-  child.stdout.on("data", bytes => { output += bytes; });
-  child.stderr.on("data", bytes => { output += bytes; });
-  const timer = setTimeout(() => child.kill("SIGKILL"), 90_000);
-  try {
-    const code = await new Promise<number | null>((resolveExit, reject) => {
-      child.once("error", reject);
-      child.once("close", resolveExit);
-    });
-    assert.equal(code, expected, `${target.engine} bun ${args.join(" ")}\n${output}`);
-    return output;
-  } finally {
-    clearTimeout(timer);
-  }
+  return runInstallFixtureGuest(target, directory, args, {
+    env: envExtra,
+    expected,
+    cacheDir: "/cache",
+    extraDirs,
+  });
 }
 
 function readVersion(filePath: string): string {
