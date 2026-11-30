@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -125,7 +125,47 @@ try {
   );
   console.log("case rename and file-to-dir replacement: ok");
 
-  // 4. Repeated invalidation and manifest edits keep linear memory bounded
+  // 3c. Retargeting a directory symlink updates cached child realpaths while the old target still exists
+  write("sym-app/a/index.js", "export const target = 'a';\n");
+  write("sym-app/a/sub/leaf.js", "export const leaf = 'a-leaf';\n");
+  write("sym-app/b/index.js", "export const target = 'b';\n");
+  write("sym-app/b/sub/leaf.js", "export const leaf = 'b-leaf';\n");
+  write("sym-app/index.ts", "export {};\n");
+  symlinkSync(join(root, "sym-app/a"), join(root, "sym-app/link"));
+  const symFrom = join(root, "sym-app/index.ts");
+  assert.equal(Bun.resolveSync("./link/index.js", symFrom), join(root, "sym-app/a/index.js"));
+  assert.equal(Bun.resolveSync("./link/sub/leaf.js", symFrom), join(root, "sym-app/a/sub/leaf.js"));
+
+  rmSync(join(root, "sym-app/link"));
+  symlinkSync(join(root, "sym-app/b"), join(root, "sym-app/link"));
+  assert.equal(Bun.resolveSync("./link/index.js", symFrom), join(root, "sym-app/b/index.js"));
+  assert.equal(Bun.resolveSync("./link/sub/leaf.js", symFrom), join(root, "sym-app/b/sub/leaf.js"));
+  console.log("directory symlink retargeting: ok");
+
+  // 3d. Registering plugins keeps tsconfig.json `paths` ahead of package.json `#imports`
+  write("plugin-alias-app/package.json", JSON.stringify({ imports: { "#alias": "node:path" } }));
+  write(
+    "plugin-alias-app/tsconfig.json",
+    JSON.stringify({ compilerOptions: { paths: { "#alias": ["./alias.ts"] } } }),
+  );
+  write("plugin-alias-app/alias.ts", "export const fromTsconfig = true;\n");
+  write("plugin-alias-app/index.ts", "export {};\n");
+  const pluginAliasFrom = join(root, "plugin-alias-app/index.ts");
+  assert.equal(Bun.resolveSync("#alias", pluginAliasFrom), join(root, "plugin-alias-app/alias.ts"));
+  Bun.plugin({
+    name: "unrelated-plugin-alias-test",
+    setup(build) {
+      build.module("unrelated-virtual-module", () => ({ exports: { ok: true }, loader: "object" }));
+    },
+  });
+  try {
+    assert.equal(Bun.resolveSync("#alias", pluginAliasFrom), join(root, "plugin-alias-app/alias.ts"));
+  } finally {
+    Bun.plugin.clearAll();
+  }
+  console.log("tsconfig paths precedence with plugin: ok");
+
+  // 4. Repeated invalidation, manifest edits, and case-only renames keep linear memory bounded
   const pkgCount = 30;
   for (let i = 0; i < pkgCount; i += 1) {
     write(`mem-app/node_modules/p-${i}/package.json`, JSON.stringify({ name: `p-${i}`, main: "./index.js" }));
@@ -136,11 +176,37 @@ try {
   for (let i = 0; i < pkgCount; i += 1) {
     assert.equal(Bun.resolveSync(`p-${i}`, memFrom), join(root, `mem-app/node_modules/p-${i}/index.js`));
   }
+  const caseCount = 100;
+  for (let i = 0; i < caseCount; i += 1) {
+    write(`mem-app/cases/Case${i}.ts`, `export const v = ${i};\n`);
+  }
+  for (let i = 0; i < caseCount; i += 1) {
+    assert.equal(
+      Bun.resolveSync(`./cases/Case${i}.ts`, memFrom),
+      join(root, `mem-app/cases/Case${i}.ts`),
+    );
+  }
   const rssAfterWarmup = process.memoryUsage().rss;
   for (let iter = 0; iter < 120; iter += 1) {
     write("mem-app/unrelated.txt", `iter-${iter}`);
     for (let i = 0; i < pkgCount; i += 1) {
       Bun.resolveSync(`p-${i}`, memFrom);
+    }
+  }
+  let upper = true;
+  for (let round = 0; round < 40; round += 1) {
+    for (let i = 0; i < caseCount; i += 1) {
+      const fromName = upper ? `Case${i}.ts` : `case${i}.ts`;
+      const toName = upper ? `case${i}.ts` : `Case${i}.ts`;
+      renameSync(join(root, `mem-app/cases/${fromName}`), join(root, `mem-app/cases/${toName}`));
+    }
+    upper = !upper;
+    const prefix = upper ? "Case" : "case";
+    for (let i = 0; i < caseCount; i += 1) {
+      assert.equal(
+        Bun.resolveSync(`./cases/${prefix}${i}.ts`, memFrom),
+        join(root, `mem-app/cases/${prefix}${i}.ts`),
+      );
     }
   }
   const rssDelta = process.memoryUsage().rss - rssAfterWarmup;

@@ -1111,3 +1111,117 @@ fn case_only_rename_and_file_to_directory_replacement_refresh_cleanly() {
         Ok(Resolved::File(fixture.path("change/child.ts")))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn directory_symlink_retarget_and_replacement_refresh_cleanly() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    fixture.file("a/index.js");
+    fixture.file("a/sub/leaf.js");
+    fixture.file("b/index.js");
+    fixture.file("b/sub/leaf.js");
+    fixture.file("index.ts");
+    symlink(fixture.path("a"), fixture.path("link")).unwrap();
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("./link/index.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("a/index.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./link/sub/leaf.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("a/sub/leaf.js")))
+    );
+
+    // Retarget symlink while leaving `a/` intact on disk.
+    fs::remove_file(fixture.path("link")).unwrap();
+    symlink(fixture.path("b"), fixture.path("link")).unwrap();
+    assert_eq!(
+        resolver.resolve("./link/index.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("b/index.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./link/sub/leaf.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("b/sub/leaf.js")))
+    );
+
+    // Replace symlink with a real directory at the same path.
+    fs::remove_file(fixture.path("link")).unwrap();
+    fixture.file("link/index.js");
+    assert_eq!(
+        resolver.resolve("./link/index.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("link/index.js")))
+    );
+}
+
+#[test]
+fn plugins_preserve_tsconfig_paths_precedence_over_package_imports() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "package.json",
+        r##"{"imports":{"#alias":"node:path","#virt":"virtual","#only-virt":"virtual"}}"##,
+    );
+    fixture.write(
+        "tsconfig.json",
+        r##"{"compilerOptions":{"paths":{"#alias":["./alias.ts"],"#virt":["./virt.ts"]}}}"##,
+    );
+    fixture.file("alias.ts");
+    fixture.file("virt.ts");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("#alias", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("alias.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("#virt", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("virt.ts")))
+    );
+
+    resolver.register_object_module("unrelated");
+    let virt_key = resolver.register_object_module("virtual");
+    let _mock_path = resolver.register_mock("node:path", &from);
+
+    // tsconfig `paths` still wins over `package.json` `#imports` for both builtin and plugin targets.
+    assert_eq!(
+        resolver.resolve("#alias", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("alias.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("#virt", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("virt.ts")))
+    );
+    // An `#imports` alias without a matching tsconfig path still honors the plugin module.
+    assert_eq!(
+        resolver.resolve("#only-virt", &from, Kind::Import),
+        Ok(Resolved::Builtin(virt_key))
+    );
+}
+
+#[test]
+fn repeated_case_only_rename_returns_current_case() {
+    let fixture = Fixture::new();
+    fixture.file("Case.ts");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    for round in 0..8 {
+        let (expected, next) = if round % 2 == 0 {
+            ("Case.ts", "case.ts")
+        } else {
+            ("case.ts", "Case.ts")
+        };
+        assert_eq!(
+            resolver.resolve(&format!("./{expected}"), &from, Kind::Import),
+            Ok(Resolved::File(fixture.path(expected)))
+        );
+        fs::rename(fixture.path(expected), fixture.path(next)).unwrap();
+    }
+}

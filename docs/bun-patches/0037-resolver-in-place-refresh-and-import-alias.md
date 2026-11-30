@@ -31,18 +31,25 @@ Two small upstream hooks are needed without duplicating resolver logic:
    `DirEntry`, and cached `EntriesOption::Err` slots in place without `u16::MAX`
    wrap-around, preserves slots across delete/recreate and file/directory
    transitions, requires exact-case basename equality before reusing an `Entry`
-   slot across a rename, uses a recycled temporary `Log` in `parse_tsconfig` so
-   `tsconfig.json` and `extends` chains do not grow `dirname_store`, reuses
+   slot across a rename (recycling replaced slots in `DirEntry.retired_entries`
+   so alternating case renames stay memory-bounded), re-stats entries with a
+   cached symlink target on refresh while reusing unchanged interned symlink
+   paths so retargeting a directory symlink updates child realpaths without
+   growing `FilenameStore`, uses a recycled temporary `Log` in `parse_tsconfig`
+   so `tsconfig.json` and `extends` chains do not grow `dirname_store`, reuses
    unchanged `PackageJSON` parses (`src/resolver/package_json.rs`), overwrites
    changed `PackageJSON` boxes in place, and frees replaced or dropped
    `PackageJSON` and `TSConfigJSON` boxes cleanly.
 2. **Mutex-guarded subpath `#imports` alias pre-check
    (`resolve_package_import_alias`)**:
    `RefreshableResolver::resolve_package_import_alias` (`src/resolver/resolver.rs`)
-   holds `self.mutex.lock_guard()` across `dir_info_cached_locked`, the
-   `get_parent()` walk, and `ESModule::resolve_imports` for bare package/builtin
-   targets so `bunwasm-runtime` can apply `Bun.plugin` object-module and
-   `mock.module()` overrides to `#alias` specifiers before disk resolution.
+   skips `#imports` when `resolve_via_tsconfig_paths` already resolves the
+   specifier (preserving `tsconfig.json` `paths` precedence), then holds
+   `self.mutex.lock_guard()` across `dir_info_cached_locked`, the `get_parent()`
+   walk, and `ESModule::resolve_imports` for bare package/builtin targets so
+   `bunwasm-runtime` can apply registered `Bun.plugin` object-module and
+   `mock.module()` overrides (without intercepting unmocked builtins) before
+   disk resolution.
 
 ## Classification
 

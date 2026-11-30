@@ -564,6 +564,18 @@ impl Resolver {
             .map_or(resolved, Resolved::Builtin))
     }
 
+    fn resolve_registered_override(&self, spec: &str, kind: Kind) -> Option<Resolved> {
+        if let Some(key) = self.active_mock(self.object_modules.borrow().get(spec)) {
+            return Some(Resolved::Builtin(key));
+        }
+        if kind != Kind::Import {
+            return None;
+        }
+        let name = self.builtin_name(spec)?;
+        self.active_mock(self.mocked_builtins.borrow().get(&name))
+            .map(Resolved::Builtin)
+    }
+
     fn resolve_plugin_or_builtin(&self, spec: &str, kind: Kind) -> Option<Resolved> {
         if let Some(key) = self.active_mock(self.object_modules.borrow().get(spec)) {
             return Some(Resolved::Builtin(key));
@@ -650,12 +662,13 @@ impl Resolver {
         self.inner.borrow_mut().resolver.bump_generation();
 
         // Honor plugin/object-module and mocked-builtin overrides for `#imports` aliases
-        // before falling through to on-disk package resolution.
+        // before falling through to on-disk package resolution (never intercepting
+        // ordinary unmocked builtins, which lose precedence to tsconfig `paths`).
         if target_spec.starts_with('#')
             && (!self.object_modules.borrow().is_empty()
                 || (kind == Kind::Import && !self.mocked_builtins.borrow().is_empty()))
             && let Some(mapped) = self.resolve_import_alias(from_dir, &target_spec, import_kind)
-            && let Some(resolved) = self.resolve_plugin_or_builtin(&mapped, kind)
+            && let Some(resolved) = self.resolve_registered_override(&mapped, kind)
         {
             self.notes.borrow_mut().clear();
             return Ok(resolved);
