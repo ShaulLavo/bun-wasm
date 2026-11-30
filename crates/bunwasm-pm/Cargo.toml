@@ -59,7 +59,8 @@ bunwasm-glue = { path = "../bunwasm-glue" }
 [target.'cfg(target_os = "wasi")'.dependencies]
 bunwasm-posix = { path = "../bunwasm-posix" }
 
-# Used by upstream Bun CLI modules included via #[path] in src/cli.rs.
+# Used by upstream Bun CLI modules included via #[path] in src/cli.rs
+# and shared lock/lease coordination included via #[path] from bunwasm-runtime.
 [package.metadata.cargo-machete]
 ignored = [
     "bstr",
@@ -76,5 +77,6 @@ ignored = [
     "bun_which",
     "bun_wyhash",
     "const_format",
+    "getrandom",
     "strum",
 ]

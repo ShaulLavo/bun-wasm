@@ -273,18 +273,13 @@ fn collect_dir_entries(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
     Ok(entries)
 }
 
-/// Read all directory entries, retrying when a WASI preview1 `fd_readdir` host
-/// (such as Wasmtime 39 `p1::fd_readdir` calling `metadata_hash_at` per entry)
-/// aborts with `ENOENT` because a concurrent peer unlinked a sibling lock/lease
-/// file mid-scan while `dir` itself still exists.
-///
-/// If retries are exhausted while `dir` still exists, returns `ErrorKind::Interrupted`
-/// instead of `ErrorKind::NotFound` so lease/lock callers fail closed and never treat
-/// an inconclusive scan as proof that a lease directory is absent.
-fn read_dir_entries_retrying(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
+pub(crate) fn retry_existing_dir_read<T, F>(dir: &Path, mut read_once: F) -> io::Result<T>
+where
+    F: FnMut(&Path) -> io::Result<T>,
+{
     for attempt in 0..64 {
-        match collect_dir_entries(dir) {
-            Ok(entries) => return Ok(entries),
+        match read_once(dir) {
+            Ok(value) => return Ok(value),
             Err(err) if err.kind() == io::ErrorKind::NotFound && dir.is_dir() => {
                 if attempt < 63 {
                     host::idle(1);
@@ -305,6 +300,18 @@ fn read_dir_entries_retrying(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
         io::ErrorKind::Interrupted,
         format!("Directory scan in {} remained inconclusive", dir.display()),
     ))
+}
+
+/// Read all directory entries, retrying when a WASI preview1 `fd_readdir` host
+/// (such as Wasmtime 39 `p1::fd_readdir` calling `metadata_hash_at` per entry)
+/// aborts with `ENOENT` because a concurrent peer unlinked a sibling lock/lease
+/// file mid-scan while `dir` itself still exists.
+///
+/// If retries are exhausted while `dir` still exists, returns `ErrorKind::Interrupted`
+/// instead of `ErrorKind::NotFound` so lease/lock callers fail closed and never treat
+/// an inconclusive scan as proof that a lease directory is absent.
+fn read_dir_entries_retrying(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    retry_existing_dir_read(dir, collect_dir_entries)
 }
 
 fn max_bakery_generation(dir: &Path, lock_prefix: &str) -> io::Result<u64> {

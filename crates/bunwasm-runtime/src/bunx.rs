@@ -941,7 +941,8 @@ use crate::bunx_lease::{
 use crate::bunx_lease::{
     BUNX_LEASE_TMP_PREFIX, BUNX_LEASES_DIR, canonical_bucket_lock_prefixes,
     clear_cache_dir_preserving_live_bunx, clear_legacy_tmp_bunx_entries, dir_has_live_lease,
-    snapshot_other_choosing, sweep_stale_temp_locks, try_lock_bucket_with_wait,
+    retry_existing_dir_read, snapshot_other_choosing, sweep_stale_temp_locks,
+    try_lock_bucket_with_wait,
 };
 
 fn ready_entry_gen(file_name: &str) -> Option<u64> {
@@ -2547,6 +2548,39 @@ mod tests {
             !shared_tmp.join("bunx-1000-pkg-0").exists(),
             "legacy bunx-1000-* dirs must be cleared"
         );
+
+        // Exhausted NotFound retries on an existing directory must return Interrupted (never NotFound)
+        // so lease checks fail closed, while a truly missing directory returns NotFound immediately.
+        let mut exhausted_calls = 0usize;
+        let exhausted = retry_existing_dir_read::<(), _>(&shared_tmp, |_| {
+            exhausted_calls += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        })
+        .unwrap_err();
+        assert_eq!(exhausted_calls, 64);
+        assert_eq!(exhausted.kind(), std::io::ErrorKind::Interrupted);
+
+        let missing_dir = root.join("does-not-exist");
+        let mut missing_calls = 0usize;
+        let missing = retry_existing_dir_read::<(), _>(&missing_dir, |_| {
+            missing_calls += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        })
+        .unwrap_err();
+        assert_eq!(missing_calls, 1);
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+
+        let mut recovered_calls = 0usize;
+        let recovered = retry_existing_dir_read(&shared_tmp, |_| {
+            recovered_calls += 1;
+            if recovered_calls < 3 {
+                return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+            }
+            Ok(42usize)
+        })
+        .unwrap();
+        assert_eq!(recovered, 42);
+        assert_eq!(recovered_calls, 3);
 
         let _ = fs::remove_dir_all(&root);
     }
