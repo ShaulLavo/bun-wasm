@@ -819,6 +819,10 @@ fn eval_command(
     run_command(Entry::Eval(code), args, conditions, exec_argv, flags)
 }
 
+fn takes_value_arg(flag: &str) -> bool {
+    matches!(flag, "--cwd" | "--eval" | "--print") || tool_args::takes_next_argument(flag)
+}
+
 fn has_entry_operand(args: &[String]) -> bool {
     let mut at = 0;
     while let Some(arg) = args.get(at) {
@@ -829,11 +833,7 @@ fn has_entry_operand(args: &[String]) -> bool {
         if s == "-" || !s.starts_with('-') {
             return true;
         }
-        if s == "--cwd" || tool_args::takes_next_argument(s) {
-            at += 2;
-            continue;
-        }
-        at += 1;
+        at += 1 + usize::from(takes_value_arg(s));
     }
     false
 }
@@ -866,11 +866,11 @@ fn resolve_eval_or_print_arg(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum InfoFlag {
-    Help,
-    Version,
     Revision,
+    Version,
+    Help,
 }
 
 fn run_info_flag(flag: InfoFlag) -> Command {
@@ -912,16 +912,20 @@ fn trailing_info_flag(args: &[String]) -> Option<InfoFlag> {
                 return Some(InfoFlag::Help);
             }
             found = Some(InfoFlag::Version);
-            at += 1;
-            continue;
         }
-        if s == "--cwd" || tool_args::takes_next_argument(s) {
-            at += 2;
-            continue;
-        }
-        at += 1;
+        at += 1 + usize::from(takes_value_arg(s));
     }
     found
+}
+
+fn resolve_info_flag(initial: InfoFlag, flag: &str, rest: &[String]) -> InfoFlag {
+    if initial == InfoFlag::Help {
+        return InfoFlag::Help;
+    }
+    let after_value = rest
+        .get(usize::from(takes_value_arg(flag))..)
+        .unwrap_or_default();
+    trailing_info_flag(after_value).map_or(initial, |later| initial.max(later))
 }
 
 fn finish_eval_outcome(
@@ -1033,19 +1037,20 @@ fn parse_command_with_flags(
             }
             "--watch" => return usage_error("--watch restart mode is not supported in bun-wasm"),
             "-v" | "--version" => {
-                println!("{}", bunwasm_runtime::BUN_VERSION);
-                return Command::Exit(0);
+                return run_info_flag(resolve_info_flag(
+                    InfoFlag::Version,
+                    arg.as_str(),
+                    rest.as_slice(),
+                ));
             }
             "--revision" => {
-                let short =
-                    &bunwasm_runtime::BUN_REVISION[..bunwasm_runtime::BUN_REVISION.len().min(9)];
-                println!("{}+{short}", bunwasm_runtime::BUN_VERSION);
-                return Command::Exit(0);
+                return run_info_flag(resolve_info_flag(
+                    InfoFlag::Revision,
+                    arg.as_str(),
+                    rest.as_slice(),
+                ));
             }
-            "-h" | "--help" | "help" => {
-                print!("{HELP}");
-                return Command::Exit(0);
-            }
+            "-h" | "--help" | "help" => return run_info_flag(InfoFlag::Help),
             // After `run`, these flags and their values are kept in process.execArgv, as Bun does,
             // when an entry file follows (`bun run -e CODE -b entry.ts`). With nothing after them
             // they still evaluate CODE.
@@ -1078,12 +1083,12 @@ fn parse_command_with_flags(
                 return eval_command(true, code, Vec::new(), conditions, exec_argv, flags);
             }
             _ if let Some(ch) = tool_args::short_version_or_help(arg.as_str()) => {
-                if ch == b'v' {
-                    println!("{}", bunwasm_runtime::BUN_VERSION);
+                let initial = if ch == b'v' {
+                    InfoFlag::Version
                 } else {
-                    print!("{HELP}");
-                }
-                return Command::Exit(0);
+                    InfoFlag::Help
+                };
+                return run_info_flag(resolve_info_flag(initial, arg.as_str(), rest.as_slice()));
             }
             _ if let Some((is_print, inline)) = tool_args::eval_or_print(arg.as_str()) => {
                 let inline_owned = inline.map(str::to_owned);
@@ -1423,24 +1428,51 @@ mod tests {
 
     #[test]
     fn eval_and_print_honor_trailing_help_and_version_before_positionals() {
-        let info_cases: [&[&str]; 6] = [
-            &["-pa", "-h", "check"],
-            &["-p", "1+1", "-h"],
-            &["-e", "1+1", "-v"],
-            &["-pa", "--revision"],
-            &["-e", "1+1", "--conditions", "custom", "-h"],
-            &["-p1+1", "-bvh"],
+        let trailing_cases: [(&[&str], Option<InfoFlag>); 14] = [
+            (&["-h", "check"], Some(InfoFlag::Help)),
+            (&["-v"], Some(InfoFlag::Version)),
+            (&["--revision"], Some(InfoFlag::Revision)),
+            (&["--revision", "-v"], Some(InfoFlag::Version)),
+            (&["--conditions", "custom", "-h"], Some(InfoFlag::Help)),
+            (&["-bvh"], Some(InfoFlag::Help)),
+            (&["--eval", "-h"], None),
+            (&["--print", "-h"], None),
+            (&["--eval=2+2", "-h"], Some(InfoFlag::Help)),
+            (&["-vp", "-h"], Some(InfoFlag::Version)),
+            (&["-vp", "2+2", "-h"], Some(InfoFlag::Help)),
+            (&["-ve", "-h"], Some(InfoFlag::Version)),
+            (&["-bvp2+2", "-h"], Some(InfoFlag::Help)),
+            (&["--", "-h"], None),
         ];
-        for argv in info_cases {
+        for (argv, expected) in trailing_cases {
             let args: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
-            let Command::Exit(0) = parse_command(args, false) else {
-                panic!("expected Exit(0) for {argv:?}");
-            };
+            assert_eq!(trailing_info_flag(&args), expected, "{argv:?}");
         }
-        let eval_cases: [&[&str]; 4] = [
+        assert_eq!(
+            resolve_info_flag(InfoFlag::Version, "-vp", &["-h".into()]),
+            InfoFlag::Version
+        );
+        assert_eq!(
+            resolve_info_flag(InfoFlag::Version, "-vp", &["2+2".into(), "-h".into()]),
+            InfoFlag::Help
+        );
+        assert_eq!(
+            resolve_info_flag(InfoFlag::Version, "-v", &["--eval".into(), "-h".into()]),
+            InfoFlag::Version
+        );
+        assert_eq!(
+            resolve_info_flag(
+                InfoFlag::Version,
+                "-v",
+                &["--eval".into(), "2+2".into(), "-h".into()]
+            ),
+            InfoFlag::Help
+        );
+        let eval_cases: [&[&str]; 5] = [
             &["-pa", "--", "-h"],
             &["-p1+1", "lint", "--help"],
             &["-p", "-h"],
+            &["-p1+1", "--eval", "-h"],
             &["-e", "1+1", "--conditions", "-h"],
         ];
         for argv in eval_cases {
