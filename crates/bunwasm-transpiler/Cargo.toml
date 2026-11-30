@@ -24,7 +24,7 @@ bun_sys = { path = "../../vendor/bun/src/sys" }
 bun_wyhash = { path = "../../vendor/bun/src/wyhash" }
 url = "2"
 
-bunwasm-glue = { path = "../bunwasm-glue" }
+bunwasm-glue = { path = "../bunwasm-glue", features = ["resolver-stubs"] }
 
 [target.'cfg(target_os = "wasi")'.dependencies]
 bunwasm-posix = { path = "../bunwasm-posix" }

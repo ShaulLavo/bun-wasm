@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -286,15 +287,23 @@ fn unmatched_conditions_and_array_fallbacks_are_preserved() {
         r#"{"browser":null,"default":"./fallback.js"}"#,
         r#"{"bun":{"browser":null},"default":"./fallback.js"}"#,
         r#"{"default":"./fallback.js","bun":null}"#,
-        r#"[null,"./fallback.js"]"#,
-        r#"[42,"./fallback.js"]"#,
-        r#"[true,"./fallback.js"]"#,
-        r#"[{"bun":null},"./fallback.js"]"#,
+        r#"[{"browser":"./missing.js"},"./fallback.js"]"#,
         r#"{"bun":[{"browser":null}],"default":"./fallback.js"}"#,
     ] {
         let fixture = target_fixture(target);
         fixture.resolves("p", "index.ts", "node_modules/p/fallback.js");
         fixture.resolves("#target", "index.ts", "fallback.js");
+    }
+    // Native Bun rejects non-string/null/matched-null array entries rather than falling through.
+    for target in [
+        r#"[null,"./fallback.js"]"#,
+        r#"[42,"./fallback.js"]"#,
+        r#"[true,"./fallback.js"]"#,
+        r#"[{"bun":null},"./fallback.js"]"#,
+    ] {
+        let fixture = target_fixture(target);
+        fixture.rejects("p", "index.ts");
+        fixture.rejects("#target", "index.ts");
     }
 }
 
@@ -333,18 +342,11 @@ fn import_and_require_conditions_keep_manifest_order() {
 }
 
 #[test]
-fn invalid_target_arrays_fall_back_but_conditions_do_not() {
+fn invalid_targets_in_arrays_and_conditions_are_rejected() {
     for target in [
         r#"["../outside.js","./fallback.js"]"#,
         r#"["./nested/../fallback.js","./fallback.js"]"#,
         r#"["./node_modules/hidden.js","./fallback.js"]"#,
-    ] {
-        let fixture = target_fixture(target);
-        fixture.file("node_modules/outside.js");
-        fixture.resolves("p", "index.ts", "node_modules/p/fallback.js");
-        fixture.resolves("#target", "index.ts", "fallback.js");
-    }
-    for target in [
         r#"{"bun":"./nested/../fallback.js","default":"./fallback.js"}"#,
         r#"{"bun":"../outside.js","default":"./fallback.js"}"#,
     ] {
@@ -393,24 +395,21 @@ fn pattern_captures_flow_through_import_and_require_conditions() {
 }
 
 #[test]
-fn patterns_require_one_star_and_nonempty_captures() {
+fn patterns_match_upstream_bun_star_rules_and_reject_empty_captures() {
     let fixture = Fixture::new();
     fixture.write(
         "node_modules/p/package.json",
         r#"{"exports":{
-        "./feature/*b*":"./wrong.js",
+        "./feature/*b*":"./matched.js",
         "./feature/*":"./general/*.js",
         "./empty/*.js":"./empty/*.js"
     }}"#,
     );
-    fixture.file("node_modules/p/wrong.js");
+    fixture.file("node_modules/p/matched.js");
     fixture.file("node_modules/p/general/axb*.js");
     fixture.file("node_modules/p/empty/.js");
-    fixture.resolves(
-        "p/feature/axb*",
-        "index.ts",
-        "node_modules/p/general/axb*.js",
-    );
+    // Native Bun matches the `./feature/*b*` key for `p/feature/axb*`.
+    fixture.resolves("p/feature/axb*", "index.ts", "node_modules/p/matched.js");
     fixture.rejects("p/empty/.js", "index.ts");
 }
 
@@ -813,4 +812,585 @@ fn canonicalizes_isolated_store_symlinks_for_transitive_dependencies() {
         resolver.resolve("is-number", &symlink_entry, Kind::Require),
         Ok(Resolved::File(canonical_num))
     );
+}
+
+#[test]
+fn tsconfig_paths_and_base_url_resolve_aliases() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "tsconfig.json",
+        r#"{
+  "compilerOptions": {
+    "baseUrl": "./src",
+    "paths": {
+      "@/*": ["./*"],
+      "@multi/*": ["./missing/*", "./features/*"],
+      "app-config": ["./config.ts"]
+    }
+  }
+}"#,
+    );
+    fixture.file("src/utils/math.ts");
+    fixture.file("src/features/widget.tsx");
+    fixture.file("src/config.ts");
+    fixture.file("src/base_only.ts");
+    fixture.file("src/nested/entry.ts");
+
+    fixture.resolves("@/utils/math", "src/nested/entry.ts", "src/utils/math.ts");
+    fixture.resolves(
+        "@multi/widget",
+        "src/nested/entry.ts",
+        "src/features/widget.tsx",
+    );
+    fixture.resolves("app-config", "src/nested/entry.ts", "src/config.ts");
+    fixture.resolves("base_only", "src/nested/entry.ts", "src/base_only.ts");
+}
+
+#[test]
+fn manifest_and_tsconfig_mutations_take_effect_after_forget_required() {
+    let fixture = Fixture::new();
+    fixture.write("package.json", r#"{"type":"commonjs"}"#);
+    fixture.write("node_modules/p/package.json", r#"{"exports":"./v1.js"}"#);
+    fixture.file("node_modules/p/v1.js");
+    fixture.file("node_modules/p/v2.js");
+    fixture.write(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@alias/*":["./v1/*"]}}}"#,
+    );
+    fixture.file("v1/mod.ts");
+    fixture.file("v2/mod.ts");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(resolver.package_type_is_module(&from), Some(false));
+    assert_eq!(
+        resolver.resolve("p", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/p/v1.js")))
+    );
+    assert_eq!(
+        resolver.resolve("@alias/mod", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("v1/mod.ts")))
+    );
+
+    // Mutate package.json ("type" and exports) and tsconfig.json paths, then invalidate.
+    fixture.write("package.json", r#"{"type":"module"}"#);
+    fixture.write("node_modules/p/package.json", r#"{"exports":"./v2.js"}"#);
+    fixture.write(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@alias/*":["./v2/*"]}}}"#,
+    );
+    resolver.forget_required();
+
+    assert_eq!(resolver.package_type_is_module(&from), Some(true));
+    assert_eq!(
+        resolver.resolve("p", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/p/v2.js")))
+    );
+    assert_eq!(
+        resolver.resolve("p", &from, Kind::Require),
+        Ok(Resolved::File(fixture.path("node_modules/p/v2.js")))
+    );
+    assert_eq!(
+        resolver.resolve("@alias/mod", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("v2/mod.ts")))
+    );
+}
+
+#[test]
+fn external_filesystem_changes_are_visible_without_forget_required() {
+    let fixture = Fixture::new();
+    fixture.write("package.json", r#"{"type":"commonjs"}"#);
+    fixture.file("sub/order.js");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    assert!(resolver.resolve("added", &from, Kind::Import).is_err());
+    assert!(resolver.resolve("added", &from, Kind::Require).is_err());
+    assert_eq!(
+        resolver.resolve("./sub/order", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/order.js")))
+    );
+    assert_eq!(resolver.package_type_is_module(&from), Some(false));
+
+    // Mutate disk without calling `forget_required()` (simulating external host writes).
+    fixture.file("node_modules/added/index.js");
+    fixture.file("sub/order.ts");
+    fixture.write("package.json", r#"{"type":"module"}"#);
+
+    assert_eq!(
+        resolver.resolve("added", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/added/index.js")))
+    );
+    assert_eq!(
+        resolver.resolve("added", &from, Kind::Require),
+        Ok(Resolved::File(fixture.path("node_modules/added/index.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./sub/order", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/order.ts")))
+    );
+    assert_eq!(resolver.package_type_is_module(&from), Some(true));
+}
+
+#[test]
+fn repeated_malformed_manifest_preserves_diagnostic_and_recovers() {
+    let fixture = Fixture::new();
+    fixture.write("node_modules/broken/package.json", "{");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    for attempt in 0..2 {
+        assert!(
+            resolver.resolve("broken", &from, Kind::Import).is_err(),
+            "attempt {attempt} should fail"
+        );
+        let notes = resolver.notes();
+        assert_eq!(notes.len(), 1, "attempt {attempt} should emit one note");
+        assert_eq!(notes[0].message, "Expected \"}\" but found end of file");
+        assert!(notes[0].file.ends_with("/broken/package.json"));
+    }
+
+    fixture.write("node_modules/broken/package.json", r#"{"main":"./ok.js"}"#);
+    fixture.file("node_modules/broken/ok.js");
+    assert_eq!(
+        resolver.resolve("broken", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/broken/ok.js")))
+    );
+    assert!(resolver.notes().is_empty());
+}
+
+#[test]
+fn root_directory_refresh_does_not_create_parent_cycle() {
+    let resolver = Resolver::new();
+    for from in ["/index.ts", "//app/index.ts", "///a//b/index.ts"] {
+        for _ in 0..3 {
+            assert!(
+                resolver
+                    .resolve("nonexistent-root-pkg-for-test", from, Kind::Import)
+                    .is_err()
+            );
+            assert!(
+                resolver
+                    .resolve("#nonexistent-alias", from, Kind::Import)
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn unrelated_plugin_does_not_suppress_malformed_imports_diagnostic() {
+    let fixture = Fixture::new();
+    fixture.write("package.json", "{");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    resolver.register_object_module("unrelated-virtual");
+    let from = fixture.path("index.ts");
+
+    assert!(resolver.resolve("#alias", &from, Kind::Import).is_err());
+    let notes = resolver.notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].message, "Expected \"}\" but found end of file");
+    assert!(notes[0].file.ends_with("/package.json"));
+}
+
+#[test]
+fn generation_wrap_around_past_u16_max_still_observes_new_sibling_files() {
+    let fixture = Fixture::new();
+    fixture.file("sub/order.js");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("./sub/order", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/order.js")))
+    );
+
+    // Advance past u16::MAX so the legacy 16-bit DirEntry generation wraps back
+    // to the exact same value it held on the first resolution.
+    for _ in 0..(usize::from(u16::MAX) - 1) {
+        resolver.forget_required();
+    }
+    fixture.file("sub/order.ts");
+
+    assert_eq!(
+        resolver.resolve("./sub/order", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/order.ts")))
+    );
+}
+
+#[test]
+fn directory_delete_recreate_and_tsconfig_extends_stay_fresh() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "tsconfig.base.json",
+        r#"{"compilerOptions":{"paths":{"@ext/*":["./v1/*"]}}}"#,
+    );
+    fixture.write("tsconfig.json", r#"{"extends":"./tsconfig.base.json"}"#);
+    fixture.file("v1/item.ts");
+    fixture.file("v2/item.ts");
+    fixture.write("node_modules/reborn/package.json", r#"{"main":"./a.js"}"#);
+    fixture.file("node_modules/reborn/a.js");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("@ext/item", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("v1/item.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("reborn", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/reborn/a.js")))
+    );
+
+    fs::remove_dir_all(fixture.path("node_modules/reborn")).unwrap();
+    assert!(resolver.resolve("reborn", &from, Kind::Import).is_err());
+
+    fixture.write("node_modules/reborn/package.json", r#"{"main":"./b.js"}"#);
+    fixture.file("node_modules/reborn/b.js");
+    fixture.write(
+        "tsconfig.base.json",
+        r#"{"compilerOptions":{"paths":{"@ext/*":["./v2/*"]}}}"#,
+    );
+    assert_eq!(
+        resolver.resolve("reborn", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/reborn/b.js")))
+    );
+    assert_eq!(
+        resolver.resolve("@ext/item", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("v2/item.ts")))
+    );
+}
+
+#[test]
+fn case_only_rename_and_file_to_directory_replacement_refresh_cleanly() {
+    let fixture = Fixture::new();
+    fixture.file("Case.ts");
+    fixture.file("change");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    assert_eq!(
+        resolver.resolve("./Case.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Case.ts")))
+    );
+    assert!(
+        resolver
+            .resolve("./change/child.ts", &from, Kind::Import)
+            .is_err()
+    );
+
+    fs::rename(fixture.path("Case.ts"), fixture.path("case.ts")).unwrap();
+    fs::remove_file(fixture.path("change")).unwrap();
+    fixture.file("change/child.ts");
+
+    assert_eq!(
+        resolver.resolve("./case.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("case.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("./change/child.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("change/child.ts")))
+    );
+
+    // Directory replaced back by a file and then back to a directory.
+    fs::remove_dir_all(fixture.path("change")).unwrap();
+    fixture.file("change");
+    assert!(
+        resolver
+            .resolve("./change/child.ts", &from, Kind::Import)
+            .is_err()
+    );
+    fs::remove_file(fixture.path("change")).unwrap();
+    fixture.file("change/child.ts");
+    assert_eq!(
+        resolver.resolve("./change/child.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("change/child.ts")))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_symlink_retarget_and_replacement_refresh_cleanly() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    fixture.file("a/index.js");
+    fixture.file("a/sub/leaf.js");
+    fixture.file("b/index.js");
+    fixture.file("b/sub/leaf.js");
+    fixture.file("index.ts");
+    symlink(fixture.path("a"), fixture.path("link")).unwrap();
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("./link/index.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("a/index.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./link/sub/leaf.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("a/sub/leaf.js")))
+    );
+
+    // Retarget symlink while leaving `a/` intact on disk.
+    fs::remove_file(fixture.path("link")).unwrap();
+    symlink(fixture.path("b"), fixture.path("link")).unwrap();
+    assert_eq!(
+        resolver.resolve("./link/index.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("b/index.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./link/sub/leaf.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("b/sub/leaf.js")))
+    );
+
+    // Replace symlink with a real directory at the same path.
+    fs::remove_file(fixture.path("link")).unwrap();
+    fixture.file("link/index.js");
+    assert_eq!(
+        resolver.resolve("./link/index.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("link/index.js")))
+    );
+}
+
+#[test]
+fn plugins_preserve_tsconfig_paths_precedence_over_package_imports() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "package.json",
+        r##"{"imports":{"#alias":"node:path","#virt":"virtual","#only-virt":"virtual"}}"##,
+    );
+    fixture.write(
+        "tsconfig.json",
+        r##"{"compilerOptions":{"paths":{"#alias":["./alias.ts"],"#virt":["./virt.ts"]}}}"##,
+    );
+    fixture.file("alias.ts");
+    fixture.file("virt.ts");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("#alias", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("alias.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("#virt", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("virt.ts")))
+    );
+
+    resolver.register_object_module("unrelated");
+    let virt_key = resolver.register_object_module("virtual");
+    let _mock_path = resolver.register_mock("node:path", &from);
+
+    // tsconfig `paths` still wins over `package.json` `#imports` for both builtin and plugin targets.
+    assert_eq!(
+        resolver.resolve("#alias", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("alias.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("#virt", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("virt.ts")))
+    );
+    // An `#imports` alias without a matching tsconfig path still honors the plugin module.
+    assert_eq!(
+        resolver.resolve("#only-virt", &from, Kind::Import),
+        Ok(Resolved::Builtin(virt_key))
+    );
+}
+
+#[test]
+fn tsconfig_base_url_and_esm_extension_order_match_plugin_imports() {
+    // 1. `paths` target with only a `.node` file: ESM ignores `.node` and falls through
+    //    to the `#imports` plugin override; require() matches `.node`.
+    let paths_fixture = Fixture::new();
+    paths_fixture.write(
+        "package.json",
+        r##"{"imports":{"#alias":"virtual-module"}}"##,
+    );
+    paths_fixture.write(
+        "tsconfig.json",
+        r##"{"compilerOptions":{"paths":{"#alias":["./candidate"]}}}"##,
+    );
+    paths_fixture.file("candidate.node");
+    paths_fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = paths_fixture.path("index.ts");
+    let virt_key = resolver.register_object_module("virtual-module");
+    assert_eq!(
+        resolver.resolve("#alias", &from, Kind::Import),
+        Ok(Resolved::Builtin(virt_key.clone()))
+    );
+    assert_eq!(
+        resolver.resolve("#alias", &from, Kind::Require),
+        Ok(Resolved::File(paths_fixture.path("candidate.node")))
+    );
+
+    // 2. `baseUrl` match precedes `#imports` even when the `#imports` target is a plugin.
+    let base_fixture = Fixture::new();
+    base_fixture.write(
+        "package.json",
+        r##"{"imports":{"#alias":"virtual-module"}}"##,
+    );
+    base_fixture.write(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"baseUrl":"./src"}}"#,
+    );
+    base_fixture.file("src/#alias.ts");
+    base_fixture.file("index.ts");
+
+    let base_from = base_fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("#alias", &base_from, Kind::Import),
+        Ok(Resolved::File(base_fixture.path("src/#alias.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("#alias", &base_from, Kind::Require),
+        Ok(Resolved::File(base_fixture.path("src/#alias.ts")))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn case_colliding_files_and_dirs_preserve_distinct_exact_entries() {
+    let fixture = Fixture::new();
+    fixture.file("Exact.ts");
+    fixture.file("Pair.js");
+    fixture.file("pair.js");
+    fixture.file("Sub/a.js");
+    fixture.file("sub/b.js");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    assert_eq!(
+        resolver.resolve("./Exact.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Exact.ts")))
+    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(resolver.resolve("./exact.ts", &from, Kind::Import).is_err());
+        assert!(resolver.resolve("./PAIR.js", &from, Kind::Import).is_err());
+        assert!(resolver.resolve("./sub/a.js", &from, Kind::Import).is_err());
+    }
+    assert_eq!(
+        resolver.resolve("./Pair.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Pair.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./pair.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("pair.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./Pair", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Pair.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./pair", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("pair.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./Sub/a.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Sub/a.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./sub/b.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/b.js")))
+    );
+}
+
+#[test]
+fn repeated_case_only_rename_returns_current_case() {
+    let fixture = Fixture::new();
+    fixture.file("Case.ts");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    for round in 0..8 {
+        let (expected, next) = if round % 2 == 0 {
+            ("Case.ts", "case.ts")
+        } else {
+            ("case.ts", "Case.ts")
+        };
+        assert_eq!(
+            resolver.resolve(&format!("./{expected}"), &from, Kind::Import),
+            Ok(Resolved::File(fixture.path(expected)))
+        );
+        fs::rename(fixture.path(expected), fixture.path(next)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn external_symlink_target_kind_change_refreshes_with_unchanged_parent_dir() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    fixture.file("app/index.ts");
+    fixture.file("other/target.js");
+    symlink("../other/target.js", fixture.path("app/item.js")).unwrap();
+
+    let resolver = Resolver::new();
+    let from = fixture.path("app/index.ts");
+    assert_eq!(
+        resolver.resolve("./item.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("other/target.js")))
+    );
+
+    // Replace the symlink target in a separate directory without modifying `app/`
+    // or calling `forget_required()`.
+    fs::remove_file(fixture.path("other/target.js")).unwrap();
+    fixture.file("other/target.js/index.js");
+    assert_eq!(
+        resolver.resolve("./item.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("other/target.js/index.js")))
+    );
+
+    fs::remove_dir_all(fixture.path("other/target.js")).unwrap();
+    fixture.file("other/target.js");
+    assert_eq!(
+        resolver.resolve("./item.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("other/target.js")))
+    );
+}
+
+#[test]
+fn concurrent_resolver_init_and_lookups_are_synchronized() {
+    let fixture = Fixture::new();
+    fixture.file("index.ts");
+    fixture.file("target.ts");
+    let from = fixture.path("index.ts");
+    let expected = fixture.path("target.ts");
+
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let from = from.clone();
+            let expected = expected.clone();
+            std::thread::spawn(move || {
+                let resolver = Resolver::new();
+                assert_eq!(
+                    resolver.resolve("./target", &from, Kind::Import),
+                    Ok(Resolved::File(expected))
+                );
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
 }

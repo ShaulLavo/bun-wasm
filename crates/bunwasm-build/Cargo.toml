@@ -20,17 +20,15 @@ bun_md = { path = "../../vendor/bun/src/md" }
 bun_css = { path = "../../vendor/bun/src/css" }
 bun_collections = { path = "../../vendor/bun/src/collections" }
 bun_core = { path = "../../vendor/bun/src/bun_core" }
-bun_dotenv = { path = "../../vendor/bun/src/dotenv" }
 bun_errno = { path = "../../vendor/bun/src/errno" }
 bun_event_loop = { path = "../../vendor/bun/src/event_loop" }
-bun_install_types = { path = "../../vendor/bun/src/install_types" }
 bun_js_parser = { path = "../../vendor/bun/src/js_parser" }
 bun_options_types = { path = "../../vendor/bun/src/options_types" }
 bun_paths = { path = "../../vendor/bun/src/paths" }
 bun_resolver = { path = "../../vendor/bun/src/resolver" }
 bun_sys = { path = "../../vendor/bun/src/sys" }
 
-bunwasm-glue = { path = "../bunwasm-glue" }
+bunwasm-glue = { path = "../bunwasm-glue", features = ["resolver-stubs"] }
 
 [target.'cfg(target_os = "wasi")'.dependencies]
 bunwasm-posix = { path = "../bunwasm-posix" }

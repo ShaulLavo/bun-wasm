@@ -19,12 +19,14 @@ try {
   assert.equal(error.code, "ERR_UNKNOWN_BUILTIN_MODULE");
   assert.equal(error.specifier, "node:sqlıte");
 }
-try {
-  Bun.resolveSync("badjson", import.meta.path);
-  assert.fail("malformed manifest resolved");
-} catch (error) {
-  assert.equal(error.notes.length, 1);
-  assert.equal(error.notes[0].message, "Unexpected end of file");
-  assert.ok(error.notes[0].position.file.endsWith("/badjson/package.json"));
+for (let attempt = 0; attempt < 2; attempt += 1) {
+  try {
+    Bun.resolveSync("badjson", import.meta.path);
+    assert.fail("malformed manifest resolved");
+  } catch (error) {
+    assert.equal(error.notes.length, 1);
+    assert.equal(error.notes[0].message, "Unexpected end of file");
+    assert.ok(error.notes[0].position.file.endsWith("/badjson/package.json"));
+  }
 }
 console.log("structured resolver errors");

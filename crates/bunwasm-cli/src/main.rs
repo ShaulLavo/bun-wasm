@@ -1230,10 +1230,7 @@ static KEEP_HOST_SLOTS: extern "C" fn() -> *mut bunwasm_runtime::host::HostSlots
 
 fn main() {
     // Sets the parser's stack limit and keeps Bun's C/POSIX shims linked.
-    #[cfg(all(
-        any(feature = "bun-transpiler", feature = "bun-build"),
-        target_os = "wasi"
-    ))]
+    #[cfg(target_os = "wasi")]
     bunwasm_glue::init();
 
     // WASI has no working directory of its own; hosts pass the intended one

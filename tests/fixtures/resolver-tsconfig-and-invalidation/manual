@@ -1,0 +1,1 @@
+Verifies bun-wasm's upstream bun_resolver integration including live package.json and tsconfig.json cache invalidation after fs.writeFileSync (native Bun keeps manifests cached per process).

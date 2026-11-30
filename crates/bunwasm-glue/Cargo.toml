@@ -8,12 +8,24 @@ description = "Rust definitions of the C/C++ symbols vendored Bun crates expect 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bun_sema_mimalloc)'] }
 
+[features]
+resolver-stubs = [
+    "dep:bun_dotenv",
+    "dep:bun_errno",
+    "dep:bun_options_types",
+    "dep:bun_resolver",
+]
+
 [dependencies]
 bstr = "1"
 bun_ast = { path = "../../vendor/bun/src/ast" }
 bun_core = { path = "../../vendor/bun/src/bun_core" }
+bun_dotenv = { path = "../../vendor/bun/src/dotenv", optional = true }
+bun_errno = { path = "../../vendor/bun/src/errno", optional = true }
 bun_install_types = { path = "../../vendor/bun/src/install_types" }
 bun_js_parser = { path = "../../vendor/bun/src/js_parser" }
+bun_options_types = { path = "../../vendor/bun/src/options_types", optional = true }
+bun_resolver = { path = "../../vendor/bun/src/resolver", optional = true }
 bun_semver = { path = "../../vendor/bun/src/semver" }
 bun_threading = { path = "../../vendor/bun/src/threading" }
 libc = "0.2"
