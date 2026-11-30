@@ -48,18 +48,23 @@ function exerciseDeletedTempDirs(base: string): void {
 }
 
 function exerciseDistinctMissingDirs(from: string): void {
+  // Trailing-slash directory lookups hit `dir_info_cached` directly with no missing ancestor,
+  // recording only `NOT_FOUND` keys without allocating live directory slots (so the 64-slot cap
+  // never resets the cache). Running before heavy filesystem tests also avoids free-list slack
+  // hiding hashbrown's 32,768->65,536 index rehash growth (~2.9-3.6 MiB across both index maps
+  // if `clear_not_found_keys` is disabled).
   for (let i = 0; i < 1000; i += 1) {
-    assertResolveFails(`./missing-warmup-${i}/leaf.js`, from);
+    assertResolveFails(`./missing-warmup-${i}/`, from);
   }
   const rssBefore = process.memoryUsage().rss;
-  // 35,000 distinct misses after 1,000 warmup lookups crosses hashbrown's 32,768->65,536
-  // rehash threshold (>2.1 MiB live / ~3.2 MiB peak across both index maps if unpruned).
   for (let i = 0; i < 35000; i += 1) {
-    assertResolveFails(`./missing-dir-${i}/leaf.js`, from);
+    assertResolveFails(`./missing-dir-${i}/`, from);
   }
   const delta = process.memoryUsage().rss - rssBefore;
   assert.ok(delta < 1024 * 1024, `expected bounded rss for distinct missing dirs, got ${delta} bytes`);
 }
+
+exerciseDistinctMissingDirs(import.meta.filename);
 
 try {
   // 1. tsconfig.json baseUrl + paths (wildcard, fallback list, exact alias, baseUrl bare lookup)
@@ -293,7 +298,6 @@ try {
     );
   }
   exerciseDeletedTempDirs(root);
-  exerciseDistinctMissingDirs(memFrom);
   const rssDelta = process.memoryUsage().rss - rssAfterWarmup;
   assert.ok(rssDelta < 4 * 1024 * 1024, `expected bounded rss growth, got ${rssDelta} bytes`);
   console.log("bounded invalidation memory: ok");
