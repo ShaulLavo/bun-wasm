@@ -1334,3 +1334,37 @@ fn repeated_case_only_rename_returns_current_case() {
         fs::rename(fixture.path(expected), fixture.path(next)).unwrap();
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn external_symlink_target_kind_change_refreshes_with_unchanged_parent_dir() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    fixture.file("app/index.ts");
+    fixture.file("other/target.js");
+    symlink("../other/target.js", fixture.path("app/item.js")).unwrap();
+
+    let resolver = Resolver::new();
+    let from = fixture.path("app/index.ts");
+    assert_eq!(
+        resolver.resolve("./item.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("other/target.js")))
+    );
+
+    // Replace the symlink target in a separate directory without modifying `app/`
+    // or calling `forget_required()`.
+    fs::remove_file(fixture.path("other/target.js")).unwrap();
+    fixture.file("other/target.js/index.js");
+    assert_eq!(
+        resolver.resolve("./item.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("other/target.js/index.js")))
+    );
+
+    fs::remove_dir_all(fixture.path("other/target.js")).unwrap();
+    fixture.file("other/target.js");
+    assert_eq!(
+        resolver.resolve("./item.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("other/target.js")))
+    );
+}

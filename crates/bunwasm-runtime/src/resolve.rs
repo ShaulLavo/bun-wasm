@@ -6,11 +6,9 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ptr::NonNull;
-use std::sync::Once;
 
 use bun_alloc::Arena;
-use bun_ast::{ASTMemoryAllocator, ImportKind, Log, Target};
+use bun_ast::{ASTMemoryAllocator, ImportKind, Target};
 use bun_options_types::bundle_enums::ModuleType;
 use bun_options_types::global_cache::GlobalCache;
 use bun_options_types::offline_mode::OfflineMode;
@@ -294,38 +292,23 @@ fn runtime_bundle_options(custom_conditions: &[String]) -> BundleOptions {
     }
 }
 
-fn init_resolver_fs() -> *mut bun_resolver::fs::FileSystem {
-    static FS_INIT: Once = Once::new();
-    FS_INIT.call_once(|| {
-        let _ = bun_resolver::fs::FileSystem::init(None);
-    });
-    bun_resolver::fs::FileSystem::init(None).expect("bun_resolver FileSystem::init failed")
-}
-
 struct UpstreamResolver {
-    // Field order matters: `resolver` borrows `_log`, so `resolver` drops first.
-    resolver: bun_resolver::RefreshableResolver<'static>,
-    _log: Box<Log>,
+    resolver: bun_resolver::RefreshableResolver,
 }
 
 impl UpstreamResolver {
     fn new(custom_conditions: &[String]) -> Self {
-        let mut log = Box::new(Log::init());
-        let log_ptr = NonNull::from(&mut *log);
-        let fs = init_resolver_fs();
         let opts = runtime_bundle_options(custom_conditions);
-        let mut resolver = bun_resolver::RefreshableResolver::init(log_ptr, fs, opts);
+        let mut resolver = bun_resolver::RefreshableResolver::init(opts)
+            .expect("bun_resolver RefreshableResolver::init failed");
         // Match upstream runtime `jsc_hooks.rs`: `"main"` wins over `"module"`.
         resolver.set_prefer_module_field(false);
-        Self {
-            resolver,
-            _log: log,
-        }
+        Self { resolver }
     }
 
     fn with_ast_scope<R>(
         &mut self,
-        f: impl FnOnce(&mut bun_resolver::RefreshableResolver<'static>) -> R,
+        f: impl FnOnce(&mut bun_resolver::RefreshableResolver) -> R,
     ) -> R {
         let arena = Arena::new();
         let mut ast = ASTMemoryAllocator::borrowing(&arena);
@@ -659,10 +642,10 @@ impl Resolver {
             Cow::Borrowed(spec)
         };
 
-        // Refresh cached directory listings and manifests in place so external
-        // filesystem mutations and repeated malformed-manifest diagnostics are
-        // always observed without leaking cache slots.
-        self.inner.borrow_mut().resolver.bump_generation();
+        // Validate cached directories via stat() so external filesystem changes
+        // and repeated malformed-manifest diagnostics are observed without
+        // re-reading unchanged directory listings on every lookup.
+        self.inner.borrow_mut().resolver.check_external_freshness();
 
         if let Some(resolved) = self.resolve_upstream(from_dir, &target_spec, import_kind, kind) {
             self.notes.borrow_mut().clear();
@@ -733,7 +716,7 @@ impl Resolver {
     pub fn package_type_is_module(&self, file: &str) -> Option<bool> {
         let dir = normalize(dirname(file));
         let mut inner = self.inner.borrow_mut();
-        inner.resolver.bump_generation();
+        inner.resolver.check_external_freshness();
         let module_type =
             inner.with_ast_scope(|resolver| resolver.package_module_type(dir.as_bytes()))?;
         match module_type {
