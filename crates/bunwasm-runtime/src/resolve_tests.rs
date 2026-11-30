@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -894,4 +895,83 @@ fn manifest_and_tsconfig_mutations_take_effect_after_forget_required() {
         resolver.resolve("@alias/mod", &from, Kind::Import),
         Ok(Resolved::File(fixture.path("v2/mod.ts")))
     );
+}
+
+#[test]
+fn external_filesystem_changes_are_visible_without_forget_required() {
+    let fixture = Fixture::new();
+    fixture.write("package.json", r#"{"type":"commonjs"}"#);
+    fixture.file("sub/order.js");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    assert!(resolver.resolve("added", &from, Kind::Import).is_err());
+    assert!(resolver.resolve("added", &from, Kind::Require).is_err());
+    assert_eq!(
+        resolver.resolve("./sub/order", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/order.js")))
+    );
+    assert_eq!(resolver.package_type_is_module(&from), Some(false));
+
+    // Mutate disk without calling `forget_required()` (simulating external host writes).
+    fixture.file("node_modules/added/index.js");
+    fixture.file("sub/order.ts");
+    fixture.write("package.json", r#"{"type":"module"}"#);
+
+    assert_eq!(
+        resolver.resolve("added", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/added/index.js")))
+    );
+    assert_eq!(
+        resolver.resolve("added", &from, Kind::Require),
+        Ok(Resolved::File(fixture.path("node_modules/added/index.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./sub/order", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/order.ts")))
+    );
+    assert_eq!(resolver.package_type_is_module(&from), Some(true));
+}
+
+#[test]
+fn repeated_malformed_manifest_preserves_diagnostic_and_recovers() {
+    let fixture = Fixture::new();
+    fixture.write("node_modules/broken/package.json", "{");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    for attempt in 0..2 {
+        assert!(
+            resolver.resolve("broken", &from, Kind::Import).is_err(),
+            "attempt {attempt} should fail"
+        );
+        let notes = resolver.notes();
+        assert_eq!(notes.len(), 1, "attempt {attempt} should emit one note");
+        assert_eq!(notes[0].message, "Expected \"}\" but found end of file");
+        assert!(notes[0].file.ends_with("/broken/package.json"));
+    }
+
+    fixture.write("node_modules/broken/package.json", r#"{"main":"./ok.js"}"#);
+    fixture.file("node_modules/broken/ok.js");
+    assert_eq!(
+        resolver.resolve("broken", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("node_modules/broken/ok.js")))
+    );
+    assert!(resolver.notes().is_empty());
+}
+
+#[test]
+fn root_directory_refresh_does_not_create_parent_cycle() {
+    let resolver = Resolver::new();
+    for _ in 0..3 {
+        assert!(
+            resolver
+                .resolve("nonexistent-root-pkg-for-test", "/index.ts", Kind::Import)
+                .is_err()
+        );
+    }
 }

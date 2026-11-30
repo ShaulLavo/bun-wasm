@@ -89,6 +89,44 @@ try {
   assert.equal(mutateReq("pkg"), "v2");
   assert.equal(Bun.resolveSync("@live/item", mutateFrom), join(root, "mutate-app/v2/item.ts"));
   console.log("manifest and tsconfig invalidation: ok");
+
+  // 3. Added bare packages and higher-priority sibling extensions take effect immediately
+  write("fresh-app/sub/order.js", "export const ext = 'js';\n");
+  write("fresh-app/index.ts", "export {};\n");
+  const freshFrom = join(root, "fresh-app/index.ts");
+  assert.throws(() => Bun.resolveSync("added", freshFrom));
+  assert.equal(Bun.resolveSync("./sub/order", freshFrom), join(root, "fresh-app/sub/order.js"));
+
+  write("fresh-app/node_modules/added/index.js", "export const added = true;\n");
+  write("fresh-app/sub/order.ts", "export const ext = 'ts';\n");
+  assert.equal(
+    Bun.resolveSync("added", freshFrom),
+    join(root, "fresh-app/node_modules/added/index.js"),
+  );
+  assert.equal(Bun.resolveSync("./sub/order", freshFrom), join(root, "fresh-app/sub/order.ts"));
+  console.log("fresh additions and extension priority: ok");
+
+  // 4. Repeated invalidation and manifest edits keep linear memory bounded
+  const pkgCount = 30;
+  for (let i = 0; i < pkgCount; i += 1) {
+    write(`mem-app/node_modules/p-${i}/package.json`, JSON.stringify({ name: `p-${i}`, main: "./index.js" }));
+    write(`mem-app/node_modules/p-${i}/index.js`, `export const n = ${i};\n`);
+  }
+  write("mem-app/index.ts", "export {};\n");
+  const memFrom = join(root, "mem-app/index.ts");
+  for (let i = 0; i < pkgCount; i += 1) {
+    assert.equal(Bun.resolveSync(`p-${i}`, memFrom), join(root, `mem-app/node_modules/p-${i}/index.js`));
+  }
+  const rssAfterWarmup = process.memoryUsage().rss;
+  for (let iter = 0; iter < 120; iter += 1) {
+    write("mem-app/unrelated.txt", `iter-${iter}`);
+    for (let i = 0; i < pkgCount; i += 1) {
+      Bun.resolveSync(`p-${i}`, memFrom);
+    }
+  }
+  const rssDelta = process.memoryUsage().rss - rssAfterWarmup;
+  assert.ok(rssDelta < 4 * 1024 * 1024, `expected bounded rss growth, got ${rssDelta} bytes`);
+  console.log("bounded invalidation memory: ok");
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

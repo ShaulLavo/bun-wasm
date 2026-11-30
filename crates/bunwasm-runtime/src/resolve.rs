@@ -6,7 +6,6 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::fs;
 use std::ptr::NonNull;
 use std::sync::Once;
 
@@ -158,10 +157,6 @@ pub fn dirname(path: &str) -> &str {
     }
 }
 
-fn is_file(path: &str) -> bool {
-    fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
-}
-
 /// File URL → path, for `import "file:///x.js"`.
 fn file_url_to_path(spec: &str) -> Option<String> {
     let url = url::Url::parse(spec).ok()?;
@@ -307,11 +302,24 @@ fn init_resolver_fs() -> *mut bun_resolver::fs::FileSystem {
     bun_resolver::fs::FileSystem::init(None).expect("bun_resolver FileSystem::init failed")
 }
 
+#[cfg(not(target_os = "wasi"))]
+fn lock_native_resolver() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(target_os = "wasi")]
+struct NativeResolveGuard;
+
+#[cfg(target_os = "wasi")]
+fn lock_native_resolver() -> NativeResolveGuard {
+    NativeResolveGuard
+}
+
 struct UpstreamResolver {
     // Field order matters: `resolver` borrows `_log`, so `resolver` drops first.
     resolver: bun_resolver::Resolver<'static>,
     _log: Box<Log>,
-    arena: Arena,
 }
 
 impl UpstreamResolver {
@@ -323,12 +331,10 @@ impl UpstreamResolver {
         let mut resolver = bun_resolver::Resolver::init1(log_ptr, fs, opts);
         // Match upstream runtime `jsc_hooks.rs`: `"main"` wins over `"module"`.
         resolver.prefer_module_field = false;
-        // Start with a fresh view of the global dir/entries cache for each new Resolver.
-        resolver.clear_dir_caches();
+        resolver.bump_generation();
         Self {
             resolver,
             _log: log,
-            arena: Arena::new(),
         }
     }
 
@@ -336,7 +342,8 @@ impl UpstreamResolver {
         &mut self,
         f: impl FnOnce(&mut bun_resolver::Resolver<'static>) -> R,
     ) -> R {
-        let mut ast = ASTMemoryAllocator::borrowing(&self.arena);
+        let arena = Arena::new();
+        let mut ast = ASTMemoryAllocator::borrowing(&arena);
         let _scope = ast.enter();
         f(&mut self.resolver)
     }
@@ -354,27 +361,6 @@ impl UpstreamResolver {
         log.errors = 0;
         log.warnings = 0;
         notes
-    }
-
-    fn bust_dir(&mut self, path: &str) -> bool {
-        let norm = normalize(path);
-        self.resolver.bust_dir_cache(norm.as_bytes())
-    }
-
-    fn bust_for_result(&mut self, result: &bun_resolver::Result, from_dir: &str) {
-        let path = String::from_utf8_lossy(result.path_pair.primary.text());
-        let _ = self.bust_dir(dirname(&path));
-        let _ = self.bust_dir(from_dir);
-    }
-
-    fn bust_for_miss(&mut self, from_dir: &str, spec: &str) -> bool {
-        let mut busted = self.bust_dir(from_dir);
-        if is_relative_or_absolute(spec) {
-            let joined = join(from_dir, spec);
-            busted |= self.bust_dir(&joined);
-            busted |= self.bust_dir(dirname(&joined));
-        }
-        busted
     }
 }
 
@@ -396,14 +382,6 @@ fn msg_to_note(msg: bun_ast::Msg) -> Option<ResolveNote> {
         column,
         message,
     })
-}
-
-fn is_stale_file_result(result: &bun_resolver::Result) -> bool {
-    if result.flags.is_external() {
-        return false;
-    }
-    let path = String::from_utf8_lossy(result.path_pair.primary.text());
-    !is_file(&path)
 }
 
 pub struct Resolver {
@@ -559,11 +537,12 @@ impl Resolver {
         self.forget_required();
     }
 
-    /// Drop every remembered require() target and cached directory/package/tsconfig lookup:
+    /// Drop every remembered require() target and advance the upstream cache generation:
     /// a path was added, removed, edited or renamed, or the plugin modules changed.
     pub fn forget_required(&self) {
         self.required.borrow_mut().clear();
-        self.inner.borrow_mut().resolver.clear_dir_caches();
+        let _native_guard = lock_native_resolver();
+        self.inner.borrow_mut().resolver.bump_generation();
         self.generation.set(self.generation.get() + 1);
     }
 
@@ -681,6 +660,12 @@ impl Resolver {
             Cow::Borrowed(spec)
         };
 
+        let _native_guard = lock_native_resolver();
+        // Refresh cached directory listings and manifests in place so external
+        // filesystem mutations and repeated malformed-manifest diagnostics are
+        // always observed without leaking cache slots.
+        self.inner.borrow_mut().resolver.bump_generation();
+
         // Honor plugin/object-module and mocked-builtin overrides for `#imports` aliases
         // before falling through to on-disk package resolution.
         if target_spec.starts_with('#')
@@ -731,48 +716,20 @@ impl Resolver {
     ) -> Option<Resolved> {
         let mut inner = self.inner.borrow_mut();
         inner.clear_log();
-        let attempt = inner.with_ast_scope(|resolver| {
+        let result = match inner.with_ast_scope(|resolver| {
             resolver.resolve(from_dir.as_bytes(), spec.as_bytes(), import_kind)
-        });
-        let result = match attempt {
-            Ok(res) if is_stale_file_result(&res) => {
-                inner.bust_for_result(&res, from_dir);
-                inner.clear_log();
-                inner
-                    .with_ast_scope(|resolver| {
-                        resolver.resolve(from_dir.as_bytes(), spec.as_bytes(), import_kind)
-                    })
-                    .ok()?
-            }
+        }) {
             Ok(res) => res,
-            Err(_) => self.retry_upstream_miss(&mut inner, from_dir, spec, import_kind)?,
+            Err(_) => {
+                let notes = inner.take_notes();
+                if self.notes.borrow().is_empty() {
+                    self.notes.borrow_mut().extend(notes);
+                }
+                return None;
+            }
         };
         drop(inner);
         self.translate_result(result, kind)
-    }
-
-    fn retry_upstream_miss(
-        &self,
-        inner: &mut UpstreamResolver,
-        from_dir: &str,
-        spec: &str,
-        import_kind: ImportKind,
-    ) -> Option<bun_resolver::Result> {
-        let first_notes = inner.take_notes();
-        if !first_notes.is_empty() || !inner.bust_for_miss(from_dir, spec) {
-            self.notes.borrow_mut().extend(first_notes);
-            return None;
-        }
-        inner.clear_log();
-        match inner.with_ast_scope(|resolver| {
-            resolver.resolve(from_dir.as_bytes(), spec.as_bytes(), import_kind)
-        }) {
-            Ok(res) => Some(res),
-            Err(_) => {
-                self.notes.borrow_mut().extend(inner.take_notes());
-                None
-            }
-        }
     }
 
     fn translate_result(&self, result: bun_resolver::Result, kind: Kind) -> Option<Resolved> {
@@ -791,7 +748,9 @@ impl Resolver {
     /// `Some(false)` for "commonjs", `None` when unspecified.
     pub fn package_type_is_module(&self, file: &str) -> Option<bool> {
         let dir = normalize(dirname(file));
+        let _native_guard = lock_native_resolver();
         let mut inner = self.inner.borrow_mut();
+        inner.resolver.bump_generation();
         let info = inner
             .with_ast_scope(|resolver| resolver.read_dir_info(dir.as_bytes()))
             .ok()??;

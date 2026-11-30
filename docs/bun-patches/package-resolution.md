@@ -6,8 +6,8 @@
 (`vendor/bun/src/resolver/` at the pinned revision in [scope](scope.md)) with
 `Target::Bun` options and `prefer_module_field = false` (matching upstream
 `src/runtime/jsc_hooks.rs`). See
-[0037](0037-resolver-cache-clear-and-import-alias.md) for the upstream cache-clear
-and `#imports` alias hooks.
+[0037](0037-resolver-in-place-refresh-and-import-alias.md) for the upstream
+in-place refresh and `#imports` alias hooks.
 
 Because resolution runs upstream `bun_resolver`, package boundaries, pattern
 specificity, conditional and array targets (including rejecting null/invalid

@@ -1,2 +1,4 @@
 tsconfig paths and baseUrl: ok
 manifest and tsconfig invalidation: ok
+fresh additions and extension priority: ok
+bounded invalidation memory: ok
