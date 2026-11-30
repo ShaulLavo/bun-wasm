@@ -1727,10 +1727,11 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
   const leasesDir = join(bucketDir, ".leases");
   const cacheRootDir = join(killedDir, "killed-cache");
   const cacheLeasesDir = join(cacheRootDir, ".bunx-leases");
-  const staleLockPath = join(bucketDir, ".bunx-lock");
+  const staleLockPath = join(cacheLeasesDir, `.lock-${basename(bucketDir)}`);
   const callerTmp = join(killedDir, "caller-tmp");
   const guestTmp = join(killedDir, "tmp");
   mkdirSync(callerTmp, { recursive: true });
+  mkdirSync(cacheLeasesDir, { recursive: true });
   let unreadableMarker: string | undefined;
   try {
     chmodSync(newestReadyDir, 0o555);
@@ -1828,18 +1829,24 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     assert.equal((await unreadableHold).trim(), "payload:1.0.0");
 
     // Dead lease markers left behind by an interrupted publication (for a non-existent `ready-*`
-    // target) in either `.leases` or `<cache>/.bunx-leases` must be swept on subsequent refreshes.
+    // target) and empty `.tmp-lease-*` files in `.leases` or `<cache>/.bunx-leases` must be swept.
     const orphanBucketMarker = join(leasesDir, "ready-00000000000000ff-deadbeef00000001--orphan01");
     const orphanCacheMarker = join(
       cacheLeasesDir,
       `${basename(bucketDir)}--ready-00000000000000ff-deadbeef00000001--orphan02`,
     );
+    const orphanTmpBucket = join(leasesDir, ".tmp-lease-deadbeef00000003");
+    const orphanTmpCache = join(cacheLeasesDir, `.tmp-lease-${basename(bucketDir)}-deadbeef00000004`);
     writeFileSync(orphanBucketMarker, "tcp:1\n");
     writeFileSync(orphanCacheMarker, "tcp:1\n");
+    writeFileSync(orphanTmpBucket, "");
+    writeFileSync(orphanTmpCache, "");
     holdTags["hold-cli"] = "1.0.0";
     assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:1.0.0");
     assert.ok(!existsSync(orphanBucketMarker), "dead unpublished orphan marker in .leases must be swept");
     assert.ok(!existsSync(orphanCacheMarker), "dead unpublished orphan marker in .bunx-leases must be swept");
+    assert.ok(!existsSync(orphanTmpBucket), "abandoned temp lease in .leases must be swept");
+    assert.ok(!existsSync(orphanTmpCache), "abandoned temp lease in .bunx-leases must be swept");
   } finally {
     if (unreadableMarker && existsSync(unreadableMarker)) chmodSync(unreadableMarker, 0o644);
     if (existsSync(bucketDir)) chmodSync(bucketDir, 0o755);

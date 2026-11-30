@@ -1196,22 +1196,21 @@ fn handle_existing_bucket_lock(
     Ok(ReclaimOutcome::Retry)
 }
 
-#[derive(Debug)]
-struct BucketLockGuard {
-    // Field drop order is declaration order: drop the inner bucket lock before the outer cache lock.
-    _bucket: Option<BucketLock>,
-    _cache: Option<BucketLock>,
-}
-
-impl BucketLockGuard {
-    fn has_bucket_lock(&self) -> bool {
-        self._bucket.is_some()
+fn canonical_bucket_lock_location(bucket: &Path) -> (PathBuf, String, String) {
+    if let Some(cache_leases) = cache_fallback_leases_dir(bucket)
+        && let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str())
+    {
+        return (
+            cache_leases,
+            format!(".lock-{bucket_name}"),
+            format!(".lock-{bucket_name}.reclaim"),
+        );
     }
-
-    #[cfg(test)]
-    fn has_cache_lock(&self) -> bool {
-        self._cache.is_some()
-    }
+    (
+        bucket.to_path_buf(),
+        BUNX_LOCK_FILE.to_owned(),
+        BUNX_RECLAIM_LOCK_FILE.to_owned(),
+    )
 }
 
 fn try_lock_file_in_dir(
@@ -1260,19 +1259,7 @@ fn try_lock_file_in_dir(
     }
 }
 
-fn try_lock_cache_bucket_dir(bucket: &Path, deadline: SystemTime) -> Result<Option<BucketLock>> {
-    let Some(cache_leases) = cache_fallback_leases_dir(bucket) else {
-        return Ok(None);
-    };
-    let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
-        return Ok(None);
-    };
-    let lock_name = format!(".lock-{bucket_name}");
-    let reclaim_name = format!(".lock-{bucket_name}.reclaim");
-    try_lock_file_in_dir(&cache_leases, &lock_name, &reclaim_name, true, deadline)
-}
-
-fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLockGuard>> {
+fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLock>> {
     try_lock_bucket_with_wait(
         bucket,
         create_bucket,
@@ -1284,26 +1271,14 @@ fn try_lock_bucket_with_wait(
     bucket: &Path,
     create_bucket: bool,
     wait: std::time::Duration,
-) -> Result<Option<BucketLockGuard>> {
+) -> Result<Option<BucketLock>> {
     if !create_bucket && !bucket.is_dir() {
         return Ok(None);
     }
+    let (dir, lock_name, reclaim_name) = canonical_bucket_lock_location(bucket);
+    let create_dir = create_bucket || dir != bucket;
     let deadline = SystemTime::now() + wait;
-    let cache_lock = try_lock_cache_bucket_dir(bucket, deadline)?;
-    let bucket_lock = try_lock_file_in_dir(
-        bucket,
-        BUNX_LOCK_FILE,
-        BUNX_RECLAIM_LOCK_FILE,
-        create_bucket,
-        deadline,
-    )?;
-    if cache_lock.is_none() && bucket_lock.is_none() {
-        return Ok(None);
-    }
-    Ok(Some(BucketLockGuard {
-        _bucket: bucket_lock,
-        _cache: cache_lock,
-    }))
+    try_lock_file_in_dir(&dir, &lock_name, &reclaim_name, create_dir, deadline)
 }
 
 struct ActiveBunxLease {
@@ -1485,14 +1460,47 @@ fn dir_has_live_lease(dir: &Path, prefix: &str) -> bool {
     live
 }
 
+const BUNX_LEASE_TMP_PREFIX: &str = ".tmp-lease-";
+
+fn lease_tmp_prefix(bucket: &Path, dir: &Path) -> String {
+    if dir == bucket.join(BUNX_LEASES_DIR) {
+        return BUNX_LEASE_TMP_PREFIX.to_owned();
+    }
+    let bucket_name = bucket
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("bucket");
+    format!("{BUNX_LEASE_TMP_PREFIX}{bucket_name}-")
+}
+
+fn sweep_temp_leases_in_dir(dir: &Path, tmp_prefix: &str) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if file_name.starts_with(tmp_prefix) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn sweep_dead_leases_locked(bucket: &Path) {
-    let _ = dir_has_live_lease(&bucket.join(BUNX_LEASES_DIR), BUNX_ENTRY_PREFIX);
+    let bucket_leases = bucket.join(BUNX_LEASES_DIR);
+    let _ = dir_has_live_lease(&bucket_leases, BUNX_ENTRY_PREFIX);
+    sweep_temp_leases_in_dir(&bucket_leases, BUNX_LEASE_TMP_PREFIX);
     let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
         return;
     };
     if let Some(cache_leases) = cache_fallback_leases_dir(bucket) {
         let prefix = format!("{bucket_name}--{BUNX_ENTRY_PREFIX}");
         let _ = dir_has_live_lease(&cache_leases, &prefix);
+        sweep_temp_leases_in_dir(
+            &cache_leases,
+            &format!("{BUNX_LEASE_TMP_PREFIX}{bucket_name}-"),
+        );
     }
 }
 
@@ -1506,7 +1514,12 @@ fn has_active_lease_locked(bucket: &Path, entry_name: &str) -> bool {
     live
 }
 
-fn try_write_lease_in_dir(dir: &Path, prefix: &str, payload: &[u8]) -> Option<PathBuf> {
+fn try_write_lease_in_dir(
+    dir: &Path,
+    prefix: &str,
+    tmp_prefix: &str,
+    payload: &[u8],
+) -> Option<PathBuf> {
     if fs::create_dir_all(dir).is_err() || fs::read_dir(dir).is_err() {
         return None;
     }
@@ -1514,8 +1527,17 @@ fn try_write_lease_in_dir(dir: &Path, prefix: &str, payload: &[u8]) -> Option<Pa
     if getrandom::fill(&mut random).is_err() {
         return None;
     }
-    let lease_path = dir.join(format!("{prefix}{:016x}", u64::from_le_bytes(random)));
-    fs::write(&lease_path, payload).ok()?;
+    let nonce = u64::from_le_bytes(random);
+    let tmp_path = dir.join(format!("{tmp_prefix}{nonce:016x}"));
+    let lease_path = dir.join(format!("{prefix}{nonce:016x}"));
+    if fs::write(&tmp_path, payload).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return None;
+    }
+    if fs::rename(&tmp_path, &lease_path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return None;
+    }
     Some(lease_path)
 }
 
@@ -1539,9 +1561,13 @@ fn open_and_write_lease(bucket: &Path, entry: &Path, entry_name: &str) -> Result
         LeaseHandle::Abstract(id) => format!("unix:{id}\n"),
         LeaseHandle::Tcp(port) => format!("tcp:{port}\n"),
     };
-    let Some(lease_path) = lease_locations(bucket, entry_name)
-        .into_iter()
-        .find_map(|(dir, prefix)| try_write_lease_in_dir(&dir, &prefix, payload.as_bytes()))
+    let Some(lease_path) =
+        lease_locations(bucket, entry_name)
+            .into_iter()
+            .find_map(|(dir, prefix)| {
+                let tmp_prefix = lease_tmp_prefix(bucket, &dir);
+                try_write_lease_in_dir(&dir, &prefix, &tmp_prefix, payload.as_bytes())
+            })
     else {
         let _ = host::close(listener);
         return Err(format!(
@@ -1588,7 +1614,7 @@ fn drop_active_lease(lease: ActiveBunxLease) {
     let lock = try_lock_bucket(&lease.bucket, false).ok().flatten();
     let _ = fs::remove_file(&lease.lease_path);
     let _ = host::close(lease.listener);
-    if lock.as_ref().is_some_and(BucketLockGuard::has_bucket_lock) {
+    if lock.is_some() {
         prune_old_ready_entries_locked(&lease.bucket, &lease.name, MAX_RETAINED_BUNX_ENTRIES);
     }
 }
@@ -1778,7 +1804,7 @@ fn publish_and_lease_target(
 }
 
 /// Publish a finished staging directory as a uniquely named, immutable child under `bucket`.
-/// Acquires `BucketLockGuard` around publication, optional lease acquisition, and pruning so
+/// Acquires `BucketLock` around publication, optional lease acquisition, and pruning so
 /// callers cannot acquire a lease on an entry that is being evicted.
 fn publish_staging_inner(
     staging: &Path,
@@ -1787,19 +1813,12 @@ fn publish_staging_inner(
     force_fresh: bool,
     acquire_lease: bool,
 ) -> Result<PathBuf> {
-    let Some(lock) = try_lock_bucket(bucket, true)? else {
+    let Some(_lock) = try_lock_bucket(bucket, true)? else {
         return Err(format!(
             "Failed to lock bunx cache bucket: {}",
             bucket.display()
         ));
     };
-    if !lock.has_bucket_lock() {
-        return Err(format!(
-            "Failed to lock bunx cache bucket: {}",
-            bucket.display()
-        ));
-    }
-    let _lock = lock;
     if !force_fresh && let Some(ready) = find_ready_entry(bucket, name) {
         if acquire_lease {
             return lease_entry_under_lock(bucket, &ready, name);
@@ -2574,7 +2593,9 @@ mod tests {
         let cache_leases = root.join(".bunx-leases");
         fs::create_dir_all(&bucket).unwrap();
         fs::create_dir_all(&cache_leases).unwrap();
-        let lock_path = bucket.join(BUNX_LOCK_FILE);
+        let (lock_dir, lock_name, _) = canonical_bucket_lock_location(&bucket);
+        assert_eq!(lock_dir, cache_leases);
+        let lock_path = lock_dir.join(&lock_name);
         let file = fs::File::create(&lock_path).unwrap();
         file.set_times(
             fs::FileTimes::new()
@@ -2583,14 +2604,22 @@ mod tests {
         .unwrap();
         drop(file);
 
-        // 1. Read-only bucket with writable cache lease dir acquires the shared cache lock
-        // without hanging, and excludes a writer even if the bucket becomes writable mid-flight.
+        // 1. Read-only `.bunx-leases` with a stale canonical lock returns Ok(None) without hanging
+        // for BOTH readers and writers, even when `bucket` itself is writable (no split-brain).
+        fs::set_permissions(&cache_leases, fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_reader =
+            try_lock_bucket_with_wait(&bucket, false, std::time::Duration::from_secs(5));
+        let ro_writer = try_lock_bucket_with_wait(&bucket, true, std::time::Duration::from_secs(5));
+        fs::set_permissions(&cache_leases, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ro_reader.unwrap().is_none());
+        assert!(ro_writer.unwrap().is_none());
+
+        // 2. Read-only bucket with writable `.bunx-leases` acquires the single canonical lock
+        // and excludes a writer even if the bucket becomes writable mid-flight.
         fs::set_permissions(&bucket, fs::Permissions::from_mode(0o555)).unwrap();
         let ro_guard = try_lock_bucket_with_wait(&bucket, false, std::time::Duration::from_secs(5))
             .expect("read-only bucket lock failed")
-            .expect("expected shared cache lock");
-        assert!(!ro_guard.has_bucket_lock());
-        assert!(ro_guard.has_cache_lock());
+            .expect("expected canonical cache lock");
 
         fs::set_permissions(&bucket, fs::Permissions::from_mode(0o755)).unwrap();
         let writer_acquired = Arc::new(AtomicBool::new(false));
@@ -2601,30 +2630,35 @@ mod tests {
                 try_lock_bucket_with_wait(&writer_bucket, true, std::time::Duration::from_secs(5))
                     .expect("writer lock failed")
                     .expect("expected writer guard");
-            assert!(guard.has_bucket_lock());
-            assert!(guard.has_cache_lock());
             writer_flag.store(true, Ordering::SeqCst);
             drop(guard);
         });
         std::thread::sleep(std::time::Duration::from_millis(60));
         assert!(
             !writer_acquired.load(Ordering::SeqCst),
-            "writer must block while read-only-bucket reader holds the shared cache lock"
+            "writer must block while read-only-bucket reader holds the canonical lock"
         );
         drop(ro_guard);
         writer.join().unwrap();
         assert!(writer_acquired.load(Ordering::SeqCst));
 
-        // 2. When both bucket and cache lease dir are read-only, return Ok(None) without hanging.
-        fs::set_permissions(&bucket, fs::Permissions::from_mode(0o555)).unwrap();
+        // 3. When `.bunx-leases` becomes read-only while a live canonical lock is held, a second
+        // caller must wait until the live lock holder releases or expires rather than bypassing.
+        let live_guard =
+            try_lock_bucket_with_wait(&bucket, true, std::time::Duration::from_secs(5))
+                .expect("live lock failed")
+                .expect("expected live lock");
         fs::set_permissions(&cache_leases, fs::Permissions::from_mode(0o555)).unwrap();
-        let result = try_lock_bucket_with_wait(&bucket, false, std::time::Duration::from_secs(5));
+        let blocked =
+            try_lock_bucket_with_wait(&bucket, false, std::time::Duration::from_millis(80));
         fs::set_permissions(&cache_leases, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::set_permissions(&bucket, fs::Permissions::from_mode(0o755)).unwrap();
-        let _ = fs::remove_dir_all(&root);
+        drop(live_guard);
+        assert!(
+            blocked.is_err(),
+            "caller must not bypass a live canonical lock under temporary 0555 transition"
+        );
 
-        assert!(result.is_ok(), "unexpected error: {result:?}");
-        assert!(result.unwrap().is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -2635,22 +2669,62 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("bunx-unreadable-lease-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let leases_dir = root.join(".leases");
+        let bucket = root.join("bunx").join("bucket-a");
+        let leases_dir = bucket.join(BUNX_LEASES_DIR);
+        let cache_leases = root.join(".bunx-leases");
         fs::create_dir_all(&leases_dir).unwrap();
-        let marker = leases_dir.join("ready-0001--deadbeef");
-        fs::write(&marker, b"tcp:1\n").unwrap();
-        fs::set_permissions(&marker, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::create_dir_all(&cache_leases).unwrap();
 
+        // Atomic lease write publishes complete token via rename and leaves zero `.tmp-lease-*` files.
+        let published = try_write_lease_in_dir(
+            &leases_dir,
+            "ready-0001--",
+            BUNX_LEASE_TMP_PREFIX,
+            b"tcp:1\n",
+        )
+        .expect("atomic lease write failed");
+        assert_eq!(fs::read(&published).unwrap(), b"tcp:1\n");
+        assert!(!fs::read_dir(&leases_dir).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(BUNX_LEASE_TMP_PREFIX)
+        }));
+
+        // An empty interrupted `.tmp-lease-*` file is ignored by live-lease checks and swept under lock.
+        let stale_tmp_bucket = leases_dir.join(".tmp-lease-0000000000000001");
+        let stale_tmp_cache = cache_leases.join(".tmp-lease-bucket-a-0000000000000002");
+        let other_bucket_tmp = cache_leases.join(".tmp-lease-bucket-b-0000000000000003");
+        fs::write(&stale_tmp_bucket, b"").unwrap();
+        fs::write(&stale_tmp_cache, b"").unwrap();
+        fs::write(&other_bucket_tmp, b"").unwrap();
+        assert!(!dir_has_live_lease(&leases_dir, "ready-0002--"));
+
+        // Mode 0000 unreadable marker is preserved conservatively and never unlinked by pruner.
+        fs::set_permissions(&published, fs::Permissions::from_mode(0o000)).unwrap();
         let live = dir_has_live_lease(&leases_dir, "ready-0001--");
-        let still_exists = marker.exists();
-        fs::set_permissions(&marker, fs::Permissions::from_mode(0o644)).unwrap();
-        let _ = fs::remove_dir_all(&root);
+        sweep_dead_leases_locked(&bucket);
+        let still_exists = published.exists();
+        fs::set_permissions(&published, fs::Permissions::from_mode(0o644)).unwrap();
 
         assert!(live, "unreadable lease marker must be treated as live");
         assert!(
             still_exists,
             "unreadable lease marker must not be unlinked by pruner"
         );
+        assert!(
+            !stale_tmp_bucket.exists(),
+            "interrupted temp lease in .leases must be swept"
+        );
+        assert!(
+            !stale_tmp_cache.exists(),
+            "interrupted temp lease in .bunx-leases must be swept"
+        );
+        assert!(
+            other_bucket_tmp.exists(),
+            "sweep must not remove another bucket's in-flight temp lease"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2690,7 +2764,9 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
             let bucket = root.join("bunx").join("bucket");
             fs::create_dir_all(&bucket).unwrap();
-            let lock_path = bucket.join(BUNX_LOCK_FILE);
+            let (lock_dir, lock_name, _) = canonical_bucket_lock_location(&bucket);
+            fs::create_dir_all(&lock_dir).unwrap();
+            let lock_path = lock_dir.join(lock_name);
             fs::write(&lock_path, bytes).unwrap();
             let file = fs::File::open(&lock_path).unwrap();
             file.set_times(
