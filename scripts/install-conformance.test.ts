@@ -1904,8 +1904,9 @@ async function verifyCacheRmGlobalStoreStagingAndConcurrency(
   writeFileSync(join(gsDir, "go.txt"), "go");
   assert.equal((await gsHold).trim(), "payload:1.0.0");
 
-  // 2. A slow cold `bun x` install whose staging dir is older than the 10s lock cutoff must
-  //    survive `bun pm cache rm` via its process-lifetime staging lease.
+  // 2. A slow cold `bun x` install paused during tarball download (after opening `<cache>/.tmp`)
+  //    whose staging dir is older than the 10s lock cutoff must survive `bun pm cache rm` via its
+  //    process-lifetime staging lease protecting both `.staging-*` and installer working files.
   const stagingDir = join(directory, "bunx-staging-cache-rm");
   mkdirSync(stagingDir, { recursive: true });
   const stagingEnv = { NPM_CONFIG_REGISTRY: holdBase, BUN_INSTALL_CACHE_DIR: "/staging-cache" };
@@ -1935,12 +1936,15 @@ async function verifyCacheRmGlobalStoreStagingAndConcurrency(
   }
   assert.equal((await coldInstall).trim(), "payload:1.0.0");
 
-  // 3. Two concurrent `bun pm cache rm` calls racing on the same bunx bucket must both exit 0.
+  // 3. Concurrent `bun pm cache rm` calls racing on the same cache and idle bunx bucket must all exit 0.
   await Promise.all([
+    runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
+    runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
     runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
     runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
   ]);
   assert.ok(!existsSync(join(stagingDir, "staging-cache/bunx")), "concurrent cache rm must clear idle bunx dir");
+  assert.ok(!existsSync(join(stagingDir, "staging-cache/.tmp")), "concurrent cache rm must clear idle cache .tmp");
 }
 
 async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget, directory: string) {
@@ -2010,8 +2014,18 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
       p => `/tarballs/${p.manifest.name}-${p.manifest.version}.tgz` === req.url,
     );
     if (archive) {
-      res.writeHead(200);
-      res.end(archive.archive);
+      const sendArchive = () => {
+        res.writeHead(200);
+        res.end(archive.archive);
+      };
+      if (pendingPause && archive.manifest.name === "hold-cli") {
+        const pause = pendingPause;
+        pendingPause = null;
+        pause.notifyReached();
+        void pause.releaseWait.then(sendArchive);
+        return;
+      }
+      sendArchive();
       return;
     }
     const pkgName = (req.url ?? "").slice(1);
@@ -2021,30 +2035,20 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
       res.end();
       return;
     }
-    const respond = () => {
-      const versions = Object.fromEntries(
-        matching.map(p => [
-          p.manifest.version,
-          {
-            ...p.manifest,
-            dist: {
-              tarball: `${holdBase}/tarballs/${p.manifest.name}-${p.manifest.version}.tgz`,
-              integrity: p.integrity,
-            },
+    const versions = Object.fromEntries(
+      matching.map(p => [
+        p.manifest.version,
+        {
+          ...p.manifest,
+          dist: {
+            tarball: `${holdBase}/tarballs/${p.manifest.name}-${p.manifest.version}.tgz`,
+            integrity: p.integrity,
           },
-        ]),
-      );
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ name: pkgName, "dist-tags": { latest: holdTags[pkgName] }, versions }));
-    };
-    if (pendingPause && pkgName === "hold-cli") {
-      const pause = pendingPause;
-      pendingPause = null;
-      pause.notifyReached();
-      void pause.releaseWait.then(respond);
-      return;
-    }
-    respond();
+        },
+      ]),
+    );
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ name: pkgName, "dist-tags": { latest: holdTags[pkgName] }, versions }));
   });
   await new Promise<void>(resolveListen => holdServer.listen(0, "127.0.0.1", resolveListen));
   const holdAddr = holdServer.address();

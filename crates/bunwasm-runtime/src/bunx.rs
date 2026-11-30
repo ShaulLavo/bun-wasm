@@ -2431,6 +2431,12 @@ mod tests {
         let (staging, staging_lease) = create_leased_staging_dir(&root, &bunx_dir).unwrap();
         let staged_file = staging.join("package.json");
         fs::write(&staged_file, "{}").unwrap();
+        let tmp_extract = root.join(".tmp").join("in-flight");
+        fs::create_dir_all(&tmp_extract).unwrap();
+        let tmp_file = tmp_extract.join("tarball.part");
+        fs::write(&tmp_file, "extracting").unwrap();
+        let idle_bucket = bunx_dir.join("bucket-idle");
+        fs::create_dir_all(idle_bucket.join("ready-0000000000000001-aaaaaaaaaaaaaaaa")).unwrap();
         let staging_name = staging.file_name().unwrap().to_str().unwrap().to_owned();
         let lease_file = root
             .join(".bunx-leases")
@@ -2452,6 +2458,14 @@ mod tests {
             "aged leased staging dir must survive bun pm cache rm"
         );
         assert!(
+            tmp_file.is_file(),
+            "installer .tmp working files must survive bun pm cache rm while staging lease is live"
+        );
+        assert!(
+            !idle_bucket.exists(),
+            "idle bunx buckets must still be cleared while a staging lease is live"
+        );
+        assert!(
             !orphan_staging.exists(),
             "aged unleased staging dir must be removed"
         );
@@ -2466,25 +2480,34 @@ mod tests {
             "dropping StagingLease must remove staging lease marker"
         );
 
-        // Two concurrent cache clears racing on the same idle bucket must both succeed.
+        // Concurrent cache clears racing on a populated cache with npm packages and idle buckets
+        // must serialize on the cache lock and all succeed.
         let bucket = bunx_dir.join("bucket-race");
         let ready = bucket.join("ready-0000000000000001-aaaaaaaaaaaaaaaa");
         fs::create_dir_all(&ready).unwrap();
         fs::write(ready.join("payload.txt"), "idle").unwrap();
-        let root_a = root.clone();
-        let root_b = root.clone();
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let barrier_a = barrier.clone();
-        let t1 = std::thread::spawn(move || {
-            barrier_a.wait();
-            clear_cache_dir_preserving_live_bunx(&root_a)
-        });
-        let t2 = std::thread::spawn(move || {
-            barrier.wait();
-            clear_cache_dir_preserving_live_bunx(&root_b)
-        });
-        t1.join().unwrap().unwrap();
-        t2.join().unwrap().unwrap();
+        let npm_dir = root.join("pkg@1.0.0").join("nested");
+        fs::create_dir_all(&npm_dir).unwrap();
+        fs::write(npm_dir.join("index.js"), "export default 1;\n").unwrap();
+        let worker_count = 8usize;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(worker_count));
+        let handles: Vec<_> = (0..worker_count)
+            .map(|_| {
+                let root_clone = root.clone();
+                let barrier_clone = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier_clone.wait();
+                    clear_cache_dir_preserving_live_bunx(&root_clone)
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+        assert!(
+            !tmp_extract.exists(),
+            "cache .tmp must be cleared once idle"
+        );
         assert!(!bucket.exists(), "idle bucket must be removed");
         assert!(
             !root.join(".bunx-leases").exists(),

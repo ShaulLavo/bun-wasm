@@ -231,6 +231,15 @@ pub(crate) fn cache_fallback_leases_dir(bucket: &Path) -> Option<PathBuf> {
     Some(parent.parent()?.join(".bunx-leases"))
 }
 
+pub(crate) fn canonical_cache_lock_prefixes(cache_dir: &Path) -> BakeryPrefixes {
+    BakeryPrefixes {
+        dir: cache_dir.join(".bunx-leases"),
+        choosing: ".choosing-cache-root--".to_owned(),
+        lock: ".lock-cache-root--".to_owned(),
+        tmp: ".tmp-lock-cache-root--".to_owned(),
+    }
+}
+
 pub(crate) fn canonical_bucket_lock_prefixes(bucket: &Path) -> BakeryPrefixes {
     let (dir, key) = match (
         cache_fallback_leases_dir(bucket),
@@ -256,10 +265,35 @@ fn parse_bakery_ticket<'a>(name: &'a str, lock_prefix: &str) -> Option<(u64, &'a
     Some((generation, id))
 }
 
+fn collect_dir_entries(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        entries.push(entry?);
+    }
+    Ok(entries)
+}
+
+/// Read all directory entries, retrying when a WASI preview1 `fd_readdir` host
+/// (such as Wasmtime 39 `p1::fd_readdir` calling `metadata_hash_at` per entry)
+/// aborts with `ENOENT` because a concurrent peer unlinked a sibling lock/lease
+/// file mid-scan while `dir` itself still exists.
+fn read_dir_entries_retrying(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    for attempt in 0..32 {
+        match collect_dir_entries(dir) {
+            Ok(entries) => return Ok(entries),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && dir.is_dir() && attempt < 31 => {
+                host::idle(1);
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    collect_dir_entries(dir)
+}
+
 fn max_bakery_generation(dir: &Path, lock_prefix: &str) -> io::Result<u64> {
     let mut max_gen = 0u64;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+    for entry in read_dir_entries_retrying(dir)? {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -271,15 +305,12 @@ fn max_bakery_generation(dir: &Path, lock_prefix: &str) -> io::Result<u64> {
 }
 
 fn has_live_bakery_lock(prefixes: &BakeryPrefixes) -> bool {
-    let entries = match fs::read_dir(&prefixes.dir) {
+    let entries = match read_dir_entries_retrying(&prefixes.dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return false,
         Err(_) => return true,
     };
     for entry in entries {
-        let Ok(entry) = entry else {
-            return true;
-        };
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -340,10 +371,9 @@ pub(crate) fn snapshot_other_choosing(
     prefixes: &BakeryPrefixes,
     my_choosing: &str,
 ) -> Result<Vec<String>> {
-    let entries = fs::read_dir(&prefixes.dir).map_err(|e| e.to_string())?;
+    let entries = read_dir_entries_retrying(&prefixes.dir).map_err(|e| e.to_string())?;
     let mut choosing = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -359,10 +389,9 @@ fn has_live_earlier_ticket(
     my_ticket: (u64, &str),
     my_lock_name: &str,
 ) -> Result<bool> {
-    let entries = fs::read_dir(&prefixes.dir).map_err(|e| e.to_string())?;
+    let entries = read_dir_entries_retrying(&prefixes.dir).map_err(|e| e.to_string())?;
     let mut blocked = false;
     for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -408,6 +437,25 @@ pub(crate) fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Opti
     )
 }
 
+fn is_retryable_dir_race(dir: &Path, err: &io::Error) -> bool {
+    match err.kind() {
+        io::ErrorKind::NotFound => true,
+        io::ErrorKind::AlreadyExists => !dir.exists() || dir.is_dir(),
+        _ => false,
+    }
+}
+
+fn retry_not_found(attempts: &mut u32, deadline: SystemTime) -> bool {
+    if SystemTime::now() >= deadline {
+        return false;
+    }
+    *attempts = attempts.saturating_add(1);
+    if *attempts > 1 {
+        host::idle(1);
+    }
+    true
+}
+
 fn create_choosing_file(
     prefixes: &BakeryPrefixes,
     create_dir: bool,
@@ -416,23 +464,37 @@ fn create_choosing_file(
     payload: &[u8],
     deadline: SystemTime,
 ) -> Result<bool> {
-    for attempt in 0..4 {
+    let mut attempts = 0u32;
+    loop {
         if create_dir && let Err(err) = fs::create_dir_all(&prefixes.dir) {
             if is_read_only_error(&err) {
                 return Ok(false);
             }
+            if is_retryable_dir_race(&prefixes.dir, &err)
+                && retry_not_found(&mut attempts, deadline)
+            {
+                continue;
+            }
             return Err(err.to_string());
         }
-        match fs::read_dir(&prefixes.dir) {
+        match read_dir_entries_retrying(&prefixes.dir) {
             Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound && create_dir && attempt < 3 => {
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    && create_dir
+                    && retry_not_found(&mut attempts, deadline) =>
+            {
                 continue;
             }
             Err(_) => return Ok(false),
         }
         match write_atomic_lock_file(tmp_path, choosing_path, payload) {
             Ok(()) => return Ok(true),
-            Err(err) if err.kind() == io::ErrorKind::NotFound && create_dir && attempt < 3 => {
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    && create_dir
+                    && retry_not_found(&mut attempts, deadline) =>
+            {
                 continue;
             }
             Err(err) if is_read_only_error(&err) || err.kind() == io::ErrorKind::NotFound => {
@@ -442,24 +504,19 @@ fn create_choosing_file(
             Err(err) => return Err(err.to_string()),
         }
     }
-    Ok(false)
 }
 
-pub(crate) fn try_lock_bucket_with_wait(
-    bucket: &Path,
-    create_bucket: bool,
+fn try_lock_prefixes(
+    prefixes: &BakeryPrefixes,
+    target: &Path,
+    create_dir: bool,
     wait: Duration,
 ) -> Result<Option<BucketLock>> {
-    if !create_bucket && !bucket.is_dir() {
-        return Ok(None);
-    }
-    let prefixes = canonical_bucket_lock_prefixes(bucket);
-    let create_dir = create_bucket || prefixes.dir != bucket;
     let deadline = SystemTime::now() + wait;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let id = format!("{:032x}", u128::from_le_bytes(random));
-    let (listener, payload) = open_lock_payload(bucket, &id)?;
+    let (listener, payload) = open_lock_payload(target, &id)?;
     let mut guard = BucketLock {
         choosing_path: None,
         lock_path: None,
@@ -469,7 +526,7 @@ pub(crate) fn try_lock_bucket_with_wait(
     let choosing_name = format!("{}{id}", prefixes.choosing);
     let choosing_path = prefixes.dir.join(&choosing_name);
     if !create_choosing_file(
-        &prefixes,
+        prefixes,
         create_dir,
         &tmp_path,
         &choosing_path,
@@ -489,7 +546,7 @@ pub(crate) fn try_lock_bucket_with_wait(
     if let Err(err) = write_atomic_lock_file(&tmp_path, &my_lock_path, payload.as_bytes()) {
         if is_read_only_error(&err) {
             drop(guard);
-            wait_while_read_only_lock_live(&prefixes, deadline)?;
+            wait_while_read_only_lock_live(prefixes, deadline)?;
             return Ok(None);
         }
         return Err(err.to_string());
@@ -502,10 +559,10 @@ pub(crate) fn try_lock_bucket_with_wait(
     // published, plus any peer with a strictly smaller `(generation, id)` ticket. Because every
     // ticket and choosing filename is globally unique, unlinking a proven-dead peer file can
     // never remove another live caller's lock.
-    let mut pending_choosing = snapshot_other_choosing(&prefixes, &choosing_name)?;
+    let mut pending_choosing = snapshot_other_choosing(prefixes, &choosing_name)?;
     loop {
         drain_initial_choosing(&prefixes.dir, &mut pending_choosing);
-        let blocked = has_live_earlier_ticket(&prefixes, (my_gen, &id), &my_lock_name)?;
+        let blocked = has_live_earlier_ticket(prefixes, (my_gen, &id), &my_lock_name)?;
         if pending_choosing.is_empty() && !blocked {
             return Ok(Some(guard));
         }
@@ -517,6 +574,32 @@ pub(crate) fn try_lock_bucket_with_wait(
         }
         host::idle(5);
     }
+}
+
+pub(crate) fn try_lock_cache(cache_dir: &Path) -> Result<Option<BucketLock>> {
+    if !cache_dir.is_dir() {
+        return Ok(None);
+    }
+    let prefixes = canonical_cache_lock_prefixes(cache_dir);
+    try_lock_prefixes(
+        &prefixes,
+        cache_dir,
+        true,
+        Duration::from_secs(BUCKET_LOCK_WAIT_SECS),
+    )
+}
+
+pub(crate) fn try_lock_bucket_with_wait(
+    bucket: &Path,
+    create_bucket: bool,
+    wait: Duration,
+) -> Result<Option<BucketLock>> {
+    if !create_bucket && !bucket.is_dir() {
+        return Ok(None);
+    }
+    let prefixes = canonical_bucket_lock_prefixes(bucket);
+    let create_dir = create_bucket || prefixes.dir != bucket;
+    try_lock_prefixes(&prefixes, bucket, create_dir, wait)
 }
 
 pub(crate) fn lease_locations(bucket: &Path, entry_name: &str) -> Vec<(PathBuf, String)> {
@@ -532,7 +615,9 @@ pub(crate) fn lease_locations(bucket: &Path, entry_name: &str) -> Vec<(PathBuf, 
 
 pub(crate) fn leases_dir_writable(bucket: &Path) -> bool {
     let leases_dir = bucket.join(BUNX_LEASES_DIR);
-    if fs::create_dir_all(&leases_dir).is_err() || fs::read_dir(&leases_dir).is_err() {
+    if ensure_dir_all_retrying(&leases_dir).is_err()
+        || read_dir_entries_retrying(&leases_dir).is_err()
+    {
         return false;
     }
     let mut random = [0u8; 8];
@@ -548,13 +633,13 @@ pub(crate) fn leases_dir_writable(bucket: &Path) -> bool {
 }
 
 pub(crate) fn dir_has_live_lease(dir: &Path, prefix: &str) -> bool {
-    let entries = match fs::read_dir(dir) {
+    let entries = match read_dir_entries_retrying(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return false,
         Err(_) => return true,
     };
     let mut live = false;
-    for entry in entries.flatten() {
+    for entry in entries {
         let Ok(file_name) = entry.file_name().into_string() else {
             continue;
         };
@@ -585,10 +670,10 @@ pub(crate) fn lease_tmp_prefix(bucket: &Path, dir: &Path) -> String {
 }
 
 fn sweep_temp_leases_in_dir(dir: &Path, tmp_prefix: &str) {
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(entries) = read_dir_entries_retrying(dir) else {
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries {
         let Ok(file_name) = entry.file_name().into_string() else {
             continue;
         };
@@ -599,10 +684,10 @@ fn sweep_temp_leases_in_dir(dir: &Path, tmp_prefix: &str) {
 }
 
 pub(crate) fn sweep_stale_temp_locks(prefixes: &BakeryPrefixes) {
-    let Ok(entries) = fs::read_dir(&prefixes.dir) else {
+    let Ok(entries) = read_dir_entries_retrying(&prefixes.dir) else {
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries {
         let Ok(file_name) = entry.file_name().into_string() else {
             continue;
         };
@@ -650,7 +735,7 @@ pub(crate) fn try_write_lease_in_dir(
     tmp_prefix: &str,
     payload: &[u8],
 ) -> Option<PathBuf> {
-    if fs::create_dir_all(dir).is_err() || fs::read_dir(dir).is_err() {
+    if ensure_dir_all_retrying(dir).is_err() || read_dir_entries_retrying(dir).is_err() {
         return None;
     }
     let mut random = [0u8; 8];
@@ -671,45 +756,69 @@ pub(crate) fn try_write_lease_in_dir(
     Some(lease_path)
 }
 
+fn ensure_dir_all_retrying(dir: &Path) -> Result<()> {
+    let deadline = SystemTime::now() + Duration::from_secs(BUCKET_LOCK_WAIT_SECS);
+    let mut attempts = 0u32;
+    loop {
+        match fs::create_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if is_retryable_dir_race(dir, &err) && retry_not_found(&mut attempts, deadline) =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+}
+
 fn write_staging_lease_file(
     leases_dir: &Path,
     tmp_path: &Path,
     lease_path: &Path,
     payload: &[u8],
 ) -> Result<()> {
-    for attempt in 0..4 {
-        fs::create_dir_all(leases_dir).map_err(|e| e.to_string())?;
+    let deadline = SystemTime::now() + Duration::from_secs(BUCKET_LOCK_WAIT_SECS);
+    let mut attempts = 0u32;
+    loop {
+        ensure_dir_all_retrying(leases_dir)?;
         match write_atomic_lock_file(tmp_path, lease_path, payload) {
             Ok(()) => return Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound && attempt < 3 => continue,
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    && retry_not_found(&mut attempts, deadline) =>
+            {
+                continue;
+            }
             Err(err) => return Err(err.to_string()),
         }
     }
-    Err(format!(
-        "Failed to create bunx staging lease in {}",
-        leases_dir.display()
-    ))
 }
 
 fn create_staging_dir_with_retry(bunx_dir: &Path, staging_path: &Path) -> Result<()> {
-    for attempt in 0..4 {
-        fs::create_dir_all(bunx_dir).map_err(|e| e.to_string())?;
+    let deadline = SystemTime::now() + Duration::from_secs(BUCKET_LOCK_WAIT_SECS);
+    let mut attempts = 0u32;
+    loop {
+        ensure_dir_all_retrying(bunx_dir)?;
         match fs::create_dir(staging_path) {
             Ok(()) => return Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound && attempt < 3 => continue,
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    && retry_not_found(&mut attempts, deadline) =>
+            {
+                continue;
+            }
             Err(err) => return Err(err.to_string()),
         }
     }
-    Err(format!(
-        "Failed to create bunx staging directory {}",
-        staging_path.display()
-    ))
 }
 
 pub(crate) fn create_leased_staging_dir(
     cache_root: &Path,
     bunx_dir: &Path,
 ) -> Result<(PathBuf, StagingLease)> {
+    fs::create_dir_all(cache_root).map_err(|e| e.to_string())?;
+    let _cache_lock = try_lock_cache(cache_root)?;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let id = format!("{:032x}", u128::from_le_bytes(random));
@@ -765,7 +874,7 @@ fn clear_bunx_bucket(bucket: &Path) -> io::Result<()> {
         ));
     };
     sweep_dead_leases_locked(bucket);
-    let entries = match fs::read_dir(bucket) {
+    let entries = match read_dir_entries_retrying(bucket) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
@@ -773,7 +882,6 @@ fn clear_bunx_bucket(bucket: &Path) -> io::Result<()> {
     let mut kept_any = false;
     let mut other_entries = Vec::new();
     for entry in entries {
-        let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
             other_entries.push(entry.path());
             continue;
@@ -824,10 +932,10 @@ fn clear_staging_entry(cache_dir: &Path, name: &str, path: &Path) -> io::Result<
 }
 
 fn sweep_dead_staging_leases(leases_dir: &Path) {
-    let Ok(entries) = fs::read_dir(leases_dir) else {
+    let Ok(entries) = read_dir_entries_retrying(leases_dir) else {
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -847,17 +955,12 @@ fn sweep_dead_staging_leases(leases_dir: &Path) {
 }
 
 fn clear_bunx_dir(cache_dir: &Path, bunx_dir: &Path) -> io::Result<()> {
-    let entries = match fs::read_dir(bunx_dir) {
+    let entries = match read_dir_entries_retrying(bunx_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
     for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
-        };
         let path = entry.path();
         let Ok(name) = entry.file_name().into_string() else {
             remove_path_no_follow(&path)?;
@@ -882,23 +985,46 @@ fn clear_bunx_dir(cache_dir: &Path, bunx_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Clear a `bun install` cache directory while coordinating with active `bun x`
-/// bucket locks and live leases so running `bun x` callers never lose their trees.
-pub fn clear_cache_dir_preserving_live_bunx(cache_dir: &Path) -> io::Result<()> {
-    let entries = match fs::read_dir(cache_dir) {
+fn has_live_staging_lease(leases_dir: &Path) -> bool {
+    let entries = match read_dir_entries_retrying(leases_dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    for entry in entries {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let path = entry.path();
+        if name.starts_with(BUNX_STAGING_LEASE_PREFIX)
+            && matches!(check_lease_file(&path), LeaseStatus::Live)
+        {
+            return true;
+        }
+        if name.starts_with(BUNX_STAGING_TMP_PREFIX)
+            && matches!(check_bucket_lock_file(&path), LeaseStatus::Live)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn clear_top_level_cache_entries(
+    cache_dir: &Path,
+    preserve_working_cache: bool,
+) -> io::Result<bool> {
+    let entries = match read_dir_entries_retrying(cache_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(err),
     };
     let mut has_bunx = false;
     for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
-        };
         let Ok(name) = entry.file_name().into_string() else {
-            remove_path_no_follow(&entry.path())?;
+            if !preserve_working_cache {
+                remove_path_no_follow(&entry.path())?;
+            }
             continue;
         };
         if name == "bunx" {
@@ -912,16 +1038,44 @@ pub fn clear_cache_dir_preserving_live_bunx(cache_dir: &Path) -> io::Result<()> 
                 continue;
             }
         }
-        if name == ".bunx-leases" {
+        if name == ".bunx-leases" || preserve_working_cache {
             continue;
         }
         remove_path_no_follow(&entry.path())?;
     }
+    Ok(has_bunx)
+}
+
+/// Clear a `bun install` cache directory while coordinating with active `bun x`
+/// bucket locks, live ready-tree leases, and in-flight cold-install staging leases.
+pub fn clear_cache_dir_preserving_live_bunx(cache_dir: &Path) -> io::Result<()> {
+    if !cache_dir.is_dir() {
+        return Ok(());
+    }
+    let cache_lock = try_lock_cache(cache_dir).map_err(io::Error::other)?;
+    if cache_lock.is_none() {
+        let entries = match read_dir_entries_retrying(cache_dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        if entries.is_empty() {
+            return Ok(());
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("Could not lock bun install cache {}", cache_dir.display()),
+        ));
+    }
+    let leases_dir = cache_dir.join(".bunx-leases");
+    let staging_active = has_live_staging_lease(&leases_dir);
+    let has_bunx = clear_top_level_cache_entries(cache_dir, staging_active)?;
     if has_bunx {
         clear_bunx_dir(cache_dir, &cache_dir.join("bunx"))?;
     }
-    let leases_dir = cache_dir.join(".bunx-leases");
     sweep_dead_staging_leases(&leases_dir);
+    sweep_stale_temp_locks(&canonical_cache_lock_prefixes(cache_dir));
+    drop(cache_lock);
     let _ = fs::remove_dir(leases_dir);
     Ok(())
 }
