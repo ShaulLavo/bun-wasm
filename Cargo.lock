@@ -1887,6 +1887,7 @@ dependencies = [
  "bunwasm-posix",
  "const_format",
  "flate2",
+ "getrandom 0.3.4",
  "libc",
  "regex-automata",
  "serde_json",

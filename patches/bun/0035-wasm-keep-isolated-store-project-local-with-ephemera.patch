@@ -1,17 +1,17 @@
-From 6513bb3da1ad233e4bf1be0b85fac6fc2c162258 Mon Sep 17 00:00:00 2001
+From 4948f1173b362ad443f17579402ef95de8c63fe7 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 29 Nov 2026 16:06:04 +0200
 Subject: [PATCH] wasm: keep isolated store project-local with ephemeral cache
  and ignore missing temp dir in pm cache rm
 
 ---
- src/install/PackageInstall.rs                 | 11 ++++++++-
- src/install/PackageManager.rs                 | 23 ++++++++++++++-----
- .../PackageManager/PackageManagerOptions.rs   | 11 ++++++---
- src/install/isolated_install.rs               |  7 +++++-
- src/install/wasi_platform.rs                  | 14 +++++++++++
- src/runtime/cli/package_manager_command.rs    |  2 ++
- 6 files changed, 57 insertions(+), 11 deletions(-)
+ src/install/PackageInstall.rs                 | 11 +++++++-
+ src/install/PackageManager.rs                 | 23 +++++++++++----
+ .../PackageManager/PackageManagerOptions.rs   | 11 ++++++--
+ src/install/isolated_install.rs               |  7 ++++-
+ src/install/wasi_platform.rs                  | 14 ++++++++++
+ src/runtime/cli/package_manager_command.rs    | 28 +++++++++++++++----
+ 6 files changed, 78 insertions(+), 16 deletions(-)
 
 diff --git a/src/install/PackageInstall.rs b/src/install/PackageInstall.rs
 index 2ee8de04..16d15e1f 100644
@@ -153,10 +153,43 @@ index fb158e74..07fe1e50 100644
  
  thread_local! {
 diff --git a/src/runtime/cli/package_manager_command.rs b/src/runtime/cli/package_manager_command.rs
-index 348752e8..179ce0f6 100644
+index 348752e8..68369e5d 100644
 --- a/src/runtime/cli/package_manager_command.rs
 +++ b/src/runtime/cli/package_manager_command.rs
-@@ -512,6 +512,8 @@ impl PackageManagerCommand {
+@@ -489,11 +489,27 @@ impl PackageManagerCommand {
+                             "<r><d>dry run:<r> would delete 'bun install' cache at {}",
+                             bstr::BStr::new(rm_path),
+                         );
+-                    } else if let Some(rm_dir) = &rm_dir
+-                        && let Err(err) = rm_dir.delete_children()
+-                    {
+-                        Output::err(err, "Could not delete {s}", (bstr::BStr::new(rm_path),));
+-                        had_err = true;
++                    } else if let Some(rm_dir) = &rm_dir {
++                        #[cfg(target_os = "wasi")]
++                        let clear_res = {
++                            let _ = rm_dir;
++                            std::str::from_utf8(rm_path)
++                                .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
++                                .and_then(|p| {
++                                    crate::bunx_lease::clear_cache_dir_preserving_live_bunx(
++                                        std::path::Path::new(p),
++                                    )
++                                })
++                                .map_err(crate::Error::Io)
++                        };
++                        #[cfg(not(target_os = "wasi"))]
++                        let clear_res = rm_dir.delete_children();
++                        if let Err(err) = clear_res {
++                            Output::err(err, "Could not delete {s}", (bstr::BStr::new(rm_path),));
++                            had_err = true;
++                        } else {
++                            bun_core::prettyln!("Cleared 'bun install' cache");
++                        }
+                     } else {
+                         bun_core::prettyln!("Cleared 'bun install' cache");
+                     }
+@@ -512,6 +528,8 @@ impl PackageManagerCommand {
                      let tmp = Fs::RealFS::platform_temp_dir();
                      let tmp_dir = match Dir::open(tmp) {
                          Ok(d) => d,
@@ -165,3 +198,6 @@ index 348752e8..179ce0f6 100644
                          Err(err) => {
                              Output::err(
                                  crate::Error::from(err),
+-- 
+2.56.0
+

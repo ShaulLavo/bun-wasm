@@ -1833,6 +1833,15 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
 
     // Dead lease markers left behind by an interrupted publication (for a non-existent `ready-*`
     // target) and empty `.tmp-lease-*` files in `.leases` or `<cache>/.bunx-leases` must be swept.
+    const freePort = await new Promise<number>((resolvePort, rejectPort) => {
+      const probe = createServer();
+      probe.once("error", rejectPort);
+      probe.listen(0, "127.0.0.1", () => {
+        const addr = probe.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        probe.close(() => resolvePort(port));
+      });
+    });
     const orphanBucketMarker = join(leasesDir, "ready-00000000000000ff-deadbeef00000001--orphan01");
     const orphanCacheMarker = join(
       cacheLeasesDir,
@@ -1840,8 +1849,8 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     );
     const orphanTmpBucket = join(leasesDir, ".tmp-lease-deadbeef00000003");
     const orphanTmpCache = join(cacheLeasesDir, `.tmp-lease-${basename(bucketDir)}-deadbeef00000004`);
-    writeFileSync(orphanBucketMarker, "tcp:1\n");
-    writeFileSync(orphanCacheMarker, "tcp:1\n");
+    writeFileSync(orphanBucketMarker, `tcp:${freePort}\n`);
+    writeFileSync(orphanCacheMarker, `tcp:${freePort}\n`);
     writeFileSync(orphanTmpBucket, "");
     writeFileSync(orphanTmpCache, "");
     holdTags["hold-cli"] = "1.0.0";
@@ -1850,6 +1859,23 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     assert.ok(!existsSync(orphanCacheMarker), "dead unpublished orphan marker in .bunx-leases must be swept");
     assert.ok(!existsSync(orphanTmpBucket), "abandoned temp lease in .leases must be swept");
     assert.ok(!existsSync(orphanTmpCache), "abandoned temp lease in .bunx-leases must be swept");
+
+    // `bun pm cache rm` must coordinate on the same canonical bucket locks and live leases as
+    // `bun x`, clearing idle cache entries without deleting an active `bun x` caller's tree.
+    rmSync(join(killedDir, "ready.txt"), { force: true });
+    rmSync(join(killedDir, "go.txt"), { force: true });
+    const idleNpmDir = join(cacheRootDir, "idle-npm-pkg@1.0.0");
+    mkdirSync(idleNpmDir, { recursive: true });
+    writeFileSync(join(idleNpmDir, "index.js"), "export default 1;\n");
+    const cacheRmHold = runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], killedEnv);
+    await waitForFile(join(killedDir, "ready.txt"), "cache-rm live hold-cli to start");
+    await runPm(target, killedDir, ["pm", "cache", "rm"], killedEnv);
+    assert.ok(!existsSync(idleNpmDir), "bun pm cache rm must clear idle npm cache entries");
+    writeFileSync(join(killedDir, "go.txt"), "go");
+    assert.equal((await cacheRmHold).trim(), "payload:1.0.0");
+    await runPm(target, killedDir, ["pm", "cache", "rm"], killedEnv);
+    assert.ok(!existsSync(join(cacheRootDir, "bunx")), "bun pm cache rm must remove bunx dir once no live leases remain");
+    assert.ok(!existsSync(cacheLeasesDir), "bun pm cache rm must remove empty .bunx-leases once idle");
   } finally {
     if (unreadableMarker && existsSync(unreadableMarker)) chmodSync(unreadableMarker, 0o644);
     if (existsSync(bucketDir)) chmodSync(bucketDir, 0o755);

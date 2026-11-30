@@ -27,17 +27,22 @@ hook keeps project-scoped `frozenLockfile`, `production`, and `dryRun` settings
 in `bunfig.toml` from breaking cold `bun x` staging installs while preserving
 all registry, scope, cache, and linker settings.
 
-In `bun pm cache rm`, upstream opens `platform_temp_dir()` (`/tmp`) to scan for
-`.bunx-*` directories and fails the command if opening `/tmp` returns an error.
-Fresh WASI mounts that do not create `/tmp` have no bunx temp directories; on
-`target_os = "wasi"`, `ENOENT` opening `platform_temp_dir()` now exits the bunx
-scan loop cleanly so `bun pm cache rm` succeeds after clearing the install cache.
+In `bun pm cache rm`, on `target_os = "wasi"` clearing the install cache
+delegates to `bunx_lease::clear_cache_dir_preserving_live_bunx` so `bun pm cache
+rm` coordinates on the same canonical Bakery bucket locks and live leases as
+`bun x` instead of deleting active `bunx/<bucket>/ready-*` trees or
+`.bunx-leases` out from under running callers. Upstream also opens
+`platform_temp_dir()` (`/tmp`) to scan for `.bunx-*` directories and fails the
+command if opening `/tmp` returns an error. Fresh WASI mounts that do not create
+`/tmp` have no bunx temp directories; on `target_os = "wasi"`, `ENOENT` opening
+`platform_temp_dir()` now exits the bunx scan loop cleanly so `bun pm cache rm`
+succeeds after clearing the install cache.
 
 ## Classification
 
 | Patch or source | Class | Change |
 | --- | --- | --- |
-| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` and `Method::Symlink` when WASI cache is ephemeral, read optional `BUN_WASM_PROJECT_NPMRC` in `PackageManager.rs`, skip project-scoped `frozenLockfile`/`production`/`dryRun` during `bun x` staging installs via `is_bunx_install()`, and treat `ENOENT` on `platform_temp_dir()` as an empty bunx cache in `bun pm cache rm`. |
+| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` and `Method::Symlink` when WASI cache is ephemeral, read optional `BUN_WASM_PROJECT_NPMRC` in `PackageManager.rs`, skip project-scoped `frozenLockfile`/`production`/`dryRun` during `bun x` staging installs via `is_bunx_install()`, coordinate `bun pm cache rm` with live `bun x` bucket locks and leases, and treat `ENOENT` on `platform_temp_dir()` as an empty bunx cache. |
 
 [Parent context](bun-patch-series.md).
 

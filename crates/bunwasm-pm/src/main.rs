@@ -4,6 +4,9 @@
 #[cfg(target_os = "wasi")]
 extern crate bunwasm_posix;
 
+#[path = "../../bunwasm-runtime/src/bunx_lease.rs"]
+#[allow(dead_code)]
+pub(crate) mod bunx_lease;
 mod cli;
 #[path = "../../bunwasm-runtime/src/host.rs"]
 #[allow(dead_code)]

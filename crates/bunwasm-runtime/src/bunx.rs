@@ -940,7 +940,17 @@ fn ensure_bunx_install(
     install_result
 }
 
-const BUNX_ENTRY_PREFIX: &str = "ready-";
+use crate::bunx_lease::{
+    BUNX_ENTRY_PREFIX, LeaseHandle, has_active_lease_locked, lease_locations, lease_tmp_prefix,
+    leases_dir_writable, open_lease_listener, sweep_dead_leases_locked, try_lock_bucket,
+    try_write_lease_in_dir,
+};
+#[cfg(test)]
+use crate::bunx_lease::{
+    BUNX_LEASE_TMP_PREFIX, BUNX_LEASES_DIR, canonical_bucket_lock_prefixes,
+    clear_cache_dir_preserving_live_bunx, dir_has_live_lease, snapshot_other_choosing,
+    sweep_stale_temp_locks, try_lock_bucket_with_wait,
+};
 
 fn ready_entry_gen(file_name: &str) -> Option<u64> {
     let rest = file_name.strip_prefix(BUNX_ENTRY_PREFIX)?;
@@ -1003,345 +1013,8 @@ fn next_ready_generation(bucket: &Path) -> u64 {
 }
 
 const MAX_RETAINED_BUNX_ENTRIES: usize = 2;
-const BUNX_LEASES_DIR: &str = ".leases";
-const BUCKET_LOCK_STALE_SECS: u64 = 10;
-const BUCKET_LOCK_WAIT_SECS: u64 = 30;
 const MAX_FINGERPRINT_ENTRIES: usize = 4096;
 const MAX_FINGERPRINT_BYTES: u64 = 16 * 1024 * 1024;
-
-#[derive(Debug)]
-struct BucketLock {
-    choosing_path: Option<PathBuf>,
-    lock_path: Option<PathBuf>,
-    listener: Option<i32>,
-}
-
-impl Drop for BucketLock {
-    fn drop(&mut self) {
-        // Remove our unique choosing/ticket files while the liveness listener is still open.
-        if let Some(choosing_path) = self.choosing_path.take() {
-            let _ = fs::remove_file(choosing_path);
-        }
-        if let Some(lock_path) = self.lock_path.take() {
-            let _ = fs::remove_file(lock_path);
-        }
-        if let Some(listener) = self.listener.take() {
-            let _ = host::close(listener);
-        }
-    }
-}
-
-fn is_read_only_error(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
-    )
-}
-
-fn lock_file_is_stale(lock_path: &Path) -> bool {
-    let age_secs = fs::metadata(lock_path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
-        .map_or(0, |age| age.as_secs());
-    age_secs >= BUCKET_LOCK_STALE_SECS
-}
-
-fn lease_token_is_alive(text: &str) -> Option<bool> {
-    let (kind, rest) = text.trim().split_once(':')?;
-    match kind {
-        "unix" => {
-            let id = rest.split(':').next().unwrap_or("");
-            (!id.is_empty()).then(|| abstract_lease_is_alive(id))
-        }
-        "tcp" => {
-            let port = rest.split(':').next()?.parse::<u16>().ok()?;
-            (port > 0).then(|| lease_socket_is_alive(port))
-        }
-        _ => None,
-    }
-}
-
-fn check_bucket_lock_file(path: &Path) -> LeaseStatus {
-    match fs::read(path) {
-        Ok(bytes) => {
-            if let Ok(text) = std::str::from_utf8(&bytes)
-                && let Some(alive) = lease_token_is_alive(text)
-            {
-                return if alive {
-                    LeaseStatus::Live
-                } else {
-                    LeaseStatus::Dead
-                };
-            }
-            if lock_file_is_stale(path) {
-                LeaseStatus::Dead
-            } else {
-                LeaseStatus::Live
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => LeaseStatus::Missing,
-        Err(_) if lock_file_is_stale(path) => LeaseStatus::Dead,
-        Err(_) => LeaseStatus::Live,
-    }
-}
-
-struct BakeryPrefixes {
-    dir: PathBuf,
-    choosing: String,
-    lock: String,
-    tmp: String,
-}
-
-fn canonical_bucket_lock_prefixes(bucket: &Path) -> BakeryPrefixes {
-    let (dir, key) = match (
-        cache_fallback_leases_dir(bucket),
-        bucket.file_name().and_then(|n| n.to_str()),
-    ) {
-        (Some(cache_leases), Some(bucket_name)) => (cache_leases, bucket_name.to_owned()),
-        _ => (bucket.to_path_buf(), "bucket".to_owned()),
-    };
-    BakeryPrefixes {
-        dir,
-        choosing: format!(".choosing-{key}--"),
-        lock: format!(".lock-{key}--"),
-        tmp: format!(".tmp-lock-{key}--"),
-    }
-}
-
-fn parse_bakery_ticket<'a>(name: &'a str, lock_prefix: &str) -> Option<(u64, &'a str)> {
-    let rest = name.strip_prefix(lock_prefix)?;
-    let Some((gen_str, id)) = rest.split_once('-') else {
-        return Some((0, rest));
-    };
-    let generation = gen_str.parse::<u64>().unwrap_or(0);
-    Some((generation, id))
-}
-
-fn max_bakery_generation(dir: &Path, lock_prefix: &str) -> std::io::Result<u64> {
-    let mut max_gen = 0u64;
-    for entry in fs::read_dir(dir)? {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if let Some((generation, _)) = parse_bakery_ticket(&name, lock_prefix) {
-            max_gen = max_gen.max(generation);
-        }
-    }
-    Ok(max_gen)
-}
-
-fn has_live_bakery_lock(prefixes: &BakeryPrefixes) -> bool {
-    let Ok(entries) = fs::read_dir(&prefixes.dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !name.starts_with(&prefixes.choosing) && !name.starts_with(&prefixes.lock) {
-            continue;
-        }
-        if matches!(check_bucket_lock_file(&entry.path()), LeaseStatus::Live) {
-            return true;
-        }
-    }
-    false
-}
-
-fn wait_while_read_only_lock_live(prefixes: &BakeryPrefixes, deadline: SystemTime) -> Result<()> {
-    while has_live_bakery_lock(prefixes) {
-        if SystemTime::now() >= deadline {
-            return Err(format!(
-                "Timed out waiting for bunx cache lock in {}",
-                prefixes.dir.display()
-            ));
-        }
-        host::idle(5);
-    }
-    Ok(())
-}
-
-fn write_atomic_lock_file(
-    tmp_path: &Path,
-    dest_path: &Path,
-    payload: &[u8],
-) -> std::io::Result<()> {
-    if let Err(err) = fs::write(tmp_path, payload) {
-        let _ = fs::remove_file(tmp_path);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(tmp_path, dest_path) {
-        let _ = fs::remove_file(tmp_path);
-        return Err(err);
-    }
-    Ok(())
-}
-
-fn open_lock_payload(bucket: &Path, id: &str) -> Result<(Option<i32>, String)> {
-    let host_supports_locks = host::provided(16) || host::provided(6);
-    if let Some((listener, handle)) = open_lease_listener() {
-        let payload = match handle {
-            LeaseHandle::Abstract(lease_id) => format!("unix:{lease_id}:{id}\n"),
-            LeaseHandle::Tcp(port) => format!("tcp:{port}:{id}\n"),
-        };
-        return Ok((Some(listener), payload));
-    }
-    if host_supports_locks {
-        return Err(format!(
-            "Failed to lock bunx cache bucket {}: process-lifetime lock support is unavailable",
-            bucket.display()
-        ));
-    }
-    Ok((None, format!("marker:{id}\n")))
-}
-
-fn snapshot_other_choosing(prefixes: &BakeryPrefixes, my_choosing: &str) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(&prefixes.dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.starts_with(&prefixes.choosing) && name != my_choosing)
-        .collect()
-}
-
-fn has_live_earlier_ticket(
-    prefixes: &BakeryPrefixes,
-    my_ticket: (u64, &str),
-    my_lock_name: &str,
-) -> Result<bool> {
-    let entries = fs::read_dir(&prefixes.dir).map_err(|e| e.to_string())?;
-    let mut blocked = false;
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if name == my_lock_name {
-            continue;
-        }
-        let Some(other) = parse_bakery_ticket(&name, &prefixes.lock) else {
-            continue;
-        };
-        if other >= my_ticket {
-            continue;
-        }
-        match check_bucket_lock_file(&entry.path()) {
-            LeaseStatus::Live => blocked = true,
-            LeaseStatus::Dead => {
-                let _ = fs::remove_file(entry.path());
-            }
-            LeaseStatus::Missing => {}
-        }
-    }
-    Ok(blocked)
-}
-
-fn drain_initial_choosing(dir: &Path, pending: &mut Vec<String>) {
-    pending.retain(|name| {
-        let path = dir.join(name);
-        match check_bucket_lock_file(&path) {
-            LeaseStatus::Live => true,
-            LeaseStatus::Dead => {
-                let _ = fs::remove_file(path);
-                false
-            }
-            LeaseStatus::Missing => false,
-        }
-    });
-}
-
-fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLock>> {
-    try_lock_bucket_with_wait(
-        bucket,
-        create_bucket,
-        std::time::Duration::from_secs(BUCKET_LOCK_WAIT_SECS),
-    )
-}
-
-fn try_lock_bucket_with_wait(
-    bucket: &Path,
-    create_bucket: bool,
-    wait: std::time::Duration,
-) -> Result<Option<BucketLock>> {
-    if !create_bucket && !bucket.is_dir() {
-        return Ok(None);
-    }
-    let prefixes = canonical_bucket_lock_prefixes(bucket);
-    let create_dir = create_bucket || prefixes.dir != bucket;
-    if create_dir && let Err(err) = fs::create_dir_all(&prefixes.dir) {
-        if is_read_only_error(&err) {
-            return Ok(None);
-        }
-        return Err(err.to_string());
-    }
-    if !prefixes.dir.is_dir() || fs::read_dir(&prefixes.dir).is_err() {
-        return Ok(None);
-    }
-    let deadline = SystemTime::now() + wait;
-    let mut random = [0u8; 16];
-    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-    let id = format!("{:032x}", u128::from_le_bytes(random));
-    let (listener, payload) = open_lock_payload(bucket, &id)?;
-    let mut guard = BucketLock {
-        choosing_path: None,
-        lock_path: None,
-        listener,
-    };
-    let tmp_path = prefixes.dir.join(format!("{}{id}", prefixes.tmp));
-    let choosing_name = format!("{}{id}", prefixes.choosing);
-    let choosing_path = prefixes.dir.join(&choosing_name);
-    if let Err(err) = write_atomic_lock_file(&tmp_path, &choosing_path, payload.as_bytes()) {
-        if is_read_only_error(&err) || err.kind() == std::io::ErrorKind::NotFound {
-            drop(guard);
-            wait_while_read_only_lock_live(&prefixes, deadline)?;
-            return Ok(None);
-        }
-        return Err(err.to_string());
-    }
-    guard.choosing_path = Some(choosing_path.clone());
-
-    let max_gen =
-        max_bakery_generation(&prefixes.dir, &prefixes.lock).map_err(|e| e.to_string())?;
-    let my_gen = max_gen.saturating_add(1);
-    let my_lock_name = format!("{}{my_gen:020}-{id}", prefixes.lock);
-    let my_lock_path = prefixes.dir.join(&my_lock_name);
-    if let Err(err) = write_atomic_lock_file(&tmp_path, &my_lock_path, payload.as_bytes()) {
-        if is_read_only_error(&err) {
-            drop(guard);
-            wait_while_read_only_lock_live(&prefixes, deadline)?;
-            return Ok(None);
-        }
-        return Err(err.to_string());
-    }
-    guard.lock_path = Some(my_lock_path);
-    let _ = fs::remove_file(&choosing_path);
-    guard.choosing_path = None;
-
-    // Lamport Bakery wait: wait for peers that were already choosing before our ticket was
-    // published, plus any peer with a strictly smaller `(generation, id)` ticket. Because every
-    // ticket and choosing filename is globally unique, unlinking a proven-dead peer file can
-    // never remove another live caller's lock.
-    let mut pending_choosing = snapshot_other_choosing(&prefixes, &choosing_name);
-    loop {
-        drain_initial_choosing(&prefixes.dir, &mut pending_choosing);
-        let blocked = has_live_earlier_ticket(&prefixes, (my_gen, &id), &my_lock_name)?;
-        if pending_choosing.is_empty() && !blocked {
-            return Ok(Some(guard));
-        }
-        if SystemTime::now() >= deadline {
-            return Err(format!(
-                "Timed out waiting for bunx cache lock in {}",
-                prefixes.dir.display()
-            ));
-        }
-        host::idle(5);
-    }
-}
 
 struct ActiveBunxLease {
     lease_path: PathBuf,
@@ -1351,276 +1024,6 @@ struct ActiveBunxLease {
 }
 
 static ACTIVE_BUNX_LEASE: std::sync::Mutex<Option<ActiveBunxLease>> = std::sync::Mutex::new(None);
-
-enum LeaseHandle {
-    Abstract(String),
-    Tcp(u16),
-}
-
-const BUNX_LEASE_ID_PREFIX: &str = "bunx-lease-";
-
-fn open_lease_listener() -> Option<(i32, LeaseHandle)> {
-    // Prefer an abstract Unix socket when the host provides `listen_path` (slot 16),
-    // such as the Browser Waffle host, so cache locks and leases never bind a TCP port
-    // or fire dev-server preview listener callbacks.
-    if host::provided(16) && host::provided(5) {
-        let mut random = [0u8; 8];
-        if getrandom::fill(&mut random).is_err() {
-            return None;
-        }
-        let id = format!("{BUNX_LEASE_ID_PREFIX}{:016x}", u64::from_le_bytes(random));
-        let abstract_name = format!("\0{id}");
-        let listener = host::listen_path(&abstract_name, 0);
-        if listener >= 0 {
-            return Some((listener, LeaseHandle::Abstract(id)));
-        }
-        return None;
-    }
-    if !host::provided(6) || !host::provided(7) || !host::provided(5) {
-        return None;
-    }
-    let listener = host::listen("127.0.0.1", 0);
-    if listener < 0 {
-        return None;
-    }
-    if host::provided(12) {
-        let _ = host::shutdown(listener);
-    }
-    let port = host::local_port(listener);
-    if let Ok(port) = u16::try_from(port)
-        && port > 0
-    {
-        return Some((listener, LeaseHandle::Tcp(port)));
-    }
-    let _ = host::close(listener);
-    None
-}
-
-fn abstract_lease_is_alive(id: &str) -> bool {
-    if !host::provided(16) || !host::provided(5) {
-        return true;
-    }
-    let abstract_name = format!("\0{id}");
-    // Flag 1 marks a liveness probe (never retained as a new lease) so browser hosts
-    // check Web Locks across tabs without holding the lock.
-    let probe = host::listen_path(&abstract_name, 1);
-    if probe >= 0 {
-        let _ = host::close(probe);
-        return false;
-    }
-    true
-}
-
-fn lease_socket_is_alive(port: u16) -> bool {
-    if !host::provided(9) || !host::provided(11) || !host::provided(3) || !host::provided(5) {
-        return true;
-    }
-    let conn = host::connect("127.0.0.1", i32::from(port));
-    if conn < 0 {
-        return false;
-    }
-    let deadline = SystemTime::now() + std::time::Duration::from_millis(500);
-    let alive = loop {
-        if host::peer_addr(conn).is_ok() {
-            break true;
-        }
-        match host::read(conn, 1) {
-            Ok(_) => break true,
-            Err(-2) => {}
-            Err(_) => break false,
-        }
-        if SystemTime::now() >= deadline {
-            break true;
-        }
-        let _ = host::poll(25);
-    };
-    let _ = host::close(conn);
-    alive
-}
-
-enum LeaseStatus {
-    Live,
-    Dead,
-    Missing,
-}
-
-fn check_lease_file(path: &Path) -> LeaseStatus {
-    match fs::read(path) {
-        Ok(bytes) => {
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                return LeaseStatus::Live;
-            };
-            match lease_token_is_alive(text) {
-                Some(false) => LeaseStatus::Dead,
-                Some(true) | None => LeaseStatus::Live,
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => LeaseStatus::Missing,
-        Err(_) => LeaseStatus::Live,
-    }
-}
-
-fn cache_fallback_leases_dir(bucket: &Path) -> Option<PathBuf> {
-    let parent = bucket.parent()?;
-    if parent.file_name().and_then(|n| n.to_str()) != Some("bunx") {
-        return None;
-    }
-    Some(parent.parent()?.join(".bunx-leases"))
-}
-
-fn lease_locations(bucket: &Path, entry_name: &str) -> Vec<(PathBuf, String)> {
-    let mut locations = vec![(bucket.join(BUNX_LEASES_DIR), format!("{entry_name}--"))];
-    let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
-        return locations;
-    };
-    if let Some(cache_leases) = cache_fallback_leases_dir(bucket) {
-        locations.push((cache_leases, format!("{bucket_name}--{entry_name}--")));
-    }
-    locations
-}
-
-fn leases_dir_writable(bucket: &Path) -> bool {
-    let leases_dir = bucket.join(BUNX_LEASES_DIR);
-    if fs::create_dir_all(&leases_dir).is_err() || fs::read_dir(&leases_dir).is_err() {
-        return false;
-    }
-    let mut random = [0u8; 8];
-    if getrandom::fill(&mut random).is_err() {
-        return false;
-    }
-    let check_path = leases_dir.join(format!(".write-check-{:016x}", u64::from_le_bytes(random)));
-    if fs::write(&check_path, b"").is_err() {
-        return false;
-    }
-    let _ = fs::remove_file(&check_path);
-    true
-}
-
-fn dir_has_live_lease(dir: &Path, prefix: &str) -> bool {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
-    };
-    let mut live = false;
-    for entry in entries.flatten() {
-        let Ok(file_name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !file_name.starts_with(prefix) {
-            continue;
-        }
-        let path = entry.path();
-        match check_lease_file(&path) {
-            LeaseStatus::Live => live = true,
-            LeaseStatus::Dead => {
-                let _ = fs::remove_file(&path);
-            }
-            LeaseStatus::Missing => {}
-        }
-    }
-    live
-}
-
-const BUNX_LEASE_TMP_PREFIX: &str = ".tmp-lease-";
-
-fn lease_tmp_prefix(bucket: &Path, dir: &Path) -> String {
-    if dir == bucket.join(BUNX_LEASES_DIR) {
-        return BUNX_LEASE_TMP_PREFIX.to_owned();
-    }
-    let bucket_name = bucket
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("bucket");
-    format!("{BUNX_LEASE_TMP_PREFIX}{bucket_name}-")
-}
-
-fn sweep_temp_leases_in_dir(dir: &Path, tmp_prefix: &str) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if file_name.starts_with(tmp_prefix) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-}
-
-fn sweep_stale_temp_locks(prefixes: &BakeryPrefixes) {
-    let Ok(entries) = fs::read_dir(&prefixes.dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !file_name.starts_with(&prefixes.tmp) {
-            continue;
-        }
-        let path = entry.path();
-        if lock_file_is_stale(&path) {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
-fn sweep_dead_leases_locked(bucket: &Path) {
-    let bucket_leases = bucket.join(BUNX_LEASES_DIR);
-    let _ = dir_has_live_lease(&bucket_leases, BUNX_ENTRY_PREFIX);
-    sweep_temp_leases_in_dir(&bucket_leases, BUNX_LEASE_TMP_PREFIX);
-    sweep_stale_temp_locks(&canonical_bucket_lock_prefixes(bucket));
-    let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
-        return;
-    };
-    if let Some(cache_leases) = cache_fallback_leases_dir(bucket) {
-        let prefix = format!("{bucket_name}--{BUNX_ENTRY_PREFIX}");
-        let _ = dir_has_live_lease(&cache_leases, &prefix);
-        sweep_temp_leases_in_dir(
-            &cache_leases,
-            &format!("{BUNX_LEASE_TMP_PREFIX}{bucket_name}-"),
-        );
-    }
-}
-
-fn has_active_lease_locked(bucket: &Path, entry_name: &str) -> bool {
-    let mut live = false;
-    for (dir, prefix) in lease_locations(bucket, entry_name) {
-        if dir_has_live_lease(&dir, &prefix) {
-            live = true;
-        }
-    }
-    live
-}
-
-fn try_write_lease_in_dir(
-    dir: &Path,
-    prefix: &str,
-    tmp_prefix: &str,
-    payload: &[u8],
-) -> Option<PathBuf> {
-    if fs::create_dir_all(dir).is_err() || fs::read_dir(dir).is_err() {
-        return None;
-    }
-    let mut random = [0u8; 8];
-    if getrandom::fill(&mut random).is_err() {
-        return None;
-    }
-    let nonce = u64::from_le_bytes(random);
-    let tmp_path = dir.join(format!("{tmp_prefix}{nonce:016x}"));
-    let lease_path = dir.join(format!("{prefix}{nonce:016x}"));
-    if fs::write(&tmp_path, payload).is_err() {
-        let _ = fs::remove_file(&tmp_path);
-        return None;
-    }
-    if fs::rename(&tmp_path, &lease_path).is_err() {
-        let _ = fs::remove_file(&tmp_path);
-        return None;
-    }
-    Some(lease_path)
-}
 
 fn replace_active_lease(next: ActiveBunxLease) {
     let previous = ACTIVE_BUNX_LEASE.lock().unwrap().replace(next);
@@ -2951,6 +2354,78 @@ mod tests {
             fs::read(&peer_ticket).unwrap(),
             b"marker:newer-owner\n",
             "dropping a guard must only remove its own unique ticket"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clear_cache_preserves_live_bunx_and_temp_lock_sweep_checks_liveness() {
+        let root = std::env::temp_dir().join(format!("bunx-cache-rm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bucket = root.join("bunx").join("bucket-a");
+        let ready_live = bucket.join("ready-0000000000000001-aaaaaaaaaaaaaaaa");
+        let ready_idle = bucket.join("ready-0000000000000002-bbbbbbbbbbbbbbbb");
+        let npm_pkg = root.join("demo@1.0.0");
+        fs::create_dir_all(&ready_live).unwrap();
+        fs::create_dir_all(&ready_idle).unwrap();
+        fs::create_dir_all(&npm_pkg).unwrap();
+        fs::write(ready_live.join("payload.txt"), "live").unwrap();
+        fs::write(npm_pkg.join("index.js"), "npm").unwrap();
+        let leases_dir = bucket.join(BUNX_LEASES_DIR);
+        fs::create_dir_all(&leases_dir).unwrap();
+        let live_marker = leases_dir.join("ready-0000000000000001-aaaaaaaaaaaaaaaa--live0001");
+        fs::write(&live_marker, b"unix:unit-test-live\n").unwrap();
+
+        let prefixes = canonical_bucket_lock_prefixes(&bucket);
+        fs::create_dir_all(&prefixes.dir).unwrap();
+        let live_tmp_lock = prefixes.dir.join(format!("{}live0001", prefixes.tmp));
+        let stale_tmp_lock = prefixes.dir.join(format!("{}dead0002", prefixes.tmp));
+        fs::write(&live_tmp_lock, b"unix:unit-test-live:0001\n").unwrap();
+        fs::write(&stale_tmp_lock, b"").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        for path in [&live_tmp_lock, &stale_tmp_lock] {
+            let file = fs::File::open(path).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(old))
+                .unwrap();
+        }
+        sweep_stale_temp_locks(&prefixes);
+        assert!(
+            live_tmp_lock.exists(),
+            "aged .tmp-lock with live owner must not be swept"
+        );
+        assert!(
+            !stale_tmp_lock.exists(),
+            "aged empty .tmp-lock must be swept"
+        );
+        let _ = fs::remove_file(&live_tmp_lock);
+
+        clear_cache_dir_preserving_live_bunx(&root).unwrap();
+        assert!(!npm_pkg.exists(), "npm cache entries must be cleared");
+        assert!(
+            !ready_idle.exists(),
+            "unleased bunx entry must be cleared by cache rm"
+        );
+        assert!(
+            ready_live.join("payload.txt").is_file(),
+            "live leased bunx entry must survive bun pm cache rm"
+        );
+
+        fs::remove_file(&live_marker).unwrap();
+        clear_cache_dir_preserving_live_bunx(&root).unwrap();
+        assert!(
+            !bucket.exists(),
+            "empty bunx bucket must be removed once live lease is released"
+        );
+        assert!(
+            !root.join(".bunx-leases").exists(),
+            "empty .bunx-leases must be removed once idle"
+        );
+
+        let missing_prefixes = canonical_bucket_lock_prefixes(&root.join("missing").join("bucket"));
+        assert!(
+            snapshot_other_choosing(&missing_prefixes, "self").is_err(),
+            "choosing scan must fail closed on read_dir error"
         );
 
         let _ = fs::remove_dir_all(&root);
