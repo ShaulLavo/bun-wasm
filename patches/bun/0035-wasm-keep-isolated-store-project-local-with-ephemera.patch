@@ -1,17 +1,17 @@
-From f70260dfd23eb62f31b9160c895a1efa3803d4be Mon Sep 17 00:00:00 2001
+From d6b6119ea64d703371c9f93c961c9ad54da18181 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 29 Nov 2026 16:06:04 +0200
 Subject: [PATCH] wasm: keep isolated store project-local with ephemeral cache
  and ignore missing temp dir in pm cache rm
 
 ---
- src/install/PackageInstall.rs                 | 12 +++++++-
- src/install/PackageManager.rs                 | 23 +++++++++++----
- .../PackageManager/PackageManagerOptions.rs   | 11 ++++++--
- src/install/isolated_install.rs               |  8 +++++-
- src/install/wasi_platform.rs                  | 14 ++++++++++
- src/runtime/cli/package_manager_command.rs    | 28 +++++++++++++++----
- 6 files changed, 80 insertions(+), 16 deletions(-)
+ src/install/PackageInstall.rs                 |  12 +-
+ src/install/PackageManager.rs                 |  23 ++-
+ .../PackageManager/PackageManagerOptions.rs   |  11 +-
+ src/install/isolated_install.rs               |   8 +-
+ src/install/wasi_platform.rs                  |  14 ++
+ src/runtime/cli/package_manager_command.rs    | 176 +++++++++++++-----
+ 6 files changed, 183 insertions(+), 61 deletions(-)
 
 diff --git a/src/install/PackageInstall.rs b/src/install/PackageInstall.rs
 index 2ee8de04..e79770a0 100644
@@ -155,7 +155,7 @@ index fb158e74..07fe1e50 100644
  
  thread_local! {
 diff --git a/src/runtime/cli/package_manager_command.rs b/src/runtime/cli/package_manager_command.rs
-index 348752e8..68369e5d 100644
+index 348752e8..21f9384a 100644
 --- a/src/runtime/cli/package_manager_command.rs
 +++ b/src/runtime/cli/package_manager_command.rs
 @@ -489,11 +489,27 @@ impl PackageManagerCommand {
@@ -191,15 +191,179 @@ index 348752e8..68369e5d 100644
                      } else {
                          bun_core::prettyln!("Cleared 'bun install' cache");
                      }
-@@ -512,6 +528,8 @@ impl PackageManagerCommand {
+@@ -510,67 +526,127 @@ impl PackageManagerCommand {
+                         break 'bunx;
+                     }
                      let tmp = Fs::RealFS::platform_temp_dir();
-                     let tmp_dir = match Dir::open(tmp) {
-                         Ok(d) => d,
-+                        #[cfg(target_os = "wasi")]
-+                        Err(err) if err.get_errno() == bun_sys::E::ENOENT => break 'bunx,
-                         Err(err) => {
-                             Output::err(
-                                 crate::Error::from(err),
+-                    let tmp_dir = match Dir::open(tmp) {
+-                        Ok(d) => d,
+-                        Err(err) => {
+-                            Output::err(
+-                                crate::Error::from(err),
+-                                "Could not open {s}",
+-                                (bstr::BStr::new(tmp),),
+-                            );
+-                            had_err = true;
+-                            break 'bunx;
+-                        }
+-                    };
+-                    let mut iter = bun_sys::iterate_dir(tmp_dir.fd());
+-
+                     // `.bunx-<uid>` for all packages, or (Windows, older versions) `bunx-<uid>-<package>`.
+                     let bunx_root_name = crate::cli::bunx_command::cache_root_name();
+                     let prefix = [&bunx_root_name[1..], &b"-"[..]].concat();
+-                    loop {
+-                        let entry = match iter.next() {
+-                            Ok(Some(e)) => e,
+-                            Ok(None) => break,
+-                            Err(err) => {
++                    #[cfg(target_os = "wasi")]
++                    {
++                        let tmp_path = match std::str::from_utf8(tmp) {
++                            Ok(p) => std::path::Path::new(p),
++                            Err(_) => {
+                                 Output::err(
+-                                    crate::Error::from(err),
+-                                    "Could not read {s}",
++                                    crate::Error::Io(std::io::Error::from(
++                                        std::io::ErrorKind::InvalidInput,
++                                    )),
++                                    "Could not open {s}",
+                                     (bstr::BStr::new(tmp),),
+                                 );
+                                 had_err = true;
+                                 break 'bunx;
+                             }
+                         };
+-                        let name = entry.name.slice_u8();
+-                        let is_bunx_root = name == bunx_root_name.as_slice();
+-                        if is_bunx_root || name.starts_with(prefix.as_slice()) {
+-                            let packages = if is_bunx_root {
+-                                crate::cli::bunx_command::count_cached_packages(tmp)
+-                            } else {
+-                                1
+-                            };
+-                            if dry_run {
+-                                bun_core::prettyln!(
+-                                    "<r><d>dry run:<r> would delete {}{}{}",
+-                                    bstr::BStr::new(strings::without_trailing_slash(tmp)),
+-                                    bun_paths::SEP_STR,
+-                                    bun_fmt::escape_control_chars(name),
++                        match crate::bunx_lease::clear_legacy_tmp_bunx_entries(
++                            tmp_path,
++                            bunx_root_name.as_slice(),
++                            prefix.as_slice(),
++                            dry_run,
++                        ) {
++                            Ok(None) => break 'bunx,
++                            Ok(Some((count, dry_matches))) => {
++                                if dry_run {
++                                    for name in dry_matches {
++                                        bun_core::prettyln!(
++                                            "<r><d>dry run:<r> would delete {}{}{}",
++                                            bstr::BStr::new(strings::without_trailing_slash(tmp)),
++                                            bun_paths::SEP_STR,
++                                            bun_fmt::escape_control_chars(name.as_bytes()),
++                                        );
++                                    }
++                                }
++                                deleted += count;
++                            }
++                            Err(err) => {
++                                Output::err(
++                                    crate::Error::Io(err),
++                                    "Could not read {s}",
++                                    (bstr::BStr::new(tmp),),
+                                 );
+-                            } else if let Err(err) = tmp_dir.delete_tree(name) {
+-                                Output::err(err, "Could not delete {s}", (bstr::BStr::new(name),));
+                                 had_err = true;
+-                                continue;
++                                break 'bunx;
+                             }
+-
+-                            deleted += packages;
+                         }
++                        bun_core::prettyln!(
++                            "{} {} cached 'bunx' packages",
++                            if dry_run { "Would clear" } else { "Cleared" },
++                            deleted
++                        );
++                        break 'bunx;
+                     }
++                    #[cfg(not(target_os = "wasi"))]
++                    {
++                        let tmp_dir = match Dir::open(tmp) {
++                            Ok(d) => d,
++                            Err(err) => {
++                                Output::err(
++                                    crate::Error::from(err),
++                                    "Could not open {s}",
++                                    (bstr::BStr::new(tmp),),
++                                );
++                                had_err = true;
++                                break 'bunx;
++                            }
++                        };
++                        let mut iter = bun_sys::iterate_dir(tmp_dir.fd());
+ 
+-                    bun_core::prettyln!(
+-                        "{} {} cached 'bunx' packages",
+-                        if dry_run { "Would clear" } else { "Cleared" },
+-                        deleted
+-                    );
++                        loop {
++                            let entry = match iter.next() {
++                                Ok(Some(e)) => e,
++                                Ok(None) => break,
++                                Err(err) => {
++                                    Output::err(
++                                        crate::Error::from(err),
++                                        "Could not read {s}",
++                                        (bstr::BStr::new(tmp),),
++                                    );
++                                    had_err = true;
++                                    break 'bunx;
++                                }
++                            };
++                            let name = entry.name.slice_u8();
++                            let is_bunx_root = name == bunx_root_name.as_slice();
++                            if is_bunx_root || name.starts_with(prefix.as_slice()) {
++                                let packages = if is_bunx_root {
++                                    crate::cli::bunx_command::count_cached_packages(tmp)
++                                } else {
++                                    1
++                                };
++                                if dry_run {
++                                    bun_core::prettyln!(
++                                        "<r><d>dry run:<r> would delete {}{}{}",
++                                        bstr::BStr::new(strings::without_trailing_slash(tmp)),
++                                        bun_paths::SEP_STR,
++                                        bun_fmt::escape_control_chars(name),
++                                    );
++                                } else if let Err(err) = tmp_dir.delete_tree(name) {
++                                    Output::err(
++                                        err,
++                                        "Could not delete {s}",
++                                        (bstr::BStr::new(name),),
++                                    );
++                                    had_err = true;
++                                    continue;
++                                }
++
++                                deleted += packages;
++                            }
++                        }
++
++                        bun_core::prettyln!(
++                            "{} {} cached 'bunx' packages",
++                            if dry_run { "Would clear" } else { "Cleared" },
++                            deleted
++                        );
++                    }
+                 }
+ 
+                 Global::exit(if had_err { 1 } else { 0 });
 -- 
 2.56.0
 

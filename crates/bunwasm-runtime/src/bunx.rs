@@ -940,8 +940,8 @@ use crate::bunx_lease::{
 #[cfg(test)]
 use crate::bunx_lease::{
     BUNX_LEASE_TMP_PREFIX, BUNX_LEASES_DIR, canonical_bucket_lock_prefixes,
-    clear_cache_dir_preserving_live_bunx, dir_has_live_lease, snapshot_other_choosing,
-    sweep_stale_temp_locks, try_lock_bucket_with_wait,
+    clear_cache_dir_preserving_live_bunx, clear_legacy_tmp_bunx_entries, dir_has_live_lease,
+    snapshot_other_choosing, sweep_stale_temp_locks, try_lock_bucket_with_wait,
 };
 
 fn ready_entry_gen(file_name: &str) -> Option<u64> {
@@ -2512,6 +2512,40 @@ mod tests {
         assert!(
             !root.join(".bunx-leases").exists(),
             "empty .bunx-leases must be removed"
+        );
+
+        // Concurrent legacy TMPDIR bunx cleanup must tolerate concurrent removals without ENOENT.
+        let shared_tmp = root.join("shared-tmp");
+        fs::create_dir_all(shared_tmp.join(".bunx-1000").join("pkg-a").join("sub")).unwrap();
+        fs::write(shared_tmp.join(".bunx-1000/pkg-a/sub/index.js"), "1").unwrap();
+        for idx in 0..4 {
+            let legacy = shared_tmp
+                .join(format!("bunx-1000-pkg-{idx}"))
+                .join("nested");
+            fs::create_dir_all(&legacy).unwrap();
+            fs::write(legacy.join("cli.js"), "2").unwrap();
+        }
+        let tmp_barrier = std::sync::Arc::new(std::sync::Barrier::new(worker_count));
+        let tmp_handles: Vec<_> = (0..worker_count)
+            .map(|_| {
+                let tmp_clone = shared_tmp.clone();
+                let barrier_clone = tmp_barrier.clone();
+                std::thread::spawn(move || {
+                    barrier_clone.wait();
+                    clear_legacy_tmp_bunx_entries(&tmp_clone, b".bunx-1000", b"bunx-1000-", false)
+                })
+            })
+            .collect();
+        for handle in tmp_handles {
+            assert!(handle.join().unwrap().unwrap().is_some());
+        }
+        assert!(
+            !shared_tmp.join(".bunx-1000").exists(),
+            "legacy .bunx-1000 dir must be cleared"
+        );
+        assert!(
+            !shared_tmp.join("bunx-1000-pkg-0").exists(),
+            "legacy bunx-1000-* dirs must be cleared"
         );
 
         let _ = fs::remove_dir_all(&root);

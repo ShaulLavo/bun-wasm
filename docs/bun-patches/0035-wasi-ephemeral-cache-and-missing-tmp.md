@@ -32,20 +32,20 @@ all registry, scope, cache, and linker settings.
 
 In `bun pm cache rm`, on `target_os = "wasi"` clearing the install cache
 delegates to `bunx_lease::clear_cache_dir_preserving_live_bunx` so `bun pm cache
-rm` coordinates on the same canonical Bakery bucket locks and live leases as
-`bun x` instead of deleting active `bunx/<bucket>/ready-*` trees or
-`.bunx-leases` out from under running callers. Upstream also opens
-`platform_temp_dir()` (`/tmp`) to scan for `.bunx-*` directories and fails the
-command if opening `/tmp` returns an error. Fresh WASI mounts that do not create
-`/tmp` have no bunx temp directories; on `target_os = "wasi"`, `ENOENT` opening
-`platform_temp_dir()` now exits the bunx scan loop cleanly so `bun pm cache rm`
-succeeds after clearing the install cache.
+rm` coordinates on the same canonical Bakery cache/bucket locks and live leases
+as `bun x` instead of deleting active `bunx/<bucket>/ready-*` trees, in-flight
+staging working files, or `.bunx-leases` out from under running callers.
+Upstream also scans `platform_temp_dir()` (`/tmp` / `TMPDIR`) for legacy
+`.bunx-<uid>` and `bunx-<uid>-*` directories; on `target_os = "wasi"`, that scan
+delegates to `bunx_lease::clear_legacy_tmp_bunx_entries` so missing temp dirs
+exit cleanly and concurrent `bun pm cache rm` callers sharing a `TMPDIR` retry
+transient WASI `fd_readdir`/removal `ENOENT`/`ENOTEMPTY` races without failing.
 
 ## Classification
 
 | Patch or source | Class | Change |
 | --- | --- | --- |
-| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` and `Method::Symlink` when WASI cache is ephemeral or during `bun x` installs (`is_bunx_install()`), read optional `BUN_WASM_PROJECT_NPMRC` in `PackageManager.rs`, skip project-scoped `frozenLockfile`/`production`/`dryRun` during `bun x` staging installs, coordinate `bun pm cache rm` with live `bun x` bucket locks and leases, and treat `ENOENT` on `platform_temp_dir()` as an empty bunx cache. |
+| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` and `Method::Symlink` when WASI cache is ephemeral or during `bun x` installs (`is_bunx_install()`), read optional `BUN_WASM_PROJECT_NPMRC` in `PackageManager.rs`, skip project-scoped `frozenLockfile`/`production`/`dryRun` during `bun x` staging installs, coordinate `bun pm cache rm` with live `bun x` cache/bucket locks and leases, and delegate WASI legacy `TMPDIR` bunx cleanup to retry-safe `clear_legacy_tmp_bunx_entries`. |
 
 [Parent context](bun-patch-series.md).
 

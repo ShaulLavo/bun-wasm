@@ -277,18 +277,34 @@ fn collect_dir_entries(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
 /// (such as Wasmtime 39 `p1::fd_readdir` calling `metadata_hash_at` per entry)
 /// aborts with `ENOENT` because a concurrent peer unlinked a sibling lock/lease
 /// file mid-scan while `dir` itself still exists.
+///
+/// If retries are exhausted while `dir` still exists, returns `ErrorKind::Interrupted`
+/// instead of `ErrorKind::NotFound` so lease/lock callers fail closed and never treat
+/// an inconclusive scan as proof that a lease directory is absent.
 fn read_dir_entries_retrying(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
-    for attempt in 0..32 {
+    for attempt in 0..64 {
         match collect_dir_entries(dir) {
             Ok(entries) => return Ok(entries),
-            Err(err) if err.kind() == io::ErrorKind::NotFound && dir.is_dir() && attempt < 31 => {
-                host::idle(1);
-                continue;
+            Err(err) if err.kind() == io::ErrorKind::NotFound && dir.is_dir() => {
+                if attempt < 63 {
+                    host::idle(1);
+                    continue;
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    format!(
+                        "Directory scan in {} remained inconclusive after retries: {err}",
+                        dir.display()
+                    ),
+                ));
             }
             Err(err) => return Err(err),
         }
     }
-    collect_dir_entries(dir)
+    Err(io::Error::new(
+        io::ErrorKind::Interrupted,
+        format!("Directory scan in {} remained inconclusive", dir.display()),
+    ))
 }
 
 fn max_bakery_generation(dir: &Path, lock_prefix: &str) -> io::Result<u64> {
@@ -1044,6 +1060,97 @@ fn clear_top_level_cache_entries(
         remove_path_no_follow(&entry.path())?;
     }
     Ok(has_bunx)
+}
+
+fn path_absent_no_follow(path: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(path),
+        Err(err) if err.kind() == io::ErrorKind::NotFound
+    )
+}
+
+fn remove_path_no_follow_retrying(path: &Path) -> io::Result<bool> {
+    for attempt in 0..64 {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        let result = if meta.file_type().is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        };
+        match result {
+            Ok(()) => return Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && path_absent_no_follow(path) => {
+                return Ok(false);
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::DirectoryNotEmpty
+                        | io::ErrorKind::Interrupted
+                ) && attempt < 63 =>
+            {
+                host::idle(1);
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Interrupted,
+        format!("Failed to delete {} after retries", path.display()),
+    ))
+}
+
+/// Scan or remove legacy `.bunx-<uid>` / `bunx-<uid>-*` entries inside `tmp_dir`
+/// safely when multiple `bun pm cache rm` callers share a `TMPDIR`.
+/// Returns `Ok(None)` if `tmp_dir` does not exist.
+pub fn clear_legacy_tmp_bunx_entries(
+    tmp_dir: &Path,
+    bunx_root_name: &[u8],
+    prefix: &[u8],
+    dry_run: bool,
+) -> io::Result<Option<(usize, Vec<String>)>> {
+    let entries = match read_dir_entries_retrying(tmp_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let mut deleted = 0usize;
+    let mut matched = Vec::new();
+    for entry in entries {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let name_bytes = name.as_bytes();
+        let is_bunx_root = name_bytes == bunx_root_name;
+        if !is_bunx_root && !name_bytes.starts_with(prefix) {
+            continue;
+        }
+        let path = entry.path();
+        let packages = if is_bunx_root {
+            match read_dir_entries_retrying(&path) {
+                Ok(children) => children.len(),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
+                Err(_) => 1,
+            }
+        } else {
+            1
+        };
+        if dry_run {
+            matched.push(name);
+            deleted += packages;
+            continue;
+        }
+        if remove_path_no_follow_retrying(&path)? {
+            deleted += packages;
+        }
+    }
+    Ok(Some((deleted, matched)))
 }
 
 /// Clear a `bun install` cache directory while coordinating with active `bun x`

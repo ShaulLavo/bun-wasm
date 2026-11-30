@@ -1890,7 +1890,7 @@ async function verifyCacheRmGlobalStoreStagingAndConcurrency(
   target: InstallFixtureTarget,
   directory: string,
   holdBase: string,
-  armNextRegistryPause: () => { reached: Promise<void>; release: () => void },
+  armNextTarballPause: (pkgName: string) => { reached: Promise<void>; release: () => void },
 ) {
   // 1. `bun x` with `[install] globalStore = true` must be self-contained so `bun pm cache rm`
   //    removing `<cache>/links` cannot break a running `bun x` CLI.
@@ -1904,47 +1904,80 @@ async function verifyCacheRmGlobalStoreStagingAndConcurrency(
   writeFileSync(join(gsDir, "go.txt"), "go");
   assert.equal((await gsHold).trim(), "payload:1.0.0");
 
-  // 2. A slow cold `bun x` install paused during tarball download (after opening `<cache>/.tmp`)
-  //    whose staging dir is older than the 10s lock cutoff must survive `bun pm cache rm` via its
-  //    process-lifetime staging lease protecting both `.staging-*` and installer working files.
+  // 2. A slow cold `bun x` install paused during dependency tarball download (after `<cache>/.tmp`
+  //    exists and an earlier package has started extracting) whose staging dir is older than 10s
+  //    must survive `bun pm cache rm` with both `.staging-*` and `<cache>/.tmp` preserved.
   const stagingDir = join(directory, "bunx-staging-cache-rm");
   mkdirSync(stagingDir, { recursive: true });
-  const stagingEnv = { NPM_CONFIG_REGISTRY: holdBase, BUN_INSTALL_CACHE_DIR: "/staging-cache" };
-  const gate = armNextRegistryPause();
-  const coldInstall = runPm(target, stagingDir, ["x", "hold-cli@1.0.0"], stagingEnv);
+  writeFileSync(join(stagingDir, "no-tmp"), "force-cache-dot-tmp-fallback");
+  const stagingEnv = {
+    NPM_CONFIG_REGISTRY: holdBase,
+    BUN_INSTALL_CACHE_DIR: "/staging-cache",
+    TMPDIR: "/no-tmp",
+  };
+  const clearEnv = { NPM_CONFIG_REGISTRY: holdBase, BUN_INSTALL_CACHE_DIR: "/staging-cache" };
+  const gate = armNextTarballPause("dep-leaf");
+  const coldInstall = runPm(target, stagingDir, ["x", "dep-cli@1.0.0"], stagingEnv);
   try {
     await gate.reached;
     const bunxDir = join(stagingDir, "staging-cache/bunx");
+    const tmpCacheDir = join(stagingDir, "staging-cache/.tmp");
     const deadline = Date.now() + 15_000;
     let stagingEntry: string | undefined;
-    while (!stagingEntry) {
+    while (!stagingEntry || !existsSync(tmpCacheDir)) {
       if (existsSync(bunxDir)) {
         stagingEntry = readdirSync(bunxDir).find(name => name.startsWith(".staging-"));
       }
-      if (!stagingEntry) {
-        assert.ok(Date.now() < deadline, "timed out waiting for bunx .staging-* directory");
+      if (!stagingEntry || !existsSync(tmpCacheDir)) {
+        assert.ok(Date.now() < deadline, "timed out waiting for bunx .staging-* and cache .tmp");
         await new Promise(resolveWait => setTimeout(resolveWait, 25));
       }
     }
     const stagingPath = join(bunxDir, stagingEntry);
     const oldTime = new Date(Date.now() - 60_000);
     utimesSync(stagingPath, oldTime, oldTime);
-    await runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv);
+    await runPm(target, stagingDir, ["pm", "cache", "rm"], clearEnv);
     assert.ok(existsSync(stagingPath), "active bunx staging dir must survive bun pm cache rm even when >10s old");
+    assert.ok(existsSync(tmpCacheDir), "active installer cache .tmp must survive bun pm cache rm");
   } finally {
     gate.release();
+    await coldInstall.catch(() => {});
   }
-  assert.equal((await coldInstall).trim(), "payload:1.0.0");
+  assert.equal((await coldInstall).trim(), "1.0.0");
 
   // 3. Concurrent `bun pm cache rm` calls racing on the same cache and idle bunx bucket must all exit 0.
   await Promise.all([
-    runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
-    runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
-    runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
-    runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
+    runPm(target, stagingDir, ["pm", "cache", "rm"], clearEnv),
+    runPm(target, stagingDir, ["pm", "cache", "rm"], clearEnv),
+    runPm(target, stagingDir, ["pm", "cache", "rm"], clearEnv),
+    runPm(target, stagingDir, ["pm", "cache", "rm"], clearEnv),
   ]);
   assert.ok(!existsSync(join(stagingDir, "staging-cache/bunx")), "concurrent cache rm must clear idle bunx dir");
   assert.ok(!existsSync(join(stagingDir, "staging-cache/.tmp")), "concurrent cache rm must clear idle cache .tmp");
+
+  // 4. Concurrent `bun pm cache rm` calls on separate cache roots sharing one `TMPDIR` containing
+  //    legacy `.bunx` / `bunx-*` directories must all exit 0 and clear legacy entries.
+  const sharedTmpDir = join(stagingDir, "shared-tmp");
+  const cacheAEnv = { BUN_INSTALL_CACHE_DIR: "/shared-cache-a", TMPDIR: "/shared-tmp" };
+  const cacheBEnv = { BUN_INSTALL_CACHE_DIR: "/shared-cache-b", TMPDIR: "/shared-tmp" };
+  for (let round = 0; round < 3; round++) {
+    mkdirSync(join(stagingDir, "shared-cache-a/pkg@1.0.0"), { recursive: true });
+    mkdirSync(join(stagingDir, "shared-cache-b/pkg@1.0.0"), { recursive: true });
+    mkdirSync(join(sharedTmpDir, ".bunx/legacy-pkg/nested"), { recursive: true });
+    writeFileSync(join(sharedTmpDir, ".bunx/legacy-pkg/nested/index.js"), "1\n");
+    for (const suffix of ["a", "b", "c"]) {
+      mkdirSync(join(sharedTmpDir, `bunx-old-${suffix}/nested`), { recursive: true });
+      writeFileSync(join(sharedTmpDir, `bunx-old-${suffix}/nested/cli.js`), "2\n");
+    }
+    await Promise.all([
+      runPm(target, stagingDir, ["pm", "cache", "rm"], cacheAEnv),
+      runPm(target, stagingDir, ["pm", "cache", "rm"], cacheBEnv),
+      runPm(target, stagingDir, ["pm", "cache", "rm"], cacheAEnv),
+      runPm(target, stagingDir, ["pm", "cache", "rm"], cacheBEnv),
+    ]);
+    assert.ok(!existsSync(join(sharedTmpDir, ".bunx")), "shared TMPDIR .bunx must be cleared");
+    assert.ok(!existsSync(join(sharedTmpDir, "bunx-old-a")), "shared TMPDIR bunx-* must be cleared");
+  }
 }
 
 async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget, directory: string) {
@@ -1996,8 +2029,8 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
   const holdTags: Record<string, string> = { "hold-cli": "1.0.0", "dep-leaf": "1.0.0", "dep-cli": "1.0.0" };
   const holdPackages = holdVersions.concat(depLeafVersions, [depCliPkg]);
   let holdBase = "";
-  let pendingPause: { notifyReached: () => void; releaseWait: Promise<void> } | null = null;
-  const armNextRegistryPause = () => {
+  let pendingPause: { pkgName: string; notifyReached: () => void; releaseWait: Promise<void> } | null = null;
+  const armNextTarballPause = (pkgName: string) => {
     let notifyReached!: () => void;
     const reached = new Promise<void>(resolveReached => {
       notifyReached = resolveReached;
@@ -2006,7 +2039,7 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
     const releaseWait = new Promise<void>(resolveRelease => {
       release = resolveRelease;
     });
-    pendingPause = { notifyReached, releaseWait };
+    pendingPause = { pkgName, notifyReached, releaseWait };
     return { reached, release };
   };
   const holdServer = createServer((req, res) => {
@@ -2018,7 +2051,7 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
         res.writeHead(200);
         res.end(archive.archive);
       };
-      if (pendingPause && archive.manifest.name === "hold-cli") {
+      if (pendingPause && archive.manifest.name === pendingPause.pkgName) {
         const pause = pendingPause;
         pendingPause = null;
         pause.notifyReached();
@@ -2096,7 +2129,8 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
       assert.equal((await runPm(target, depDir, ["x", "dep-cli@latest"], depEnv)).trim(), "2.0.0");
     }
     await verifyKilledLeaseAndReadOnlyNoInstall(target, directory, holdBase, holdTags);
-    await verifyCacheRmGlobalStoreStagingAndConcurrency(target, directory, holdBase, armNextRegistryPause);
+    holdTags["dep-leaf"] = "1.0.0";
+    await verifyCacheRmGlobalStoreStagingAndConcurrency(target, directory, holdBase, armNextTarballPause);
   } finally {
     holdServer.closeAllConnections();
     await new Promise<void>(resolveClose => holdServer.close(() => resolveClose()));
