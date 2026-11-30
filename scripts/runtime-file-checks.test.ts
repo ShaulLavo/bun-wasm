@@ -74,6 +74,7 @@ test("only audited runtime files opt into process isolation", () => {
     "scripts/spidermonkey-panic-process.test.ts",
     "scripts/wasm-tables.test.ts",
     "scripts/wasm-validation.test.ts",
+    "scripts/workspace-run-conformance.test.ts",
   ]);
   expect(plan.serial).toContain("scripts/spidermonkey-ordinary-fixtures.test.ts");
   expect(plan.serial).toContain("scripts/spidermonkey-loop-controls.test.ts");

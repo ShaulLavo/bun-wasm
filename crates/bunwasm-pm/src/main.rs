@@ -44,7 +44,9 @@ mod wasi_spawn {
     }
 }
 
-pub use cli::{Cli, Command, Error, Result, api, command, package_manager_command};
+pub use cli::{Cli, Command, Error, Result, api, command, package_manager_command, run_command};
+#[cfg(target_os = "wasi")]
+pub use cli::{filter_arg, shell};
 
 use bun_core::Output;
 use bun_install::package_manager_real::Subcommand;
@@ -68,6 +70,7 @@ enum DispatchCommand {
     PatchCommit,
     Dedupe,
     Prune,
+    WorkspaceRun,
 }
 
 fn tick_wasi_event_loop(blocking: bool) {
@@ -296,6 +299,258 @@ fn dispatch(cmd: DispatchCommand, ctx: &mut ContextData) -> Result<()> {
         DispatchCommand::PatchCommit => cli::patch_commit_command::PatchCommitCommand::exec(ctx),
         DispatchCommand::Dedupe => cli::dedupe_command::DedupeCommand::exec(ctx),
         DispatchCommand::Prune => cli::prune_command::PruneCommand::exec(ctx),
+        DispatchCommand::WorkspaceRun => dispatch_workspace_run(ctx),
+    }
+}
+
+#[cfg(target_os = "wasi")]
+fn dispatch_workspace_run(ctx: &mut ContextData) -> Result<()> {
+    if ctx.parallel || ctx.sequential {
+        let Err(err) = cli::multi_run::run(ctx);
+        return Err(err);
+    }
+    let Err(err) = cli::filter_run::run_scripts_with_filter(ctx);
+    Err(err)
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn dispatch_workspace_run(_ctx: &mut ContextData) -> Result<()> {
+    Err(Error::Custom("WorkspaceRunUnsupportedOnHost"))
+}
+
+fn missing_flag_value(name: &str) -> ! {
+    bun_core::pretty_errorln!(
+        "<red>error<r><d>:<r> The argument '{}' requires a value but none was supplied.",
+        name
+    );
+    bun_core::Global::exit(1);
+}
+
+fn parse_elide_lines(raw: &str) -> usize {
+    match raw.parse::<usize>() {
+        Ok(value) => value,
+        Err(_) => {
+            bun_core::pretty_errorln!("<r><red>error<r>: Invalid elide-lines: \"{}\"", raw);
+            bun_core::Global::exit(1);
+        }
+    }
+}
+
+fn push_short_filter_value(tail: &str, next: Option<&String>, ctx: &mut ContextData) -> usize {
+    if !tail.is_empty() {
+        let val = tail.strip_prefix('=').unwrap_or(tail);
+        ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
+        return 1;
+    }
+    let val = next.unwrap_or_else(|| missing_flag_value("-F"));
+    ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
+    2
+}
+
+fn apply_short_workspace_flag(
+    arg: &str,
+    next: Option<&String>,
+    ctx: &mut ContextData,
+) -> Option<usize> {
+    let bytes = arg.strip_prefix('-')?.as_bytes();
+    if bytes.is_empty() || bytes[0] == b'-' {
+        return None;
+    }
+    for (idx, &ch) in bytes.iter().enumerate() {
+        if ch == b'b' {
+            ctx.debug.run_in_bun = true;
+            continue;
+        }
+        if ch == b'F' {
+            let tail = &arg[1 + idx + 1..];
+            return Some(push_short_filter_value(tail, next, ctx));
+        }
+        break;
+    }
+    let is_of_tool = next.is_some_and(|word| tool_args::is_flag_of_tool(word, arg));
+    if !is_of_tool && tool_args::takes_next_argument(arg) {
+        return Some(2);
+    }
+    Some(1)
+}
+
+fn strip_matching_quotes(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2
+        && (bytes[0] == b'"' || bytes[0] == b'\'')
+        && bytes[0] == bytes[bytes.len() - 1]
+    {
+        return &value[1..value.len() - 1];
+    }
+    value
+}
+
+fn long_flag_inline_value<'a>(arg: &'a str, name: &str) -> Option<&'a str> {
+    let rest = arg.strip_prefix(name)?;
+    let first = rest.chars().next()?;
+    if first == '=' {
+        return Some(strip_matching_quotes(&rest[1..]));
+    }
+    if first.is_ascii_whitespace() {
+        return Some(strip_matching_quotes(rest.trim_start()));
+    }
+    None
+}
+
+fn apply_long_workspace_flag(
+    arg: &str,
+    next: Option<&String>,
+    ctx: &mut ContextData,
+    cwd_override: &mut Option<String>,
+) -> Option<usize> {
+    if let Some(val) = long_flag_inline_value(arg, "--filter") {
+        ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
+        return Some(1);
+    }
+    if arg == "--filter" {
+        let val = next.unwrap_or_else(|| missing_flag_value("--filter"));
+        ctx.filters.push(val.as_bytes().to_vec().into_boxed_slice());
+        return Some(2);
+    }
+    if let Some(val) = long_flag_inline_value(arg, "--elide-lines") {
+        if !val.is_empty() {
+            ctx.bundler_options.elide_lines = Some(parse_elide_lines(val));
+        }
+        return Some(1);
+    }
+    if arg == "--elide-lines" {
+        let val = next.unwrap_or_else(|| missing_flag_value("--elide-lines"));
+        if !val.is_empty() {
+            ctx.bundler_options.elide_lines = Some(parse_elide_lines(val));
+        }
+        return Some(2);
+    }
+    if let Some(val) = long_flag_inline_value(arg, "--cwd") {
+        *cwd_override = Some(val.to_owned());
+        return Some(1);
+    }
+    if arg == "--cwd" {
+        let val = next.unwrap_or_else(|| missing_flag_value("--cwd"));
+        *cwd_override = Some(val.clone());
+        return Some(2);
+    }
+    if let Some(val) = long_flag_inline_value(arg, "--env-file") {
+        ctx.args
+            .env_files
+            .push(val.as_bytes().to_vec().into_boxed_slice());
+        return Some(1);
+    }
+    if arg == "--env-file" {
+        let val = next.unwrap_or_else(|| missing_flag_value("--env-file"));
+        ctx.args
+            .env_files
+            .push(val.as_bytes().to_vec().into_boxed_slice());
+        return Some(2);
+    }
+    match arg {
+        "--workspaces" => ctx.workspaces = true,
+        "--parallel" => ctx.parallel = true,
+        "--sequential" => ctx.sequential = true,
+        "--no-exit-on-error" => ctx.no_exit_on_error = true,
+        "--if-present" => ctx.if_present = true,
+        "--silent" => ctx.debug.silent = true,
+        "--bun" => ctx.debug.run_in_bun = true,
+        "--no-env-file" => ctx.args.disable_default_env_files = true,
+        _ => return None,
+    }
+    Some(1)
+}
+
+fn push_after_double_dash(rest: &[String], ctx: &mut ContextData) {
+    let Some((first, tail)) = rest.split_first() else {
+        return;
+    };
+    ctx.positionals
+        .push(first.as_bytes().to_vec().into_boxed_slice());
+    let tail = if tail.first().map(String::as_str) == Some("--") {
+        &tail[1..]
+    } else {
+        tail
+    };
+    for arg in tail {
+        ctx.passthrough
+            .push(arg.as_bytes().to_vec().into_boxed_slice());
+    }
+}
+
+fn push_script_passthrough(arg: &str, saw_double_dash: &mut bool, ctx: &mut ContextData) {
+    if !*saw_double_dash && ctx.passthrough.is_empty() && arg == "--" {
+        *saw_double_dash = true;
+        return;
+    }
+    ctx.passthrough
+        .push(arg.as_bytes().to_vec().into_boxed_slice());
+}
+
+fn parse_workspace_run_args(args: &[String], ctx: &mut ContextData) {
+    let mut cwd_override: Option<String> = None;
+    let is_run_command = tool_args::first_raw_non_flag(args) == Some("run");
+    let mut saw_run = false;
+    let mut saw_script = false;
+    let mut saw_double_dash = false;
+    let mut at = 0;
+
+    while let Some(arg) = args.get(at) {
+        let s = arg.as_str();
+        if saw_script {
+            push_script_passthrough(s, &mut saw_double_dash, ctx);
+            at += 1;
+            continue;
+        }
+        if s == "--" {
+            push_after_double_dash(&args[at + 1..], ctx);
+            break;
+        }
+        if let Some(step) = apply_long_workspace_flag(s, args.get(at + 1), ctx, &mut cwd_override) {
+            at += step;
+            continue;
+        }
+        if let Some(step) = apply_short_workspace_flag(s, args.get(at + 1), ctx) {
+            at += step;
+            continue;
+        }
+        if s.starts_with('-') {
+            at += if tool_args::takes_next_argument(s) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        ctx.positionals
+            .push(s.as_bytes().to_vec().into_boxed_slice());
+        if s == "run" && is_run_command && !saw_run {
+            saw_run = true;
+        } else {
+            saw_script = true;
+        }
+        at += 1;
+    }
+
+    if let Some(dir) = cwd_override {
+        if let Err(err) = std::env::set_current_dir(&dir) {
+            bun_core::pretty_errorln!(
+                "<r><red>error<r>: Failed to change directory to \"{}\": {}",
+                dir,
+                err
+            );
+            bun_core::Global::exit(1);
+        }
+        if let Ok(resolved) = std::env::current_dir() {
+            // SAFETY: single-threaded WASI startup before spawning any child tasks.
+            unsafe {
+                std::env::set_var("PWD", &resolved);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd_bytes = cwd.to_string_lossy().into_owned().into_bytes();
+        ctx.args.absolute_working_dir = Some(cwd_bytes.into_boxed_slice());
     }
 }
 
@@ -331,11 +586,18 @@ fn main() {
         .skip(1)
         .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
         .collect();
-    let Some((word, normalized)) = tool_args::normalize_pm_args(&args) else {
-        eprintln!("error: unsupported package-manager subcommand");
-        std::process::exit(2);
-    };
-    let Some(cmd) = dispatch_command_for(word, &normalized) else {
+    let (cmd, is_workspace_run) = if tool_args::is_workspace_run_command(&args) {
+        (DispatchCommand::WorkspaceRun, true)
+    } else if let Some((word, normalized)) = tool_args::normalize_pm_args(&args) {
+        let Some(cmd) = dispatch_command_for(word, &normalized) else {
+            eprintln!("error: unsupported package-manager subcommand");
+            std::process::exit(2);
+        };
+        if normalized.as_slice() != args.as_slice() {
+            install_normalized_argv(argv0, &normalized);
+        }
+        (cmd, false)
+    } else {
         eprintln!("error: unsupported package-manager subcommand");
         std::process::exit(2);
     };
@@ -345,12 +607,11 @@ fn main() {
     unsafe {
         libc::atexit(cleanup_on_exit);
     }
-    if normalized.as_slice() != args.as_slice() {
-        install_normalized_argv(argv0, &normalized);
-    }
     let initial_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
-    let _ephemeral_cache =
-        EphemeralCacheGuard::maybe_enter(!is_cache_management_command(cmd), &initial_cwd);
+    let _ephemeral_cache = EphemeralCacheGuard::maybe_enter(
+        !is_workspace_run && !is_cache_management_command(cmd),
+        &initial_cwd,
+    );
 
     let log_ptr = Cli::init_log();
     let mut ctx = ContextData {
@@ -358,6 +619,9 @@ fn main() {
         log: log_ptr,
         ..Default::default()
     };
+    if is_workspace_run {
+        parse_workspace_run_args(&args, &mut ctx);
+    }
 
     let outcome = dispatch(cmd, &mut ctx);
     wasi_http::close_all();

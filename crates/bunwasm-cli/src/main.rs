@@ -780,6 +780,173 @@ fn direct_file(file: &str) -> String {
         .into_owned()
 }
 
+fn take_eval_code(
+    is_print: bool,
+    inline: Option<&str>,
+    rest: &mut std::vec::IntoIter<String>,
+) -> Result<String, &'static str> {
+    if let Some(text) = inline {
+        return Ok(text.to_owned());
+    }
+    rest.next().ok_or(if is_print {
+        "--print requires code"
+    } else {
+        "--eval requires code"
+    })
+}
+
+fn eval_command(
+    is_print: bool,
+    code: String,
+    args: Vec<String>,
+    conditions: Vec<String>,
+    exec_argv: Vec<String>,
+    flags: RunFlags,
+) -> Command {
+    if is_print {
+        let wrapped = format!(
+            "const __bunwasm_print = await (0, eval)({code:?}); \
+             console.log(typeof __bunwasm_print === 'string' ? __bunwasm_print : Bun.inspect(__bunwasm_print));"
+        );
+        return run_command(
+            Entry::Eval(wrapped),
+            Vec::new(),
+            conditions,
+            exec_argv,
+            flags,
+        );
+    }
+    run_command(Entry::Eval(code), args, conditions, exec_argv, flags)
+}
+
+fn takes_value_arg(flag: &str) -> bool {
+    matches!(flag, "--cwd" | "--eval" | "--print") || tool_args::takes_next_argument(flag)
+}
+
+fn has_entry_operand(args: &[String]) -> bool {
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        let s = arg.as_str();
+        if s == "--" {
+            return args.get(at + 1).is_some();
+        }
+        if s == "-" || !s.starts_with('-') {
+            return true;
+        }
+        at += 1 + usize::from(takes_value_arg(s));
+    }
+    false
+}
+
+fn resolve_eval_or_print_arg(
+    arg: String,
+    spec: (bool, Option<&str>),
+    after_run: bool,
+    rest: &mut std::vec::IntoIter<String>,
+    exec_argv: &mut Vec<String>,
+) -> Option<Result<(bool, String), String>> {
+    let (is_print, inline) = spec;
+    let skip_count = usize::from(inline.is_none());
+    let remaining = rest.as_slice().get(skip_count..).unwrap_or_default();
+    if after_run && has_entry_operand(remaining) {
+        if inline.is_some() {
+            exec_argv.push(arg);
+            return None;
+        }
+        let Some(v) = rest.next() else {
+            return Some(Err(format!("{arg} requires a value")));
+        };
+        exec_argv.push(arg);
+        exec_argv.push(v);
+        return None;
+    }
+    match take_eval_code(is_print, inline, rest) {
+        Ok(code) => Some(Ok((is_print, code))),
+        Err(message) => Some(Err(message.to_owned())),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum InfoFlag {
+    Revision,
+    Version,
+    Help,
+}
+
+fn run_info_flag(flag: InfoFlag) -> Command {
+    match flag {
+        InfoFlag::Help => print!("{HELP}"),
+        InfoFlag::Version => println!("{}", bunwasm_runtime::BUN_VERSION),
+        InfoFlag::Revision => {
+            let short =
+                &bunwasm_runtime::BUN_REVISION[..bunwasm_runtime::BUN_REVISION.len().min(9)];
+            println!("{}+{short}", bunwasm_runtime::BUN_VERSION);
+        }
+    }
+    Command::Exit(0)
+}
+
+fn trailing_info_flag(args: &[String]) -> Option<InfoFlag> {
+    let mut found: Option<InfoFlag> = None;
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        let s = arg.as_str();
+        if s == "--" || s == "-" || !s.starts_with('-') {
+            break;
+        }
+        if matches!(s, "-h" | "--help") {
+            return Some(InfoFlag::Help);
+        }
+        if matches!(s, "-v" | "--version") {
+            found = Some(InfoFlag::Version);
+            at += 1;
+            continue;
+        }
+        if s == "--revision" {
+            found.get_or_insert(InfoFlag::Revision);
+            at += 1;
+            continue;
+        }
+        if let Some(ch) = tool_args::short_version_or_help(s) {
+            if ch == b'h' {
+                return Some(InfoFlag::Help);
+            }
+            found = Some(InfoFlag::Version);
+        }
+        at += 1 + usize::from(takes_value_arg(s));
+    }
+    found
+}
+
+fn resolve_info_flag(initial: InfoFlag, flag: &str, rest: &[String]) -> InfoFlag {
+    if initial == InfoFlag::Help {
+        return InfoFlag::Help;
+    }
+    let after_value = rest
+        .get(usize::from(takes_value_arg(flag))..)
+        .unwrap_or_default();
+    trailing_info_flag(after_value).map_or(initial, |later| initial.max(later))
+}
+
+fn finish_eval_outcome(
+    outcome: Result<(bool, String), String>,
+    rest: std::vec::IntoIter<String>,
+    conditions: Vec<String>,
+    exec_argv: Vec<String>,
+    flags: RunFlags,
+) -> Command {
+    match outcome {
+        Ok((is_print, code)) => {
+            if let Some(info) = trailing_info_flag(rest.as_slice()) {
+                return run_info_flag(info);
+            }
+            let tail = if is_print { Vec::new() } else { rest.collect() };
+            eval_command(is_print, code, tail, conditions, exec_argv, flags)
+        }
+        Err(message) => usage_error(&message),
+    }
+}
+
 fn parse_command(args: Vec<String>, run_file: bool) -> Command {
     parse_command_with_flags(
         args,
@@ -870,29 +1037,25 @@ fn parse_command_with_flags(
             }
             "--watch" => return usage_error("--watch restart mode is not supported in bun-wasm"),
             "-v" | "--version" => {
-                println!("{}", bunwasm_runtime::BUN_VERSION);
-                return Command::Exit(0);
+                return run_info_flag(resolve_info_flag(
+                    InfoFlag::Version,
+                    arg.as_str(),
+                    rest.as_slice(),
+                ));
             }
             "--revision" => {
-                let short =
-                    &bunwasm_runtime::BUN_REVISION[..bunwasm_runtime::BUN_REVISION.len().min(9)];
-                println!("{}+{short}", bunwasm_runtime::BUN_VERSION);
-                return Command::Exit(0);
+                return run_info_flag(resolve_info_flag(
+                    InfoFlag::Revision,
+                    arg.as_str(),
+                    rest.as_slice(),
+                ));
             }
-            "-h" | "--help" | "help" => {
-                print!("{HELP}");
-                return Command::Exit(0);
-            }
+            "-h" | "--help" | "help" => return run_info_flag(InfoFlag::Help),
             // After `run`, these flags and their values are kept in process.execArgv, as Bun does,
             // when an entry file follows (`bun run -e CODE -b entry.ts`). With nothing after them
             // they still evaluate CODE.
             "-e" | "--eval" | "-p" | "--print"
-                if after_run
-                    && rest
-                        .as_slice()
-                        .iter()
-                        .skip(1)
-                        .any(|next| next == "-" || !next.starts_with('-')) =>
+                if after_run && has_entry_operand(rest.as_slice().get(1..).unwrap_or_default()) =>
             {
                 let Some(value) = rest.next() else {
                     return usage_error(&format!("{arg} requires a value"));
@@ -905,29 +1068,40 @@ fn parse_command_with_flags(
                 let Some(code) = rest.next() else {
                     return usage_error("--eval requires code");
                 };
-                return run_command(
-                    Entry::Eval(code),
-                    rest.collect(),
-                    conditions,
-                    exec_argv,
-                    flags,
-                );
+                if let Some(info) = trailing_info_flag(rest.as_slice()) {
+                    return run_info_flag(info);
+                }
+                return eval_command(false, code, rest.collect(), conditions, exec_argv, flags);
             }
             "-p" | "--print" => {
                 let Some(code) = rest.next() else {
                     return usage_error("--print requires code");
                 };
-                let wrapped = format!(
-                    "const __bunwasm_print = await (0, eval)({code:?}); \
-                     console.log(typeof __bunwasm_print === 'string' ? __bunwasm_print : Bun.inspect(__bunwasm_print));"
-                );
-                return run_command(
-                    Entry::Eval(wrapped),
-                    Vec::new(),
-                    conditions,
-                    exec_argv,
-                    flags,
-                );
+                if let Some(info) = trailing_info_flag(rest.as_slice()) {
+                    return run_info_flag(info);
+                }
+                return eval_command(true, code, Vec::new(), conditions, exec_argv, flags);
+            }
+            _ if let Some(ch) = tool_args::short_version_or_help(arg.as_str()) => {
+                let initial = if ch == b'v' {
+                    InfoFlag::Version
+                } else {
+                    InfoFlag::Help
+                };
+                return run_info_flag(resolve_info_flag(initial, arg.as_str(), rest.as_slice()));
+            }
+            _ if let Some((is_print, inline)) = tool_args::eval_or_print(arg.as_str()) => {
+                let inline_owned = inline.map(str::to_owned);
+                let Some(outcome) = resolve_eval_or_print_arg(
+                    arg,
+                    (is_print, inline_owned.as_deref()),
+                    after_run,
+                    &mut rest,
+                    &mut exec_argv,
+                ) else {
+                    continue;
+                };
+                return finish_eval_outcome(outcome, rest, conditions, exec_argv, flags);
             }
             "lint" | "fmt" | "check" => return Command::Lint,
             "test" => {
@@ -1250,5 +1424,62 @@ mod tests {
         };
         assert_eq!(script_args, ["--experimental-stream-iter"]);
         assert!(!as_script_arg.experimental_stream_iter);
+    }
+
+    #[test]
+    fn eval_and_print_honor_trailing_help_and_version_before_positionals() {
+        let trailing_cases: [(&[&str], Option<InfoFlag>); 14] = [
+            (&["-h", "check"], Some(InfoFlag::Help)),
+            (&["-v"], Some(InfoFlag::Version)),
+            (&["--revision"], Some(InfoFlag::Revision)),
+            (&["--revision", "-v"], Some(InfoFlag::Version)),
+            (&["--conditions", "custom", "-h"], Some(InfoFlag::Help)),
+            (&["-bvh"], Some(InfoFlag::Help)),
+            (&["--eval", "-h"], None),
+            (&["--print", "-h"], None),
+            (&["--eval=2+2", "-h"], Some(InfoFlag::Help)),
+            (&["-vp", "-h"], Some(InfoFlag::Version)),
+            (&["-vp", "2+2", "-h"], Some(InfoFlag::Help)),
+            (&["-ve", "-h"], Some(InfoFlag::Version)),
+            (&["-bvp2+2", "-h"], Some(InfoFlag::Help)),
+            (&["--", "-h"], None),
+        ];
+        for (argv, expected) in trailing_cases {
+            let args: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
+            assert_eq!(trailing_info_flag(&args), expected, "{argv:?}");
+        }
+        assert_eq!(
+            resolve_info_flag(InfoFlag::Version, "-vp", &["-h".into()]),
+            InfoFlag::Version
+        );
+        assert_eq!(
+            resolve_info_flag(InfoFlag::Version, "-vp", &["2+2".into(), "-h".into()]),
+            InfoFlag::Help
+        );
+        assert_eq!(
+            resolve_info_flag(InfoFlag::Version, "-v", &["--eval".into(), "-h".into()]),
+            InfoFlag::Version
+        );
+        assert_eq!(
+            resolve_info_flag(
+                InfoFlag::Version,
+                "-v",
+                &["--eval".into(), "2+2".into(), "-h".into()]
+            ),
+            InfoFlag::Help
+        );
+        let eval_cases: [&[&str]; 5] = [
+            &["-pa", "--", "-h"],
+            &["-p1+1", "lint", "--help"],
+            &["-p", "-h"],
+            &["-p1+1", "--eval", "-h"],
+            &["-e", "1+1", "--conditions", "-h"],
+        ];
+        for argv in eval_cases {
+            let args: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
+            let Command::Run(Entry::Eval(_), ..) = parse_command(args, false) else {
+                panic!("expected Entry::Eval for {argv:?}");
+            };
+        }
     }
 }

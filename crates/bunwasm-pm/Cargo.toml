@@ -36,6 +36,7 @@ bun_picohttp = { path = "../../vendor/bun/src/picohttp" }
 bun_ptr = { path = "../../vendor/bun/src/ptr" }
 bun_resolver = { path = "../../vendor/bun/src/resolver" }
 bun_semver = { path = "../../vendor/bun/src/semver" }
+bun_shell_parser = { path = "../../vendor/bun/src/shell_parser" }
 bun_spawn = { path = "../../vendor/bun/src/spawn" }
 bun_sys = { path = "../../vendor/bun/src/sys" }
 bun_threading = { path = "../../vendor/bun/src/threading" }
@@ -49,6 +50,7 @@ flate2 = "1"
 getrandom = "0.3"
 libc = "0.2"
 regex-automata = "0.4"
+scopeguard = "1"
 serde_json = "1"
 strum = { version = "0.26", features = ["derive"] }
 tar = "0.4"
@@ -78,5 +80,6 @@ ignored = [
     "bun_wyhash",
     "const_format",
     "getrandom",
+    "scopeguard",
     "strum",
 ]

@@ -20,6 +20,7 @@ static KEEP_HOST_SLOTS: extern "C" fn() -> *mut host::HostSlots = host::bun_wasm
 
 fn main() {
     bunwasm_glue::init();
+    bun_core::Output::stdio::init();
     if let Ok(pwd) = std::env::var("PWD") {
         let _ = std::env::set_current_dir(&pwd);
     }

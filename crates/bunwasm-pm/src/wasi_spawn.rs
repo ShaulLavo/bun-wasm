@@ -1,10 +1,11 @@
 //! WASI `bun_spawn` backend wired to Waffle / `runtime_proc` imports.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::ffi::{CStr, c_char};
 use std::collections::BTreeMap;
 
 use bun_errno::SystemErrno;
+use bun_io::pipe_reader::PosixBufferedReader;
 use bun_spawn::process::{
     Argv, Envp, Exited, PosixSpawnOptions, PosixSpawnResult, PosixStdio, Process, Status,
     rusage_zeroed,
@@ -16,25 +17,138 @@ use serde_json::json;
 use crate::host;
 
 const EAGAIN_NEG: i32 = -6;
+const MAX_PIPE_READ_BYTES: usize = 64 * 1024;
 
 thread_local! {
     static WATCHED: RefCell<Vec<*mut Process>> = const { RefCell::new(Vec::new()) };
+    static WATCHED_PIPES: RefCell<Vec<(*mut PosixBufferedReader, Fd)>> = const { RefCell::new(Vec::new()) };
     static DRAIN_FDS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    static PIPE_READ_PROGRESSED: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn has_pending() -> bool {
     WATCHED.with(|list| !list.borrow().is_empty())
+        || WATCHED_PIPES.with(|list| !list.borrow().is_empty())
 }
 
 pub fn tick(blocking: bool) -> bool {
     let mut progressed = drain_discarded();
+    progressed |= poll_watched_pipes();
     progressed |= poll_watched();
     if !progressed && blocking && has_pending() {
-        let _ = host::proc_poll(&[], 25);
+        let subs = build_poll_subscriptions();
+        let _ = host::proc_poll(&subs, 25);
         progressed |= drain_discarded();
+        progressed |= poll_watched_pipes();
         progressed |= poll_watched();
     }
     progressed
+}
+
+fn build_poll_subscriptions() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    WATCHED_PIPES.with(|cell| {
+        for &(_, fd) in cell.borrow().iter() {
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&(fd.native() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+        }
+    });
+    DRAIN_FDS.with(|cell| {
+        for &fd in cell.borrow().iter() {
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&(fd as u32).to_le_bytes());
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+        }
+    });
+    WATCHED.with(|cell| {
+        for &proc_ptr in cell.borrow().iter() {
+            // SAFETY: registered by `__bun_wasi_process_watch`; stays live until exit.
+            let pid = unsafe { (*proc_ptr).pid };
+            bytes.extend_from_slice(&2u32.to_le_bytes());
+            bytes.extend_from_slice(&(pid as u32).to_le_bytes());
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+        }
+    });
+    bytes
+}
+
+fn unwatch_pipe(reader: *mut PosixBufferedReader) {
+    WATCHED_PIPES.with(|cell| {
+        cell.borrow_mut().retain(|(r, _)| *r != reader);
+    });
+}
+
+fn poll_watched_pipes() -> bool {
+    let snapshot: Vec<(*mut PosixBufferedReader, Fd)> =
+        WATCHED_PIPES.with(|cell| cell.borrow().clone());
+    if snapshot.is_empty() {
+        return false;
+    }
+    let mut progressed = false;
+    for (reader, _fd) in snapshot {
+        let still_watched =
+            WATCHED_PIPES.with(|cell| cell.borrow().iter().any(|(r, _)| *r == reader));
+        if !still_watched {
+            continue;
+        }
+        // SAFETY: `reader` is still registered in `WATCHED_PIPES`, so it has not
+        // been closed, unwatched, or dropped yet.
+        if unsafe { (*reader).is_done() } {
+            unwatch_pipe(reader);
+            continue;
+        }
+        PIPE_READ_PROGRESSED.with(|flag| flag.set(false));
+        // SAFETY: `reader` is live; `read` may invoke callbacks that unwatch it.
+        unsafe { PosixBufferedReader::read(reader) };
+        if PIPE_READ_PROGRESSED.with(Cell::get) {
+            progressed = true;
+        }
+    }
+    progressed
+}
+
+#[unsafe(no_mangle)]
+pub fn __bun_wasi_pipe_read(fd: Fd, buf: &mut [u8]) -> bun_sys::Result<usize> {
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    let want = buf.len().min(MAX_PIPE_READ_BYTES);
+    match host::proc_read(fd.native(), want) {
+        Ok(bytes) => {
+            let len = bytes.len().min(buf.len());
+            buf[..len].copy_from_slice(&bytes[..len]);
+            PIPE_READ_PROGRESSED.with(|flag| flag.set(true));
+            Ok(len)
+        }
+        Err(EAGAIN_NEG) => Err(bun_sys::Error::retry().with_fd(fd)),
+        Err(code) => {
+            PIPE_READ_PROGRESSED.with(|flag| flag.set(true));
+            Err(wasi_neg_errno_to_sys(code).with_fd(fd))
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub fn __bun_wasi_pipe_watch(reader: *mut PosixBufferedReader, fd: Fd) {
+    WATCHED_PIPES.with(|cell| {
+        let mut list = cell.borrow_mut();
+        if let Some(entry) = list.iter_mut().find(|(r, _)| *r == reader) {
+            entry.1 = fd;
+            return;
+        }
+        list.push((reader, fd));
+    });
+}
+
+#[unsafe(no_mangle)]
+pub fn __bun_wasi_pipe_unwatch(reader: *mut PosixBufferedReader) {
+    unwatch_pipe(reader);
+}
+
+#[unsafe(no_mangle)]
+pub fn __bun_wasi_pipe_close(fd: Fd) {
+    host::proc_close(fd.native());
 }
 
 fn drain_discarded() -> bool {
