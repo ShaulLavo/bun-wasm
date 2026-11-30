@@ -128,6 +128,10 @@ try {
   write("fresh-app/pair.js", "export const who = 'lower';\n");
   assert.equal(Bun.resolveSync("./Pair.js", freshFrom), join(root, "fresh-app/Pair.js"));
   assert.equal(Bun.resolveSync("./pair.js", freshFrom), join(root, "fresh-app/pair.js"));
+  // Double-slash referrers do not loop on missing bare packages or `#imports` aliases
+  const doubleSlashFrom = `/${freshFrom}`;
+  assert.throws(() => Bun.resolveSync("missing-double-slash-pkg", doubleSlashFrom));
+  assert.throws(() => Bun.resolveSync("#missing-double-slash-alias", doubleSlashFrom));
   console.log("case rename and file-to-dir replacement: ok");
 
   // 3c. Retargeting a directory symlink updates cached child realpaths while the old target still exists
@@ -186,7 +190,7 @@ try {
   }
   console.log("tsconfig paths precedence with plugin: ok");
 
-  // 4. Repeated invalidation, manifest edits, and saturated case-only renames keep linear memory bounded
+  // 4. Repeated invalidation, manifest edits, and multi-spelling renames keep linear memory bounded
   const pkgCount = 30;
   for (let i = 0; i < pkgCount; i += 1) {
     write(`mem-app/node_modules/p-${i}/package.json`, JSON.stringify({ name: `p-${i}`, main: "./index.js" }));
@@ -197,20 +201,20 @@ try {
   for (let i = 0; i < pkgCount; i += 1) {
     assert.equal(Bun.resolveSync(`p-${i}`, memFrom), join(root, `mem-app/node_modules/p-${i}/index.js`));
   }
-  const caseCount = 100;
+  // Cycle 250 files across 12 distinct case spellings (3,000 total distinct names)
+  // after warming up once to prove Entry and path allocations are reclaimed on refresh.
+  const caseCount = 250;
+  const prefixes = [
+    "Case", "case", "CAse", "caSe", "CaSe", "cAsE",
+    "CASe", "cASE", "CasE", "cAse", "caSE", "CASE",
+  ];
   for (let i = 0; i < caseCount; i += 1) {
-    write(`mem-app/cases/Case${i}.ts`, `export const v = ${i};\n`);
+    write(`mem-app/cases/${prefixes[0]}${i}.ts`, `export const v = ${i};\n`);
   }
-  // Saturate the retired-entry cache with 4,200 deleted seed files before toggling case names.
-  const seedCount = 4200;
-  for (let i = 0; i < seedCount; i += 1) {
-    write(`mem-app/cases/seed-${i}.ts`, "");
-  }
-  assert.equal(Bun.resolveSync("./cases/Case0.ts", memFrom), join(root, "mem-app/cases/Case0.ts"));
-  for (let i = 0; i < seedCount; i += 1) {
-    rmSync(join(root, `mem-app/cases/seed-${i}.ts`));
-  }
-  assert.equal(Bun.resolveSync("./cases/Case0.ts", memFrom), join(root, "mem-app/cases/Case0.ts"));
+  assert.equal(
+    Bun.resolveSync(`./cases/${prefixes[0]}0.ts`, memFrom),
+    join(root, `mem-app/cases/${prefixes[0]}0.ts`),
+  );
   const rssAfterWarmup = process.memoryUsage().rss;
   for (let iter = 0; iter < 120; iter += 1) {
     write("mem-app/unrelated.txt", `iter-${iter}`);
@@ -218,18 +222,20 @@ try {
       Bun.resolveSync(`p-${i}`, memFrom);
     }
   }
-  let upper = true;
-  for (let round = 0; round < 40; round += 1) {
+  let spelling = 0;
+  for (let round = 0; round < 60; round += 1) {
+    const nextSpelling = (spelling + 1) % prefixes.length;
     for (let i = 0; i < caseCount; i += 1) {
-      const fromName = upper ? `Case${i}.ts` : `case${i}.ts`;
-      const toName = upper ? `case${i}.ts` : `Case${i}.ts`;
-      renameSync(join(root, `mem-app/cases/${fromName}`), join(root, `mem-app/cases/${toName}`));
+      renameSync(
+        join(root, `mem-app/cases/${prefixes[spelling]}${i}.ts`),
+        join(root, `mem-app/cases/${prefixes[nextSpelling]}${i}.ts`),
+      );
     }
-    upper = !upper;
-    const prefix = upper ? "Case" : "case";
+    spelling = nextSpelling;
+    const idx = round % caseCount;
     assert.equal(
-      Bun.resolveSync(`./cases/${prefix}${round % caseCount}.ts`, memFrom),
-      join(root, `mem-app/cases/${prefix}${round % caseCount}.ts`),
+      Bun.resolveSync(`./cases/${prefixes[spelling]}${idx}.ts`, memFrom),
+      join(root, `mem-app/cases/${prefixes[spelling]}${idx}.ts`),
     );
   }
   const rssDelta = process.memoryUsage().rss - rssAfterWarmup;

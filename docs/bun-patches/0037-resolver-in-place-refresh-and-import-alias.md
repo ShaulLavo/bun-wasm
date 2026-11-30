@@ -15,34 +15,36 @@ Two small upstream hooks are needed without duplicating resolver logic:
 
 1. **Isolated refreshable resolver (`RefreshableResolver`)**:
    Ordinary `Resolver` instances keep using the process-global, append-only
-   `DirInfo` singleton and `intern_package_json` arena so all existing `&'static`
-   `PackageJSON`/`TSConfigJSON` references remain valid for the life of the
-   process (including across re-entrant `Bun.build` plugin callbacks).
+   `DirInfo`, `EntriesOptionMap`, `EntryStore`, `FilenameStore`, and
+   `intern_package_json` singletons so all existing `&'static` `PackageJSON` /
+   `TSConfigJSON` / `Entry` references remain valid for the life of the process
+   (including across re-entrant `Bun.build` plugin callbacks).
    `RefreshableResolver` (`src/resolver/resolver.rs`, re-exported from
-   `src/resolver/lib.rs`) allocates its own private, droppable `DirInfo::HashMap`
-   (`DirInfo::new_owned_map` / `DirInfo.owner_map` in `src/resolver/dir_info.rs`)
-   and exposes only owned/`Copy` snapshot methods (`resolve_owned`,
-   `resolve_owned_with_override`, `package_module_type`, `bump_generation`) —
-   never `DirInfoRef` or `&'static` manifest borrows. Monotonic `u64`
-   generation tracking (`GLOBAL_RESOLVER_GENERATION` + thread-local
-   `ACTIVE_FULL_GENERATION` in `src/resolver/lib.rs`, `DirEntry.full_generation`
-   and `dir_entry::Err.full_generation` in `src/resolver/fs.rs`, and
+   `src/resolver/lib.rs`) allocates its own private, droppable
+   `DirInfo::HashMap` (`DirInfo::new_owned_map` / `DirInfo.owner_map` in
+   `src/resolver/dir_info.rs`), its own private, droppable `EntriesOptionMap`
+   (`new_owned_entries_map` in `src/resolver/lib.rs`), and a per-generation
+   `ephemeral_strings` arena cleared on `bump_generation()`, exposing only
+   owned/`Copy` snapshot methods (`resolve_owned`, `resolve_owned_with_override`,
+   `package_module_type`, `bump_generation`) — never `DirInfoRef`, `EntryLookup`,
+   or `&'static` manifest borrows. Inside `ActiveRefreshScopeGuard`, `DirEntry`
+   owns its `Box<Entry>` slots and `>31`-byte basename buffers (`owned_entries`
+   / `owned_strings` in `src/resolver/fs.rs`), dropping and reclaiming every
+   slot on refresh, directory error, or resolver drop with zero `EntryStore` or
+   `FilenameStore` growth regardless of how many distinct names cycle through a
+   directory. Monotonic `u64` generation tracking (`GLOBAL_RESOLVER_GENERATION`,
+   `DirEntry.full_generation`, `dir_entry::Err.full_generation`, and
    `DirInfo.generation` + `Flags::Missing`) refreshes stale `DirInfo`,
    `DirEntry`, and cached `EntriesOption::Err` slots in place without `u16::MAX`
-   wrap-around, preserves slots across delete/recreate and file/directory
-   transitions, disambiguates coexisting case-differing entries on case-sensitive
-   filesystems via `DirEntry.case_collisions`, requires exact-case basename
-   equality before reusing an `Entry` slot across a rename (recycling displaced
-   slots in a FIFO-evicting `DirEntry.retired_entries` pool scaled to the
-   directory's live size so alternating case renames stay memory-bounded even
-   after cache saturation), re-stats entries with a cached symlink target on
-   refresh while reusing unchanged interned symlink paths so retargeting a
-   directory symlink updates child realpaths without growing `FilenameStore`,
-   uses a recycled temporary `Log` in `parse_tsconfig` so `tsconfig.json` and
-   `extends` chains do not grow `dirname_store`, reuses unchanged `PackageJSON`
-   parses (`src/resolver/package_json.rs`), overwrites changed `PackageJSON`
-   boxes in place, and frees replaced or dropped `PackageJSON` and `TSConfigJSON`
-   boxes cleanly.
+   wrap-around, deduplicates ancestor-queue slots and guards `dir_info_uncached`
+   against self-parent cycles on unnormalized paths such as `//app`,
+   disambiguates coexisting case-differing entries on case-sensitive filesystems
+   via `DirEntry.case_collisions`, uses a recycled temporary `Log` in
+   `parse_tsconfig` so `tsconfig.json` and `extends` chains do not grow
+   `dirname_store`, reuses unchanged `PackageJSON` parses
+   (`src/resolver/package_json.rs`), overwrites changed `PackageJSON` boxes in
+   place, and frees replaced or dropped `PackageJSON` and `TSConfigJSON` boxes
+   cleanly.
 2. **In-band `#imports` external override hook
    (`resolve_owned_with_override`)**:
    `RefreshableResolver::resolve_owned_with_override` (`src/resolver/resolver.rs`)
@@ -57,7 +59,7 @@ Two small upstream hooks are needed without duplicating resolver logic:
 
 | Patch or source | Class | Change |
 | --- | --- | --- |
-| [0037](#0037-in-place-resolver-refresh-and-package-import-alias-helpers) | Host feature | Add isolated `RefreshableResolver` with private droppable `DirInfo` cache, monotonic `u64` in-place refresh for `DirInfo`/`DirEntry`/`EntriesOption::Err`, exact-case collision disambiguation and FIFO-evicting `Entry` reuse, recycled `parse_tsconfig`, and in-band `load_as_package_imports` override hook. |
+| [0037](#0037-in-place-resolver-refresh-and-package-import-alias-helpers) | Host feature | Add isolated `RefreshableResolver` with private droppable `DirInfo` and `EntriesOptionMap` caches, owned reclaimable `DirEntry` / `Entry` and transient string storage, monotonic `u64` in-place refresh, self-parent cycle guard, exact-case collision disambiguation, recycled `parse_tsconfig`, and in-band `load_as_package_imports` override hook. |
 | `crates/bunwasm-runtime/src/resolve.rs` | Original adapter | Thin runtime wrapper over upstream `bun_resolver::Resolver` (`prefer_module_field = false`), keeping builtin, `Bun.plugin` object-module, `mock.module()`, `file:` URL, and `ResolveNote` translation. |
 | `crates/bunwasm-glue/src/extra.rs` (`resolver-stubs`) | Original adapter | Weak `__bun_resolver_init_package_manager` fallback shared by `bunwasm-runtime`, `bunwasm-cli`, `bunwasm-transpiler`, and `bunwasm-build` without pulling `bun_resolver` into `bunwasm-tools`. |
 

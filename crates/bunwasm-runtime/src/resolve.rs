@@ -607,9 +607,9 @@ impl Resolver {
                 "Cannot resolve invalid data URL '{spec}' from '{from}'"
             ));
         }
-        let from_dir = directory_of(from);
+        let from_dir = normalize(directory_of(from));
         if kind == Kind::Import {
-            return self.resolve_in(spec, from, from_dir, kind);
+            return self.resolve_in(spec, from, &from_dir, kind);
         }
         // Callers re-resolve on every require(), so a found target is kept until this process
         // changes a path or a plugin module (`forget_required`). Failures are never kept.
@@ -617,7 +617,7 @@ impl Resolver {
         if let Some(path) = self.required.borrow().get(&key) {
             return Ok(Resolved::File(path.clone()));
         }
-        let resolved = self.resolve_in(spec, from, from_dir, kind);
+        let resolved = self.resolve_in(spec, from, &from_dir, kind);
         if let Ok(Resolved::File(path)) = &resolved {
             let mut required = self.required.borrow_mut();
             if required.len() >= REQUIRED_LIMIT {

@@ -1,4 +1,4 @@
-From 52349cbb5069e7134b4cd80dca7f2fa2504b7a00 Mon Sep 17 00:00:00 2001
+From b169bf88e456608b1fbf82f8b7b646a4f05e7e4d Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Mon, 30 Nov 2026 12:35:36 +0200
 Subject: [PATCH 37/37] wasm: add in-place resolver refresh and package import
@@ -6,13 +6,13 @@ Subject: [PATCH 37/37] wasm: add in-place resolver refresh and package import
 
 ---
  src/bun_alloc/lib.rs          |  16 +
- src/resolver/dir_info.rs      |  91 ++++--
- src/resolver/fs.rs            | 185 ++++++++++--
- src/resolver/lib.rs           | 115 ++++++--
- src/resolver/package_json.rs  |  88 ++++--
- src/resolver/resolver.rs      | 539 ++++++++++++++++++++++++++++------
+ src/resolver/dir_info.rs      |  91 +++--
+ src/resolver/fs.rs            | 168 +++++++--
+ src/resolver/lib.rs           | 259 ++++++++++++--
+ src/resolver/package_json.rs  |  88 +++--
+ src/resolver/resolver.rs      | 645 +++++++++++++++++++++++++++-------
  src/resolver/tsconfig_json.rs |   4 +
- 7 files changed, 856 insertions(+), 182 deletions(-)
+ 7 files changed, 1025 insertions(+), 246 deletions(-)
 
 diff --git a/src/bun_alloc/lib.rs b/src/bun_alloc/lib.rs
 index 7204df28..5ef0ef4f 100644
@@ -219,7 +219,7 @@ index b90cba73..f60bcf9a 100644
 +    Ok(unsafe { slot_ptr_at(map, result.index) }.expect("put assigned a non-sentinel index"))
  }
 diff --git a/src/resolver/fs.rs b/src/resolver/fs.rs
-index e26790b6..5f855ec1 100644
+index e26790b6..a69b18a5 100644
 --- a/src/resolver/fs.rs
 +++ b/src/resolver/fs.rs
 @@ -97,6 +97,7 @@ pub trait EntryKindResolver {
@@ -254,7 +254,7 @@ index e26790b6..5f855ec1 100644
      }
  }
  
-@@ -390,19 +394,125 @@ pub struct DirEntry {
+@@ -390,7 +394,18 @@ pub struct DirEntry {
      pub dir: &'static [u8],
      pub fd: Fd,
      pub(crate) generation: Generation,
@@ -264,33 +264,79 @@ index e26790b6..5f855ec1 100644
 +    // this directory share an ASCII-lowercased basename (e.g. `Pair.js` and
 +    // `pair.js` on a case-sensitive filesystem).
 +    pub(crate) case_collisions: std::collections::HashMap<&'static [u8], *mut Entry>,
-+    // Recently displaced `EntryStore` pointers keyed by exact basename so
-+    // alternating renames (including case-only toggles) reuse existing slots
-+    // instead of growing `EntryStore` across refreshes. Each entry carries a
-+    // monotonic sequence number so stale FIFO queue entries from earlier
-+    // retirements never evict a freshly re-parked entry with the same basename.
-+    pub(crate) retired_entries: std::collections::HashMap<&'static [u8], (*mut Entry, u64)>,
-+    pub(crate) retired_order: std::collections::VecDeque<(&'static [u8], u64)>,
-+    pub(crate) retired_seq: u64,
++    // Owned `Entry` allocations and >31-byte basename buffers for isolated
++    // `RefreshableResolver` directories; empty for process-global `Resolver`
++    // directories (which use the append-only `EntryStore` / `FilenameStore`).
++    // Dropping or replacing this `DirEntry` immediately reclaims all slots.
++    owned_entries: Vec<Box<Entry>>,
++    owned_strings: Vec<Box<[u8]>>,
  }
  
  impl DirEntry {
-+    const MAX_RETIRED_ENTRIES: usize = 4096;
-+
-     pub(crate) fn init(dir: &'static [u8], generation: Generation) -> DirEntry {
+@@ -398,11 +413,90 @@ impl DirEntry {
          DirEntry {
              dir,
              data: dir_entry::EntryMap::default(),
 +            case_collisions: std::collections::HashMap::new(),
-+            retired_entries: std::collections::HashMap::new(),
-+            retired_order: std::collections::VecDeque::new(),
-+            retired_seq: 0,
++            owned_entries: Vec::new(),
++            owned_strings: Vec::new(),
              generation,
 +            full_generation: crate::active_full_generation(),
              fd: Fd::INVALID,
          }
      }
  
++    pub(crate) fn clear_entries(&mut self) {
++        self.data.clear();
++        self.case_collisions.clear();
++        self.owned_entries.clear();
++        self.owned_strings.clear();
++    }
++
++    fn store_owned_string(&mut self, bytes: &[u8]) -> strings::StringOrTinyString {
++        if bytes.len() <= 31 {
++            return strings::StringOrTinyString::init(bytes);
++        }
++        let boxed: Box<[u8]> = Box::from(bytes);
++        let ptr = boxed.as_ptr();
++        let len = boxed.len();
++        self.owned_strings.push(boxed);
++        // SAFETY: `self.owned_strings` keeps the boxed slice alive and address-stable
++        // for the entire lifetime of this `DirEntry`.
++        let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
++        strings::StringOrTinyString::init(slice)
++    }
++
++    fn alloc_owned_entry(
++        &mut self,
++        name_slice: &[u8],
++        name_lc: &[u8],
++        found_kind: Option<EntryKind>,
++    ) -> *mut Entry {
++        let base_ = self.store_owned_string(name_slice);
++        let base_lowercase_ = if core::ptr::eq(name_lc.as_ptr(), name_slice.as_ptr()) {
++            base_
++        } else {
++            self.store_owned_string(name_lc)
++        };
++        let mut entry = Box::new(Entry {
++            cache: core::cell::Cell::new(EntryCache {
++                symlink: Interned::EMPTY,
++                kind: found_kind.unwrap_or(EntryKind::File),
++                fd: Fd::INVALID,
++            }),
++            dir: self.dir,
++            base_,
++            base_lowercase_,
++            mutex: Mutex::new(),
++            need_stat: AtomicBool::new(found_kind.is_none()),
++            abs_path: OnceLock::new(),
++        });
++        let ptr = core::ptr::from_mut(entry.as_mut());
++        self.owned_entries.push(entry);
++        ptr
++    }
++
 +    fn reuse_existing_entry(
 +        existing_ptr: *mut Entry,
 +        dir: &'static [u8],
@@ -315,72 +361,10 @@ index e26790b6..5f855ec1 100644
 +        existing_ptr
 +    }
 +
-+    fn park_retired(&mut self, entry_ptr: *mut Entry, cap: usize) {
-+        // SAFETY: `entry_ptr` lives in the process-lifetime `EntryStore` (`BSSList`)
-+        // and never moves or frees, so `(*entry_ptr).base()` and `base_lowercase()`
-+        // have `'static` lifetime whether stored inline or interned in `FilenameStore`.
-+        let base: &'static [u8] = unsafe { bun_ptr::detach_lifetime((*entry_ptr).base()) };
-+        let lc_key: &'static [u8] =
-+            unsafe { bun_ptr::detach_lifetime((*entry_ptr).base_lowercase()) };
-+        if self.data.get(lc_key).is_some_and(|&kept| kept == entry_ptr)
-+            || self
-+                .case_collisions
-+                .get(base)
-+                .is_some_and(|&kept| kept == entry_ptr)
-+        {
-+            return;
-+        }
-+        if self.retired_entries.contains_key(base) {
-+            return;
-+        }
-+        while self.retired_entries.len() >= cap {
-+            let Some((oldest_key, oldest_seq)) = self.retired_order.pop_front() else {
-+                self.retired_entries.clear();
-+                break;
-+            };
-+            if self
-+                .retired_entries
-+                .get(oldest_key)
-+                .is_some_and(|&(_, seq)| seq == oldest_seq)
-+            {
-+                self.retired_entries.remove(oldest_key);
-+            }
-+        }
-+        self.retired_seq = self.retired_seq.wrapping_add(1);
-+        let seq = self.retired_seq;
-+        self.retired_entries.insert(base, (entry_ptr, seq));
-+        self.retired_order.push_back((base, seq));
-+    }
-+
-+    pub(crate) fn carry_retired_from(&mut self, old: &mut DirEntry) {
-+        self.retired_entries = core::mem::take(&mut old.retired_entries);
-+        self.retired_order = core::mem::take(&mut old.retired_order);
-+        self.retired_seq = old.retired_seq;
-+        let cap = self
-+            .data
-+            .len()
-+            .saturating_add(self.case_collisions.len())
-+            .saturating_mul(2)
-+            .max(Self::MAX_RETIRED_ENTRIES);
-+        if self.retired_order.len() > cap.saturating_mul(2) {
-+            self.retired_order.retain(|&(key, seq)| {
-+                self.retired_entries
-+                    .get(key)
-+                    .is_some_and(|&(_, cur)| cur == seq)
-+            });
-+        }
-+        for (_, &entry_ptr) in old.data.iter() {
-+            self.park_retired(entry_ptr, cap);
-+        }
-+        for &entry_ptr in old.case_collisions.values() {
-+            self.park_retired(entry_ptr, cap);
-+        }
-+    }
-+
      // Compatibility wrapper for callers outside the `readdir` hot loop —
      // resolves the `FilenameStore` singleton on demand. Hot-loop callers
      // should hoist `FilenameStoreAppender::new()` once and call
-@@ -410,7 +520,7 @@ impl DirEntry {
+@@ -410,7 +504,7 @@ impl DirEntry {
  
      pub(crate) fn add_entry_with_store<I: DirEntryIterator>(
          &mut self,
@@ -389,11 +373,14 @@ index e26790b6..5f855ec1 100644
          entry: &bun_sys::dir_iterator::IteratorResult,
          filename_store: &mut FilenameStoreAppender,
          iterator: I,
-@@ -466,39 +576,30 @@ impl DirEntry {
+@@ -466,39 +560,25 @@ impl DirEntry {
          let name_hash = self.data.hash_key(name_lc);
  
          let stored: *mut Entry = 'brk: {
 -            if let Some(map) = prev_map {
++            if !crate::active_entries_map().is_null() {
++                break 'brk self.alloc_owned_entry(name_slice, name_lc, found_kind);
++            }
 +            if let Some(prev_dir) = prev {
                  // `data` keys are the lowercased basenames, so an exact match on
                  // `name_lc` is the case-insensitive match — and reuses
@@ -406,24 +393,8 @@ index e26790b6..5f855ec1 100644
 -                    // below remain unconstrained. Replaces the manual
 -                    // `lock()` + `scopeguard(addr_of!(mutex), |m| (*m).unlock())`
 -                    // backref-deref pair.
-+                if let Some(&existing_ptr) = prev_dir.data.get_hashed(name_hash, name_lc)
-+                    // Require an exact-case basename match before reusing the cached
-+                    // Entry slot; otherwise a case-only rename on a case-sensitive
-+                    // filesystem would keep the old basename and cached abs_path.
-+                    && unsafe { (*existing_ptr).base() } == name_slice
-+                {
-+                    break 'brk Self::reuse_existing_entry(existing_ptr, self.dir, found_kind);
-+                }
-+                if !prev_dir.case_collisions.is_empty()
-+                    && let Some(&existing_ptr) = prev_dir.case_collisions.get(name_slice)
-+                {
-+                    break 'brk Self::reuse_existing_entry(existing_ptr, self.dir, found_kind);
-+                }
-+                if let Some((revived_ptr, _)) = prev_dir.retired_entries.remove(name_slice) {
-+                    // SAFETY: EntryStore-owned pointer parked by `carry_retired_from`.
-+                    let existing = unsafe { &mut *revived_ptr };
-                     let _guard = existing.mutex.lock_guard();
-                     existing.dir = self.dir;
+-                    let _guard = existing.mutex.lock_guard();
+-                    existing.dir = self.dir;
 -
 -                    // No cache rewrite here, even when the kind changed: a
 -                    // lock-free `kind()`/`symlink()` reader that already
@@ -443,12 +414,22 @@ index e26790b6..5f855ec1 100644
 -                        Ordering::Release,
 -                    );
 -                    break 'brk existing_ptr;
-+                    existing.need_stat.store(true, Ordering::Release);
-+                    break 'brk revived_ptr;
++                if let Some(&existing_ptr) = prev_dir.data.get_hashed(name_hash, name_lc)
++                    // Require an exact-case basename match before reusing the cached
++                    // Entry slot; otherwise a case-only rename on a case-sensitive
++                    // filesystem would keep the old basename and cached abs_path.
++                    && unsafe { (*existing_ptr).base() } == name_slice
++                {
++                    break 'brk Self::reuse_existing_entry(existing_ptr, self.dir, found_kind);
++                }
++                if !prev_dir.case_collisions.is_empty()
++                    && let Some(&existing_ptr) = prev_dir.case_collisions.get(name_slice)
++                {
++                    break 'brk Self::reuse_existing_entry(existing_ptr, self.dir, found_kind);
                  }
              }
  
-@@ -573,6 +674,16 @@ impl DirEntry {
+@@ -573,6 +653,16 @@ impl DirEntry {
          // `(*stored).base_lowercase()` equals `name_lc` byte-for-byte (a fresh
          // entry interned `name_lc`; a recycled one matched it exactly above), so
          // `name_hash` is its hash too — insert without re-hashing.
@@ -465,7 +446,7 @@ index e26790b6..5f855ec1 100644
          self.data.put_static_key_hashed(name_hash, key, stored)?;
  
          if !I::IS_VOID {
-@@ -609,6 +720,14 @@ impl DirEntry {
+@@ -609,6 +699,14 @@ impl DirEntry {
          if query_.is_empty() || query_.len() > MAX_PATH_BYTES {
              return None;
          }
@@ -480,7 +461,7 @@ index e26790b6..5f855ec1 100644
          let mut scratch_lookup_buffer = bun_paths::path_buffer_pool::get();
  
          let query = strings::copy_lowercase_if_needed(query_, &mut scratch_lookup_buffer[..]);
-@@ -626,6 +745,14 @@ impl DirEntry {
+@@ -626,6 +724,14 @@ impl DirEntry {
          query_lower: &'static [u8],
      ) -> Option<EntryLookup<'a>> {
          Self::debug_assert_entries_mutex_held();
@@ -496,10 +477,10 @@ index e26790b6..5f855ec1 100644
          Some(EntryLookup {
              entry: result_ptr,
 diff --git a/src/resolver/lib.rs b/src/resolver/lib.rs
-index 182261e0..d44fed20 100644
+index 182261e0..9092ac87 100644
 --- a/src/resolver/lib.rs
 +++ b/src/resolver/lib.rs
-@@ -24,6 +24,39 @@ pub mod tsconfig_json;
+@@ -24,6 +24,106 @@ pub mod tsconfig_json;
  pub use error::Error;
  pub use error::Result as CrateResult;
  
@@ -508,38 +489,105 @@ index 182261e0..d44fed20 100644
 +pub(crate) static GLOBAL_RESOLVER_GENERATION: core::sync::atomic::AtomicU64 =
 +    core::sync::atomic::AtomicU64::new(0);
 +
++#[derive(Clone, Copy)]
++struct ActiveRefreshScope {
++    full_generation: u64,
++    entries_map: *mut fs::EntriesOptionMap,
++    ephemeral_strings: *mut Vec<Box<[u8]>>,
++}
++
++impl ActiveRefreshScope {
++    const EMPTY: Self = Self {
++        full_generation: 0,
++        entries_map: core::ptr::null_mut(),
++        ephemeral_strings: core::ptr::null_mut(),
++    };
++}
++
 +thread_local! {
-+    static ACTIVE_FULL_GENERATION: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
++    static ACTIVE_REFRESH_SCOPE: core::cell::Cell<ActiveRefreshScope> =
++        const { core::cell::Cell::new(ActiveRefreshScope::EMPTY) };
 +}
 +
 +#[inline]
 +pub(crate) fn active_full_generation() -> u64 {
-+    ACTIVE_FULL_GENERATION.with(core::cell::Cell::get)
++    ACTIVE_REFRESH_SCOPE.with(|cell| cell.get().full_generation)
 +}
 +
-+pub(crate) struct ActiveFullGenerationGuard {
-+    prev: u64,
++#[inline]
++pub(crate) fn active_entries_map() -> *mut fs::EntriesOptionMap {
++    ACTIVE_REFRESH_SCOPE.with(|cell| cell.get().entries_map)
 +}
 +
-+impl ActiveFullGenerationGuard {
++#[inline]
++pub(crate) fn intern_ephemeral_slice(bytes: &[u8]) -> Option<&'static [u8]> {
++    let arena_ptr = ACTIVE_REFRESH_SCOPE.with(|cell| cell.get().ephemeral_strings);
++    if arena_ptr.is_null() {
++        return None;
++    }
++    let boxed: Box<[u8]> = Box::from(bytes);
++    let ptr = boxed.as_ptr();
++    let len = boxed.len();
++    // SAFETY: `arena_ptr` points to the active `RefreshableResolver`'s
++    // `ephemeral_strings` Vec for the duration of the active scope; the boxed
++    // slice address is stable until `bump_generation()` or `Drop`, and no
++    // `&'static [u8]` ever escapes `RefreshableResolver`'s safe owned API.
++    unsafe { (*arena_ptr).push(boxed) };
++    Some(unsafe { core::slice::from_raw_parts(ptr, len) })
++}
++
++#[inline]
++pub(crate) fn intern_ephemeral_parts(parts: &[&[u8]]) -> Option<&'static [u8]> {
++    let arena_ptr = ACTIVE_REFRESH_SCOPE.with(|cell| cell.get().ephemeral_strings);
++    if arena_ptr.is_null() {
++        return None;
++    }
++    let total: usize = parts.iter().map(|p| p.len()).sum();
++    let mut buf = Vec::with_capacity(total);
++    for part in parts {
++        buf.extend_from_slice(part);
++    }
++    let boxed: Box<[u8]> = buf.into_boxed_slice();
++    let ptr = boxed.as_ptr();
++    let len = boxed.len();
++    // SAFETY: see `intern_ephemeral_slice`.
++    unsafe { (*arena_ptr).push(boxed) };
++    Some(unsafe { core::slice::from_raw_parts(ptr, len) })
++}
++
++pub(crate) struct ActiveRefreshScopeGuard {
++    prev: ActiveRefreshScope,
++}
++
++impl ActiveRefreshScopeGuard {
 +    #[inline]
-+    pub(crate) fn enter(generation: u64) -> Self {
-+        let prev = ACTIVE_FULL_GENERATION.with(|cell| cell.replace(generation));
++    pub(crate) fn enter(
++        full_generation: u64,
++        entries_map: *mut fs::EntriesOptionMap,
++        ephemeral_strings: *mut Vec<Box<[u8]>>,
++    ) -> Self {
++        let prev = ACTIVE_REFRESH_SCOPE.with(|cell| {
++            cell.replace(ActiveRefreshScope {
++                full_generation,
++                entries_map,
++                ephemeral_strings,
++            })
++        });
 +        Self { prev }
 +    }
 +}
 +
-+impl Drop for ActiveFullGenerationGuard {
++impl Drop for ActiveRefreshScopeGuard {
 +    #[inline]
 +    fn drop(&mut self) {
-+        ACTIVE_FULL_GENERATION.with(|cell| cell.set(self.prev));
++        ACTIVE_REFRESH_SCOPE.with(|cell| cell.set(self.prev));
 +    }
 +}
 +
  // ── Re-exported resolver surface ──────────────────────────────────────────
  // Real types live in the `resolver` / `result` / `options` /
  // `standalone_module_graph` sibling modules; the header re-exports them so
-@@ -49,7 +82,8 @@ pub use tsconfig_json::TSConfigJSON;
+@@ -49,7 +149,8 @@ pub use tsconfig_json::TSConfigJSON;
  /// Re-export so dependents can spell `bun_resolver::install_types::AutoInstaller`.
  pub use ::bun_install_types::resolver_hooks as install_types;
  pub use resolver::{
@@ -549,7 +597,128 @@ index 182261e0..d44fed20 100644
  };
  pub use result::{
      DebugLogs, DirEntryResolveQueueItem, ExternalKind, FlushMode, LoadResult, MatchResult,
-@@ -993,11 +1027,11 @@ pub mod fs {
+@@ -90,13 +191,18 @@ pub mod fs {
+     static FILENAME_STORE_ZST: FilenameStore = FilenameStore(());
+ 
+     macro_rules! string_store_impl {
+-        ($t:ty, $zst:ident, $backing:ident) => {
++        ($t:ty, $zst:ident, $backing:ident, $ephemeral:expr) => {
+             impl $t {
+                 #[inline]
+                 pub fn instance() -> &'static Self {
+                     &$zst
+                 }
+                 pub fn append_slice(&self, value: &[u8]) -> crate::CrateResult<&'static [u8]> {
++                    if $ephemeral
++                        && let Some(slice) = crate::intern_ephemeral_slice(value)
++                    {
++                        return Ok(slice);
++                    }
+                     // SAFETY: `$backing()` returns the raw `*mut` process-lifetime singleton;
+                     // `BSSStringList::append` takes `*mut Self` and serializes
+                     // all mutation through its internal `mutex` (no aliased `&mut` is ever
+@@ -107,6 +213,11 @@ pub mod fs {
+                         .map_err(|_| crate::Error::Alloc(bun_alloc::AllocError))
+                 }
+                 pub fn append_parts(&self, parts: &[&[u8]]) -> crate::CrateResult<&'static [u8]> {
++                    if $ephemeral
++                        && let Some(slice) = crate::intern_ephemeral_parts(parts)
++                    {
++                        return Ok(slice);
++                    }
+                     // SAFETY: see `append_slice`.
+                     unsafe { bun_alloc::BSSStringList::append($backing(), &parts) }
+                         .map_err(|_| crate::Error::Alloc(bun_alloc::AllocError))
+@@ -136,11 +247,16 @@ pub mod fs {
+             }
+         };
+     }
+-    string_store_impl!(DirnameStore, DIRNAME_STORE_ZST, dirname_store_backing);
+-    string_store_impl!(FilenameStore, FILENAME_STORE_ZST, filename_store_backing);
++    string_store_impl!(DirnameStore, DIRNAME_STORE_ZST, dirname_store_backing, false);
++    string_store_impl!(
++        FilenameStore,
++        FILENAME_STORE_ZST,
++        filename_store_backing,
++        true
++    );
+ 
+     macro_rules! string_store_append_impl {
+-        ($t:ty, $backing:ident) => {
++        ($t:ty, $backing:ident, $ephemeral:expr) => {
+             impl $t {
+                 /// Interns `value` into the never-freed backing store and
+                 /// returns the `'static` copy.
+@@ -149,6 +265,11 @@ pub mod fs {
+                     &self,
+                     value: &[u8],
+                 ) -> core::result::Result<&'static [u8], bun_alloc::AllocError> {
++                    if $ephemeral
++                        && let Some(slice) = crate::intern_ephemeral_slice(value)
++                    {
++                        return Ok(slice);
++                    }
+                     // SAFETY: `$backing()` returns the raw `*mut` process-lifetime singleton;
+                     // `BSSStringList::append` takes `*mut Self` and serializes all mutation
+                     // through its internal `mutex`. Returned slice borrows its never-freed
+@@ -170,8 +291,8 @@ pub mod fs {
+             }
+         };
+     }
+-    string_store_append_impl!(DirnameStore, dirname_store_backing);
+-    string_store_append_impl!(FilenameStore, filename_store_backing);
++    string_store_append_impl!(DirnameStore, dirname_store_backing, false);
++    string_store_append_impl!(FilenameStore, filename_store_backing, true);
+ 
+     // ── FileSystem ───────────────────────────────────────────────────────
+ 
+@@ -810,11 +931,22 @@ pub mod fs {
+     /// Fixed-capacity (2048-entry) BSS-backed hash map for the directory-entry
+     /// cache. Keys are not stored — only their hashes — so lookups cannot
+     /// recover key bytes (`BSSMapInner` is the keyless inner shape).
+-    type EntriesOptionMap = bun_alloc::BSSMapInner<EntriesOption, 2048, true>;
++    pub(crate) type EntriesOptionMap = bun_alloc::BSSMapInner<EntriesOption, 2048, true>;
+ 
+     // Per-monomorphization singleton storage for `EntriesOption.Map`.
+     bun_alloc::bss_map_inner! { pub entries_option_map : EntriesOption, 2048, true }
+ 
++    /// Allocate a private, droppable `EntriesOptionMap` for an isolated
++    /// `RefreshableResolver`.
++    pub(crate) fn new_owned_entries_map() -> Box<EntriesOptionMap> {
++        // SAFETY: `BSSMapInner` supports zeroed initialization before `init_at`.
++        let mut map: Box<core::mem::MaybeUninit<EntriesOptionMap>> = Box::new_zeroed();
++        unsafe {
++            EntriesOptionMap::init_at(map.as_mut_ptr());
++            map.assume_init()
++        }
++    }
++
+     /// Resolver-side wrapper over `EntriesOptionMap` exposing the BSSMap surface
+     /// (`get`, `get_or_put`, `at_index`, `put`, `mark_not_found`). ZST handle —
+     /// every call resolves to the `entries_option_map()` singleton; this keeps
+@@ -838,14 +970,13 @@ pub mod fs {
+         }
+         #[inline]
+         fn inner(&mut self) -> &mut EntriesOptionMap {
+-            // NOTE(73d79707): the data-race fix had a debug_assert here
+-            // requiring `entries_mutex` OR `RESOLVER_MUTEX` held. Too strict —
+-            // `&mut self` callers (every callsite) already prove exclusivity
+-            // via borrowck; the runtime transpile path
+-            // (`jsc_hooks::transpile_source_code`) reaches here via
+-            // `&mut RealFS` without either mutex and is safe. The assert fired
+-            // on every `bun-debug` invocation. Removed; the singleton's
+-            // raw-ptr backdoor is covered by the `&mut self` receiver.
++            let override_ptr = crate::active_entries_map();
++            if !override_ptr.is_null() {
++                // SAFETY: `override_ptr` points to the active `RefreshableResolver`'s
++                // uniquely owned private `EntriesOptionMap` for the duration of the
++                // active scope; no other thread can observe it.
++                return unsafe { &mut *override_ptr };
++            }
+             // SAFETY: `entries_option_map()` yields the process-static `*mut`
+             // singleton. `&mut self` proves the caller holds the unique
+             // `RealFS.entries` field (see struct invariant), and the returned
+@@ -993,11 +1124,11 @@ pub mod fs {
          }
  
          /// Iterate `handle` and populate a
@@ -563,7 +732,7 @@ index 182261e0..d44fed20 100644
              dir_: &'static [u8],
              generation: Generation,
              handle: Fd,
-@@ -1015,12 +1049,15 @@ pub mod fs {
+@@ -1015,7 +1146,7 @@ pub mod fs {
              while let Some(entry_) = iter.next()? {
                  // debug("readdir entry {}", BStr::new(entry_.name.slice()));
                  dir.add_entry_with_store(
@@ -572,15 +741,7 @@ index 182261e0..d44fed20 100644
                      &entry_,
                      &mut filename_store,
                      &iterator,
-                 )?;
-             }
-+            if let Some(old) = prev {
-+                dir.carry_retired_from(old);
-+            }
- 
-             // debug("readdir({}, {}) = {}", handle, dir_, dir.data.count());
- 
-@@ -1034,13 +1071,29 @@ pub mod fs {
+@@ -1034,13 +1165,30 @@ pub mod fs {
              dir: &[u8],
              err: crate::Error,
          ) -> crate::CrateResult<&'static mut EntriesOption> {
@@ -592,6 +753,7 @@ index 182261e0..d44fed20 100644
 +            {
 +                existing.full_generation = 0;
 +                existing.generation = 0;
++                existing.clear_entries();
 +                return Ok(temp_entries_option_write(EntriesOption::Err(
 +                    dir_entry::Err {
 +                        original_err: err,
@@ -610,7 +772,7 @@ index 182261e0..d44fed20 100644
                      },
                  )));
              }
-@@ -1049,6 +1102,7 @@ pub mod fs {
+@@ -1049,6 +1197,7 @@ pub mod fs {
                  EntriesOption::Err(dir_entry::Err {
                      original_err: err,
                      canonical_error: err,
@@ -618,7 +780,7 @@ index 182261e0..d44fed20 100644
                  }),
              )?;
              // SAFETY: BSSMap-owned slot; outlives caller (process-static singleton).
-@@ -1088,6 +1142,7 @@ pub mod fs {
+@@ -1088,6 +1237,7 @@ pub mod fs {
  
              let mut in_place: Option<*mut DirEntry> = None;
  
@@ -626,7 +788,7 @@ index 182261e0..d44fed20 100644
              let mut cache_result = self.entries.get_or_put(dir)?;
              if cache_result.has_checked_if_exists() {
                  if let Some(cached_result) = self.entries.at_index(cache_result.index) {
-@@ -1099,17 +1154,24 @@ pub mod fs {
+@@ -1099,17 +1249,24 @@ pub mod fs {
                      // scrutinee directly so no second `&mut *cached_ptr` is materialized
                      // while the first is on the borrow stack (Stacked Borrows hygiene).
                      match unsafe { &mut *cached_ptr } {
@@ -653,16 +815,31 @@ index 182261e0..d44fed20 100644
                          },
                      )));
                  }
-@@ -1152,7 +1214,7 @@ pub mod fs {
-             // Cache miss: read the directory entries
-             let prev = in_place.map(|p| {
-                 // SAFETY: BSSMap-owned, no aliasing here (entries_mutex held).
+@@ -1149,11 +1306,18 @@ pub mod fs {
+                 DirnameStore::instance().append_slice(dir)?
+             };
+ 
+-            // Cache miss: read the directory entries
+-            let prev = in_place.map(|p| {
+-                // SAFETY: BSSMap-owned, no aliasing here (entries_mutex held).
 -                unsafe { &mut (*p).data }
-+                unsafe { &mut *p }
-             });
+-            });
++            // Cache miss: read the directory entries. In an isolated
++            // `RefreshableResolver` (`active_entries_map` non-null), every
++            // `DirEntry` owns its `Box<Entry>` slots and is rebuilt cleanly on
++            // refresh so old allocations are reclaimed immediately.
++            let prev = if crate::active_entries_map().is_null() {
++                in_place.map(|p| {
++                    // SAFETY: BSSMap-owned, no aliasing here (entries_mutex held).
++                    unsafe { &mut *p }
++                })
++            } else {
++                None
++            };
              let mut entries = match self.readdir(store_fd, prev, dir, generation, handle, iterator)
              {
-@@ -1216,6 +1278,7 @@ pub mod fs {
+                 Ok(e) => e,
+@@ -1216,6 +1380,7 @@ pub mod fs {
              dir_: &[u8],
              base: &[u8],
              existing_fd: Fd,
@@ -670,7 +847,7 @@ index 182261e0..d44fed20 100644
              store_fd: bool,
          ) -> crate::CrateResult<EntryCache> {
              use bun_paths::resolve_path::{join_abs_string_buf_checked, platform};
-@@ -1323,8 +1386,11 @@ pub mod fs {
+@@ -1323,8 +1488,11 @@ pub mod fs {
  
                  let mut buf2 = bun_paths::path_buffer_pool::get();
                  if let Ok(real) = bun_sys::get_fd_path(Fd::from_system(handle), &mut buf2) {
@@ -684,7 +861,7 @@ index 182261e0..d44fed20 100644
                  }
                  return Ok(cache);
              }
-@@ -1394,8 +1460,11 @@ pub mod fs {
+@@ -1394,8 +1562,11 @@ pub mod fs {
                      EntryKind::File
                  };
                  if !symlink.is_empty() {
@@ -698,7 +875,7 @@ index 182261e0..d44fed20 100644
                  }
  
                  Ok(cache)
-@@ -1419,9 +1488,10 @@ pub mod fs {
+@@ -1419,9 +1590,10 @@ pub mod fs {
              dir: &[u8],
              base: &[u8],
              existing_fd: bun_sys::Fd,
@@ -710,7 +887,7 @@ index 182261e0..d44fed20 100644
          }
      }
  
-@@ -1470,9 +1540,15 @@ pub mod fs {
+@@ -1470,9 +1642,15 @@ pub mod fs {
              // `open_dir`/`readdir`/`read_directory_error` doesn't conflict.
              // `entries_mutex` held by the caller; sole `&mut` to this slot.
              let result_ptr = std::ptr::from_mut::<EntriesOption>(self.entries.at_index(index)?);
@@ -727,7 +904,7 @@ index 182261e0..d44fed20 100644
                      let e_ptr: *mut DirEntry = std::ptr::from_mut::<DirEntry>(*existing);
                      // SAFETY: BSSMap-owned `DirEntry` (boxed/leaked into `EntriesOption`); `entries_mutex` held.
                      let dir = unsafe { (*e_ptr).dir };
-@@ -1481,16 +1557,19 @@ pub mod fs {
+@@ -1481,16 +1659,23 @@ pub mod fs {
                      let handle = match bun_sys::open_dir_for_iteration(Fd::cwd(), dir) {
                          Ok(h) => h,
                          Err(err) => {
@@ -748,7 +925,11 @@ index 182261e0..d44fed20 100644
 -                    // SAFETY: see above — exclusive `&mut` on the prev map for the duration of `readdir`.
 -                    let prev = Some(unsafe { &mut (*e_ptr).data });
 +                    // SAFETY: see above — exclusive `&mut` on the prev entry for the duration of `readdir`.
-+                    let prev = Some(unsafe { &mut *e_ptr });
++                    let prev = if crate::active_entries_map().is_null() {
++                        Some(unsafe { &mut *e_ptr })
++                    } else {
++                        None
++                    };
                      match self.readdir(false, prev, dir, generation, handle, ()) {
                          Ok(new_entry) => {
                              // SAFETY: see above.
@@ -905,10 +1086,10 @@ index 1aa43e1a..9804276f 100644
      pub(crate) root: Entry,
  }
 diff --git a/src/resolver/resolver.rs b/src/resolver/resolver.rs
-index 194f5a9d..ed92e1aa 100644
+index 194f5a9d..2ded2d97 100644
 --- a/src/resolver/resolver.rs
 +++ b/src/resolver/resolver.rs
-@@ -286,24 +286,65 @@ use bun_ast::SideEffects;
+@@ -286,24 +286,63 @@ use bun_ast::SideEffects;
  // `LazyLock`. These append-only arenas are that storage; the `Box<T>` heap
  // address is stable across `Vec` growth, so handing out `&'static T` is sound.
  
@@ -931,7 +1112,6 @@ index 194f5a9d..ed92e1aa 100644
 +    package_json: Option<NonNull<PackageJSON>>,
 +    package_json_path: &'static [u8],
 +    tsconfig_json: Option<NonNull<TSConfigJSON>>,
-+    abs_real_path: &'static [u8],
 +}
 +
 +impl PrevDirInfo {
@@ -940,7 +1120,6 @@ index 194f5a9d..ed92e1aa 100644
 +            package_json: slot.package_json.take(),
 +            package_json_path: slot.package_json_path,
 +            tsconfig_json: slot.tsconfig_json.take(),
-+            abs_real_path: slot.abs_real_path,
 +        }
 +    }
 +}
@@ -983,7 +1162,7 @@ index 194f5a9d..ed92e1aa 100644
  // `bun_core::declare_scope!` emits the per-scope `static ScopedLogger`; the
  // `debuglog!` macro forwards to the real `bun_core::scoped_log!` so debug builds
  // emit and release builds dead-strip (PORTING.md §Logging).
-@@ -560,6 +601,17 @@ pub struct Resolver<'a> {
+@@ -560,6 +599,17 @@ pub struct Resolver<'a> {
      // singleton, so a `&'static mut` here would manufacture aliased unique refs (UB).
      // Deref through the `dir_cache()` accessor below.
      pub(crate) dir_cache: *mut DirInfo::HashMap,
@@ -1001,7 +1180,7 @@ index 194f5a9d..ed92e1aa 100644
  
      /// This is set to false for the runtime. The runtime should choose "main"
      /// over "module" in package.json
-@@ -573,6 +625,12 @@ pub struct Resolver<'a> {
+@@ -573,6 +623,12 @@ pub struct Resolver<'a> {
      pub custom_dir_paths: Option<&'a [bun_core::String]>,
  }
  
@@ -1014,7 +1193,7 @@ index 194f5a9d..ed92e1aa 100644
  /// RAII guard returned by [`Resolver::scoped_log`]. Restores the previous
  /// `Resolver::log` pointer on drop.
  pub struct ResolverLogScope {
-@@ -644,6 +702,10 @@ impl<'a> Resolver<'a> {
+@@ -644,6 +700,10 @@ impl<'a> Resolver<'a> {
              },
              mutex: from.mutex,
              dir_cache: from.dir_cache,
@@ -1025,7 +1204,25 @@ index 194f5a9d..ed92e1aa 100644
              prefer_module_field: from.prefer_module_field,
              // Transient per-resolve scratch (only set for `require(..., {paths})`);
              // never carried across worker init.
-@@ -949,6 +1011,10 @@ impl<'a> Resolver<'a> {
+@@ -785,6 +845,17 @@ impl<'a> Resolver<'a> {
+         self.dir_cache
+     }
+ 
++    #[inline]
++    fn intern_transient_slice(&self, bytes: &[u8]) -> &'static [u8] {
++        if let Some(slice) = crate::intern_ephemeral_slice(bytes) {
++            return slice;
++        }
++        self.fs_ref()
++            .dirname_store
++            .append_slice(bytes)
++            .expect("unreachable")
++    }
++
+     /// Unique-borrow of the `DirInfo` BSSMap singleton.
+     ///
+     /// Centralizes the `unsafe { &mut *self.dir_cache() }` retag that every
+@@ -949,6 +1020,10 @@ impl<'a> Resolver<'a> {
              // Route through the per-monomorphization singleton so this field and
              // `DirInfo::get_parent()` / `get_enclosing_browser_scope()` share storage.
              dir_cache: DirInfo::hash_map_instance(),
@@ -1036,7 +1233,7 @@ index 194f5a9d..ed92e1aa 100644
              mutex: &RESOLVER_MUTEX,
              caches: CacheSet::init(),
              opts,
-@@ -1642,6 +1708,7 @@ impl<'a> Resolver<'a> {
+@@ -1642,6 +1717,7 @@ impl<'a> Resolver<'a> {
              // map in place under that lock. The entry pointer stays valid after
              // unlock (EntryStore-owned).
              if let Some(query) = dir.get_entry(self.generation, name.filename) {
@@ -1044,7 +1241,7 @@ index 194f5a9d..ed92e1aa 100644
                  // SAFETY: rfs points at the process-global RealFS; the lazy-stat
                  // rewrite inside `symlink()` is serialized on the per-entry mutex.
                  let symlink_path = unsafe { query.entry().symlink(self.rfs_ptr(), self.store_fd) };
-@@ -1712,7 +1779,11 @@ impl<'a> Resolver<'a> {
+@@ -1712,7 +1788,11 @@ impl<'a> Resolver<'a> {
                          }
                      }
  
@@ -1057,7 +1254,35 @@ index 194f5a9d..ed92e1aa 100644
                      if let Some(debug) = self.debug_logs.as_mut() {
                          debug.add_note_fmt(format_args!(
                              "Resolved symlink \"{}\" to \"{}\"",
-@@ -2491,6 +2562,8 @@ impl<'a> Resolver<'a> {
+@@ -2108,12 +2188,7 @@ impl<'a> Resolver<'a> {
+ 
+             return ResultUnion::Success(Result {
+                 path_pair: PathPair {
+-                    primary: Path::init(
+-                        self.fs_ref()
+-                            .dirname_store
+-                            .append_slice(abs_path)
+-                            .expect("oom"),
+-                    ),
++                    primary: Path::init(self.intern_transient_slice(abs_path)),
+                     secondary: None,
+                 },
+                 flags: ResultFlags::IS_EXTERNAL,
+@@ -2136,12 +2211,7 @@ impl<'a> Resolver<'a> {
+                     {
+                         // Is the path disabled?
+                         if remap.is_empty() {
+-                            let mut _path = Path::init(
+-                                self.fs_ref()
+-                                    .dirname_store
+-                                    .append_slice(abs_path)
+-                                    .expect("unreachable"),
+-                            );
++                            let mut _path = Path::init(self.intern_transient_slice(abs_path));
+                             _path.is_disabled = true;
+                             return ResultUnion::Success(Result {
+                                 path_pair: PathPair {
+@@ -2491,6 +2561,8 @@ impl<'a> Resolver<'a> {
          first_bust || second_bust
      }
  
@@ -1066,7 +1291,7 @@ index 194f5a9d..ed92e1aa 100644
      /// bust both the named file and a parent directory, because `./hello` can resolve
      /// to `./hello.js` or `./hello/index.js`
      pub fn bust_dir_cache_from_specifier(
-@@ -3416,7 +3489,7 @@ impl<'a> Resolver<'a> {
+@@ -3416,7 +3488,7 @@ impl<'a> Resolver<'a> {
              // SAFETY: `Exists` index was assigned by `put`; resolver mutex held.
              // The slot pointer is rooted at the singleton, so the returned ref
              // survives the caller's later map reborrows.
@@ -1075,29 +1300,31 @@ index 194f5a9d..ed92e1aa 100644
                  .map(|p| unsafe { DirInfoRef::from_raw(p) }));
          }
          // SAFETY: PORT (Stacked Borrows) — derive `rfs` from the raw `*mut FileSystem`
-@@ -3495,7 +3568,7 @@ impl<'a> Resolver<'a> {
+@@ -3495,7 +3567,11 @@ impl<'a> Resolver<'a> {
                  new_entry
                      .add_entry_with_store(
                          // SAFETY: see block-wide note above.
 -                        in_place.map(|existing| unsafe { &mut (*existing).data }),
-+                        in_place.map(|existing| unsafe { &mut *existing }),
++                        if self.owns_dir_cache {
++                            None
++                        } else {
++                            in_place.map(|existing| unsafe { &mut *existing })
++                        },
                          &_value,
                          &mut filename_store,
                          (),
-@@ -3504,9 +3577,9 @@ impl<'a> Resolver<'a> {
+@@ -3504,9 +3580,7 @@ impl<'a> Resolver<'a> {
              }
              if let Some(existing) = in_place {
                  // SAFETY: see block-wide note above.
 -                // NOTE: `StringHashMap` (std::HashMap newtype)
 -                // has no separate `clear_and_free`; `clear()` drops all entries.
 -                unsafe { &mut *existing }.data.clear();
-+                let existing = unsafe { &mut *existing };
-+                new_entry.carry_retired_from(existing);
-+                existing.data.clear();
++                unsafe { (*existing).clear_entries() };
              }
  
              if self.store_fd {
-@@ -3579,6 +3652,7 @@ impl<'a> Resolver<'a> {
+@@ -3579,6 +3653,7 @@ impl<'a> Resolver<'a> {
              allocators::NOT_FOUND,
              open_dir,
              Some(package_id),
@@ -1105,7 +1332,35 @@ index 194f5a9d..ed92e1aa 100644
          )?;
          // SAFETY: `dir_info_ptr` is the BSSMap slot just filled by `dir_info_uncached`.
          Ok(Some(unsafe { DirInfoRef::from_raw(dir_info_ptr) }))
-@@ -4081,14 +4155,12 @@ impl<'a> Resolver<'a> {
+@@ -3828,12 +3903,7 @@ impl<'a> Resolver<'a> {
+                 let absolute_out_path: &[u8] = entry_query
+                     .entry()
+                     .abs_path_or_fill(|| {
+-                        Interned::from_static(
+-                            self.fs_ref()
+-                                .dirname_store
+-                                .append_slice(abs_esm_path)
+-                                .expect("unreachable"),
+-                        )
++                        Interned::from_static(self.intern_transient_slice(abs_esm_path))
+                     })
+                     .as_bytes();
+                 let module_type = if let Some(pkg) = resolved_dir_info.package_json() {
+@@ -3997,12 +4067,7 @@ impl<'a> Resolver<'a> {
+                 .fs_ref()
+                 .abs_buf_checked(&parts, bufs!(remap_path))
+                 .ok_or(())?;
+-            Ok::<_, ()>(Interned::from_static(
+-                self.fs_ref()
+-                    .dirname_store
+-                    .append_slice(abs)
+-                    .expect("unreachable"),
+-            ))
++            Ok::<_, ()>(Interned::from_static(self.intern_transient_slice(abs)))
+         }) else {
+             return false;
+         };
+@@ -4081,14 +4146,12 @@ impl<'a> Resolver<'a> {
              let _ = e.close_fd();
          });
  
@@ -1126,7 +1381,7 @@ index 194f5a9d..ed92e1aa 100644
  
          // `use_shared_buffer = false` above, so `entry_contents` is
          // `Contents::Owned`/`Empty`. `TSConfigJSON` owns `Box<[u8]>` copies of
-@@ -4100,17 +4172,20 @@ impl<'a> Resolver<'a> {
+@@ -4100,17 +4163,20 @@ impl<'a> Resolver<'a> {
              other => other.as_slice().to_vec(),
          };
  
@@ -1156,7 +1411,7 @@ index 194f5a9d..ed92e1aa 100644
  
          // `baseUrl` can be longer than a path buffer. Joins against it are checked, so a long one never matches.
          if result.has_base_url() {
-@@ -4150,8 +4225,10 @@ impl<'a> Resolver<'a> {
+@@ -4150,8 +4216,10 @@ impl<'a> Resolver<'a> {
          file: &[u8],
          dirname_fd: FD,
          package_id: Option<Install::PackageID>,
@@ -1168,7 +1423,7 @@ index 194f5a9d..ed92e1aa 100644
          // NOTE: `IncludeDependencies` is a
          // const generic on `PackageJSON::parse`, `IncludeScripts` is runtime (it only
          // gates one branch).
-@@ -4160,29 +4237,47 @@ impl<'a> Resolver<'a> {
+@@ -4160,29 +4228,47 @@ impl<'a> Resolver<'a> {
          } else {
              IncludeScripts::IgnoreScripts
          };
@@ -1225,7 +1480,7 @@ index 194f5a9d..ed92e1aa 100644
      }
  
      fn dir_info_cached(&mut self, path: &[u8]) -> crate::CrateResult<Option<DirInfoRef>> {
-@@ -4210,6 +4305,18 @@ impl<'a> Resolver<'a> {
+@@ -4210,6 +4296,18 @@ impl<'a> Resolver<'a> {
          // `self.mutex` is `&'static Mutex` (Copy) — bind it first so the guard
          // doesn't keep `self` borrowed across the body.
          let _unlock = self.mutex.lock_guard();
@@ -1244,7 +1499,7 @@ index 194f5a9d..ed92e1aa 100644
          let mut input_path = raw_input_path;
  
          if is_dot_slash(input_path) || input_path == b"." {
-@@ -4277,14 +4384,17 @@ impl<'a> Resolver<'a> {
+@@ -4277,14 +4375,17 @@ impl<'a> Resolver<'a> {
          let top_result = self
              .dir_cache_mut()
              .get_or_put(path_without_trailing_slash)?;
@@ -1268,7 +1523,7 @@ index 194f5a9d..ed92e1aa 100644
      }
  
      /// Cold tail of [`dir_info_cached_maybe_log`]: the directory walk +
-@@ -4299,6 +4409,7 @@ impl<'a> Resolver<'a> {
+@@ -4299,6 +4400,7 @@ impl<'a> Resolver<'a> {
          enable_logging: bool,
          input_path: &[u8],
          top_result: allocators::Result,
@@ -1276,7 +1531,7 @@ index 194f5a9d..ed92e1aa 100644
      ) -> crate::CrateResult<Option<DirInfoRef>> {
          let dir_info_uncached_path_buf = bufs!(dir_info_uncached_path);
  
-@@ -4313,10 +4424,18 @@ impl<'a> Resolver<'a> {
+@@ -4313,10 +4415,18 @@ impl<'a> Resolver<'a> {
          // in-bounds of the `MAX_PATH_BYTES` buffer, which outlives this fn.
          let path: &mut [u8] = &mut dir_info_uncached_path_buf[..input_path_len + 1];
  
@@ -1296,7 +1551,7 @@ index 194f5a9d..ed92e1aa 100644
              fd: FD::INVALID,
          });
          let mut top = Dirname::dirname(&path[..input_path_len]);
-@@ -4358,7 +4477,21 @@ impl<'a> Resolver<'a> {
+@@ -4358,10 +4468,35 @@ impl<'a> Resolver<'a> {
              debug_assert!(top.as_ptr() == root_path.as_ptr());
              let result = self.dir_cache_mut().get_or_put(top)?;
  
@@ -1319,7 +1574,21 @@ index 194f5a9d..ed92e1aa 100644
                  top_parent = result;
                  break;
              }
-@@ -4371,7 +4504,7 @@ impl<'a> Resolver<'a> {
++            // Skip any ancestor whose normalized cache key collides with a slot
++            // already queued (for example `//` and `/` both hashing to root),
++            // so a directory slot can never become its own parent.
++            let already_queued = (0..i).any(|idx| {
++                // SAFETY: `0..i` were initialized via `.write()` above.
++                unsafe { queue[idx].assume_init_ref() }.result.hash == result.hash
++            });
++            if already_queued {
++                top = Dirname::dirname(top);
++                continue;
++            }
+             // Path has more uncached components than our fixed queue can hold.
+             // This only happens for user-controlled absolute import paths with
+             // hundreds of short components — no real directory is this deep.
+@@ -4371,7 +4506,7 @@ impl<'a> Resolver<'a> {
              queue[i].write(DirEntryResolveQueueItem {
                  unsafe_path: bun_ptr::RawSlice::new(top),
                  result,
@@ -1328,7 +1597,7 @@ index 194f5a9d..ed92e1aa 100644
                  fd: FD::INVALID,
              });
  
-@@ -4381,16 +4514,20 @@ impl<'a> Resolver<'a> {
+@@ -4381,16 +4516,20 @@ impl<'a> Resolver<'a> {
                          // SAFETY: slot was written immediately above.
                          let slot = unsafe { queue[i].assume_init_mut() };
                          slot.safe_path = bun_ptr::RawSlice::new(entries.dir);
@@ -1357,7 +1626,7 @@ index 194f5a9d..ed92e1aa 100644
                      }
                  }
              }
-@@ -4398,9 +4535,27 @@ impl<'a> Resolver<'a> {
+@@ -4398,18 +4537,39 @@ impl<'a> Resolver<'a> {
              top = Dirname::dirname(top);
          }
  
@@ -1385,9 +1654,14 @@ index 194f5a9d..ed92e1aa 100644
 +            }
 +            if root_hit {
                  top_parent = result;
-             } else {
+-            } else {
++            } else if !(0..i).any(|idx| {
++                // SAFETY: `0..i` were initialized via `.write()` above.
++                unsafe { queue[idx].assume_init_ref() }.result.hash == result.hash
++            }) {
                  if i >= queue.len() {
-@@ -4409,7 +4564,7 @@ impl<'a> Resolver<'a> {
+                     return Ok(None);
+                 }
                  queue[i].write(DirEntryResolveQueueItem {
                      unsafe_path: bun_ptr::RawSlice::new(root_path),
                      result,
@@ -1396,7 +1670,7 @@ index 194f5a9d..ed92e1aa 100644
                      fd: FD::INVALID,
                  });
                  if let Some(top_entry) = rfs!().entries.get(top) {
-@@ -4418,16 +4573,20 @@ impl<'a> Resolver<'a> {
+@@ -4418,16 +4578,20 @@ impl<'a> Resolver<'a> {
                              // SAFETY: slot was written immediately above.
                              let slot = unsafe { queue[i].assume_init_mut() };
                              slot.safe_path = bun_ptr::RawSlice::new(entries.dir);
@@ -1425,7 +1699,7 @@ index 194f5a9d..ed92e1aa 100644
                          }
                      }
                  }
-@@ -4547,6 +4706,20 @@ impl<'a> Resolver<'a> {
+@@ -4547,6 +4711,20 @@ impl<'a> Resolver<'a> {
                              if err == crate::Error::Sys(bun_errno::SystemErrno::ENOTDIR)
                                  || err == crate::Error::Sys(bun_errno::SystemErrno::EISDIR)
                              {
@@ -1446,7 +1720,7 @@ index 194f5a9d..ed92e1aa 100644
                                  return Ok(None);
                              }
                              // A permission-denied ancestor (sandboxed drive roots, x-only
-@@ -4579,8 +4752,35 @@ impl<'a> Resolver<'a> {
+@@ -4579,8 +4757,35 @@ impl<'a> Resolver<'a> {
                              //
                              //   openat(dfd: CWD, filename: "node_modules/react", flags: RDONLY|DIRECTORY) = -1 ENOENT (No such file or directory)
                              //   ...
@@ -1484,7 +1758,7 @@ index 194f5a9d..ed92e1aa 100644
                              if err != crate::Error::Sys(bun_errno::SystemErrno::ENOENT) {
                                  if enable_logging {
                                      let pretty = queue_top_unsafe_path;
-@@ -4667,7 +4867,13 @@ impl<'a> Resolver<'a> {
+@@ -4667,7 +4872,13 @@ impl<'a> Resolver<'a> {
  
              if let Some(cached_entry) = rfs!().entries.at_index(cached_dir_entry_result.index) {
                  if let Fs::file_system::real_fs::EntriesOption::Entries(entries) = cached_entry {
@@ -1499,28 +1773,30 @@ index 194f5a9d..ed92e1aa 100644
                          dir_entries_option = cached_entry;
                          needs_iter = false;
                      } else {
-@@ -4716,7 +4922,7 @@ impl<'a> Resolver<'a> {
+@@ -4716,7 +4927,11 @@ impl<'a> Resolver<'a> {
                          new_entry
                              .add_entry_with_store(
                                  // SAFETY: see block-wide note above.
 -                                in_place.map(|existing| unsafe { &mut (*existing).data }),
-+                                in_place.map(|existing| unsafe { &mut *existing }),
++                                if self.owns_dir_cache {
++                                    None
++                                } else {
++                                    in_place.map(|existing| unsafe { &mut *existing })
++                                },
                                  &_value,
                                  &mut filename_store,
                                  (),
-@@ -4726,8 +4932,9 @@ impl<'a> Resolver<'a> {
+@@ -4726,8 +4941,7 @@ impl<'a> Resolver<'a> {
                  }
                  if let Some(existing) = in_place {
                      // SAFETY: see block-wide note above.
 -                    // NOTE: bun_collections::StringHashMap exposes `clear`, which drops all entries.
 -                    unsafe { &mut *existing }.data.clear();
-+                    let existing = unsafe { &mut *existing };
-+                    new_entry.carry_retired_from(existing);
-+                    existing.data.clear();
++                    unsafe { (*existing).clear_entries() };
                  }
                  new_entry.fd = if self.store_fd { open_dir } else { FD::INVALID };
                  // NOTE: `DirEntry.data` is a `HashMap`
-@@ -4763,10 +4970,21 @@ impl<'a> Resolver<'a> {
+@@ -4763,10 +4977,21 @@ impl<'a> Resolver<'a> {
                  )?;
              }
  
@@ -1544,7 +1820,7 @@ index 194f5a9d..ed92e1aa 100644
              // reborrows inside `dir_info_uncached` cannot pop them.
              let dir_info_ptr: *mut DirInfo::DirInfo = unsafe {
                  DirInfo::put_slot(
-@@ -4777,7 +4995,7 @@ impl<'a> Resolver<'a> {
+@@ -4777,7 +5002,7 @@ impl<'a> Resolver<'a> {
              }?;
              // SAFETY: `top_parent.index` is a sentinel or a slot assigned by
              // `put`; resolver mutex held.
@@ -1553,7 +1829,7 @@ index 194f5a9d..ed92e1aa 100644
                  .map(|p| unsafe { DirInfoRef::from_raw(p) });
  
              self.dir_info_uncached(
-@@ -4791,6 +5009,7 @@ impl<'a> Resolver<'a> {
+@@ -4791,6 +5016,7 @@ impl<'a> Resolver<'a> {
                  top_parent.index,
                  open_dir,
                  None,
@@ -1561,7 +1837,7 @@ index 194f5a9d..ed92e1aa 100644
              )?;
  
              top_parent = queue_top.result;
-@@ -5080,6 +5299,17 @@ impl<'a> Resolver<'a> {
+@@ -5080,6 +5306,17 @@ impl<'a> Resolver<'a> {
          .resolve_imports(import_path, &imports_map.root);
  
          if esm_resolution.status == crate::package_json::Status::PackageResolve {
@@ -1579,7 +1855,47 @@ index 194f5a9d..ed92e1aa 100644
              // https://github.com/oven-sh/bun/issues/4972
              // Resolve a subpath import to a Bun or Node.js builtin
              //
-@@ -6168,6 +6398,7 @@ impl<'a> Resolver<'a> {
+@@ -5451,10 +5688,7 @@ impl<'a> Resolver<'a> {
+                         .abs_buf_checked(&parts, bufs!(index))
+                         .ok_or(())?;
+                     Ok::<_, ()>(Interned::from_static(
+-                        self.fs_ref()
+-                            .dirname_store
+-                            .append_slice(out_buf_)
+-                            .expect("unreachable"),
++                        self.intern_transient_slice(out_buf_),
+                     ))
+                 }) else {
+                     return MatchStatus::NotFound;
+@@ -5954,12 +6188,7 @@ impl<'a> Resolver<'a> {
+                         .fs_ref()
+                         .abs_buf_checked(&abs_path_parts, bufs!(load_as_file))
+                         .ok_or(())?;
+-                    Ok::<_, ()>(Interned::from_static(
+-                        self.fs_ref()
+-                            .dirname_store
+-                            .append_slice(joined)
+-                            .expect("unreachable"),
+-                    ))
++                    Ok::<_, ()>(Interned::from_static(self.intern_transient_slice(joined)))
+                 }) else {
+                     dec_ret!(None);
+                 };
+@@ -6140,12 +6369,7 @@ impl<'a> Resolver<'a> {
+                     path: query
+                         .entry()
+                         .abs_path_or_fill(|| {
+-                            Interned::from_static(
+-                                self.fs_ref()
+-                                    .dirname_store
+-                                    .append_slice(&buffer[..])
+-                                    .expect("unreachable"),
+-                            )
++                            Interned::from_static(self.intern_transient_slice(&buffer[..]))
+                         })
+                         .as_bytes(),
+                     dirname_fd,
+@@ -6168,6 +6392,7 @@ impl<'a> Resolver<'a> {
          parent_index: allocators::IndexType,
          fd: FD,
          package_id: Option<Install::PackageID>,
@@ -1587,9 +1903,16 @@ index 194f5a9d..ed92e1aa 100644
      ) -> crate::CrateResult<()> {
          let result = _result;
  
-@@ -6205,6 +6436,9 @@ impl<'a> Resolver<'a> {
+@@ -6203,8 +6428,15 @@ impl<'a> Resolver<'a> {
+         *info = DirInfo::DirInfo {
+             abs_path: path,
              // .abs_real_path = path,
-             parent: parent_index,
+-            parent: parent_index,
++            parent: if parent_index == result.index {
++                allocators::NOT_FOUND
++            } else {
++                parent_index
++            },
              entries: dir_entry_index,
 +            package_json_path: prev.package_json_path,
 +            owner_map: self.dir_cache(),
@@ -1597,27 +1920,21 @@ index 194f5a9d..ed92e1aa 100644
              ..Default::default()
          };
  
-@@ -6391,11 +6625,14 @@ impl<'a> Resolver<'a> {
+@@ -6390,12 +6622,7 @@ impl<'a> Resolver<'a> {
+                                 bufs!(dir_info_uncached_filename),
                              )
                          {
-                             // this might leak a little i'm not sure
+-                            // this might leak a little i'm not sure
 -                            symlink = self
 -                                .fs_ref()
 -                                .dirname_store
 -                                .append_slice(joined)
 -                                .expect("unreachable");
-+                            symlink = if prev.abs_real_path == joined {
-+                                prev.abs_real_path
-+                            } else {
-+                                self.fs_ref()
-+                                    .dirname_store
-+                                    .append_slice(joined)
-+                                    .expect("unreachable")
-+                            };
++                            symlink = self.intern_transient_slice(joined);
  
                              if let Some(logs) = self.debug_logs.as_mut() {
                                  let mut buf = Vec::new();
-@@ -6449,6 +6686,8 @@ impl<'a> Resolver<'a> {
+@@ -6449,6 +6676,8 @@ impl<'a> Resolver<'a> {
                                  FD::INVALID
                              },
                              package_id,
@@ -1626,7 +1943,7 @@ index 194f5a9d..ed92e1aa 100644
                          )
                          .ok()
                          .flatten()
-@@ -6461,6 +6700,8 @@ impl<'a> Resolver<'a> {
+@@ -6461,6 +6690,8 @@ impl<'a> Resolver<'a> {
                                  FD::INVALID
                              },
                              None,
@@ -1635,7 +1952,7 @@ index 194f5a9d..ed92e1aa 100644
                          )
                          .ok()
                          .flatten()
-@@ -6998,3 +7239,133 @@ impl Dirname {
+@@ -6998,3 +7229,163 @@ impl Dirname {
          &path[0..end_index + 1]
      }
  }
@@ -1658,6 +1975,8 @@ index 194f5a9d..ed92e1aa 100644
 +/// `bun_bundler` or `bunwasm-transpiler` calls.
 +pub struct RefreshableResolver<'a> {
 +    resolver: Resolver<'a>,
++    owned_entries: *mut Fs::EntriesOptionMap,
++    ephemeral_strings: Box<Vec<Box<[u8]>>>,
 +}
 +
 +impl<'a> RefreshableResolver<'a> {
@@ -1675,7 +1994,12 @@ index 194f5a9d..ed92e1aa 100644
 +            + 1;
 +        resolver.isolated_generation = next;
 +        resolver.generation = dir_entry_generation(next, 0);
-+        Self { resolver }
++        let owned_entries = Box::into_raw(Fs::new_owned_entries_map());
++        Self {
++            resolver,
++            owned_entries,
++            ephemeral_strings: Box::new(Vec::new()),
++        }
 +    }
 +
 +    pub fn set_prefer_module_field(&mut self, prefer: bool) {
@@ -1683,13 +2007,15 @@ index 194f5a9d..ed92e1aa 100644
 +    }
 +
 +    /// Advance this isolated resolver's generation so subsequent lookups
-+    /// refresh its private `DirInfo` slots and shared `RealFS` listings in place.
++    /// refresh its private `DirInfo` and `DirEntry` slots in place and reclaim
++    /// all transient file/symlink strings from the previous generation.
 +    pub fn bump_generation(&mut self) {
 +        let next = crate::GLOBAL_RESOLVER_GENERATION
 +            .fetch_add(1, core::sync::atomic::Ordering::AcqRel)
 +            + 1;
 +        self.resolver.isolated_generation = next;
 +        self.resolver.generation = dir_entry_generation(next, self.resolver.generation);
++        self.ephemeral_strings.clear();
 +        self.resolver.caches.json.reset();
 +    }
 +
@@ -1719,7 +2045,11 @@ index 194f5a9d..ed92e1aa 100644
 +            unsafe { (&mut *ctx.cast::<F>())(spec) }
 +        }
 +
-+        let _gen_guard = crate::ActiveFullGenerationGuard::enter(self.resolver.isolated_generation);
++        let _scope_guard = crate::ActiveRefreshScopeGuard::enter(
++            self.resolver.isolated_generation,
++            self.owned_entries,
++            core::ptr::from_mut(&mut *self.ephemeral_strings),
++        );
 +        self.resolver.package_import_override = None;
 +        self.resolver.package_import_override_hook = Some(PackageImportOverrideHook {
 +            ctx: core::ptr::from_mut(&mut is_package_import_override).cast::<()>(),
@@ -1748,7 +2078,11 @@ index 194f5a9d..ed92e1aa 100644
 +    }
 +
 +    pub fn package_module_type(&mut self, dir: &[u8]) -> Option<options::ModuleType> {
-+        let _gen_guard = crate::ActiveFullGenerationGuard::enter(self.resolver.isolated_generation);
++        let _scope_guard = crate::ActiveRefreshScopeGuard::enter(
++            self.resolver.isolated_generation,
++            self.owned_entries,
++            core::ptr::from_mut(&mut *self.ephemeral_strings),
++        );
 +        let _unlock = self.resolver.mutex.lock_guard();
 +        let info = self.resolver.dir_info_cached_locked(false, dir).ok()??;
 +        Some(info.package_json_for_module_type?.module_type)
@@ -1757,16 +2091,29 @@ index 194f5a9d..ed92e1aa 100644
 +
 +impl Drop for RefreshableResolver<'_> {
 +    fn drop(&mut self) {
-+        if !self.resolver.owns_dir_cache || self.resolver.dir_cache.is_null() {
-+            return;
++        if self.resolver.owns_dir_cache && !self.resolver.dir_cache.is_null() {
++            // SAFETY: `self.resolver.dir_cache` was allocated via `DirInfo::new_owned_map`
++            // and is uniquely owned by this `RefreshableResolver`; no `&'static` reference
++            // to any slot, `PackageJSON`, or `TSConfigJSON` ever escaped the safe API.
++            let mut map = unsafe { Box::from_raw(self.resolver.dir_cache) };
++            self.resolver.dir_cache = core::ptr::null_mut();
++            map.for_each_mut(|info| drop(PrevDirInfo::take_from_slot(info)));
++            drop(map);
 +        }
-+        // SAFETY: `self.resolver.dir_cache` was allocated via `DirInfo::new_owned_map`
-+        // and is uniquely owned by this `RefreshableResolver`; no `&'static` reference
-+        // to any slot, `PackageJSON`, or `TSConfigJSON` ever escaped the safe API.
-+        let mut map = unsafe { Box::from_raw(self.resolver.dir_cache) };
-+        self.resolver.dir_cache = core::ptr::null_mut();
-+        map.for_each_mut(|info| drop(PrevDirInfo::take_from_slot(info)));
-+        drop(map);
++        if !self.owned_entries.is_null() {
++            // SAFETY: `self.owned_entries` was allocated via `new_owned_entries_map`
++            // and is uniquely owned by this `RefreshableResolver`; every `Entries`
++            // slot holds a boxed `DirEntry` whose `Box<Entry>` slots are reclaimed here.
++            let mut entries = unsafe { Box::from_raw(self.owned_entries) };
++            self.owned_entries = core::ptr::null_mut();
++            entries.for_each_mut(|opt| {
++                if let Fs::file_system::real_fs::EntriesOption::Entries(dir_entry) = opt {
++                    let ptr = core::ptr::from_mut::<Fs::file_system::DirEntry>(dir_entry);
++                    drop(unsafe { Box::from_raw(ptr) });
++                }
++            });
++            drop(entries);
++        }
 +    }
 +}
 diff --git a/src/resolver/tsconfig_json.rs b/src/resolver/tsconfig_json.rs

@@ -967,12 +967,19 @@ fn repeated_malformed_manifest_preserves_diagnostic_and_recovers() {
 #[test]
 fn root_directory_refresh_does_not_create_parent_cycle() {
     let resolver = Resolver::new();
-    for _ in 0..3 {
-        assert!(
-            resolver
-                .resolve("nonexistent-root-pkg-for-test", "/index.ts", Kind::Import)
-                .is_err()
-        );
+    for from in ["/index.ts", "//app/index.ts", "///a//b/index.ts"] {
+        for _ in 0..3 {
+            assert!(
+                resolver
+                    .resolve("nonexistent-root-pkg-for-test", from, Kind::Import)
+                    .is_err()
+            );
+            assert!(
+                resolver
+                    .resolve("#nonexistent-alias", from, Kind::Import)
+                    .is_err()
+            );
+        }
     }
 }
 
