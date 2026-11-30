@@ -261,12 +261,16 @@ pub fn short_version_or_help(flag: &str) -> Option<u8> {
     saw_version.then_some(b'v')
 }
 
-/// Whether `flag` is a chain of Bun's boolean short flags (`-b`, `-h`, `-i`, `-v`), e.g. `-bvh`.
-fn is_bun_short_flag_chain(flag: &str) -> bool {
+/// Whether `flag` is a chain of Bun's boolean short flags (`-b`, `-h`, `-i`, `-v`) containing a
+/// Bun-only flag (`-b` or `-i`), e.g. `-bvh` or `-bi`. Pure `-h`/`-vh` chains stay forwarded so
+/// `bun -h --cwd / fmt a.ts` and `bun -vh --cwd / fmt a.ts` print tool help without rewriting files.
+fn is_bun_only_short_flag_chain(flag: &str) -> bool {
     let Some(shorts) = flag.strip_prefix('-').map(str::as_bytes) else {
         return false;
     };
-    !shorts.is_empty() && shorts.iter().all(|b| SHORT_WITHOUT_VALUE.contains(b))
+    !shorts.is_empty()
+        && shorts.iter().all(|b| SHORT_WITHOUT_VALUE.contains(b))
+        && shorts.iter().any(|b| matches!(b, b'b' | b'i'))
 }
 
 /// Whether `flag` is one of Bun's whose value is the next argument.
@@ -724,7 +728,7 @@ pub fn before_command(args: &[String]) -> Option<(String, Vec<String>, ToolGloba
             }
             _ if is_of_tool => unknown.push(arg.clone()),
             "-v" | "--version" | "--revision" => return None,
-            flag if is_bun_short_flag_chain(flag) => {}
+            flag if is_bun_only_short_flag_chain(flag) => {}
             flag if flag.starts_with("--config=") || flag.starts_with("-c=") => {
                 globals.bunfig = Some(flag.split_once('=')?.1.to_owned());
             }
@@ -1020,6 +1024,14 @@ mod forwarding_tests {
         let pm_list = mk(&["--filter=*", "list"]);
         assert!(!super::is_workspace_run_command(&pm_list));
         assert!(super::is_pm_command(&pm_list));
+        let (fmt_cmd, fmt_h_args, _) =
+            super::before_command(&mk(&["-h", "--cwd", "/", "fmt", "a.ts"])).unwrap();
+        assert_eq!(fmt_cmd, "fmt");
+        assert_eq!(fmt_h_args, vec!["-h", "a.ts"]);
+        let (fmt_cmd, fmt_vh_args, _) =
+            super::before_command(&mk(&["-vh", "--cwd", "/", "fmt", "a.ts"])).unwrap();
+        assert_eq!(fmt_cmd, "fmt");
+        assert_eq!(fmt_vh_args, vec!["-vh", "a.ts"]);
         let env_filter = super::with_bun_options(&mk(&["one"]), Some("--filter \"@mono/app\""));
         assert!(super::is_pm_command(&env_filter));
         assert!(super::before_command(&env_filter).is_none());

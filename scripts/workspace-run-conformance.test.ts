@@ -183,6 +183,15 @@ async function workspacesIfPresentLintAndEnvPassthrough(target: InstallFixtureTa
     assert.doesNotMatch(fmtVersionHelpOut, /build-pkg-fmt-script/);
     const fmtBvhHelpOut = await runGuest(target, directory, ["-bvh", "fmt", "--help"]);
     assert.match(fmtBvhHelpOut, /Usage: bun fmt/);
+    const unformattedPath = join(directory, "unformatted.ts");
+    const unformattedSource = "const   x=1\n";
+    writeFileSync(unformattedPath, unformattedSource);
+    const fmtHelpAcrossCwd = await runGuest(target, directory, ["-h", "--cwd", "/", "fmt", "unformatted.ts"]);
+    assert.match(fmtHelpAcrossCwd, /Usage: bun fmt/);
+    assert.equal(readFileSync(unformattedPath, "utf8"), unformattedSource);
+    const fmtVhAcrossCwd = await runGuest(target, directory, ["-vh", "--cwd", "/", "fmt", "unformatted.ts"]);
+    assert.match(fmtVhAcrossCwd, /Usage: bun fmt/);
+    assert.equal(readFileSync(unformattedPath, "utf8"), unformattedSource);
     const checkVersionHelpOut = await runGuest(target, directory, ["--filter", "build*", "-v", "check", "--help"], { expected: 1 });
     assert.match(checkVersionHelpOut, /Invalid Argument '-v'/);
     const evalPrintOut = await runGuest(target, directory, ["-bp1+1", "lint", "--help"]);
