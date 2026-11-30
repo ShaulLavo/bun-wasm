@@ -32,6 +32,12 @@ function exerciseDeletedTempDirs(base: string, writeFile: (rel: string, text: st
   }
 }
 
+function exerciseDistinctMissingDirs(from: string): void {
+  for (let i = 0; i < 4000; i += 1) {
+    assert.throws(() => Bun.resolveSync(`./missing-dir-${i}/leaf.js`, from));
+  }
+}
+
 try {
   // 1. tsconfig.json baseUrl + paths (wildcard, fallback list, exact alias, baseUrl bare lookup)
   write(
@@ -263,6 +269,7 @@ try {
     );
   }
   exerciseDeletedTempDirs(root, write);
+  exerciseDistinctMissingDirs(memFrom);
   const rssDelta = process.memoryUsage().rss - rssAfterWarmup;
   assert.ok(rssDelta < 4 * 1024 * 1024, `expected bounded rss growth, got ${rssDelta} bytes`);
   console.log("bounded invalidation memory: ok");

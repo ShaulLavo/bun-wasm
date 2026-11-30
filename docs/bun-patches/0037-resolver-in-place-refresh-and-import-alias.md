@@ -48,8 +48,11 @@ Two small upstream hooks are needed without duplicating resolver logic:
    mtime, and ctime) so repeated lookups in unchanged directories skip
    `fd_readdir` while resetting lazy symlink/unknown `stat_entries` via shared
    `&Entry` references, prunes deleted/cold listings once cached entries exceed
-   budget, and calls `bump_generation()` (which reclaims all retired listings via
-   `clear_caches()`) on guest mutations or when directory/string caps are hit. Public `FilenameStore` and `DirnameStore` APIs remain strictly
+   budget, drops negative `NOT_FOUND` index entries via
+   `BSSMapInner::clear_not_found_keys()` once `index_len()` reaches
+   `MAX_INDEX_ENTRIES`, and calls `bump_generation()` (which reclaims all
+   retired listings via `clear_caches()`) on guest mutations or when
+   directory/string caps are hit. Public `FilenameStore` and `DirnameStore` APIs remain strictly
    process-lifetime; only crate-private resolver helpers route transient paths
    into `ephemeral_strings`, and `ActiveRefreshScopeGuard::suspend()` hides the
    private scope before entering caller-supplied override callbacks. Monotonic
