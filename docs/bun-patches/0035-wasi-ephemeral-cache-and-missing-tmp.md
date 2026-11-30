@@ -43,13 +43,13 @@ transient WASI `fd_readdir`/removal `ENOENT`/`ENOTEMPTY` races without failing.
 When deleting an individual legacy entry still fails, `clear_legacy_tmp_bunx_entries`
 collects the failure and continues clearing remaining writable siblings; the CLI
 reports each failed entry by name (`Could not delete <name>`), prints the count
-of successfully cleared entries, and exits with status 1.
+of successfully cleared cached `bunx` packages, and exits with status 1.
 
 ## Classification
 
 | Patch or source | Class | Change |
 | --- | --- | --- |
-| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` and `Method::Symlink` when WASI cache is ephemeral or during `bun x` installs (`is_bunx_install()`), read optional `BUN_WASM_PROJECT_NPMRC` in `PackageManager.rs`, skip project-scoped `frozenLockfile`/`production`/`dryRun` during `bun x` staging installs, coordinate `bun pm cache rm` with live `bun x` cache/bucket locks and leases, and delegate WASI legacy `TMPDIR` bunx cleanup to retry-safe `clear_legacy_tmp_bunx_entries` that reports per-entry deletion failures by name while continuing through writable siblings, printing the cleared count, and exiting 1. |
+| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` and `Method::Symlink` when WASI cache is ephemeral or during `bun x` installs (`is_bunx_install()`), read optional `BUN_WASM_PROJECT_NPMRC` in `PackageManager.rs`, skip project-scoped `frozenLockfile`/`production`/`dryRun` during `bun x` staging installs, coordinate `bun pm cache rm` with live `bun x` cache/bucket locks and leases, and delegate WASI legacy `TMPDIR` bunx cleanup to retry-safe `clear_legacy_tmp_bunx_entries` (which collects per-entry deletion failures and continues through writable siblings) while the CLI reports each failed entry by name, prints the cleared cached `bunx` package count, and exits 1. |
 
 [Parent context](bun-patch-series.md).
 
