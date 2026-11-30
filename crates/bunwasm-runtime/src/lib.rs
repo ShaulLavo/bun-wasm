@@ -18,6 +18,7 @@ use std::time::Instant;
 mod archive;
 mod bun_hash;
 pub mod bunx;
+#[allow(dead_code)]
 pub(crate) mod bunx_lease;
 mod compression;
 mod crypto;
