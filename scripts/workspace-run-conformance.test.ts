@@ -181,6 +181,8 @@ async function workspacesIfPresentLintAndEnvPassthrough(target: InstallFixtureTa
     const fmtVersionHelpOut = await runGuest(target, directory, ["--filter", "build*", "-v", "fmt", "--help"]);
     assert.match(fmtVersionHelpOut, /Usage: bun fmt/);
     assert.doesNotMatch(fmtVersionHelpOut, /build-pkg-fmt-script/);
+    const fmtBvhHelpOut = await runGuest(target, directory, ["-bvh", "fmt", "--help"]);
+    assert.match(fmtBvhHelpOut, /Usage: bun fmt/);
     const checkVersionHelpOut = await runGuest(target, directory, ["--filter", "build*", "-v", "check", "--help"], { expected: 1 });
     assert.match(checkVersionHelpOut, /Invalid Argument '-v'/);
     const evalPrintOut = await runGuest(target, directory, ["-bp1+1", "lint", "--help"]);
@@ -189,6 +191,12 @@ async function workspacesIfPresentLintAndEnvPassthrough(target: InstallFixtureTa
     assert.equal(barePrintOut.trim(), "2");
     const versionChainOut = await runGuest(target, directory, ["-bvp1+1", "lint", "--help"]);
     assert.match(versionChainOut.trim(), /^\d+\.\d+\.\d+$/);
+    const versionWithIOut = await runGuest(target, directory, ["-bvi", "a.ts"]);
+    assert.match(versionWithIOut.trim(), /^\d+\.\d+\.\d+$/);
+    assert.doesNotMatch(versionWithIOut, /file-a: 5/);
+    const versionWithCOut = await runGuest(target, directory, ["-bvc", "a.ts"]);
+    assert.match(versionWithCOut.trim(), /^\d+\.\d+\.\d+$/);
+    assert.doesNotMatch(versionWithCOut, /file-a: 5/);
     const helpOverVersionChainOut = await runGuest(target, directory, ["-bvhp1+1", "lint", "--help"]);
     assert.match(helpOverVersionChainOut, /Usage: bun/);
     const runBeFileOut = await runGuest(target, directory, ["run", "-be", 'console.log("eval-only")', "a.ts"]);

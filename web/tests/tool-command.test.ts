@@ -98,6 +98,8 @@ test("workspace filter and multi-run commands select bun-pm.wasm instead of core
     ["--filter", "*", "fmt", "--doctor"],
     ["--filter", "*", "-l", "fmt", "--help"],
     ["--filter", "build*", "-v", "fmt", "--help"],
+    ["-bvh", "fmt", "--help"],
+    ["--filter", "build*", "-bvh", "fmt", "--help"],
     ["--filter", "build*", "-v", "check", "--help"],
     ["-v", "check", "--help"],
     ["--filter", "build", "-ptsconfig.json", "check", "--help"],

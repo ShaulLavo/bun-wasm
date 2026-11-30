@@ -15,7 +15,7 @@ const longWithValue = new Set(["--breakpoint-resolve", "--conditions", "--consol
   "--stack-trace-limit", "--title", "--trace-event-categories", "--trace-event-file-pattern", "--tsconfig-override",
   "--unhandled-rejections", "--user-agent", "--watch-kill-signal"]);
 const shortWithValue = "deFlpru";
-const shortWithoutValue = "bhv";
+const shortWithoutValue = "bhiv";
 
 /** Non-Bun executables (`node`, `sh`, `bash`, `env`, `bunx`) have no Bun tool/PM subcommands. */
 function isNonBunExecutable(executable: string): boolean {
@@ -152,6 +152,19 @@ function toolAfterDoubleDash(
   return { word: next, beforeEnd: at, afterStart: at + 2 };
 }
 
+function shortVersionOrHelp(flag: string): string | undefined {
+  if (!flag.startsWith("-") || flag.startsWith("--") || flag.length < 2) return undefined;
+  let sawVersion = false;
+  for (let at = 1; at < flag.length; at++) {
+    const ch = flag[at]!;
+    if (ch === "h") return "h";
+    if (ch === "v") { sawVersion = true; continue; }
+    if (ch === "c" || shortWithValue.includes(ch)) return sawVersion ? "v" : undefined;
+    if (!shortWithoutValue.includes(ch)) return undefined;
+  }
+  return sawVersion ? "v" : undefined;
+}
+
 function isWorkspaceRunCommand(args: readonly string[], executable: string): boolean {
   if (isNonBunExecutable(executable)) return false;
   const startsWithFlag = args[0]?.startsWith("-") ?? false;
@@ -168,7 +181,7 @@ function isWorkspaceRunCommand(args: readonly string[], executable: string): boo
     }
     if (arg === "-") break;
     const isOfTool = isFlagOfTool(next, arg);
-    if (["-h", "--help", "-v", "--version", "--revision", "--hot", "--watch"].includes(arg) || (evaluates(arg) && !isOfTool)) {
+    if (["-h", "--help", "-v", "--version", "--revision", "--hot", "--watch"].includes(arg) || (!isOfTool && (evaluates(arg) || shortVersionOrHelp(arg) !== undefined))) {
       return false;
     }
     const wsTakesNext = workspaceRunFlagTakesNext(arg);

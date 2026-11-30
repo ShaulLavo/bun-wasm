@@ -63,7 +63,7 @@ const LONG_WITH_VALUE: &[&str] = &[
 /// Bun's short flags with a value: the rest of the chain (`-Fpattern`), or else the next argument.
 const SHORT_WITH_VALUE: &[u8] = b"deFlpru";
 /// Bun's short flags without one, which a chain like `-be` may continue after.
-const SHORT_WITHOUT_VALUE: &[u8] = b"bhv";
+const SHORT_WITHOUT_VALUE: &[u8] = b"bhiv";
 
 /// Splits `BUN_OPTIONS` into arguments the way Bun's `append_options_env`
 /// (src/bun_core/util.rs) does: `--flag=value`, `--flag "quoted"` and `--flag='quoted'`
@@ -251,7 +251,7 @@ pub fn short_version_or_help(flag: &str) -> Option<u8> {
             saw_version = true;
             continue;
         }
-        if SHORT_WITH_VALUE.contains(short) {
+        if *short == b'c' || SHORT_WITH_VALUE.contains(short) {
             return saw_version.then_some(b'v');
         }
         if !SHORT_WITHOUT_VALUE.contains(short) {
@@ -259,6 +259,14 @@ pub fn short_version_or_help(flag: &str) -> Option<u8> {
         }
     }
     saw_version.then_some(b'v')
+}
+
+/// Whether `flag` is a chain of Bun's boolean short flags (`-b`, `-h`, `-i`, `-v`), e.g. `-bvh`.
+fn is_bun_short_flag_chain(flag: &str) -> bool {
+    let Some(shorts) = flag.strip_prefix('-').map(str::as_bytes) else {
+        return false;
+    };
+    !shorts.is_empty() && shorts.iter().all(|b| SHORT_WITHOUT_VALUE.contains(b))
 }
 
 /// Whether `flag` is one of Bun's whose value is the next argument.
@@ -503,7 +511,7 @@ pub fn is_workspace_run_command(args: &[String]) -> bool {
         if matches!(
             s,
             "-h" | "--help" | "-v" | "--version" | "--revision" | "--hot" | "--watch"
-        ) || (evaluates(s) && !is_of_tool)
+        ) || (!is_of_tool && (evaluates(s) || short_version_or_help(s).is_some()))
         {
             return false;
         }
@@ -716,6 +724,7 @@ pub fn before_command(args: &[String]) -> Option<(String, Vec<String>, ToolGloba
             }
             _ if is_of_tool => unknown.push(arg.clone()),
             "-v" | "--version" | "--revision" => return None,
+            flag if is_bun_short_flag_chain(flag) => {}
             flag if flag.starts_with("--config=") || flag.starts_with("-c=") => {
                 globals.bunfig = Some(flag.split_once('=')?.1.to_owned());
             }
@@ -969,6 +978,8 @@ mod forwarding_tests {
             &["--filter", "*", "fmt", "--doctor"],
             &["--filter", "*", "-l", "fmt", "--help"],
             &["--filter", "build*", "-v", "fmt", "--help"],
+            &["-bvh", "fmt", "--help"],
+            &["--filter", "build*", "-bvh", "fmt", "--help"],
             &["--filter", "build*", "-v", "check", "--help"],
             &["-v", "check", "--help"],
             &["--filter", "build", "-ptsconfig.json", "check", "--help"],
