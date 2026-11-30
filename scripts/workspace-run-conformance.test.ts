@@ -74,6 +74,7 @@ function createMonorepo(directory: string): void {
 
   writeFileSync(join(directory, ".env.custom"), "CUSTOM_FLAG=loaded-from-env-file\n");
   writeFileSync(join(directory, "a.ts"), 'console.log("file-a:", 2 + 3);\n');
+  writeFileSync(join(directory, "-entry.ts"), 'console.log("dash-entry:", 3 + 4);\n');
   writeFileSync(join(directory, "b.ts"), 'console.log("file-b:", 4 + 5);\n');
   writeFileSync(join(directory, "sample.test.ts"), 'import { expect, test } from "bun:test";\ntest("ok", () => expect(1 + 1).toBe(2));\n');
 }
@@ -188,9 +189,16 @@ async function workspacesIfPresentLintAndEnvPassthrough(target: InstallFixtureTa
     assert.equal(barePrintOut.trim(), "2");
     const versionChainOut = await runGuest(target, directory, ["-bvp1+1", "lint", "--help"]);
     assert.match(versionChainOut.trim(), /^\d+\.\d+\.\d+$/);
+    const helpOverVersionChainOut = await runGuest(target, directory, ["-bvhp1+1", "lint", "--help"]);
+    assert.match(helpOverVersionChainOut, /Usage: bun/);
     const runBeFileOut = await runGuest(target, directory, ["run", "-be", 'console.log("eval-only")', "a.ts"]);
     assert.match(runBeFileOut, /file-a: 5/);
     assert.doesNotMatch(runBeFileOut, /eval-only/);
+    const runBeDashEntryOut = await runGuest(target, directory, ["run", "-be", 'console.log("eval-only")', "--", "-entry.ts"]);
+    assert.match(runBeDashEntryOut, /dash-entry: 7/);
+    assert.doesNotMatch(runBeDashEntryOut, /eval-only/);
+    const runBeFlagValueOut = await runGuest(target, directory, ["run", "-be", 'console.log("eval-only")', "--conditions", "custom"]);
+    assert.match(runBeFlagValueOut, /eval-only/);
     const noScriptLintOut = await runGuest(target, directory, ["--no-script", "--filter", "*", "lint"]);
     assert.doesNotMatch(noScriptLintOut, /lib-lint-script/);
     assert.doesNotMatch(noScriptLintOut, /app-lint-script/);

@@ -819,6 +819,25 @@ fn eval_command(
     run_command(Entry::Eval(code), args, conditions, exec_argv, flags)
 }
 
+fn has_entry_operand(args: &[String]) -> bool {
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        let s = arg.as_str();
+        if s == "--" {
+            return args.get(at + 1).is_some();
+        }
+        if s == "-" || !s.starts_with('-') {
+            return true;
+        }
+        if s == "--cwd" || tool_args::takes_next_argument(s) {
+            at += 2;
+            continue;
+        }
+        at += 1;
+    }
+    false
+}
+
 fn resolve_eval_or_print_arg(
     arg: String,
     spec: (bool, Option<&str>),
@@ -828,12 +847,8 @@ fn resolve_eval_or_print_arg(
 ) -> Option<Result<(bool, String), String>> {
     let (is_print, inline) = spec;
     let skip_count = usize::from(inline.is_none());
-    let has_entry = rest
-        .as_slice()
-        .iter()
-        .skip(skip_count)
-        .any(|next| next == "-" || !next.starts_with('-'));
-    if after_run && has_entry {
+    let remaining = rest.as_slice().get(skip_count..).unwrap_or_default();
+    if after_run && has_entry_operand(remaining) {
         if inline.is_some() {
             exec_argv.push(arg);
             return None;
@@ -974,12 +989,7 @@ fn parse_command_with_flags(
             // when an entry file follows (`bun run -e CODE -b entry.ts`). With nothing after them
             // they still evaluate CODE.
             "-e" | "--eval" | "-p" | "--print"
-                if after_run
-                    && rest
-                        .as_slice()
-                        .iter()
-                        .skip(1)
-                        .any(|next| next == "-" || !next.starts_with('-')) =>
+                if after_run && has_entry_operand(rest.as_slice().get(1..).unwrap_or_default()) =>
             {
                 let Some(value) = rest.next() else {
                     return usage_error(&format!("{arg} requires a value"));

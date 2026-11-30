@@ -234,23 +234,31 @@ pub fn eval_or_print(flag: &str) -> Option<(bool, Option<&str>)> {
     Some((is_print, Some(tail.strip_prefix('=').unwrap_or(tail))))
 }
 
-/// If `flag` is a Bun short flag chain whose first terminal flag before any value-taking short
-/// is `-v` or `-h`, returns that byte (`b'v'` or `b'h'`).
+/// If `flag` is a Bun short flag chain containing `-h` or `-v` before any value-taking short,
+/// returns `Some(b'h')` (help takes precedence, matching upstream `Arguments.rs`) or `Some(b'v')`.
 #[allow(dead_code)]
 pub fn short_version_or_help(flag: &str) -> Option<u8> {
     let shorts = flag.strip_prefix('-')?.as_bytes();
     if shorts.first().is_none_or(|first| *first == b'-') {
         return None;
     }
+    let mut saw_version = false;
     for short in shorts {
-        if matches!(short, b'v' | b'h') {
-            return Some(*short);
+        if *short == b'h' {
+            return Some(b'h');
         }
-        if SHORT_WITH_VALUE.contains(short) || !SHORT_WITHOUT_VALUE.contains(short) {
+        if *short == b'v' {
+            saw_version = true;
+            continue;
+        }
+        if SHORT_WITH_VALUE.contains(short) {
+            return saw_version.then_some(b'v');
+        }
+        if !SHORT_WITHOUT_VALUE.contains(short) {
             return None;
         }
     }
-    None
+    saw_version.then_some(b'v')
 }
 
 /// Whether `flag` is one of Bun's whose value is the next argument.
