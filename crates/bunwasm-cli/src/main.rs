@@ -866,6 +866,64 @@ fn resolve_eval_or_print_arg(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InfoFlag {
+    Help,
+    Version,
+    Revision,
+}
+
+fn run_info_flag(flag: InfoFlag) -> Command {
+    match flag {
+        InfoFlag::Help => print!("{HELP}"),
+        InfoFlag::Version => println!("{}", bunwasm_runtime::BUN_VERSION),
+        InfoFlag::Revision => {
+            let short =
+                &bunwasm_runtime::BUN_REVISION[..bunwasm_runtime::BUN_REVISION.len().min(9)];
+            println!("{}+{short}", bunwasm_runtime::BUN_VERSION);
+        }
+    }
+    Command::Exit(0)
+}
+
+fn trailing_info_flag(args: &[String]) -> Option<InfoFlag> {
+    let mut found: Option<InfoFlag> = None;
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        let s = arg.as_str();
+        if s == "--" || s == "-" || !s.starts_with('-') {
+            break;
+        }
+        if matches!(s, "-h" | "--help") {
+            return Some(InfoFlag::Help);
+        }
+        if matches!(s, "-v" | "--version") {
+            found = Some(InfoFlag::Version);
+            at += 1;
+            continue;
+        }
+        if s == "--revision" {
+            found.get_or_insert(InfoFlag::Revision);
+            at += 1;
+            continue;
+        }
+        if let Some(ch) = tool_args::short_version_or_help(s) {
+            if ch == b'h' {
+                return Some(InfoFlag::Help);
+            }
+            found = Some(InfoFlag::Version);
+            at += 1;
+            continue;
+        }
+        if s == "--cwd" || tool_args::takes_next_argument(s) {
+            at += 2;
+            continue;
+        }
+        at += 1;
+    }
+    found
+}
+
 fn finish_eval_outcome(
     outcome: Result<(bool, String), String>,
     rest: std::vec::IntoIter<String>,
@@ -875,6 +933,9 @@ fn finish_eval_outcome(
 ) -> Command {
     match outcome {
         Ok((is_print, code)) => {
+            if let Some(info) = trailing_info_flag(rest.as_slice()) {
+                return run_info_flag(info);
+            }
             let tail = if is_print { Vec::new() } else { rest.collect() };
             eval_command(is_print, code, tail, conditions, exec_argv, flags)
         }
@@ -1002,12 +1063,18 @@ fn parse_command_with_flags(
                 let Some(code) = rest.next() else {
                     return usage_error("--eval requires code");
                 };
+                if let Some(info) = trailing_info_flag(rest.as_slice()) {
+                    return run_info_flag(info);
+                }
                 return eval_command(false, code, rest.collect(), conditions, exec_argv, flags);
             }
             "-p" | "--print" => {
                 let Some(code) = rest.next() else {
                     return usage_error("--print requires code");
                 };
+                if let Some(info) = trailing_info_flag(rest.as_slice()) {
+                    return run_info_flag(info);
+                }
                 return eval_command(true, code, Vec::new(), conditions, exec_argv, flags);
             }
             _ if let Some(ch) = tool_args::short_version_or_help(arg.as_str()) => {
@@ -1352,5 +1419,35 @@ mod tests {
         };
         assert_eq!(script_args, ["--experimental-stream-iter"]);
         assert!(!as_script_arg.experimental_stream_iter);
+    }
+
+    #[test]
+    fn eval_and_print_honor_trailing_help_and_version_before_positionals() {
+        let info_cases: [&[&str]; 6] = [
+            &["-pa", "-h", "check"],
+            &["-p", "1+1", "-h"],
+            &["-e", "1+1", "-v"],
+            &["-pa", "--revision"],
+            &["-e", "1+1", "--conditions", "custom", "-h"],
+            &["-p1+1", "-bvh"],
+        ];
+        for argv in info_cases {
+            let args: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
+            let Command::Exit(0) = parse_command(args, false) else {
+                panic!("expected Exit(0) for {argv:?}");
+            };
+        }
+        let eval_cases: [&[&str]; 4] = [
+            &["-pa", "--", "-h"],
+            &["-p1+1", "lint", "--help"],
+            &["-p", "-h"],
+            &["-e", "1+1", "--conditions", "-h"],
+        ];
+        for argv in eval_cases {
+            let args: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
+            let Command::Run(Entry::Eval(_), ..) = parse_command(args, false) else {
+                panic!("expected Entry::Eval for {argv:?}");
+            };
+        }
     }
 }
