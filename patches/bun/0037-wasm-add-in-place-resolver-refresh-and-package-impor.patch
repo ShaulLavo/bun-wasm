@@ -1,4 +1,4 @@
-From 1822c7c7e4d05fa2804c42bc860cee2ae5add930 Mon Sep 17 00:00:00 2001
+From 52349cbb5069e7134b4cd80dca7f2fa2504b7a00 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Mon, 30 Nov 2026 12:35:36 +0200
 Subject: [PATCH 37/37] wasm: add in-place resolver refresh and package import
@@ -7,12 +7,12 @@ Subject: [PATCH 37/37] wasm: add in-place resolver refresh and package import
 ---
  src/bun_alloc/lib.rs          |  16 +
  src/resolver/dir_info.rs      |  91 ++++--
- src/resolver/fs.rs            | 168 +++++++++--
+ src/resolver/fs.rs            | 185 ++++++++++--
  src/resolver/lib.rs           | 115 ++++++--
  src/resolver/package_json.rs  |  88 ++++--
  src/resolver/resolver.rs      | 539 ++++++++++++++++++++++++++++------
  src/resolver/tsconfig_json.rs |   4 +
- 7 files changed, 839 insertions(+), 182 deletions(-)
+ 7 files changed, 856 insertions(+), 182 deletions(-)
 
 diff --git a/src/bun_alloc/lib.rs b/src/bun_alloc/lib.rs
 index 7204df28..5ef0ef4f 100644
@@ -219,7 +219,7 @@ index b90cba73..f60bcf9a 100644
 +    Ok(unsafe { slot_ptr_at(map, result.index) }.expect("put assigned a non-sentinel index"))
  }
 diff --git a/src/resolver/fs.rs b/src/resolver/fs.rs
-index e26790b6..355fb53b 100644
+index e26790b6..5f855ec1 100644
 --- a/src/resolver/fs.rs
 +++ b/src/resolver/fs.rs
 @@ -97,6 +97,7 @@ pub trait EntryKindResolver {
@@ -254,7 +254,7 @@ index e26790b6..355fb53b 100644
      }
  }
  
-@@ -390,19 +394,108 @@ pub struct DirEntry {
+@@ -390,19 +394,125 @@ pub struct DirEntry {
      pub dir: &'static [u8],
      pub fd: Fd,
      pub(crate) generation: Generation,
@@ -266,9 +266,12 @@ index e26790b6..355fb53b 100644
 +    pub(crate) case_collisions: std::collections::HashMap<&'static [u8], *mut Entry>,
 +    // Recently displaced `EntryStore` pointers keyed by exact basename so
 +    // alternating renames (including case-only toggles) reuse existing slots
-+    // instead of growing `EntryStore` across refreshes.
-+    pub(crate) retired_entries: std::collections::HashMap<&'static [u8], *mut Entry>,
-+    pub(crate) retired_order: std::collections::VecDeque<&'static [u8]>,
++    // instead of growing `EntryStore` across refreshes. Each entry carries a
++    // monotonic sequence number so stale FIFO queue entries from earlier
++    // retirements never evict a freshly re-parked entry with the same basename.
++    pub(crate) retired_entries: std::collections::HashMap<&'static [u8], (*mut Entry, u64)>,
++    pub(crate) retired_order: std::collections::VecDeque<(&'static [u8], u64)>,
++    pub(crate) retired_seq: u64,
  }
  
  impl DirEntry {
@@ -281,6 +284,7 @@ index e26790b6..355fb53b 100644
 +            case_collisions: std::collections::HashMap::new(),
 +            retired_entries: std::collections::HashMap::new(),
 +            retired_order: std::collections::VecDeque::new(),
++            retired_seq: 0,
              generation,
 +            full_generation: crate::active_full_generation(),
              fd: Fd::INVALID,
@@ -330,27 +334,40 @@ index e26790b6..355fb53b 100644
 +            return;
 +        }
 +        while self.retired_entries.len() >= cap {
-+            let Some(oldest) = self.retired_order.pop_front() else {
++            let Some((oldest_key, oldest_seq)) = self.retired_order.pop_front() else {
 +                self.retired_entries.clear();
 +                break;
 +            };
-+            self.retired_entries.remove(oldest);
++            if self
++                .retired_entries
++                .get(oldest_key)
++                .is_some_and(|&(_, seq)| seq == oldest_seq)
++            {
++                self.retired_entries.remove(oldest_key);
++            }
 +        }
-+        self.retired_entries.insert(base, entry_ptr);
-+        self.retired_order.push_back(base);
++        self.retired_seq = self.retired_seq.wrapping_add(1);
++        let seq = self.retired_seq;
++        self.retired_entries.insert(base, (entry_ptr, seq));
++        self.retired_order.push_back((base, seq));
 +    }
 +
 +    pub(crate) fn carry_retired_from(&mut self, old: &mut DirEntry) {
 +        self.retired_entries = core::mem::take(&mut old.retired_entries);
 +        self.retired_order = core::mem::take(&mut old.retired_order);
++        self.retired_seq = old.retired_seq;
 +        let cap = self
 +            .data
 +            .len()
 +            .saturating_add(self.case_collisions.len())
++            .saturating_mul(2)
 +            .max(Self::MAX_RETIRED_ENTRIES);
 +        if self.retired_order.len() > cap.saturating_mul(2) {
-+            self.retired_order
-+                .retain(|key| self.retired_entries.contains_key(key));
++            self.retired_order.retain(|&(key, seq)| {
++                self.retired_entries
++                    .get(key)
++                    .is_some_and(|&(_, cur)| cur == seq)
++            });
 +        }
 +        for (_, &entry_ptr) in old.data.iter() {
 +            self.park_retired(entry_ptr, cap);
@@ -363,7 +380,7 @@ index e26790b6..355fb53b 100644
      // Compatibility wrapper for callers outside the `readdir` hot loop —
      // resolves the `FilenameStore` singleton on demand. Hot-loop callers
      // should hoist `FilenameStoreAppender::new()` once and call
-@@ -410,7 +503,7 @@ impl DirEntry {
+@@ -410,7 +520,7 @@ impl DirEntry {
  
      pub(crate) fn add_entry_with_store<I: DirEntryIterator>(
          &mut self,
@@ -372,7 +389,7 @@ index e26790b6..355fb53b 100644
          entry: &bun_sys::dir_iterator::IteratorResult,
          filename_store: &mut FilenameStoreAppender,
          iterator: I,
-@@ -466,39 +559,30 @@ impl DirEntry {
+@@ -466,39 +576,30 @@ impl DirEntry {
          let name_hash = self.data.hash_key(name_lc);
  
          let stored: *mut Entry = 'brk: {
@@ -402,7 +419,7 @@ index e26790b6..355fb53b 100644
 +                {
 +                    break 'brk Self::reuse_existing_entry(existing_ptr, self.dir, found_kind);
 +                }
-+                if let Some(revived_ptr) = prev_dir.retired_entries.remove(name_slice) {
++                if let Some((revived_ptr, _)) = prev_dir.retired_entries.remove(name_slice) {
 +                    // SAFETY: EntryStore-owned pointer parked by `carry_retired_from`.
 +                    let existing = unsafe { &mut *revived_ptr };
                      let _guard = existing.mutex.lock_guard();
@@ -431,7 +448,7 @@ index e26790b6..355fb53b 100644
                  }
              }
  
-@@ -573,6 +657,16 @@ impl DirEntry {
+@@ -573,6 +674,16 @@ impl DirEntry {
          // `(*stored).base_lowercase()` equals `name_lc` byte-for-byte (a fresh
          // entry interned `name_lc`; a recycled one matched it exactly above), so
          // `name_hash` is its hash too — insert without re-hashing.
@@ -448,7 +465,7 @@ index e26790b6..355fb53b 100644
          self.data.put_static_key_hashed(name_hash, key, stored)?;
  
          if !I::IS_VOID {
-@@ -609,6 +703,14 @@ impl DirEntry {
+@@ -609,6 +720,14 @@ impl DirEntry {
          if query_.is_empty() || query_.len() > MAX_PATH_BYTES {
              return None;
          }
@@ -463,7 +480,7 @@ index e26790b6..355fb53b 100644
          let mut scratch_lookup_buffer = bun_paths::path_buffer_pool::get();
  
          let query = strings::copy_lowercase_if_needed(query_, &mut scratch_lookup_buffer[..]);
-@@ -626,6 +728,14 @@ impl DirEntry {
+@@ -626,6 +745,14 @@ impl DirEntry {
          query_lower: &'static [u8],
      ) -> Option<EntryLookup<'a>> {
          Self::debug_assert_entries_mutex_held();
