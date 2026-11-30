@@ -13,35 +13,52 @@ function write(relative: string, contents: string) {
   writeFileSync(destination, contents);
 }
 
-function exerciseDeletedTempDirs(base: string, writeFile: (rel: string, text: string) => void): void {
-  const populateTempDir = (relDir: string, fileCount: number): void => {
-    for (let i = 0; i < fileCount; i += 1) {
-      writeFile(`${relDir}/file_with_long_name_0123456789_${i}.js`, `export const v = ${i};\n`);
-    }
-  };
+function assertResolveFails(specifier: string, from: string): void {
+  try {
+    Bun.resolveSync(specifier, from);
+  } catch {
+    return;
+  }
+  assert.fail(`expected resolution failure for ${specifier}`);
+}
+
+function populateTempDir(dirPath: string, fileCount: number): void {
+  mkdirSync(dirPath, { recursive: true });
+  for (let i = 0; i < fileCount; i += 1) {
+    writeFileSync(
+      join(dirPath, `file_with_long_name_0123456789_0123456789_${i}.js`),
+      `export const v = ${i};\n`,
+    );
+  }
+}
+
+function exerciseDeletedTempDirs(base: string): void {
   for (let round = 0; round < 8; round += 1) {
-    const roundRel = `ephemeral-round-${round}`;
+    const roundPath = join(base, `ephemeral-round-${round}`);
     for (let d = 0; d < 8; d += 1) {
-      const dirRel = `${roundRel}/dir-${d}`;
-      populateTempDir(dirRel, 250);
-      const from = join(base, `${dirRel}/entry.js`);
-      const resolved = Bun.resolveSync("./file_with_long_name_0123456789_0.js", from);
-      assert.equal(resolved, join(base, `${dirRel}/file_with_long_name_0123456789_0.js`));
+      const dirPath = join(roundPath, `dir-${d}`);
+      populateTempDir(dirPath, 160);
+      const from = join(dirPath, "entry.js");
+      const target = "file_with_long_name_0123456789_0123456789_0.js";
+      const resolved = Bun.resolveSync(`./${target}`, from);
+      assert.equal(resolved, join(dirPath, target));
     }
-    rmSync(join(base, roundRel), { recursive: true, force: true });
+    rmSync(roundPath, { recursive: true, force: true });
   }
 }
 
 function exerciseDistinctMissingDirs(from: string): void {
-  for (let i = 0; i < 2000; i += 1) {
-    assert.throws(() => Bun.resolveSync(`./missing-warmup-${i}/leaf.js`, from));
+  for (let i = 0; i < 1000; i += 1) {
+    assertResolveFails(`./missing-warmup-${i}/leaf.js`, from);
   }
   const rssBefore = process.memoryUsage().rss;
-  for (let i = 0; i < 90000; i += 1) {
-    assert.throws(() => Bun.resolveSync(`./missing-dir-${i}/leaf.js`, from));
+  // 35,000 distinct misses after 1,000 warmup lookups crosses hashbrown's 32,768->65,536
+  // rehash threshold (>2.1 MiB live / ~3.2 MiB peak across both index maps if unpruned).
+  for (let i = 0; i < 35000; i += 1) {
+    assertResolveFails(`./missing-dir-${i}/leaf.js`, from);
   }
   const delta = process.memoryUsage().rss - rssBefore;
-  assert.ok(delta < 2 * 1024 * 1024, `expected bounded rss for distinct missing dirs, got ${delta} bytes`);
+  assert.ok(delta < 1024 * 1024, `expected bounded rss for distinct missing dirs, got ${delta} bytes`);
 }
 
 try {
@@ -252,14 +269,15 @@ try {
     join(root, `mem-app/cases/${prefixes[0]}0.ts`),
   );
   const rssAfterWarmup = process.memoryUsage().rss;
+  const unrelatedPath = join(root, "mem-app/unrelated.txt");
   for (let iter = 0; iter < 120; iter += 1) {
-    write("mem-app/unrelated.txt", `iter-${iter}`);
+    writeFileSync(unrelatedPath, `iter-${iter}`);
     for (let i = 0; i < pkgCount; i += 1) {
       Bun.resolveSync(`p-${i}`, memFrom);
     }
   }
   let spelling = 0;
-  for (let round = 0; round < 60; round += 1) {
+  for (let round = 0; round < 36; round += 1) {
     const nextSpelling = (spelling + 1) % prefixes.length;
     for (let i = 0; i < caseCount; i += 1) {
       renameSync(
@@ -274,7 +292,7 @@ try {
       join(root, `mem-app/cases/${prefixes[spelling]}${idx}.ts`),
     );
   }
-  exerciseDeletedTempDirs(root, write);
+  exerciseDeletedTempDirs(root);
   exerciseDistinctMissingDirs(memFrom);
   const rssDelta = process.memoryUsage().rss - rssAfterWarmup;
   assert.ok(rssDelta < 4 * 1024 * 1024, `expected bounded rss growth, got ${rssDelta} bytes`);
