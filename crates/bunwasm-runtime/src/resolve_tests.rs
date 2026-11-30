@@ -1368,3 +1368,29 @@ fn external_symlink_target_kind_change_refreshes_with_unchanged_parent_dir() {
         Ok(Resolved::File(fixture.path("other/target.js")))
     );
 }
+
+#[test]
+fn concurrent_resolver_init_and_lookups_are_synchronized() {
+    let fixture = Fixture::new();
+    fixture.file("index.ts");
+    fixture.file("target.ts");
+    let from = fixture.path("index.ts");
+    let expected = fixture.path("target.ts");
+
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let from = from.clone();
+            let expected = expected.clone();
+            std::thread::spawn(move || {
+                let resolver = Resolver::new();
+                assert_eq!(
+                    resolver.resolve("./target", &from, Kind::Import),
+                    Ok(Resolved::File(expected))
+                );
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+}
