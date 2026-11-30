@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createGzip } from "node:zlib";
 import { installFixtureTargets, type InstallFixtureTarget } from "./install-fixture-command";
 import { createRegistry, packageFixture, tarEntry } from "../tests/install/registry.mjs";
@@ -1731,6 +1731,7 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
   const callerTmp = join(killedDir, "caller-tmp");
   const guestTmp = join(killedDir, "tmp");
   mkdirSync(callerTmp, { recursive: true });
+  let unreadableMarker: string | undefined;
   try {
     chmodSync(newestReadyDir, 0o555);
     assert.equal(
@@ -1806,7 +1807,41 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
     assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:1.0.0");
     writeFileSync(join(killedDir, "go.txt"), "go");
     assert.equal((await writeOnlyHold).trim(), "payload:2.0.0");
+
+    // An unreadable (0000) lease marker inside a readable `.leases` directory must preserve its
+    // live tree across refreshes rather than being treated as dead and unlinked by the pruner.
+    chmodSync(leasesDir, 0o755);
+    rmSync(join(killedDir, "ready.txt"), { force: true });
+    rmSync(join(killedDir, "go.txt"), { force: true });
+    const unreadableHold = runPm(target, killedDir, ["x", "--no-install", "hold-cli@latest", "/go.txt", "/ready.txt"], killedEnv);
+    await waitForFile(join(killedDir, "ready.txt"), "0000-marker hold-cli to start");
+    const markerName = readdirSync(leasesDir).find(n => n.startsWith("ready-"));
+    assert.ok(markerName, `expected live lease marker in ${leasesDir}`);
+    unreadableMarker = join(leasesDir, markerName);
+    chmodSync(unreadableMarker, 0o000);
+    holdTags["hold-cli"] = "2.0.0";
+    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:2.0.0");
+    holdTags["hold-cli"] = "3.0.0";
+    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:3.0.0");
+    assert.ok(existsSync(unreadableMarker), "pruner must not delete unreadable lease marker");
+    writeFileSync(join(killedDir, "go.txt"), "go");
+    assert.equal((await unreadableHold).trim(), "payload:1.0.0");
+
+    // Dead lease markers left behind by an interrupted publication (for a non-existent `ready-*`
+    // target) in either `.leases` or `<cache>/.bunx-leases` must be swept on subsequent refreshes.
+    const orphanBucketMarker = join(leasesDir, "ready-00000000000000ff-deadbeef00000001--orphan01");
+    const orphanCacheMarker = join(
+      cacheLeasesDir,
+      `${basename(bucketDir)}--ready-00000000000000ff-deadbeef00000001--orphan02`,
+    );
+    writeFileSync(orphanBucketMarker, "tcp:1\n");
+    writeFileSync(orphanCacheMarker, "tcp:1\n");
+    holdTags["hold-cli"] = "1.0.0";
+    assert.equal((await runPm(target, killedDir, ["x", "hold-cli@latest"], killedEnv)).trim(), "payload:1.0.0");
+    assert.ok(!existsSync(orphanBucketMarker), "dead unpublished orphan marker in .leases must be swept");
+    assert.ok(!existsSync(orphanCacheMarker), "dead unpublished orphan marker in .bunx-leases must be swept");
   } finally {
+    if (unreadableMarker && existsSync(unreadableMarker)) chmodSync(unreadableMarker, 0o644);
     if (existsSync(bucketDir)) chmodSync(bucketDir, 0o755);
     if (existsSync(newestReadyDir)) chmodSync(newestReadyDir, 0o755);
     if (existsSync(leasesDir)) chmodSync(leasesDir, 0o755);

@@ -1196,35 +1196,57 @@ fn handle_existing_bucket_lock(
     Ok(ReclaimOutcome::Retry)
 }
 
-fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLock>> {
-    try_lock_bucket_with_wait(
-        bucket,
-        create_bucket,
-        std::time::Duration::from_secs(BUCKET_LOCK_WAIT_SECS),
-    )
+#[derive(Debug)]
+struct BucketLockGuard {
+    // Field drop order is declaration order: drop the inner bucket lock before the outer cache lock.
+    _bucket: Option<BucketLock>,
+    _cache: Option<BucketLock>,
 }
 
-fn try_lock_bucket_with_wait(
-    bucket: &Path,
-    create_bucket: bool,
-    wait: std::time::Duration,
+impl BucketLockGuard {
+    fn has_bucket_lock(&self) -> bool {
+        self._bucket.is_some()
+    }
+
+    #[cfg(test)]
+    fn has_cache_lock(&self) -> bool {
+        self._cache.is_some()
+    }
+}
+
+fn try_lock_file_in_dir(
+    dir: &Path,
+    lock_name: &str,
+    reclaim_name: &str,
+    create_dir: bool,
+    deadline: SystemTime,
 ) -> Result<Option<BucketLock>> {
-    if create_bucket && let Err(err) = fs::create_dir_all(bucket) {
+    if create_dir && let Err(err) = fs::create_dir_all(dir) {
         if is_read_only_error(&err) {
             return Ok(None);
         }
         return Err(err.to_string());
     }
-    if !bucket.is_dir() {
+    if !dir.is_dir() {
         return Ok(None);
     }
-    let lock_path = bucket.join(BUNX_LOCK_FILE);
-    let reclaim_path = bucket.join(BUNX_RECLAIM_LOCK_FILE);
-    let deadline = SystemTime::now() + wait;
+    let lock_path = dir.join(lock_name);
+    let reclaim_path = dir.join(reclaim_name);
     loop {
         match create_lock_file(&lock_path) {
             Ok(lock) => return Ok(Some(lock)),
-            Err(err) if is_read_only_error(&err) => return Ok(None),
+            Err(err) if is_read_only_error(&err) => {
+                if !lock_path.exists() || lock_file_is_dead(&lock_path) {
+                    return Ok(None);
+                }
+                if SystemTime::now() >= deadline {
+                    return Err(format!(
+                        "Timed out waiting for bunx cache lock: {}",
+                        lock_path.display()
+                    ));
+                }
+                host::idle(5);
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 match handle_existing_bucket_lock(&lock_path, &reclaim_path, deadline)? {
@@ -1236,6 +1258,52 @@ fn try_lock_bucket_with_wait(
             Err(err) => return Err(err.to_string()),
         }
     }
+}
+
+fn try_lock_cache_bucket_dir(bucket: &Path, deadline: SystemTime) -> Result<Option<BucketLock>> {
+    let Some(cache_leases) = cache_fallback_leases_dir(bucket) else {
+        return Ok(None);
+    };
+    let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
+        return Ok(None);
+    };
+    let lock_name = format!(".lock-{bucket_name}");
+    let reclaim_name = format!(".lock-{bucket_name}.reclaim");
+    try_lock_file_in_dir(&cache_leases, &lock_name, &reclaim_name, true, deadline)
+}
+
+fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Option<BucketLockGuard>> {
+    try_lock_bucket_with_wait(
+        bucket,
+        create_bucket,
+        std::time::Duration::from_secs(BUCKET_LOCK_WAIT_SECS),
+    )
+}
+
+fn try_lock_bucket_with_wait(
+    bucket: &Path,
+    create_bucket: bool,
+    wait: std::time::Duration,
+) -> Result<Option<BucketLockGuard>> {
+    if !create_bucket && !bucket.is_dir() {
+        return Ok(None);
+    }
+    let deadline = SystemTime::now() + wait;
+    let cache_lock = try_lock_cache_bucket_dir(bucket, deadline)?;
+    let bucket_lock = try_lock_file_in_dir(
+        bucket,
+        BUNX_LOCK_FILE,
+        BUNX_RECLAIM_LOCK_FILE,
+        create_bucket,
+        deadline,
+    )?;
+    if cache_lock.is_none() && bucket_lock.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(BucketLockGuard {
+        _bucket: bucket_lock,
+        _cache: cache_lock,
+    }))
 }
 
 struct ActiveBunxLease {
@@ -1333,11 +1401,26 @@ fn lease_socket_is_alive(port: u16) -> bool {
     alive
 }
 
-fn lease_is_live(path: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(path) else {
-        return false;
-    };
-    lease_token_is_alive(&text).unwrap_or(false)
+enum LeaseStatus {
+    Live,
+    Dead,
+    Missing,
+}
+
+fn check_lease_file(path: &Path) -> LeaseStatus {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return LeaseStatus::Live;
+            };
+            match lease_token_is_alive(text) {
+                Some(false) => LeaseStatus::Dead,
+                Some(true) | None => LeaseStatus::Live,
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => LeaseStatus::Missing,
+        Err(_) => LeaseStatus::Live,
+    }
 }
 
 fn cache_fallback_leases_dir(bucket: &Path) -> Option<PathBuf> {
@@ -1391,13 +1474,26 @@ fn dir_has_live_lease(dir: &Path, prefix: &str) -> bool {
             continue;
         }
         let path = entry.path();
-        if lease_is_live(&path) {
-            live = true;
-            continue;
+        match check_lease_file(&path) {
+            LeaseStatus::Live => live = true,
+            LeaseStatus::Dead => {
+                let _ = fs::remove_file(&path);
+            }
+            LeaseStatus::Missing => {}
         }
-        let _ = fs::remove_file(&path);
     }
     live
+}
+
+fn sweep_dead_leases_locked(bucket: &Path) {
+    let _ = dir_has_live_lease(&bucket.join(BUNX_LEASES_DIR), BUNX_ENTRY_PREFIX);
+    let Some(bucket_name) = bucket.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    if let Some(cache_leases) = cache_fallback_leases_dir(bucket) {
+        let prefix = format!("{bucket_name}--{BUNX_ENTRY_PREFIX}");
+        let _ = dir_has_live_lease(&cache_leases, &prefix);
+    }
 }
 
 fn has_active_lease_locked(bucket: &Path, entry_name: &str) -> bool {
@@ -1474,29 +1570,25 @@ fn lease_entry_under_lock(bucket: &Path, entry: &Path, name: &str) -> Result<Pat
 }
 
 fn find_and_lease_ready_entry(bucket: &Path, name: &str) -> Result<Option<PathBuf>> {
-    for _ in 0..2 {
-        let lock = try_lock_bucket(bucket, false)?;
-        let Some(ready) = find_ready_entry(bucket, name) else {
-            return Ok(None);
-        };
-        let run_root = match lease_entry_under_lock(bucket, &ready, name) {
-            Ok(path) => path,
-            Err(_) if lock.is_none() && !is_bunx_ready(&ready, name) => continue,
-            Err(err) => return Err(err),
-        };
-        if lock.is_some() || is_bunx_ready(&run_root, name) {
-            return Ok(Some(run_root));
-        }
-        release_active_lease();
+    let lock = try_lock_bucket(bucket, false)?;
+    let Some(ready) = find_ready_entry(bucket, name) else {
+        return Ok(None);
+    };
+    if lock.is_none() {
+        return Err(format!(
+            "Failed to lock bunx cache bucket for {}: cache lock directories are not writable",
+            ready.display()
+        ));
     }
-    Ok(None)
+    let run_root = lease_entry_under_lock(bucket, &ready, name)?;
+    Ok(Some(run_root))
 }
 
 fn drop_active_lease(lease: ActiveBunxLease) {
-    let _lock = try_lock_bucket(&lease.bucket, false).ok().flatten();
+    let lock = try_lock_bucket(&lease.bucket, false).ok().flatten();
     let _ = fs::remove_file(&lease.lease_path);
     let _ = host::close(lease.listener);
-    if _lock.is_some() {
+    if lock.as_ref().is_some_and(BucketLockGuard::has_bucket_lock) {
         prune_old_ready_entries_locked(&lease.bucket, &lease.name, MAX_RETAINED_BUNX_ENTRIES);
     }
 }
@@ -1631,6 +1723,7 @@ fn resolved_install_fingerprint(staging: &Path, name: &str) -> Result<Option<Str
 }
 
 fn prune_old_ready_entries_locked(bucket: &Path, name: &str, keep: usize) {
+    sweep_dead_leases_locked(bucket);
     if !leases_dir_writable(bucket) {
         return;
     }
@@ -1685,7 +1778,7 @@ fn publish_and_lease_target(
 }
 
 /// Publish a finished staging directory as a uniquely named, immutable child under `bucket`.
-/// Acquires `BucketLock` around publication, optional lease acquisition, and pruning so
+/// Acquires `BucketLockGuard` around publication, optional lease acquisition, and pruning so
 /// callers cannot acquire a lease on an entry that is being evicted.
 fn publish_staging_inner(
     staging: &Path,
@@ -1694,12 +1787,19 @@ fn publish_staging_inner(
     force_fresh: bool,
     acquire_lease: bool,
 ) -> Result<PathBuf> {
-    let Some(_lock) = try_lock_bucket(bucket, true)? else {
+    let Some(lock) = try_lock_bucket(bucket, true)? else {
         return Err(format!(
             "Failed to lock bunx cache bucket: {}",
             bucket.display()
         ));
     };
+    if !lock.has_bucket_lock() {
+        return Err(format!(
+            "Failed to lock bunx cache bucket: {}",
+            bucket.display()
+        ));
+    }
+    let _lock = lock;
     if !force_fresh && let Some(ready) = find_ready_entry(bucket, name) {
         if acquire_lease {
             return lease_entry_under_lock(bucket, &ready, name);
@@ -1711,6 +1811,7 @@ fn publish_staging_inner(
         && let Some(staging_fp) = read_ready_fingerprint(staging)
         && read_ready_fingerprint(&existing).as_deref() == Some(staging_fp.as_slice())
     {
+        sweep_dead_leases_locked(bucket);
         if acquire_lease {
             return lease_entry_under_lock(bucket, &existing, name);
         }
@@ -2464,11 +2565,15 @@ mod tests {
     #[test]
     fn read_only_bucket_with_stale_lock_returns_none_without_hanging() {
         use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let root = std::env::temp_dir().join(format!("bunx-ro-lock-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let bucket = root.join("bunx").join("bucket-a");
+        let cache_leases = root.join(".bunx-leases");
         fs::create_dir_all(&bucket).unwrap();
+        fs::create_dir_all(&cache_leases).unwrap();
         let lock_path = bucket.join(BUNX_LOCK_FILE);
         let file = fs::File::create(&lock_path).unwrap();
         file.set_times(
@@ -2478,13 +2583,74 @@ mod tests {
         .unwrap();
         drop(file);
 
+        // 1. Read-only bucket with writable cache lease dir acquires the shared cache lock
+        // without hanging, and excludes a writer even if the bucket becomes writable mid-flight.
         fs::set_permissions(&bucket, fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_guard = try_lock_bucket_with_wait(&bucket, false, std::time::Duration::from_secs(5))
+            .expect("read-only bucket lock failed")
+            .expect("expected shared cache lock");
+        assert!(!ro_guard.has_bucket_lock());
+        assert!(ro_guard.has_cache_lock());
+
+        fs::set_permissions(&bucket, fs::Permissions::from_mode(0o755)).unwrap();
+        let writer_acquired = Arc::new(AtomicBool::new(false));
+        let writer_flag = Arc::clone(&writer_acquired);
+        let writer_bucket = bucket.clone();
+        let writer = std::thread::spawn(move || {
+            let guard =
+                try_lock_bucket_with_wait(&writer_bucket, true, std::time::Duration::from_secs(5))
+                    .expect("writer lock failed")
+                    .expect("expected writer guard");
+            assert!(guard.has_bucket_lock());
+            assert!(guard.has_cache_lock());
+            writer_flag.store(true, Ordering::SeqCst);
+            drop(guard);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!(
+            !writer_acquired.load(Ordering::SeqCst),
+            "writer must block while read-only-bucket reader holds the shared cache lock"
+        );
+        drop(ro_guard);
+        writer.join().unwrap();
+        assert!(writer_acquired.load(Ordering::SeqCst));
+
+        // 2. When both bucket and cache lease dir are read-only, return Ok(None) without hanging.
+        fs::set_permissions(&bucket, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(&cache_leases, fs::Permissions::from_mode(0o555)).unwrap();
         let result = try_lock_bucket_with_wait(&bucket, false, std::time::Duration::from_secs(5));
+        fs::set_permissions(&cache_leases, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&bucket, fs::Permissions::from_mode(0o755)).unwrap();
         let _ = fs::remove_dir_all(&root);
 
         assert!(result.is_ok(), "unexpected error: {result:?}");
         assert!(result.unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_lease_marker_preserves_entry_and_blocks_pruning() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root =
+            std::env::temp_dir().join(format!("bunx-unreadable-lease-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let leases_dir = root.join(".leases");
+        fs::create_dir_all(&leases_dir).unwrap();
+        let marker = leases_dir.join("ready-0001--deadbeef");
+        fs::write(&marker, b"tcp:1\n").unwrap();
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let live = dir_has_live_lease(&leases_dir, "ready-0001--");
+        let still_exists = marker.exists();
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o644)).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(live, "unreadable lease marker must be treated as live");
+        assert!(
+            still_exists,
+            "unreadable lease marker must not be unlinked by pruner"
+        );
     }
 
     #[test]
