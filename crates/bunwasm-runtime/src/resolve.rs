@@ -564,16 +564,19 @@ impl Resolver {
             .map_or(resolved, Resolved::Builtin))
     }
 
-    fn resolve_registered_override(&self, spec: &str, kind: Kind) -> Option<Resolved> {
-        if let Some(key) = self.active_mock(self.object_modules.borrow().get(spec)) {
-            return Some(Resolved::Builtin(key));
+    fn is_registered_override(&self, spec: &str, kind: Kind) -> bool {
+        if self
+            .active_mock(self.object_modules.borrow().get(spec))
+            .is_some()
+        {
+            return true;
         }
         if kind != Kind::Import {
-            return None;
+            return false;
         }
-        let name = self.builtin_name(spec)?;
-        self.active_mock(self.mocked_builtins.borrow().get(&name))
-            .map(Resolved::Builtin)
+        self.builtin_name(spec)
+            .and_then(|name| self.active_mock(self.mocked_builtins.borrow().get(&name)))
+            .is_some()
     }
 
     fn resolve_plugin_or_builtin(&self, spec: &str, kind: Kind) -> Option<Resolved> {
@@ -661,19 +664,6 @@ impl Resolver {
         // always observed without leaking cache slots.
         self.inner.borrow_mut().resolver.bump_generation();
 
-        // Honor plugin/object-module and mocked-builtin overrides for `#imports` aliases
-        // before falling through to on-disk package resolution (never intercepting
-        // ordinary unmocked builtins, which lose precedence to tsconfig `paths`).
-        if target_spec.starts_with('#')
-            && (!self.object_modules.borrow().is_empty()
-                || (kind == Kind::Import && !self.mocked_builtins.borrow().is_empty()))
-            && let Some(mapped) = self.resolve_import_alias(from_dir, &target_spec, import_kind)
-            && let Some(resolved) = self.resolve_registered_override(&mapped, kind)
-        {
-            self.notes.borrow_mut().clear();
-            return Ok(resolved);
-        }
-
         if let Some(resolved) = self.resolve_upstream(from_dir, &target_spec, import_kind, kind) {
             self.notes.borrow_mut().clear();
             return Ok(resolved);
@@ -693,27 +683,6 @@ impl Resolver {
         Err(not_found_error(spec, from))
     }
 
-    fn resolve_import_alias(
-        &self,
-        from_dir: &str,
-        spec: &str,
-        import_kind: ImportKind,
-    ) -> Option<String> {
-        let mut inner = self.inner.borrow_mut();
-        inner.clear_log();
-        let bytes = inner.with_ast_scope(|resolver| {
-            resolver.resolve_package_import_alias(from_dir.as_bytes(), spec.as_bytes(), import_kind)
-        });
-        let notes = inner.take_notes();
-        if let Some(bytes) = bytes {
-            return Some(String::from_utf8_lossy(&bytes).into_owned());
-        }
-        if !notes.is_empty() && self.notes.borrow().is_empty() {
-            self.notes.borrow_mut().extend(notes);
-        }
-        None
-    }
-
     fn resolve_upstream(
         &self,
         from_dir: &str,
@@ -724,7 +693,15 @@ impl Resolver {
         let mut inner = self.inner.borrow_mut();
         inner.clear_log();
         let result = match inner.with_ast_scope(|resolver| {
-            resolver.resolve_owned(from_dir.as_bytes(), spec.as_bytes(), import_kind)
+            resolver.resolve_owned_with_override(
+                from_dir.as_bytes(),
+                spec.as_bytes(),
+                import_kind,
+                |mapped| {
+                    std::str::from_utf8(mapped)
+                        .is_ok_and(|target| self.is_registered_override(target, kind))
+                },
+            )
         }) {
             Ok(res) => res,
             Err(_) => {

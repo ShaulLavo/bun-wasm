@@ -1204,6 +1204,97 @@ fn plugins_preserve_tsconfig_paths_precedence_over_package_imports() {
 }
 
 #[test]
+fn tsconfig_base_url_and_esm_extension_order_match_plugin_imports() {
+    // 1. `paths` target with only a `.node` file: ESM ignores `.node` and falls through
+    //    to the `#imports` plugin override; require() matches `.node`.
+    let paths_fixture = Fixture::new();
+    paths_fixture.write(
+        "package.json",
+        r##"{"imports":{"#alias":"virtual-module"}}"##,
+    );
+    paths_fixture.write(
+        "tsconfig.json",
+        r##"{"compilerOptions":{"paths":{"#alias":["./candidate"]}}}"##,
+    );
+    paths_fixture.file("candidate.node");
+    paths_fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = paths_fixture.path("index.ts");
+    let virt_key = resolver.register_object_module("virtual-module");
+    assert_eq!(
+        resolver.resolve("#alias", &from, Kind::Import),
+        Ok(Resolved::Builtin(virt_key.clone()))
+    );
+    assert_eq!(
+        resolver.resolve("#alias", &from, Kind::Require),
+        Ok(Resolved::File(paths_fixture.path("candidate.node")))
+    );
+
+    // 2. `baseUrl` match precedes `#imports` even when the `#imports` target is a plugin.
+    let base_fixture = Fixture::new();
+    base_fixture.write(
+        "package.json",
+        r##"{"imports":{"#alias":"virtual-module"}}"##,
+    );
+    base_fixture.write(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"baseUrl":"./src"}}"#,
+    );
+    base_fixture.file("src/#alias.ts");
+    base_fixture.file("index.ts");
+
+    let base_from = base_fixture.path("index.ts");
+    assert_eq!(
+        resolver.resolve("#alias", &base_from, Kind::Import),
+        Ok(Resolved::File(base_fixture.path("src/#alias.ts")))
+    );
+    assert_eq!(
+        resolver.resolve("#alias", &base_from, Kind::Require),
+        Ok(Resolved::File(base_fixture.path("src/#alias.ts")))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn case_colliding_files_and_dirs_preserve_distinct_exact_entries() {
+    let fixture = Fixture::new();
+    fixture.file("Pair.js");
+    fixture.file("pair.js");
+    fixture.file("Sub/a.js");
+    fixture.file("sub/b.js");
+    fixture.file("index.ts");
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+
+    assert_eq!(
+        resolver.resolve("./Pair.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Pair.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./pair.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("pair.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./Pair", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Pair.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./pair", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("pair.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./Sub/a.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Sub/a.js")))
+    );
+    assert_eq!(
+        resolver.resolve("./sub/b.js", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("sub/b.js")))
+    );
+}
+
+#[test]
 fn repeated_case_only_rename_returns_current_case() {
     let fixture = Fixture::new();
     fixture.file("Case.ts");
