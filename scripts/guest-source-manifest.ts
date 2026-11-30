@@ -11,6 +11,7 @@ export const guestBuilds = {
   "quickjs-minimal": { artifact: "bun.wasm", package: "bunwasm-cli", features: ["engine-split"], optimizer: "required" },
   jsc: { artifact: "bun-jsc.wasm", package: "bunwasm-cli", features: ["engine-split", "bun-transpiler", "bun-build"], optimizer: "required" },
   tools: { artifact: "bun-tools.wasm", package: "bunwasm-tools", features: ["default"], optimizer: "required" },
+  pm: { artifact: "bun-pm.wasm", package: "bunwasm-pm", features: ["default"], optimizer: "required" },
 } as const;
 export type GuestBuild = keyof typeof guestBuilds;
 export const hash = (bytes: Uint8Array | string) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");

@@ -93,6 +93,15 @@ async function run(cwd: string, args: string[], registry: string | null = base, 
   try { return { code: await new Promise<number | null>((done, reject) => { child.once("error", reject); child.once("close", done); }), stdout, stderr }; }
   finally { clearTimeout(timer); children.delete(child); }
 }
+function walkFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkFiles(full));
+    else if (entry.isFile()) out.push(full);
+  }
+  return out;
+}
 function checkSecrets(cwd: string, result: Result, configured = false) {
   assert.equal(result.stdout.includes(secret), false, "stdout exposed URL credentials");
   assert.equal(result.stderr.includes(secret), false, "stderr/error exposed URL credentials");
@@ -104,7 +113,10 @@ function checkSecrets(cwd: string, result: Result, configured = false) {
   if (existsSync(join(cwd, "bun.lock"))) for (const value of secrets) assert.equal(readFileSync(join(cwd, "bun.lock"), "utf8").includes(value), false, "lock exposed credentials");
   const cache = join(cwd, "cache");
   if (existsSync(cache)) {
-    for (const entry of readdirSync(cache)) for (const value of secrets) assert.equal(readFileSync(join(cache, entry), "utf8").includes(value), false, "metadata cache exposed credentials");
+    for (const file of walkFiles(cache)) {
+      const content = readFileSync(file, "latin1");
+      for (const value of secrets) assert.equal(content.includes(value), false, "metadata cache exposed credentials");
+    }
   }
   for (const request of requests) {
     for (const value of secrets) assert.equal(request.url.includes(value), false, "request URL exposed credentials");

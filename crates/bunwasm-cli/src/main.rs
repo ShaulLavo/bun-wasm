@@ -191,6 +191,18 @@ mod bun_transpiler {
             })
         }
 
+        fn parse_npmrc_cache_dir(&self, path: &std::path::Path) -> Option<std::path::PathBuf> {
+            bunwasm_transpiler::parse_npmrc_cache_dir(path)
+        }
+
+        fn fingerprint_npmrc(&self, paths: &[&std::path::Path]) -> Vec<u8> {
+            bunwasm_transpiler::fingerprint_npmrc(paths)
+        }
+
+        fn is_dependency_dist_tag(&self, range: &str) -> bool {
+            bunwasm_transpiler::is_dependency_dist_tag(range)
+        }
+
         fn transpile(&self, source: &str, path: &str, loader: Loader) -> Result<String, String> {
             self.transpile_with_map(source, path, loader)
                 .map(|out| out.code)
@@ -613,7 +625,7 @@ enum Command {
     Run(Entry, Vec<String>, Vec<String>, Vec<String>, RunFlags),
     Build(Vec<String>),
     Lint,
-    Install(String, Vec<String>),
+    Install,
     X(Vec<String>),
     Init(Vec<String>),
     Exit(i32),
@@ -929,7 +941,7 @@ fn parse_command_with_flags(
             }
             "build" | "bun" => return Command::Build(rest.collect()),
             "install" | "i" | "ci" | "add" | "a" | "remove" | "rm" | "r" | "uninstall" | "pm"
-            | "update" | "up" => return Command::Install(arg, rest.collect()),
+            | "update" | "up" => return Command::Install,
             "x" | "bunx" => return Command::X(rest.collect()),
             "create" | "c" => return create_command(rest.collect()),
             "init" => return Command::Init(rest.collect()),
@@ -1042,87 +1054,6 @@ static KEEP_HOST_CALL: (
 static KEEP_HOST_SLOTS: extern "C" fn() -> *mut bunwasm_runtime::host::HostSlots =
     bunwasm_runtime::host::bun_wasm_host_slots;
 
-/// Splits `BUN_OPTIONS` into arguments the way Bun's `append_options_env`
-/// (src/bun_core/util.rs) does: `--flag=value`, `--flag "quoted"` and `--flag='quoted'`
-/// stay one argument with their quotes, and bare words lose quotes and backslashes.
-/// docs/bun-patches/bun-options-env.md records the port.
-fn bun_options(env: &str) -> Vec<String> {
-    let env = env.as_bytes();
-    let mut args = Vec::new();
-    let mut i = 0;
-    while i < env.len() {
-        if env[i].is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        let (arg, end) = if env[i..].starts_with(b"--") {
-            option_argument(env, i)
-        } else {
-            plain_argument(env, i)
-        };
-        args.push(arg);
-        i = end;
-    }
-    args
-}
-
-fn option_argument(env: &[u8], start: usize) -> (String, usize) {
-    let mut j = start;
-    while j < env.len() && !env[j].is_ascii_whitespace() && env[j] != b'=' {
-        j += 1;
-    }
-    let end_of_flag = j;
-    let found_equals = j < env.len() && env[j] == b'=';
-    if found_equals {
-        j += 1;
-    }
-    while !found_equals && j < env.len() && env[j].is_ascii_whitespace() {
-        j += 1;
-    }
-    if j < env.len() && (env[j] == b'\'' || env[j] == b'"') {
-        let quote = env[j];
-        j += 1;
-        while j < env.len() && env[j] != quote {
-            j += 1;
-        }
-        j = (j + 1).min(env.len());
-    } else if found_equals {
-        while j < env.len() && !env[j].is_ascii_whitespace() {
-            j += 1;
-        }
-    } else {
-        // `--flag value`: the value becomes an argument of its own.
-        j = end_of_flag;
-    }
-    (String::from_utf8_lossy(&env[start..j]).into_owned(), j)
-}
-
-fn plain_argument(env: &[u8], start: usize) -> (String, usize) {
-    let mut buf = Vec::new();
-    let mut quote: Option<u8> = None;
-    let mut escape = false;
-    let mut i = start;
-    while let Some(&ch) = env.get(i) {
-        if !escape && quote.is_none() && ch.is_ascii_whitespace() {
-            break;
-        }
-        i += 1;
-        if escape {
-            buf.push(ch);
-            escape = false;
-        } else if ch == b'\\' {
-            escape = true;
-        } else if quote == Some(ch) {
-            quote = None;
-        } else if quote.is_none() && (ch == b'\'' || ch == b'"') {
-            quote = Some(ch);
-        } else {
-            buf.push(ch);
-        }
-    }
-    (String::from_utf8_lossy(&buf).into_owned(), i)
-}
-
 fn main() {
     // Sets the parser's stack limit and keeps Bun's C/POSIX shims linked.
     #[cfg(all(
@@ -1141,7 +1072,7 @@ fn main() {
     let executable = argv.next().unwrap_or_default();
     // Like Bun, BUN_OPTIONS arguments come right after argv[0], before what was typed.
     let argv: Vec<String> = std::env::var("BUN_OPTIONS")
-        .map(|options| bun_options(&options))
+        .map(|options| tool_args::bun_options(&options))
         .unwrap_or_default()
         .into_iter()
         .chain(argv)
@@ -1167,29 +1098,28 @@ fn main() {
             std::process::exit(1);
         }
         Command::Build(args) => std::process::exit(build(args)),
-        Command::Install(command, args) => std::process::exit(bunwasm_runtime::install::run(
-            &command,
-            args,
-            transpiler().as_ref(),
-        )),
+        Command::Install => {
+            eprintln!(
+                "error: bun install, add, remove, update and pm require a host that loads dist/bun-pm.wasm"
+            );
+            std::process::exit(1);
+        }
         Command::Init(args) => {
             std::process::exit(bunwasm_runtime::init::run(args, transpiler().as_ref()))
         }
-        Command::X(args) => {
-            match bunwasm_runtime::install::prepare_x(args, transpiler().as_ref()) {
-                Ok((file, args)) => (
-                    Entry::File(file),
-                    args,
-                    Vec::new(),
-                    Vec::new(),
-                    RunFlags::default(),
-                ),
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    std::process::exit(1);
-                }
+        Command::X(args) => match bunwasm_runtime::bunx::prepare_x(args, transpiler().as_ref()) {
+            Ok((file, args)) => (
+                Entry::File(file),
+                args,
+                Vec::new(),
+                Vec::new(),
+                RunFlags::default(),
+            ),
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
             }
-        }
+        },
         Command::Run(entry, args, conditions, exec_argv, flags) => {
             (entry, args, conditions, exec_argv, flags)
         }
@@ -1207,6 +1137,7 @@ fn main() {
     if code == 0 && bunwasm_runtime::host_engine_ready() {
         return;
     }
+    bunwasm_runtime::bunx::release_active_lease();
     std::process::exit(code);
 }
 
@@ -1231,7 +1162,7 @@ mod tests {
             ("", &[]),
         ];
         for (env, expected) in cases {
-            assert_eq!(bun_options(env), expected, "{env:?}");
+            assert_eq!(tool_args::bun_options(env), expected, "{env:?}");
         }
     }
 

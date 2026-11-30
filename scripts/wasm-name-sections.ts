@@ -5,7 +5,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 /** Guests, cores and engine sides that ship to users and must stay free of debug names. */
-export const nameFreeGuests: readonly string[] = ["bun-browser.wasm", "bun.wasm", "quickjs.wasm", "bun-jsc.wasm", "jsc-engine.wasm", "bun-tools.wasm"];
+export const nameFreeGuests: readonly string[] = ["bun-browser.wasm", "bun.wasm", "quickjs.wasm", "bun-jsc.wasm", "jsc-engine.wasm", "bun-tools.wasm", "bun-pm.wasm"];
 
 interface Section { readonly id: number; readonly start: number; readonly end: number; readonly name: string | undefined }
 

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { initializationPair } from "../tests/package/engine-initialization-fixture";
 import { fixtureReceipt, wasm } from "../tests/package/guest-receipt-fixture";
 import { programProfile, type PairedEngine } from "../src/engine-kind";
-import { siteInventory } from "./browser-guest-site";
+import { siteInventory, verifySite } from "./browser-guest-site";
 import { prepareSharedProofInputs, verifySharedProofInputs } from "./ci-shared-proof-inputs";
 import { needsRust, needsSharedNative } from "./ci-changes";
 import { hash } from "./guest-source-manifest";
@@ -47,20 +47,26 @@ function seedProgram(root: string, engine: PairedEngine): void {
     inputs: { source, core: identity(pair.untaggedCore), coreReceipt: core, native: { receipt: identity(text), library: library.library, headers: library.headers } } }));
 }
 
-function seedSite(root: string, siteSource = source): void {
+function seedSite(root: string, siteSource = source, pmBuild: "pm" | "tools" = "pm"): void {
   const site = join(root, "site");
   mkdirSync(join(site, "sandbox"), { recursive: true });
   const gzip = Bun.gzipSync(wasm);
   for (const directory of [site, join(site, "sandbox")]) {
     writeFileSync(join(directory, "bun-browser.wasm.gz"), gzip);
-    writeFileSync(join(directory, "engine-builds.json"), JSON.stringify({ "bun-browser.wasm": hash(wasm) }));
+    writeFileSync(join(directory, "bun-pm.wasm.gz"), gzip);
+    writeFileSync(join(directory, "engine-builds.json"), JSON.stringify({ "bun-browser.wasm": hash(wasm), "bun-pm.wasm": hash(wasm) }));
   }
   writeFileSync(join(site, "index.html"), "<script>globalThis.__bunwasmBuilds={};</script>");
   writeFileSync(join(site, "shell.wasm.gz"), "ordinary shell fixture bytes");
-  const original = fixtureReceipt(wasm, "browser");
-  const sourceManifest = { ...original.sourceManifest, source: siteSource };
-  const guest = { ...original, sourceManifest, sourceManifestSha256: hash(JSON.stringify(sourceManifest)) };
-  writeFileSync(join(root, "site.json"), JSON.stringify({ source: siteSource, receipt: guest, guest: { sha256: hash(wasm), bytes: wasm.byteLength, gzipSha256: hash(gzip) }, files: siteInventory(site) }));
+  const stamp = (build: "browser" | "pm" | "tools") => {
+    const original = fixtureReceipt(wasm, build);
+    const sourceManifest = { ...original.sourceManifest, source: siteSource };
+    return { ...original, sourceManifest, sourceManifestSha256: hash(JSON.stringify(sourceManifest)) };
+  };
+  const guest = stamp("browser");
+  const pmReceipt = stamp(pmBuild);
+  const artifact = { sha256: hash(wasm), bytes: wasm.byteLength, gzipSha256: hash(gzip) };
+  writeFileSync(join(root, "site.json"), JSON.stringify({ source: siteSource, receipt: guest, guest: artifact, pmReceipt, pm: artifact, files: siteInventory(site) }));
 }
 
 function seedDownloads(root: string): string {
@@ -179,4 +185,22 @@ test("current composition accepts compatible older core and side origins unchang
 test.each(["scripts/ci-shared-proof-inputs.ts", "scripts/ci-shared-proof-inputs.test.ts", "checks/quality-ci-shared-proof-inputs.json"])("handoff input %s selects its existing engine producers", path => {
   expect(needsSharedNative([path])).toBe(true);
   expect(needsRust([path])).toBe(true);
+});
+
+test("verifySite rejects a wrong-artifact PM receipt and mismatched sandbox PM bytes", () => {
+  const root = mkdtempSync(join(tmpdir(), "bun-wasm-site-pm-receipt-"));
+  try {
+    const wrongArtifact = join(root, "wrong-artifact");
+    seedSite(wrongArtifact, source, "tools");
+    expect(() => verifySite(wrongArtifact)).toThrow("Not a bun-pm.wasm build: tools");
+
+    const mismatchedSandbox = join(root, "mismatched-sandbox");
+    seedSite(mismatchedSandbox);
+    const otherGzip = Bun.gzipSync(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 0]));
+    writeFileSync(join(mismatchedSandbox, "site/sandbox/bun-pm.wasm.gz"), otherGzip);
+    const siteJson = JSON.parse(readFileSync(join(mismatchedSandbox, "site.json"), "utf8"));
+    siteJson.files = siteInventory(join(mismatchedSandbox, "site"));
+    writeFileSync(join(mismatchedSandbox, "site.json"), JSON.stringify(siteJson));
+    expect(() => verifySite(mismatchedSandbox)).toThrow("Sandbox bun-pm.wasm differs from producer receipt");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

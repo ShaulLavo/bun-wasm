@@ -15,8 +15,8 @@ test("normal publication has Browser, QuickJS and JSC, with both Browser profile
   expect(pairedEngines).toEqual(["quickjs", "jsc"]);
   expect(isPairedEngine("spidermonkey")).toBe(true);
   expect(publicationEngines).toEqual(["quickjs", "jsc", "browser"]);
-  expect(Object.keys(publicationGuestPaths)).toEqual(["browser", "source-cache-browser", "tools"]);
-  expect(Object.keys(guestBuilds)).toEqual(["browser", "source-cache-browser", "quickjs", "quickjs-minimal", "jsc", "tools"]);
+  expect(Object.keys(publicationGuestPaths)).toEqual(["browser", "source-cache-browser", "tools", "pm"]);
+  expect(Object.keys(guestBuilds)).toEqual(["browser", "source-cache-browser", "quickjs", "quickjs-minimal", "jsc", "tools", "pm"]);
   for (const kind of ["hermes", "unknown"]) expect(isPairedEngine(kind)).toBe(false);
 });
 

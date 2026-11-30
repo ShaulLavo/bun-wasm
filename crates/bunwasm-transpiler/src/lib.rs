@@ -18,6 +18,371 @@ use bun_options_types::schema::api;
 
 pub use bun_wyhash::hash as wyhash;
 
+fn path_to_nul_bytes(path: &std::path::Path) -> Option<Vec<u8>> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut nul = Vec::with_capacity(bytes.len() + 1);
+    nul.extend_from_slice(bytes);
+    nul.push(0);
+    Some(nul)
+}
+
+fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn push_env_lookup(out: &mut Vec<u8>, env: &bun_dotenv::Loader, key: &[u8]) {
+    if key.is_empty() {
+        return;
+    }
+    match env.get(key) {
+        Some(val) => {
+            out.push(1);
+            push_len_prefixed(out, val);
+        }
+        None => out.push(0),
+    }
+}
+
+fn push_dollar_env_expansions(out: &mut Vec<u8>, env: &bun_dotenv::Loader, bytes: &[u8]) {
+    let Some(rest) = bytes.strip_prefix(b"$") else {
+        return;
+    };
+    let trimmed = rest.trim_ascii();
+    let trimmed_slashes = {
+        let mut s = rest;
+        while let Some(next) = s.strip_prefix(b"/") {
+            s = next;
+        }
+        while let Some(next) = s.strip_suffix(b"/") {
+            s = next;
+        }
+        s
+    };
+    push_env_lookup(out, env, bytes);
+    push_env_lookup(out, env, rest);
+    push_env_lookup(out, env, trimmed);
+    push_env_lookup(out, env, trimmed_slashes);
+}
+
+fn encode_opt_ini_expr(
+    expr: Option<&bun_ast::Expr>,
+    env: &bun_dotenv::Loader,
+    out: &mut Vec<u8>,
+    depth: usize,
+) {
+    match expr {
+        Some(inner) => {
+            out.push(1);
+            encode_ini_expr(inner, env, out, depth);
+        }
+        None => out.push(0),
+    }
+}
+
+fn encode_ini_expr(
+    expr: &bun_ast::Expr,
+    env: &bun_dotenv::Loader,
+    out: &mut Vec<u8>,
+    depth: usize,
+) {
+    if depth > 64 {
+        out.push(254);
+        return;
+    }
+    match &expr.data {
+        bun_ast::ExprData::EString(s) if s.is_utf16 => {
+            out.push(1);
+            let units = s.slice16();
+            out.extend_from_slice(&(units.len() as u64).to_le_bytes());
+            for unit in units {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            if units.first() == Some(&(b'$' as u16)) {
+                let utf8 = String::from_utf16_lossy(units);
+                push_dollar_env_expansions(out, env, utf8.as_bytes());
+            }
+        }
+        bun_ast::ExprData::EString(s) => {
+            out.push(0);
+            let slice = s.slice8();
+            push_len_prefixed(out, slice);
+            push_dollar_env_expansions(out, env, slice);
+        }
+        bun_ast::ExprData::EBoolean(b) | bun_ast::ExprData::EBranchBoolean(b) => {
+            out.push(2);
+            out.push(u8::from(b.value));
+        }
+        bun_ast::ExprData::ENumber(n) => {
+            out.push(3);
+            out.extend_from_slice(&n.value().to_bits().to_le_bytes());
+        }
+        bun_ast::ExprData::ENull(_) => out.push(4),
+        bun_ast::ExprData::EUndefined(_) => out.push(5),
+        bun_ast::ExprData::EArray(arr) => {
+            out.push(6);
+            let items = arr.slice();
+            out.extend_from_slice(&(items.len() as u64).to_le_bytes());
+            for item in items {
+                encode_ini_expr(item, env, out, depth + 1);
+            }
+        }
+        bun_ast::ExprData::EObject(obj) => {
+            out.push(7);
+            let props = obj.properties.as_slice();
+            out.extend_from_slice(&(props.len() as u64).to_le_bytes());
+            for prop in props {
+                encode_opt_ini_expr(prop.key.as_ref(), env, out, depth + 1);
+                encode_opt_ini_expr(prop.value.as_ref(), env, out, depth + 1);
+            }
+        }
+        _ => out.push(255),
+    }
+}
+
+/// Parse a `.npmrc` file with Bun's own INI loader and return its resolved
+/// `cache` directory (if any), honoring the current process environment.
+pub fn parse_npmrc_cache_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let nul = path_to_nul_bytes(path)?;
+    let zpath = bun_core::ZStr::from_buf(&nul, nul.len() - 1);
+    let mut env = bun_dotenv::Loader::init();
+    if env.load_process().is_err() {
+        return None;
+    }
+    let arena = Arena::new();
+    let mut ast = bun_ast::ASTMemoryAllocator::borrowing(&arena);
+    let _scope = ast.enter();
+    let mut install = api::BunInstall::default();
+    let empty_bunfig = api::BunInstall::default();
+    bun_ini::load_npmrc_config(
+        &mut install,
+        &empty_bunfig,
+        &env,
+        bun_ini::NpmrcDiagnostics::Discard,
+        &[zpath],
+    );
+    let dir = install.cache_directory?;
+    (!dir.is_empty()).then(|| std::path::PathBuf::from(String::from_utf8_lossy(&dir).into_owned()))
+}
+
+/// Parse every active `.npmrc` file with Bun's own INI parser (`bun_ini::Parser`)
+/// and serialize the complete resolved AST (after BOM conversion, JSON escape
+/// decoding, and environment-variable interpolation) into a canonical fingerprint.
+pub fn fingerprint_npmrc(paths: &[&std::path::Path]) -> Vec<u8> {
+    let mut env = bun_dotenv::Loader::init();
+    if env.load_process().is_err() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"npmrc-ast-v1\0");
+    let mut parsed_any = false;
+    for path in paths {
+        let Some(nul) = path_to_nul_bytes(path) else {
+            continue;
+        };
+        let zpath = bun_core::ZStr::from_buf(&nul, nul.len() - 1);
+        let Ok(source) =
+            bun_ast::source_from_file(zpath, bun_ast::ToSourceOptions { convert_bom: true })
+        else {
+            continue;
+        };
+        let arena = Arena::new();
+        let mut ast = bun_ast::ASTMemoryAllocator::borrowing(&arena);
+        let _scope = ast.enter();
+        let mut parser = bun_ini::Parser::init(&source, &env);
+        if parser.parse(&arena).is_err() {
+            continue;
+        }
+        parsed_any = true;
+        push_len_prefixed(&mut out, &nul[..nul.len() - 1]);
+        encode_ini_expr(&parser.out, &env, &mut out, 0);
+    }
+    if !parsed_any {
+        return Vec::new();
+    }
+    out
+}
+
+fn has_suffix_ignore_ascii_case(bytes: &[u8], suffix: &[u8]) -> bool {
+    bytes.len() >= suffix.len() && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+fn is_tarball_spec(bytes: &[u8]) -> bool {
+    has_suffix_ignore_ascii_case(bytes, b".tgz")
+        || has_suffix_ignore_ascii_case(bytes, b".tar.gz")
+        || has_suffix_ignore_ascii_case(bytes, b".tar")
+}
+
+fn is_dist_tag_with_leading_digit(bytes: &[u8]) -> bool {
+    if bytes
+        .iter()
+        .any(|b| matches!(b, b'|' | b'+' | b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C))
+    {
+        return false;
+    }
+    let parsed = bun_semver::Version::parse_utf8(bytes);
+    !parsed.valid && parsed.wildcard != bun_semver::query::Wildcard::None
+}
+
+fn is_scp_like_path(bytes: &[u8]) -> bool {
+    if bytes.len() < 3 {
+        return false;
+    }
+    let mut at_index: Option<usize> = None;
+    for (i, &c) in bytes.iter().enumerate() {
+        if c == b'@' && at_index.is_none() {
+            at_index = Some(i);
+            continue;
+        }
+        if c == b':' {
+            return !bytes[i..].starts_with(b"://") && i > at_index.map_or(0, |idx| idx + 1);
+        }
+        if c == b'/' {
+            return at_index.is_some_and(|idx| i > idx + 1);
+        }
+    }
+    false
+}
+
+fn is_github_shorthand(bytes: &[u8]) -> bool {
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if first == b'.' || first == b'/' {
+        return false;
+    }
+    let mut pound_idx: Option<usize> = None;
+    let mut seen_slash = false;
+    for (i, &c) in bytes.iter().enumerate() {
+        if c == b'#' {
+            pound_idx = Some(i);
+            continue;
+        }
+        if pound_idx.is_some() {
+            continue;
+        }
+        if matches!(c, b':' | b'@' | b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) {
+            return false;
+        }
+        if c == b'/' {
+            if seen_slash {
+                return false;
+            }
+            seen_slash = true;
+        }
+    }
+    let end_char = match pound_idx {
+        Some(0) => None,
+        Some(pi) => Some(bytes[pi - 1]),
+        None => bytes.last().copied(),
+    };
+    seen_slash && end_char != Some(b'/')
+}
+
+fn is_git_protocol_spec(bytes: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(b"git") else {
+        return false;
+    };
+    if rest.starts_with(b"://")
+        || rest.starts_with(b"+ssh:")
+        || rest.starts_with(b"+file:")
+        || rest.starts_with(b"+git:")
+        || rest.starts_with(b"+http://")
+        || rest.starts_with(b"+https://")
+    {
+        return true;
+    }
+    rest.strip_prefix(b"hub:").is_some_and(is_github_shorthand)
+}
+
+fn split_npm_alias_version(target: &[u8]) -> Option<&[u8]> {
+    let search_from = usize::from(target.first() == Some(&b'@'));
+    let offset = target[search_from..].iter().position(|&b| b == b'@')?;
+    Some(&target[search_from + offset + 1..])
+}
+
+/// Classify whether a dependency version specifier resolves to `VersionTag::DistTag`,
+/// matching upstream `vendor/bun/src/install/dependency.rs`'s `Tag::infer` via `bun_semver`.
+pub fn is_dependency_dist_tag(range: &str) -> bool {
+    is_dependency_dist_tag_bytes(range.as_bytes())
+}
+
+fn is_dependency_dist_tag_bytes(bytes: &[u8]) -> bool {
+    let Some(&first) = bytes.first() else {
+        return true;
+    };
+    if bytes.len() >= 3 && first.is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        return false;
+    }
+    if matches!(
+        first,
+        b'=' | b'>' | b'<' | b'^' | b'*' | b'|' | b'.' | b'~' | b'/'
+    ) {
+        return false;
+    }
+    if first.is_ascii_digit() {
+        return !is_tarball_spec(bytes) && is_dist_tag_with_leading_digit(bytes);
+    }
+    if first == b'v' {
+        if is_tarball_spec(bytes) || is_github_shorthand(bytes) || is_scp_like_path(bytes) {
+            return false;
+        }
+        return match bytes.get(1) {
+            Some(b'0'..=b'9') => is_dist_tag_with_leading_digit(bytes),
+            _ => true,
+        };
+    }
+    if matches!(first, b'x' | b'X') && (bytes.len() == 1 || bytes[1] == b'.') {
+        return false;
+    }
+    if let Some(target) = bytes.strip_prefix(b"npm:") {
+        return split_npm_alias_version(target).is_some_and(is_dependency_dist_tag_bytes);
+    }
+    if bytes.starts_with(b"file:")
+        || bytes.starts_with(b"catalog:")
+        || bytes.starts_with(b"http:")
+        || bytes.starts_with(b"https:")
+        || bytes.starts_with(b"ssh:")
+        || bytes.starts_with(b"link:")
+        || bytes.starts_with(b"workspace:")
+        || bytes.starts_with(b"patch:")
+        || is_git_protocol_spec(bytes)
+    {
+        return false;
+    }
+    if is_tarball_spec(bytes) || is_github_shorthand(bytes) || is_scp_like_path(bytes) {
+        return false;
+    }
+    !bytes.contains(&b'|')
+}
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub extern "C" fn URL__getHref(input: &bun_core::String) -> bun_core::String {
+    let utf8 = input.to_utf8();
+    let Ok(text) = core::str::from_utf8(utf8.slice()) else {
+        return bun_core::String::DEAD;
+    };
+    let Ok(parsed) = url::Url::parse(text) else {
+        return bun_core::String::DEAD;
+    };
+    let bytes = parsed.as_str().as_bytes();
+    if bytes.is_empty() {
+        return bun_core::String::EMPTY;
+    }
+    let leaked: &'static [u8] = Box::leak(bytes.to_vec().into_boxed_slice());
+    bun_core::String::borrow_utf8(leaked)
+}
+
+#[unsafe(no_mangle)]
+pub fn __bun_regex_drop(_regex: core::ptr::NonNull<()>) {
+    // `bunwasm-transpiler` only invokes `bun_ini::load_npmrc_config` and never
+    // compiles PnpmMatcher regexes, so `CompiledRegularExpression::drop` is unreachable.
+}
+
 extern crate bunwasm_glue;
 #[cfg(target_os = "wasi")]
 extern crate bunwasm_posix;
@@ -1032,3 +1397,60 @@ static PARSER_TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod import_tests;
+
+#[cfg(test)]
+mod dist_tag_tests {
+    use super::is_dependency_dist_tag;
+
+    #[test]
+    fn dist_tag_classification_matches_upstream_dependency_infer() {
+        for tag in [
+            "latest",
+            "next",
+            "canary-1",
+            "2x",
+            "1beta",
+            "v2x",
+            "v",
+            "vnext",
+            "x-next",
+            "npm:pkg@2x",
+            "npm:@scope/pkg@latest",
+        ] {
+            assert!(is_dependency_dist_tag(tag), "expected dist-tag for {tag:?}");
+        }
+        for non_tag in [
+            "1.0.0",
+            "1.2",
+            "1",
+            "1.x",
+            "1.2.x",
+            "v1.0.0",
+            "^1.0.0",
+            "~1.0.0",
+            ">=1.0.0",
+            "*",
+            "x",
+            "X",
+            "x.1",
+            "1.0.0 || 2.0.0",
+            "latest || 1.0.0",
+            "file:./pkg",
+            "https://example.com/pkg.tgz",
+            "foo.tgz",
+            "2x.tar.gz",
+            "user/repo",
+            "v2x/repo",
+            "git+https://example.com/a.git",
+            "workspace:*",
+            "catalog:",
+            "npm:pkg@1.0.0",
+            "npm:pkg",
+        ] {
+            assert!(
+                !is_dependency_dist_tag(non_tag),
+                "expected non-dist-tag for {non_tag:?}"
+            );
+        }
+    }
+}

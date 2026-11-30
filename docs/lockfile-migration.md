@@ -83,7 +83,7 @@ replay listener and scratch copy is owned by the test and removed at teardown.
 `tests/install/migration-review.ts` checks workspace-nested npm pins, finite nested
 cycles in pnpm and Berry, transparent workspace selection, dangling links, custom
 transports, external integrity requirements, Berry registry configuration,
-selection configuration, optional edges, schema/version validation and credential
+overrides/resolutions/patches, optional edges, schema/version validation, and credential
 removal. Successful cases compare the complete native lock and run the frozen
 writer. Extraction cases use real archives and matching integrity values, then
 import the installed modules. The npm workspace conflict fixture uses unchanged
@@ -94,29 +94,22 @@ migration runner. Both registries, every process and all copied projects are
 removed in its cleanup path. Rejected external transports make zero archive
 requests, including during automatic frozen migration.
 
-Overrides, resolutions, patches and package extensions are currently rejected
-before migration. The adapter cannot preserve their selection metadata through
-ordinary installation, so accepting their selected records alone would change
-later installs. This includes parent-specific resolutions with two satisfying
-locked versions. No first-satisfying-record fallback remains.
+Foreign lockfile migration runs upstream `vendor/bun/src/install/migration/` inside
+`bun-pm.wasm`, so lockfile parsing and output match native Bun on overrides,
+resolutions, pnpm patches, default-registry URL normalization, invalid npm versions,
+and pnpm importer pins.
 
-The pinned native canary has four further differences covered explicitly by the
-regressions. It clears a custom path on the default npm registry, coerces an invalid
-npm selected version to `0.0.0`, accepts a stale pnpm importer specifier, and retains npm transport URL userinfo. The
-adapter preserves the custom path, rejects the inconsistent inputs and removes URL userinfo. These
-outcomes are retained alongside the native bytes rather than reported as exact
-native matches. Unsupported adapter configuration also has an explicit rejection
-assertion even where native Bun supports it.
+On WASI, `bun-wasm` keeps one intentional security boundary on top of upstream
+migration:
 
-
-Migration rejects transport URL queries and embedded registry-authentication
-options. Those identities can carry credentials or expiring signatures and are
-not represented by the portable lock format.
-Plain registry URL userinfo is removed before any source is stored.
-
-A source selection that would replace a root workspace with a registry package
-also rejects. Bun reserves that root location for the workspace, so publishing the
-registry record there would lose the source selection.
+- Plain HTTP(S) transport and registry URL userinfo is stripped before any lockfile
+  is written to disk.
+- Transport or registry URL queries, fragments, embedded registry-authentication
+  parameters (`:_auth`, `:_password`), and credential-bearing resolution or
+  dependency URLs (such as `link:https://user:pass@...`) are rejected before `bun.lock`
+  is written, without echoing credentials in diagnostics.
+- Non-empty malformed or unsupported integrity hashes are rejected instead of being
+  cleared to an empty digest.
 
 
 ## Request and integrity checks

@@ -256,6 +256,7 @@ fn run(options: Options) -> Result<i32> {
     env.push(("BUNWASM_EXEC_PATH".into(), "/bin/bun".into()));
     let mut runtime = process::Runtime::new(engine.clone(), module, dirs)?;
     Arc::get_mut(&mut runtime).unwrap().tools_path = Some(wasm.with_file_name("bun-tools.wasm"));
+    Arc::get_mut(&mut runtime).unwrap().pm_path = Some(wasm.with_file_name("bun-pm.wasm"));
     Arc::get_mut(&mut runtime).unwrap().linked = linked;
     for (name, path) in &options.engines {
         let module = Arc::get_mut(&mut runtime)
@@ -269,11 +270,21 @@ fn run(options: Options) -> Result<i32> {
         let module = Module::from_file(&engine, path)
             .with_context(|| format!("loading shell {}", path.display()))?;
         runtime.register_shell(&module)?;
+    } else {
+        let sibling = wasm.with_file_name("bash-web-shell.wasm");
+        if sibling.is_file() {
+            runtime.register_lazy_shell(sibling)?;
+        }
     }
     if let Some(path) = &options.env_utility {
         let module = Module::from_file(&engine, path)
             .with_context(|| format!("loading env utility {}", path.display()))?;
         runtime.register_env(&module)?;
+    } else {
+        let sibling = wasm.with_file_name("bash-web-env.wasm");
+        if sibling.is_file() {
+            runtime.register_lazy_env(sibling)?;
+        }
     }
     let thread_stack = host_stack()? + (8 << 20);
     Arc::get_mut(&mut runtime).unwrap().thread_stack = thread_stack;
@@ -332,34 +343,64 @@ fn run_instance(
     stdio: process::Stdio,
 ) -> Result<process::FinalOutcome> {
     let module = process_admission.runtime().module.clone();
-    run_module_instance(process_admission, &module, argv, env, stdio, None)
+    run_module_instance(process_admission, &module, argv, env, stdio, None, false)
+}
+
+/// Collapse duplicate environment keys with last-entry-wins semantics so host routing,
+/// `$PWD` resolution, and the guest's `getenv` (which reads the first match) agree.
+fn dedupe_env(entries: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut index_by_key = std::collections::HashMap::<String, usize>::with_capacity(entries.len());
+    let mut result: Vec<(String, String)> = Vec::with_capacity(entries.len());
+    for (key, value) in entries {
+        if let Some(&slot) = index_by_key.get(&key) {
+            result[slot].1 = value;
+            continue;
+        }
+        index_by_key.insert(key.clone(), result.len());
+        result.push((key, value));
+    }
+    result
 }
 
 fn run_module_instance(
     process_admission: process::AdmittedProcess,
     module: &Module,
     argv: Vec<String>,
-    mut env: Vec<(String, String)>,
+    env: Vec<(String, String)>,
     stdio: process::Stdio,
     admission: Option<linked::Admission>,
+    is_shell: bool,
 ) -> Result<process::FinalOutcome> {
     let runtime = process_admission.runtime();
     let cancel = process_admission.cancellation();
+    let mut env = dedupe_env(env);
     if !env.iter().any(|(k, _)| k == "BUN_WASM_STACK_KIB") {
         env.push(("BUN_WASM_STACK_KIB".into(), GUEST_STACK_KIB.into()));
-    }
-    let mut wasi = WasiCtxBuilder::new();
-    wasi.args(&argv).envs(&env);
-    stdio.install(&mut wasi, cancel.clone());
-    for (host, guest) in &runtime.dirs {
-        wasi.preopened_dir(host, guest, DirPerms::all(), FilePerms::all())
-            .with_context(|| format!("preopening {}", host.display()))?;
     }
     let cwd = env
         .iter()
         .find(|(key, _)| key == "PWD")
         .map_or_else(|| "/".into(), |(_, value)| value.clone());
-    let selected = runtime.module_for(&argv, module)?;
+    let mut dirs = runtime.dirs.clone();
+    let virtual_root_fd = if is_shell && !dirs.iter().any(|(_, guest)| guest == "/") {
+        dirs.insert(0, (runtime.virtual_root(), "/".into()));
+        Some(3)
+    } else {
+        None
+    };
+    let mut wasi = WasiCtxBuilder::new();
+    wasi.args(&argv).envs(&env);
+    stdio.install(&mut wasi, cancel.clone());
+    for (index, (host, guest)) in dirs.iter().enumerate() {
+        let (dir_perms, file_perms) = if virtual_root_fd == Some(3 + index as i32) {
+            (DirPerms::READ, FilePerms::empty())
+        } else {
+            (DirPerms::all(), FilePerms::all())
+        };
+        wasi.preopened_dir(host, guest, dir_perms, file_perms)
+            .with_context(|| format!("preopening {}", host.display()))?;
+    }
+    let selected = runtime.module_for(&argv, &env, module)?;
     let member = runtime.linked.member(
         selected,
         process_admission.execution_id().get() as u32,
@@ -373,6 +414,9 @@ fn run_module_instance(
     let memory_limit = stdio.memory_limit;
     let mut processes = process::Processes::new(process_admission, stdio, net.notify());
     processes.join_memory_group(member.as_ref().map(shm::MemberLease::group));
+    if let Some(root_fd) = virtual_root_fd {
+        processes.set_instance_mounts(dirs, root_fd);
+    }
     let watches = fs_watch::Watches::new(net.notify());
     let host = Host {
         nested: nested::State::default(),
@@ -950,6 +994,25 @@ mod tests {
         assert_eq!(
             cancel.select(FinalOutcome::Signal(9)),
             FinalOutcome::Exit(0)
+        );
+    }
+
+    #[test]
+    fn dedupe_env_keeps_last_value_for_duplicate_keys() {
+        let resolved = super::dedupe_env(vec![
+            ("BUN_OPTIONS".into(), "--".into()),
+            ("PWD".into(), "/host".into()),
+            ("KEEP".into(), "1".into()),
+            ("PWD".into(), "/guest".into()),
+            ("BUN_OPTIONS".into(), "--silent".into()),
+        ]);
+        assert_eq!(
+            resolved,
+            vec![
+                ("BUN_OPTIONS".into(), "--silent".into()),
+                ("PWD".into(), "/guest".into()),
+                ("KEEP".into(), "1".into()),
+            ]
         );
     }
 }

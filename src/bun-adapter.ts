@@ -2,7 +2,7 @@ import type { ProcessRuntime } from "./process-runtime.js";
 import { FilesystemClient } from "waffle/fs/client";
 import { BunWasmExecutableConflictError, createExecutable, matchesMarker, rollbackExecutables } from "./executable-marker.js";
 export { BunWasmExecutableConflictError } from "./executable-marker.js";
-import { loadBunWasm, type LoadBunWasmOptions } from "./assets.js";
+import { BUN_WASM_ASSET, loadBunPmWasm, loadBunWasm, type BunWasmFile, type LoadBunWasmOptions } from "./assets.js";
 
 import type { BunNetworkOptions } from "../web/src/net/helper.js";
 import { bunLauncher } from "../web/src/bun-launcher.js";
@@ -24,6 +24,26 @@ export interface BunAdapterOptions extends LoadBunWasmOptions {
   readonly executables?: readonly string[];
   /** Loads bun-tools.wasm for `bun lint`, `bun fmt` and `bun check`, on their first use. Without it they exit 1. */
   readonly loadTools?: () => Promise<WebAssembly.Module>;
+  /** Loads bun-pm.wasm for package-manager commands (`install`, `add`, `remove`, `update`, `pm`, etc.), on their first use. */
+  readonly loadPm?: () => Promise<WebAssembly.Module>;
+  /** Verified descriptor for `bun-pm.wasm` when not supplying `loadPm`. */
+  readonly pmAsset?: BunWasmFile;
+  /** Direct URL override for `bun-pm.wasm` when not supplying `loadPm`. */
+  readonly pmUrl?: string | URL;
+}
+
+function pmLoader(options: BunAdapterOptions): (() => Promise<WebAssembly.Module>) | undefined {
+  if (options.loadPm) return onceLoader(options.loadPm);
+  const selectedAsset = options.asset ?? (options.module ? undefined : BUN_WASM_ASSET ?? undefined);
+  if (options.pmAsset || options.pmUrl) {
+    const pmAsset = options.pmAsset ?? selectedAsset?.pm;
+    return onceLoader(() => loadBunPmWasm({ pmAsset, pmUrl: options.pmUrl, fetch: options.fetch }));
+  }
+  if (selectedAsset?.pm) {
+    const pmAsset = selectedAsset.pm;
+    return onceLoader(() => loadBunPmWasm({ pmAsset, fetch: options.fetch }));
+  }
+  return undefined;
 }
 
 export interface BunAdapterInstallation {
@@ -83,7 +103,8 @@ export async function installBunAdapters(runtime: ProcessRuntime, options: BunAd
     const defaults: readonly Engine[] = pairedEngines;
     const adapters = defaults.concat(["browser"], engine === "spidermonkey" ? [engine] : []);
     const loadTools = options.loadTools && onceLoader(options.loadTools);
-    for (const name of adapters) unregisters.push(runtime.registerAdapter(`bun:${name}`, bunLauncher(name, { workerUrl: options.workerUrl.toString(), notificationWorkerUrl: options.notificationWorkerUrl.toString(), loadTools, runtime, network: options.network })));
+    const loadPm = pmLoader(options);
+    for (const name of adapters) unregisters.push(runtime.registerAdapter(`bun:${name}`, bunLauncher(name, { workerUrl: options.workerUrl.toString(), notificationWorkerUrl: options.notificationWorkerUrl.toString(), loadTools, loadPm, runtime, network: options.network })));
     const loadModule = moduleLoader(options, engine);
     for (const name of names) unregisters.push(runtime.registerProgram(name, {
       adapter: `bun:${engine}`, cooperative: true, module: loadModule,

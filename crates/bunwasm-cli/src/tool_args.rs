@@ -65,10 +65,112 @@ const SHORT_WITH_VALUE: &[u8] = b"deFlpru";
 /// Bun's short flags without one, which a chain like `-be` may continue after.
 const SHORT_WITHOUT_VALUE: &[u8] = b"bhv";
 
+/// Splits `BUN_OPTIONS` into arguments the way Bun's `append_options_env`
+/// (src/bun_core/util.rs) does: `--flag=value`, `--flag "quoted"` and `--flag='quoted'`
+/// stay one argument with their quotes, and bare words lose quotes and backslashes.
+/// docs/bun-patches/bun-options-env.md records the port.
+#[allow(dead_code)]
+pub fn bun_options(env: &str) -> Vec<String> {
+    let env = env.as_bytes();
+    let mut args = Vec::new();
+    let mut i = 0;
+    while i < env.len() {
+        if env[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let (arg, end) = if env[i..].starts_with(b"--") {
+            option_argument(env, i)
+        } else {
+            plain_argument(env, i)
+        };
+        args.push(arg);
+        i = end;
+    }
+    args
+}
+
+/// Prepend `BUN_OPTIONS` tokens before CLI arguments, matching Bun's `argv_view_init`.
+#[allow(dead_code)]
+pub fn with_bun_options(args: &[String], env: Option<&str>) -> Vec<String> {
+    let mut combined = env.map(bun_options).unwrap_or_default();
+    combined.extend(args.iter().cloned());
+    combined
+}
+
+fn option_argument(env: &[u8], start: usize) -> (String, usize) {
+    let mut j = start;
+    while j < env.len() && !env[j].is_ascii_whitespace() && env[j] != b'=' {
+        j += 1;
+    }
+    let end_of_flag = j;
+    let found_equals = j < env.len() && env[j] == b'=';
+    if found_equals {
+        j += 1;
+    }
+    while !found_equals && j < env.len() && env[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    if j < env.len() && (env[j] == b'\'' || env[j] == b'"') {
+        let quote = env[j];
+        j += 1;
+        while j < env.len() && env[j] != quote {
+            j += 1;
+        }
+        j = (j + 1).min(env.len());
+    } else if found_equals {
+        while j < env.len() && !env[j].is_ascii_whitespace() {
+            j += 1;
+        }
+    } else {
+        // `--flag value`: the value becomes an argument of its own.
+        j = end_of_flag;
+    }
+    (String::from_utf8_lossy(&env[start..j]).into_owned(), j)
+}
+
+fn plain_argument(env: &[u8], start: usize) -> (String, usize) {
+    let mut buf = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut escape = false;
+    let mut i = start;
+    while let Some(&ch) = env.get(i) {
+        if !escape && quote.is_none() && ch.is_ascii_whitespace() {
+            break;
+        }
+        i += 1;
+        if escape {
+            buf.push(ch);
+            escape = false;
+        } else if ch == b'\\' {
+            escape = true;
+        } else if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && (ch == b'\'' || ch == b'"') {
+            quote = Some(ch);
+        } else {
+            buf.push(ch);
+        }
+    }
+    (String::from_utf8_lossy(&buf).into_owned(), i)
+}
+
 /// `node` and `nodejs` run files and have no subcommands.
+#[allow(dead_code)]
 pub fn is_node(executable: &str) -> bool {
     let name = executable.rsplit('/').next().unwrap_or(executable);
     matches!(name.trim_end_matches(".wasm"), "node" | "nodejs")
+}
+
+/// Non-Bun executables registered in the host (`node`, `sh`, `bash`, `env`, `bunx`)
+/// must not be rerouted to `bun-tools.wasm` or `bun-pm.wasm`.
+#[allow(dead_code)]
+pub fn is_non_bun(executable: &str) -> bool {
+    let name = executable.rsplit('/').next().unwrap_or(executable);
+    matches!(
+        name.trim_end_matches(".wasm"),
+        "node" | "nodejs" | "sh" | "bash" | "env" | "bunx"
+    )
 }
 
 /// The letter of a chain of Bun's short flags that takes a value, and whether that value is the
@@ -89,9 +191,14 @@ fn short_with_value(flag: &str) -> Option<(u8, bool)> {
     None
 }
 
+fn long_flag_name(flag: &str) -> &str {
+    flag.split_once(|ch: char| ch == '=' || ch.is_ascii_whitespace())
+        .map_or(flag, |(name, _)| name)
+}
+
 fn evaluates(flag: &str) -> bool {
-    let name = flag.split_once('=').map_or(flag, |(name, _)| name);
-    matches!(name, "--eval" | "--print") || matches!(short_with_value(flag), Some((b'e' | b'p', _)))
+    matches!(long_flag_name(flag), "--eval" | "--print")
+        || matches!(short_with_value(flag), Some((b'e' | b'p', _)))
 }
 
 /// Whether `flag` is one of Bun's whose value is the next argument.
@@ -101,6 +208,114 @@ pub fn takes_next_argument(flag: &str) -> bool {
 
 fn is_tool(word: &str) -> bool {
     matches!(word, "lint" | "fmt" | "check")
+}
+
+#[allow(dead_code)]
+fn is_pm_word(word: &str) -> bool {
+    matches!(
+        word,
+        "install"
+            | "i"
+            | "ci"
+            | "add"
+            | "a"
+            | "remove"
+            | "rm"
+            | "r"
+            | "uninstall"
+            | "update"
+            | "up"
+            | "pm"
+            | "list"
+            | "whoami"
+            | "why"
+            | "outdated"
+            | "link"
+            | "unlink"
+            | "patch"
+            | "patch-commit"
+            | "dedupe"
+            | "prune"
+    )
+}
+
+/// Index of the package-manager subcommand in `args`, matching `bunwasm-cli`'s
+/// pre-subcommand flag scan and refusing `--` (which runs a file).
+#[allow(dead_code)]
+pub fn pm_command_index(args: &[String]) -> Option<usize> {
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        match arg.as_str() {
+            word if is_pm_word(word) => return Some(at),
+            "--" | "-" | "-v" | "--version" | "--revision" | "--hot" | "--watch" => return None,
+            "--cwd" => at += 1,
+            flag if evaluates(flag) => return None,
+            flag if takes_next_argument(flag) => at += 1,
+            flag if flag.starts_with('-') => {}
+            _ => return None,
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Whether `bun <args>` is a package-manager command handled by `bun-pm.wasm`.
+#[allow(dead_code)]
+pub fn is_pm_command(args: &[String]) -> bool {
+    pm_command_index(args).is_some()
+}
+
+#[allow(dead_code)]
+fn is_pm_runtime_only_long(flag: &str) -> bool {
+    let name = long_flag_name(flag);
+    !matches!(name, "--filter" | "--env-file") && LONG_WITH_VALUE.contains(&name)
+}
+
+#[allow(dead_code)]
+fn is_pm_runtime_only_short(flag: &str) -> bool {
+    matches!(short_with_value(flag), Some((letter, _)) if letter != b'F')
+}
+
+/// Locate the package-manager subcommand and strip leading JS-runtime-only flags
+/// (such as `--conditions development`) before forwarding argv to upstream `bun_install`.
+#[allow(dead_code)]
+pub fn normalize_pm_args(args: &[String]) -> Option<(&str, Vec<String>)> {
+    let cmd_at = pm_command_index(args)?;
+    let command = args[cmd_at].as_str();
+    let mut normalized = Vec::with_capacity(args.len());
+    let mut at = 0;
+    while at < cmd_at {
+        let arg = args[at].as_str();
+        if matches!(arg, "--cwd" | "--env-file" | "--filter" | "-F") {
+            normalized.push(args[at].clone());
+            if let Some(val) = args.get(at + 1) {
+                normalized.push(val.clone());
+            }
+            at += 2;
+            continue;
+        }
+        if is_pm_runtime_only_long(arg) {
+            let embedded = arg.contains('=') || arg.bytes().any(|b| b.is_ascii_whitespace());
+            at += if embedded { 1 } else { 2 };
+            continue;
+        }
+        if is_pm_runtime_only_short(arg) {
+            let takes_next = short_with_value(arg).is_some_and(|(_, next)| next);
+            at += if takes_next { 2 } else { 1 };
+            continue;
+        }
+        if matches!(
+            arg,
+            "-b" | "--bun" | "--smol" | "--no-install" | "--experimental-stream-iter"
+        ) {
+            at += 1;
+            continue;
+        }
+        normalized.push(args[at].clone());
+        at += 1;
+    }
+    normalized.extend_from_slice(&args[cmd_at..]);
+    Some((command, normalized))
 }
 
 /// What `bun <args>` passes to the tool. `bun lint` and `bun fmt` get the flags before them that
@@ -336,5 +551,65 @@ mod forwarding_tests {
         assert_eq!(forwarded, ["--unknown", "--help"]);
         assert_eq!(globals.cwd_before.as_deref(), Some("project"));
         assert_eq!(globals.bunfig.as_deref(), Some("bunfig.toml"));
+    }
+
+    #[test]
+    fn routes_and_normalizes_pm_commands() {
+        let mk = |items: &[&str]| items.iter().map(|s| String::from(*s)).collect::<Vec<_>>();
+        assert!(!super::is_pm_command(&mk(&["--", "install"])));
+        assert!(!super::is_pm_command(&mk(&["--hot", "install"])));
+        assert!(!super::is_pm_command(&mk(&["--watch", "install"])));
+        assert!(super::is_pm_command(&mk(&[
+            "--conditions",
+            "development",
+            "install",
+            "--ignore-scripts"
+        ])));
+        let with_cond = mk(&["--conditions", "development", "install", "--ignore-scripts"]);
+        let (cmd, normalized) = super::normalize_pm_args(&with_cond).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["install", "--ignore-scripts"]);
+
+        let with_cwd = mk(&["--cwd", "/sub", "--conditions=dev", "install"]);
+        let (cmd, normalized) = super::normalize_pm_args(&with_cwd).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["--cwd", "/sub", "install"]);
+
+        let with_env_eq = mk(&["--env-file=.env.custom", "install"]);
+        let (cmd, normalized) = super::normalize_pm_args(&with_env_eq).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["--env-file=.env.custom", "install"]);
+
+        let with_env_sep = mk(&["--env-file", ".env.custom", "--conditions=dev", "install"]);
+        let (cmd, normalized) = super::normalize_pm_args(&with_env_sep).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["--env-file", ".env.custom", "install"]);
+    }
+
+    #[test]
+    fn routes_with_bun_options_env() {
+        let mk = |items: &[&str]| items.iter().map(|s| String::from(*s)).collect::<Vec<_>>();
+        let dashed = super::with_bun_options(&mk(&["install"]), Some("--"));
+        assert!(!super::is_pm_command(&dashed));
+        assert!(super::before_command(&dashed).is_none());
+
+        let env_install = super::with_bun_options(&[], Some("install"));
+        assert!(super::is_pm_command(&env_install));
+        let (cmd, normalized) = super::normalize_pm_args(&env_install).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["install"]);
+
+        let env_cond_install = super::with_bun_options(&[], Some("--conditions=dev install"));
+        assert!(super::is_pm_command(&env_cond_install));
+        let (cmd, normalized) = super::normalize_pm_args(&env_cond_install).unwrap();
+        assert_eq!(cmd, "install");
+        assert_eq!(normalized, ["install"]);
+
+        let env_eval = super::with_bun_options(&mk(&["install"]), Some("--eval '1+1'"));
+        assert!(!super::is_pm_command(&env_eval));
+
+        let env_lint = super::with_bun_options(&[], Some("lint"));
+        let (tool, _, _) = super::before_command(&env_lint).unwrap();
+        assert_eq!(tool, "lint");
     }
 }

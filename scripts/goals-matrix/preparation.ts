@@ -77,7 +77,7 @@ export async function withStagedAssets<T>(source: string, build: (directory: str
   try {
     await mkdir(scratch, { recursive: true });
     const spiderMonkeyCore = engineFiles("spidermonkey")[0];
-    for (const names of registeredEngineGroups().concat([["bun-tools.wasm"]])) {
+    for (const names of registeredEngineGroups().concat([["bun-tools.wasm"], ["bun-pm.wasm"]])) {
       const selected = spiderMonkeyCore !== undefined && names.includes(spiderMonkeyCore) ? options.spidermonkey : undefined;
       await writeStagedEngine(selected ?? source, scratch, names, selected !== undefined);
     }

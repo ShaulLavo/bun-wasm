@@ -1,0 +1,83 @@
+From fed976145da860252df27fd73c44dad8f8ff6647 Mon Sep 17 00:00:00 2001
+From: Shaul Lavochkin <shaul9191@gmail.com>
+Date: Sun, 29 Nov 2026 01:27:18 +0200
+Subject: [PATCH 31/31] install: avoid double-slash root package.json cache
+ keys when PWD is /
+
+---
+ src/install/PackageManager.rs                     | 11 ++++++++---
+ .../PackageManager/WorkspacePackageJSONCache.rs   |  8 +++++++-
+ .../PackageManager/updatePackageJSONAndInstall.rs | 15 +++++++++------
+ 3 files changed, 24 insertions(+), 10 deletions(-)
+
+diff --git a/src/install/PackageManager.rs b/src/install/PackageManager.rs
+index 9197d5ec..cbbadad1 100644
+--- a/src/install/PackageManager.rs
++++ b/src/install/PackageManager.rs
+@@ -2653,9 +2653,14 @@ pub fn init(
+         // cross drives.
+         let root_buf = &mut *ROOT_PACKAGE_JSON_PATH_BUF.get();
+         let tld_no_slash = strings::without_trailing_slash(tld);
+-        let plen = tld_no_slash.len() + SEP_PACKAGE_JSON.len();
+-        root_buf[..tld_no_slash.len()].copy_from_slice(tld_no_slash);
+-        root_buf[tld_no_slash.len()..plen].copy_from_slice(SEP_PACKAGE_JSON);
++        let tld_prefix = if tld_no_slash == b"/" {
++            b"".as_slice()
++        } else {
++            tld_no_slash
++        };
++        let plen = tld_prefix.len() + SEP_PACKAGE_JSON.len();
++        root_buf[..tld_prefix.len()].copy_from_slice(tld_prefix);
++        root_buf[tld_prefix.len()..plen].copy_from_slice(SEP_PACKAGE_JSON);
+         root_buf[plen] = 0;
+         ROOT_PACKAGE_JSON_PATH.write(ZStr::from_raw(root_buf.as_ptr(), plen));
+     }
+diff --git a/src/install/PackageManager/WorkspacePackageJSONCache.rs b/src/install/PackageManager/WorkspacePackageJSONCache.rs
+index 2832863c..de8b2643 100644
+--- a/src/install/PackageManager/WorkspacePackageJSONCache.rs
++++ b/src/install/PackageManager/WorkspacePackageJSONCache.rs
+@@ -174,7 +174,13 @@ impl WorkspacePackageJSONCache {
+         #[cfg(windows)]
+         let mut buf = bun_paths::path_buffer_pool::get();
+         #[cfg(not(windows))]
+-        let path: &[u8] = abs_package_json_path;
++        let path: &[u8] = {
++            let mut p = abs_package_json_path;
++            while p.len() > 1 && p[0] == b'/' && p[1] == b'/' {
++                p = &p[1..];
++            }
++            p
++        };
+         #[cfg(windows)]
+         let path: &[u8] = {
+             buf[..abs_package_json_path.len()].copy_from_slice(abs_package_json_path);
+diff --git a/src/install/PackageManager/updatePackageJSONAndInstall.rs b/src/install/PackageManager/updatePackageJSONAndInstall.rs
+index 107f4dfe..7ef4f015 100644
+--- a/src/install/PackageManager/updatePackageJSONAndInstall.rs
++++ b/src/install/PackageManager/updatePackageJSONAndInstall.rs
+@@ -384,16 +384,19 @@ fn update_package_json_and_install_with_manager_with_updates(
+     // may or may not be the package json we are editing
+     let top_level_dir_without_trailing_slash =
+         strings::without_trailing_slash(FileSystem::instance().top_level_dir());
++    let top_level_dir_prefix = if top_level_dir_without_trailing_slash == b"/" {
++        b"".as_slice()
++    } else {
++        top_level_dir_without_trailing_slash
++    };
+ 
+     let mut root_package_json_path_buf = bun_paths::path_buffer_pool::get();
+     let root_package_json_path: &ZStr = 'root_package_json_path: {
+-        root_package_json_path_buf[..top_level_dir_without_trailing_slash.len()]
+-            .copy_from_slice(top_level_dir_without_trailing_slash);
+-        root_package_json_path_buf[top_level_dir_without_trailing_slash.len()..]
+-            [..b"/package.json".len()]
++        root_package_json_path_buf[..top_level_dir_prefix.len()]
++            .copy_from_slice(top_level_dir_prefix);
++        root_package_json_path_buf[top_level_dir_prefix.len()..][..b"/package.json".len()]
+             .copy_from_slice(b"/package.json");
+-        let root_package_json_path_len =
+-            top_level_dir_without_trailing_slash.len() + b"/package.json".len();
++        let root_package_json_path_len = top_level_dir_prefix.len() + b"/package.json".len();
+         root_package_json_path_buf[root_package_json_path_len] = 0;
+         let root_package_json_path = &root_package_json_path_buf[..root_package_json_path_len];
+ 

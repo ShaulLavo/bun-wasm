@@ -505,6 +505,39 @@ fn fetch_stream_follows_only_a_303_redirect() {
 }
 
 #[test]
+fn listener_shutdown_discards_accepted_connections_without_queuing() {
+    let mut net = Net::new();
+    let listener = net.listen("127.0.0.1", 0);
+    assert!(listener > 0);
+    let port = net.local_port(listener) as u16;
+    assert!(port > 0);
+    // Start a batch of clients before and during shutdown to exercise queued and in-flight accepts.
+    let pre = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let concurrent = std::thread::spawn(move || {
+        let mut streams = Vec::with_capacity(16);
+        for _ in 0..16 {
+            streams.push(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+        }
+        streams
+    });
+    assert_eq!(net.shutdown(listener), 0);
+    let mut clients = vec![pre];
+    clients.extend(concurrent.join().unwrap());
+    for _ in 0..10 {
+        clients.push(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+    }
+    for mut client in clients {
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buf = [0u8; 1];
+        assert_eq!(std::io::Read::read(&mut client, &mut buf).unwrap(), 0);
+    }
+    assert_eq!(net.accept(listener), AGAIN);
+    assert_eq!(net.close(listener), 0);
+}
+
+#[test]
 fn fetch_sends_no_fragment_and_reads_header_bytes_as_latin1() {
     let response = b"HTTP/1.1 200 OK\r\nX-Name: caf\xc3\xa9 \xe9\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     let (port, server) = recording_server(|bytes| bytes.ends_with(b"\r\n\r\n"), response);

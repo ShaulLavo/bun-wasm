@@ -58,6 +58,8 @@ installation.dispose();
 
 `bun lint`, `bun fmt` and `bun check` run in a separate module, `bun-tools.wasm`. Pass `loadTools: () => WebAssembly.compileStreaming(fetch(toolsUrl))` to enable them; it is called once, on the first such command. Without it those commands exit 1.
 
+Package-manager commands (`bun install`, `add`, `remove`, `update`, `pm`, `why`, `outdated`, `link`, `unlink`, `patch`, `dedupe`, `prune`) run in a separate lazy module, `bun-pm.wasm`. `installBunAdapters` loads it lazily with SHA-256 and byte-length verification from `asset.pm` (including the published `BUN_WASM_ASSET.pm` descriptor) or `pmAsset`; pass `pmUrl` or `loadPm` to explicitly opt into an unpinned URL or custom loader.
+
 The default `browser` guest downloads on the first spawn, not during installation, using `BUN_WASM_ASSET` and verifying its uncompressed byte count and SHA-256 before compiling. You do not need to pass `asset` or `module` for the default `browser` engine.
 
 ## Run a command

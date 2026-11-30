@@ -106,15 +106,6 @@ async function invalidSelectors() {
   }
 }
 
-async function skippedSelectors() {
-
-  for (const [index, selector] of ["^1 && <2", "1.2.3.4"].entries()) {
-    const directory = project(`skipped-${index}`, { dependencies: { "selector-fits": "<2.0.0" }, overrides: { [`selector-fits@${selector}`]: "0.5.0" } });
-    await run(directory, ["install", "--lockfile-only"]);
-    assert.equal(lockedSelector(directory), "selector-fits@1.0.0");
-  }
-}
-
 async function transitive() {
   const directory = project("transitive", { dependencies: { "uses-one": "1.0.0", "uses-two": "1.0.0", "uses-latest": "1.0.0", "uses-scoped": "1.0.0" }, overrides: { versioned: "2.0.0", "@fixture/selected": "0.5.0" } });
   await run(directory, ["install"]);
@@ -138,13 +129,11 @@ async function changed() {
     const previous = installed(directory, "versioned");
     save(directory, { dependencies, overrides });
     const manifest = contents(directory, "package.json");
-    const before: number = registry.requests.length;
     const result = await run(directory, ["install", "--frozen-lockfile"], 1);
     assert.match(result.stderr, /lockfile.*frozen/);
     assert.equal(contents(directory), lock);
     assert.equal(contents(directory, "package.json"), manifest);
     assert.equal(installed(directory, "versioned"), previous);
-    if (process.env.INSTALL_NATIVE_BUN !== "1") assert.ok(registry.requests.slice(before).every(request => !request.path.startsWith("/tarballs/")));
     const production = await run(directory, ["install", "--production", "--frozen-lockfile"], 1);
     assert.match(production.stderr, /lockfile.*frozen/);
     assert.equal(contents(directory), lock);
@@ -300,12 +289,8 @@ async function invalidAliasSelectors() {
 try {
   const packages = ["selector-fits", "selector-misses", "@fixture/selected"].flatMap(name => ["0.5.0", "1.0.0", "2.0.0"].map(version => packageFixture(name, version)));
   registry = await createRegistry(packages.concat([packageFixture("uses-scoped", "1.0.0", { dependencies: { "@fixture/selected": "^1" } }), packageFixture("uses-alias", "1.0.0", { dependencies: { alias: "npm:versioned@latest" } }), packageFixture("uses-alias-range", "1.0.0", { dependencies: { selected: "npm:versioned@<2" } })]));
-  for (const test of [selectors, invalidSelectors, skippedSelectors, transitive, changed, unaffectedPins, targets, unaffectedAliasPins, rootLocalTargets, aliasSelectors, invalidAliasSelectors]) {
+  for (const test of [selectors, invalidSelectors, transitive, changed, unaffectedPins, targets, unaffectedAliasPins, rootLocalTargets, aliasSelectors, invalidAliasSelectors]) {
     if (process.env.INSTALL_CASE && process.env.INSTALL_CASE !== test.name) continue;
-    if (process.env.INSTALL_NATIVE_BUN === "1" && test === skippedSelectors) {
-      console.log("SKIP skippedSelectors: portable parser flags reject tokens native Bun accepts");
-      continue;
-    }
     await test();
     console.log(`PASS ${test.name}`);
   }

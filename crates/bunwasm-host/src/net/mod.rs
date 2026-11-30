@@ -309,6 +309,10 @@ impl Net {
                 0
             }
             Some(Handle::Fetch(request)) => request.end_body(),
+            Some(Handle::Listener(listener)) => {
+                listener.discard_accepted();
+                0
+            }
             _ => BADF,
         }
     }

@@ -33,6 +33,10 @@ async function scenarios() {
   await runtime.filesystem.writeFile("/app/math.test.ts", "import { expect, test } from 'bun:test';\ntest('adds', () => { expect(1 + 2).toBe(3); });\n");
   const tests = await runBun(runtime, ["test"], { cwd: "/app" });
 
+  // Verified `asset.pm` loads bun-pm.wasm on first `bun install`.
+  await runtime.filesystem.writeFile("/app/package.json", JSON.stringify({ name: "app" }));
+  const install = await runBun(runtime, ["install"], { cwd: "/app" });
+
   const chunks: string[] = [];
   const stdin = await runBun(runtime, ["-e", "process.stdin.pipe(process.stdout)"], {
     stdin: "piped input\n",
@@ -52,12 +56,107 @@ async function scenarios() {
   }).then(() => "resolved", (error: unknown) => String(error));
 
   await runtime.dispose();
+
+  // Direct tarball downloads trigger network.rewritePackageUrl with kind === "tarball".
+  const rewriteRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  const rewrittenKinds: string[] = [];
+  await installBunAdapters(rewriteRuntime, {
+    workerUrl,
+    notificationWorkerUrl,
+    asset,
+    network: {
+      rewritePackageUrl(request) {
+        rewrittenKinds.push(request.kind);
+        if (request.url.endsWith("/missing.tgz")) {
+          return { url: `${location.origin}/tarballs/rewritten.tgz`, credentials: "omit" };
+        }
+        return undefined;
+      },
+    },
+  });
+  await rewriteRuntime.filesystem.mkdirp("/rewrite-app");
+  await rewriteRuntime.filesystem.writeFile("/rewrite-app/package.json", JSON.stringify({
+    name: "rewrite-app",
+    dependencies: { "rewritten-pkg": `${location.origin}/missing.tgz` },
+  }));
+  const tarballRewrite = await runBun(rewriteRuntime, ["install"], { cwd: "/rewrite-app" });
+  const installedBytes = await rewriteRuntime.filesystem.readFile("/rewrite-app/node_modules/rewritten-pkg/package.json");
+  const installedName = JSON.parse(new TextDecoder().decode(installedBytes)).name;
+  await rewriteRuntime.dispose();
+
+  // Cold `bun x` works when Bun is registered only at a custom executable path.
+  const customRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  await installBunAdapters(customRuntime, {
+    workerUrl,
+    notificationWorkerUrl,
+    asset,
+    executables: ["/opt/bun/browser"],
+  });
+  await customRuntime.filesystem.mkdirp("/custom-app");
+  const customBunx = await runBun(customRuntime, ["x", "review-tool"], {
+    cwd: "/custom-app",
+    executable: "/opt/bun/browser",
+    env: { NPM_CONFIG_REGISTRY: `${location.origin}/registry` },
+  });
+  await customRuntime.dispose();
+
+  // Cold `bunx` alias routes its internal install through sibling `bun` (not `bunx install`)
+  // and cold `bun x` reads the project's `bunfig.toml` registry without NPM_CONFIG_REGISTRY.
+  const bunxRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  await installBunAdapters(bunxRuntime, {
+    workerUrl,
+    notificationWorkerUrl,
+    asset,
+    executables: ["/bin/bun", "/bin/bunx"],
+  });
+  await bunxRuntime.filesystem.mkdirp("/node_modules/.bin");
+  await bunxRuntime.filesystem.writeFile("/node_modules/.bin/install", "#!/bin/bun\nconsole.log('decoy-install-ran');\n");
+  await bunxRuntime.filesystem.mkdirp("/bunx-alias-app");
+  const bunxAlias = await runBun(bunxRuntime, ["review-tool@1.0.0"], {
+    cwd: "/bunx-alias-app",
+    executable: "/bin/bunx",
+    env: { NPM_CONFIG_REGISTRY: `${location.origin}/registry` },
+  });
+  await bunxRuntime.filesystem.mkdirp("/bunfig-app");
+  await bunxRuntime.filesystem.writeFile(
+    "/bunfig-app/bunfig.toml",
+    `[install]\nregistry = ${JSON.stringify(`${location.origin}/registry`)}\n[install.lockfile]\nsave = false\n`,
+  );
+  const bunfigBunx = await runBun(bunxRuntime, ["x", "review-tool@1.0.0"], {
+    cwd: "/bunfig-app",
+  });
+  const bunfigBunxRepeat = await runBun(bunxRuntime, ["x", "review-tool@1.0.0"], {
+    cwd: "/bunfig-app",
+  });
+  await bunxRuntime.dispose();
+
+  // Overriding only the core URL via `wasmUrl` must still honor a verified `asset.pm` descriptor.
+  const verifiedPm = await (await fetch("/verified-pm.json")).json();
+  const mirrorRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  await installBunAdapters(mirrorRuntime, {
+    workerUrl,
+    notificationWorkerUrl,
+    asset: { ...asset, pm: verifiedPm },
+    wasmUrl: "/mirror/guest.wasm",
+  });
+  await mirrorRuntime.filesystem.mkdirp("/mirror-app");
+  await mirrorRuntime.filesystem.writeFile("/mirror-app/package.json", JSON.stringify({ name: "mirror-app" }));
+  const mirrorCoreInstall = await runBun(mirrorRuntime, ["install"], { cwd: "/mirror-app" });
+  await mirrorRuntime.dispose();
+
   return {
     example: { exitCode, stdout },
     inspected: summary(inspected),
     terminal: summary(terminal),
     typescript: summary(typescript),
     tests: summary(tests),
+    install: summary(install),
+    tarballRewrite: { ...summary(tarballRewrite), rewrittenKinds, installedName },
+    customBunx: summary(customBunx),
+    bunxAlias: summary(bunxAlias),
+    bunfigBunx: summary(bunfigBunx),
+    bunfigBunxRepeat: summary(bunfigBunxRepeat),
+    mirrorCoreInstall: summary(mirrorCoreInstall),
     stdin: { ...summary(stdin), chunks: chunks.join("") },
     killed: summary(killed),
     refused,
@@ -73,10 +172,12 @@ async function publishedDefault() {
   const runtime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
   await installBunAdapters(runtime, { workerUrl, notificationWorkerUrl });
   await runtime.filesystem.mkdirp("/app");
+  await runtime.filesystem.writeFile("/app/package.json", JSON.stringify({ name: "published-app" }));
   await runtime.filesystem.writeFile("/app/math.test.ts", "import { expect, test } from 'bun:test';\ntest('adds', () => { expect(1 + 2).toBe(3); });\n");
   const tests = await runBun(runtime, ["test"], { cwd: "/app" });
+  const install = await runBun(runtime, ["install"], { cwd: "/app" });
   await runtime.dispose();
-  return summary(tests);
+  return { tests: summary(tests), install: summary(install) };
 }
 
 try {

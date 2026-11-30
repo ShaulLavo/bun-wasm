@@ -78,6 +78,8 @@ pub struct Runtime {
     pub linked: crate::linked::Programs,
     pub tools_path: Option<std::path::PathBuf>,
     tools: std::sync::OnceLock<Result<wasmtime::Module, String>>,
+    pub pm_path: Option<std::path::PathBuf>,
+    pm: std::sync::OnceLock<Result<wasmtime::Module, String>>,
     pub dirs: Vec<(std::path::PathBuf, String)>,
     pub thread_stack: usize,
     executables: executables::Executables,
@@ -180,6 +182,7 @@ impl ChildLaunch {
                 );
             }
         };
+        let is_shell = executables::SHELL_PATHS.contains(&resolved.path.as_str());
         let mut env = self.request.env;
         env.insert("BUNWASM_EXEC_PATH".into(), resolved.path);
         let stdio = Stdio {
@@ -194,6 +197,7 @@ impl ChildLaunch {
                 env.into_iter().collect(),
                 stdio,
                 self.memory_admission,
+                is_shell,
             )
         }))
         .unwrap_or_else(|_| Err(std::io::Error::other("child guest panicked").into()))
@@ -216,6 +220,8 @@ impl Runtime {
             dirs,
             tools_path: None,
             tools: std::sync::OnceLock::new(),
+            pm_path: None,
+            pm: std::sync::OnceLock::new(),
             thread_stack: crate::THREAD_STACK,
             executables,
             next_access: AtomicU32::new(1),
@@ -253,33 +259,51 @@ impl Runtime {
             .register(&executables::SHELL_PATHS, module)?;
         Ok(())
     }
+    /// Lazily compile and run a sibling shell guest at /bin/sh and /bin/bash on first spawn.
+    pub fn register_lazy_shell(&self, path: std::path::PathBuf) -> anyhow::Result<()> {
+        self.executables
+            .register_lazy(&executables::SHELL_PATHS, self.engine.clone(), path)?;
+        Ok(())
+    }
+
+    pub fn virtual_root(&self) -> std::path::PathBuf {
+        self.executables.virtual_root()
+    }
     /// bash-web's env utility at /bin/env and /usr/bin/env, for `#!/usr/bin/env node` bins.
     pub fn register_env(&self, module: &wasmtime::Module) -> anyhow::Result<()> {
         self.executables.register(&executables::ENV_PATHS, module)?;
         Ok(())
     }
+    /// Lazily compile and run a sibling env utility at /bin/env and /usr/bin/env on first spawn.
+    pub fn register_lazy_env(&self, path: std::path::PathBuf) -> anyhow::Result<()> {
+        self.executables
+            .register_lazy(&executables::ENV_PATHS, self.engine.clone(), path)?;
+        Ok(())
+    }
     pub fn module_for<'a>(
         &'a self,
         argv: &[String],
+        env: &[(String, String)],
         base: &'a wasmtime::Module,
     ) -> anyhow::Result<&'a wasmtime::Module> {
         let executable = argv.first().map_or("", String::as_str);
-        if crate::tool_args::is_node(executable)
-            || crate::tool_args::before_command(argv.get(1..).unwrap_or_default()).is_none()
-        {
+        if crate::tool_args::is_non_bun(executable) {
             return Ok(base);
         }
-        let tools = self.tools.get_or_init(|| {
-            let path = self
-                .tools_path
-                .as_ref()
-                .ok_or("tools artifact path is unavailable")?;
-            wasmtime::Module::from_file(&self.engine, path)
-                .map_err(|error| format!("loading {}: {error}", path.display()))
-        });
-        tools
-            .as_ref()
-            .map_err(|message| anyhow::anyhow!("{message}"))
+        let bun_options_env = env
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "BUN_OPTIONS")
+            .map(|(_, value)| value.as_str());
+        let rest =
+            crate::tool_args::with_bun_options(argv.get(1..).unwrap_or_default(), bun_options_env);
+        if crate::tool_args::before_command(&rest).is_some() {
+            return load_auxiliary_module(&self.engine, &self.tools, &self.tools_path, "tools");
+        }
+        if crate::tool_args::is_pm_command(&rest) {
+            return load_auxiliary_module(&self.engine, &self.pm, &self.pm_path, "pm");
+        }
+        Ok(base)
     }
 
     /// Root teardown owns every still-running child, even if its direct parent
@@ -305,6 +329,24 @@ impl Runtime {
             let _ = thread.join();
         }
     }
+}
+
+fn load_auxiliary_module<'a>(
+    engine: &wasmtime::Engine,
+    slot: &'a std::sync::OnceLock<Result<wasmtime::Module, String>>,
+    path: &Option<std::path::PathBuf>,
+    label: &str,
+) -> anyhow::Result<&'a wasmtime::Module> {
+    let loaded = slot.get_or_init(|| {
+        let path = path
+            .as_ref()
+            .ok_or_else(|| format!("{label} artifact path is unavailable"))?;
+        wasmtime::Module::from_file(engine, path)
+            .map_err(|error| format!("loading {}: {error}", path.display()))
+    });
+    loaded
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!("{message}"))
 }
 
 // This is Waffle's proc/types.ts SpawnRequest plus the Bun worker extension.
@@ -371,6 +413,10 @@ pub struct Processes {
     spawn_detail: String,
     /// The memory group this process is a member of; its workers join it.
     memory_group: Option<crate::shm::MemoryGroup>,
+    /// Per-instance preopens when a shell child adds a virtual `/` mount.
+    instance_dirs: Option<Vec<(std::path::PathBuf, String)>>,
+    /// Actual Wasmtime descriptor of the virtual `/` mount, when present.
+    virtual_root_fd: Option<i32>,
 }
 
 enum AccessState {
@@ -413,12 +459,28 @@ impl Processes {
             access: HashMap::new(),
             spawn_detail: String::new(),
             memory_group: None,
+            instance_dirs: None,
+            virtual_root_fd: None,
         }
     }
 
     /// Record the memory group this process joined, so the workers it spawns join it too.
     pub fn join_memory_group(&mut self, group: Option<crate::shm::MemoryGroup>) {
         self.memory_group = group;
+    }
+
+    /// Record per-instance preopens and virtual `/` descriptor for a shell child.
+    pub fn set_instance_mounts(
+        &mut self,
+        dirs: Vec<(std::path::PathBuf, String)>,
+        virtual_root_fd: i32,
+    ) {
+        self.instance_dirs = Some(dirs);
+        self.virtual_root_fd = Some(virtual_root_fd);
+    }
+
+    pub fn virtual_root_fd(&self) -> Option<i32> {
+        self.virtual_root_fd
     }
 
     /// Native metadata work runs off the import stack, with caller-owned,
@@ -517,7 +579,7 @@ impl Processes {
     }
 
     pub fn dup(&mut self, fd: i32) -> i32 {
-        let Some(endpoint) = self.fds.get(&fd).cloned() else {
+        let Some(endpoint) = self.fds.get(&fd).map(Endpoint::duplicate) else {
             return BADF;
         };
         if let Err(error) = self.require_handles(1) {
@@ -534,15 +596,15 @@ impl Processes {
 
     /// The preopens: host directory and guest path, in descriptor order from 3.
     pub fn dirs(&self) -> &[(std::path::PathBuf, String)] {
-        &self.runtime.dirs
+        self.instance_dirs.as_deref().unwrap_or(&self.runtime.dirs)
     }
 
-    pub fn readiness(&self, fd: i32, write: bool) -> Result<(bool, bool), i32> {
+    pub fn poll_readiness(&self, fd: i32, write: bool) -> Result<(bool, bool, u64), i32> {
         let endpoint = descriptors::get(&self.fds, fd)?;
-        if endpoint.fdstat().1 & (1u64 << if write { 6 } else { 1 }) == 0 {
+        if endpoint.fdstat().2 & (1u64 << if write { 6 } else { 1 }) == 0 {
             return Err(NOTCAPABLE);
         }
-        Ok(endpoint.readiness(write, &self.notify))
+        endpoint.poll_readiness(write, &self.notify)
     }
 
     pub fn inherited_fd(&self, index: u32) -> i32 {
@@ -577,8 +639,97 @@ impl Processes {
         self.fds.get(&fd).map_or(BADF, |endpoint| endpoint.kind())
     }
 
-    pub fn fdstat(&self, fd: i32) -> Option<(bool, u64)> {
+    /// Adopt a promoted regular-file endpoint at its existing external descriptor number.
+    pub(crate) fn adopt_file(&mut self, fd: i32, endpoint: Arc<Endpoint>) {
+        self.fds.insert(fd, endpoint);
+        self.next = self.next.max(fd as u32 + 1);
+    }
+
+    pub fn is_file(&self, fd: i32) -> bool {
+        self.fds.get(&fd).is_some_and(|endpoint| endpoint.is_file())
+    }
+
+    pub fn file_inode(&self, fd: i32) -> Option<u64> {
+        self.fds.get(&fd).and_then(|endpoint| endpoint.file_inode())
+    }
+
+    pub fn seek(&self, fd: i32, offset: i64, whence: i32) -> Result<u64, i32> {
+        descriptors::get(&self.fds, fd)?.seek(offset, whence)
+    }
+
+    pub fn tell(&self, fd: i32) -> Result<u64, i32> {
+        descriptors::get(&self.fds, fd)?.tell()
+    }
+
+    pub fn pread(&self, fd: i32, bytes: &mut [u8], offset: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.pread(bytes, offset),
+            Err(error) => error,
+        }
+    }
+
+    pub fn pwrite(&self, fd: i32, bytes: &[u8], offset: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.pwrite(bytes, offset),
+            Err(error) => error,
+        }
+    }
+
+    pub fn advise(&self, fd: i32) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.advise(),
+            Err(error) => error,
+        }
+    }
+
+    pub fn sync(&self, fd: i32, data_only: bool) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.sync(data_only),
+            Err(error) => error,
+        }
+    }
+
+    pub fn set_size(&self, fd: i32, size: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.set_size(size),
+            Err(error) => error,
+        }
+    }
+
+    pub fn allocate(&self, fd: i32, offset: u64, len: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.allocate(offset, len),
+            Err(error) => error,
+        }
+    }
+
+    pub fn set_flags(&self, fd: i32, flags: u16) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.set_flags(flags),
+            Err(error) => error,
+        }
+    }
+
+    pub fn set_rights(&self, fd: i32, base: u64, inheriting: u64) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.set_rights(base, inheriting),
+            Err(error) => error,
+        }
+    }
+
+    pub fn set_times(&self, fd: i32, atim: u64, mtim: u64, fst_flags: u32) -> i32 {
+        match descriptors::get(&self.fds, fd) {
+            Ok(endpoint) => endpoint.set_times(atim, mtim, fst_flags),
+            Err(error) => error,
+        }
+    }
+
+    pub fn fdstat(&self, fd: i32) -> Option<(u8, u16, u64, u64)> {
         self.fds.get(&fd).map(|endpoint| endpoint.fdstat())
+    }
+
+    pub fn filestat(&self, fd: i32) -> Option<Result<[u8; 64], i32>> {
+        self.fds.get(&fd).map(|endpoint| endpoint.filestat())
     }
 
     pub fn read(&self, fd: i32, bytes: &mut [u8]) -> i32 {
@@ -652,10 +803,10 @@ impl Processes {
             if fds.contains_key(&binding.child) {
                 return Err(INVAL);
             }
-            // Never drop an unhandable filesystem fd or substitute stdio.
+            // Never drop an unhandable filesystem fd (such as a directory) or substitute stdio.
             fds.insert(
                 binding.child,
-                descriptors::get(&self.fds, binding.parent)?.clone(),
+                descriptors::get(&self.fds, binding.parent)?.duplicate(),
             );
         }
         let cwd = std::path::Path::new(&request.cwd);
@@ -1038,7 +1189,7 @@ impl Processes {
                 let kind = u32::from_le_bytes(sub[..4].try_into().unwrap());
                 let id = i32::from_le_bytes(sub[4..8].try_into().unwrap());
                 let (ready, hangup) = match kind {
-                    0 | 1 if is_file(id) => (true, false),
+                    0 | 1 if is_file(id) || self.is_file(id) => (true, false),
                     0 | 1 => descriptors::get(&self.fds, id)?.readiness(kind == 1, &self.notify),
                     2 => match self.child_outcome(id) {
                         Ok(_) => (true, false),

@@ -223,6 +223,35 @@ test("a rejected tools module prevents worker launch", async () => {
   expect(deleted).toEqual([]);
 });
 
+for (const engine of ["quickjs", "jsc", "browser"] as const) test(`${engine} install/pm selects bun-pm without changing its process context or engine`, async () => {
+  const pm = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+  let loads = 0;
+  const launcher = bunLauncher(engine, { runtime, workerUrl: "./worker.js", notificationWorkerUrl: "./notification-worker.js", async loadPm() { loads++; return pm; } });
+  for (const args of [["install"], ["--cwd", "/project", "add", "is-odd"], ["pm", "ls"]]) {
+    const launches: Launch[] = [];
+    const pmContext = { ...context, request: { ...context.request, argv: ["bun"].concat(args) } };
+    await launcher(pmContext, service(launches));
+    expect(launches).toHaveLength(1);
+    expect(launches[0]!.request).toMatchObject({ module: pm, engine, args: ["bun"].concat(args), env: { A: "1", PWD: "/work", BUNWASM_EXEC_PATH: "/bin/bun" } });
+  }
+  expect(loads).toBe(3);
+  for (const args of [["run", "install"], ["-e", "'install'"], ["x", "tool"]]) {
+    const launches: Launch[] = [];
+    await launcher({ ...context, request: { ...context.request, argv: ["bun"].concat(args) } }, service(launches));
+    expect(launches[0]!.request.module).toBe(module);
+  }
+  expect(loads).toBe(3);
+});
+
+test("a rejected pm module prevents worker launch", async () => {
+  const launches: Launch[] = [];
+  const launcher = bunLauncher("browser", { runtime, workerUrl: "./__bunwasm/worker.js", notificationWorkerUrl: "./notification-worker.js", async loadPm() { throw new Error("pm integrity mismatch"); } });
+  const pmContext = { ...context, request: { ...context.request, argv: ["bun", "install"] } };
+  await expect(launcher(pmContext, service(launches))).rejects.toThrow("pm integrity mismatch");
+  expect(launches).toEqual([]);
+  expect(deleted).toEqual([]);
+});
+
 for (const executable of ["./bun", "../bin/bun", "/bin/../bin/bun"]) test(`admitted ${executable} has a canonical executable independent of argv[0]`, async () => {
   const launches: Launch[] = [];
   const admitted = { ...context, request: { ...context.request, executable, cwd: "/bin", argv: [executable, "-e", "0"] } };

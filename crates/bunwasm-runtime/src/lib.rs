@@ -17,6 +17,9 @@ use std::time::Instant;
 
 mod archive;
 mod bun_hash;
+pub mod bunx;
+#[allow(dead_code)]
+pub(crate) mod bunx_lease;
 mod compression;
 mod crypto;
 mod crypto_ec;
@@ -36,7 +39,6 @@ mod hot_run;
 mod html_rewriter;
 pub mod import_requests;
 pub mod init;
-pub mod install;
 #[cfg(feature = "engine-split")]
 mod intl;
 mod mime_types;

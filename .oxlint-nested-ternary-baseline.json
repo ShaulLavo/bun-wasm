@@ -239,9 +239,6 @@
     "scripts/c1/loaded.ts": [
       "6379d78b1fb6b72c"
     ],
-    "scripts/c1/publication.ts": [
-      "19e58f2c22260d90"
-    ],
     "scripts/ci-cache-inputs.test.ts": [
       "87a99473ae44d946",
       "bec75d5a0415f20e"
@@ -529,8 +526,7 @@
       "df9a78450debaa1c"
     ],
     "tests/install/migration-review.ts": [
-      "5edadd640c5bd4cc",
-      "daeb755a3ba19a73"
+      "5edadd640c5bd4cc"
     ],
     "tests/install/migration.ts": [
       "9a08747d2f5540b9",
@@ -564,10 +560,6 @@
     ],
     "tests/package/engine-preparation.test.ts": [
       "9579eae66dd064ce"
-    ],
-    "tests/package/guest-acceptance.test.ts": [
-      "0e09ddcaa63a9da4",
-      "8b812e5448cbaf0d"
     ],
     "tests/package/package-continuation.test.ts": [
       "1e2e69fd54190a6f",

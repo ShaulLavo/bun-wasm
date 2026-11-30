@@ -244,7 +244,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     waffle: ["createRuntime", "declareModuleMemory", "pages", "storedWorkspaces", "openIdleWorkspace", "deleteWorkspace"],
     "browser-programs": ["BrowserPrograms", "ProvisionAbortedError", "ProvisionRollbackError"],
     "workspace-storage": ["WorkspaceStorage"],
-    "engine-loader": ["ENGINES", "WasmMissing", "createToolsLoader", "engineBuildHint", "engineUnavailable", "isEngine", "loadEngineProgram", "loadWasm", "mb", "registerModuleScope"],
+    "engine-loader": ["ENGINES", "WasmMissing", "createPmLoader", "createToolsLoader", "engineBuildHint", "engineUnavailable", "isEngine", "loadEngineProgram", "loadWasm", "mb", "registerModuleScope"],
     "preview": ["Previews"], "hosted-previews": ["HostedPreviews"], "root-previews": ["RootPreviews"], "terminal-links": ["linkLocalUrls"],
     "terminal-mount": ["openTerminal"],
     "preview-links": ["installPreviewLinks"],

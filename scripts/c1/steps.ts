@@ -16,6 +16,7 @@ export const steps = {
   capturePreseal: (context: StageContext) => capture(context, "preseal"),
   stageBrowser: (context: StageContext) => stageGuest(context, "browser"),
   stageTools: (context: StageContext) => stageGuest(context, "tools"),
+  stagePm: (context: StageContext) => stageGuest(context, "pm"),
   smokeDefault: (context: StageContext) => smokeInputs(context, "default"),
   smokeSourceCache: (context: StageContext) => smokeInputs(context, "source-cache"),
   smokeMatrix: (context: StageContext) => smokeInputs(context, "matrix"),

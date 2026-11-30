@@ -98,7 +98,7 @@ test("only shared-group consumers follow the group address space", () => {
   expect(read("scripts/guest-source-manifest.ts")).toContain(".concat(sharedGroup ? GROUP_ADDRESS_SPACE_INPUTS : [])");
   // Split links, engine heap sizing and the JSC prebuild's input hash never read it, so
   // changing it cannot rebuild an engine archive.
-  for (const path of ["crates/bunwasm-build/build.rs", "crates/bunwasm-tools/build.rs", "crates/bunwasm-jsc/build.rs", "crates/bunwasm-spidermonkey/build.rs",
+  for (const path of ["crates/bunwasm-build/build.rs", "crates/bunwasm-tools/build.rs", "crates/bunwasm-pm/build.rs", "crates/bunwasm-jsc/build.rs", "crates/bunwasm-spidermonkey/build.rs",
     "crates/bunwasm-spidermonkey/src/lib.rs", "crates/bunwasm-host/src/process/stdio.rs", "jsc/common.sh", "jsc/configure.sh", "spidermonkey/build-probe-core.ts"]) {
     expect(read(path)).not.toMatch(/group.address.space/i);
   }
@@ -108,7 +108,7 @@ test("only shared-group consumers follow the group address space", () => {
 });
 
 test("every consumer reads the authority", () => {
-  for (const path of ["crates/bunwasm-cli/build.rs", "crates/bunwasm-build/build.rs", "crates/bunwasm-tools/build.rs", "crates/bunwasm-jsc/build.rs"]) {
+  for (const path of ["crates/bunwasm-cli/build.rs", "crates/bunwasm-build/build.rs", "crates/bunwasm-tools/build.rs", "crates/bunwasm-pm/build.rs", "crates/bunwasm-jsc/build.rs"]) {
     expect(read(path)).toContain("max_memory::MAX_MEMORY_BYTES");
   }
   expect(read("crates/bunwasm-host/src/linked_group.rs")).toContain("crate::max_memory::MAX_MEMORY_BYTES / PAGE as u64");

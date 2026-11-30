@@ -61,9 +61,8 @@ test("only audited runtime files opt into process isolation", () => {
   expect(plan.isolated).toEqual([
     "scripts/hot-run-live.test.ts",
     "scripts/install-commands.test.ts",
-    "scripts/install-early.test.ts",
+    "scripts/install-conformance.test.ts",
     "scripts/install-metadata.test.ts",
-    "scripts/install-selection.test.ts",
     "scripts/install-tarballs.test.ts",
     "scripts/jsc-json-fast-controls.test.ts",
     "scripts/legacy-cli-runtime.test.ts",

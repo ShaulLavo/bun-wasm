@@ -10,17 +10,30 @@ import { decodeGuest, describeGuest, prepareGuest } from "../../scripts/guest-ar
 import { fixtureReceipt, receiptCliSources } from "./guest-receipt-fixture.ts";
 
 const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+const pmWasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 0, 2, 1, 112]);
 const quickjs = quickjsPair();
 const jsc = quickjsPair("jsc");
-const descriptor = prepareGuest({ kind: "quickjs", ...quickjs }).descriptor;
-const names = ["bun.wasm", "bun-jsc.wasm", "bun-browser.wasm"];
+const descriptor = prepareGuest({ kind: "quickjs", ...quickjs, pm: pmWasm }).descriptor;
+const names = ["bun.wasm", "bun-jsc.wasm", "bun-browser.wasm", "bun-pm.wasm"] as const;
+const buildByArtifact = {
+  "bun.wasm": "quickjs",
+  "bun-jsc.wasm": "jsc",
+  "bun-browser.wasm": "browser",
+  "bun-pm.wasm": "pm",
+} as const;
 
 async function writeReceipts(dist: string, changed?: Uint8Array): Promise<void> {
   await writeFile(join(dist, "quickjs.wasm"), quickjs.side);
   await writeFile(join(dist, "jsc-engine.wasm"), jsc.side);
+  const coreByBuild = {
+    quickjs: quickjs.core,
+    jsc: jsc.core,
+    browser: wasm,
+    pm: pmWasm,
+  } as const;
   for (const name of names) {
-    const build = name === "bun.wasm" ? "quickjs" : name === "bun-jsc.wasm" ? "jsc" : "browser";
-    const core = build === "quickjs" ? quickjs.core : build === "jsc" ? jsc.core : wasm;
+    const build = buildByArtifact[name];
+    const core = coreByBuild[build];
     if (!changed) await writeFile(join(dist, name), core);
     const receiptCore = changed ? appendCustomSection(core, "changed", changed) : core;
     const side = build === "jsc" ? jsc.side : quickjs.side;
@@ -272,5 +285,33 @@ test("publication snapshots and browser receipts bind the actual side bytes", as
     await chmod(join(snapshot.directory, "quickjs.wasm"), 0o600);
     await writeFile(join(snapshot.directory, "quickjs.wasm"), new Uint8Array(Array.from(quickjs.side).concat([0, 2, 1, 120])));
     await expect(acceptedPublicationArtifact(snapshot, greenReceipts(snapshot), descriptor)).rejects.toThrow("artifact bytes");
+  });
+});
+
+test("publication requires bun-pm.wasm, its receipt, its descriptor, and matching browser receipts", async () => {
+  await fixture(async dist => {
+    for (const name of names) await writeFile(join(dist, name), wasm);
+    await writeReceipts(dist);
+    const { pm: _omitted, ...withoutPm } = descriptor;
+    await expect(verifyPublicationInputs(dist, withoutPm)).rejects.toThrow("requires a bun-pm.wasm descriptor");
+    await rm(join(dist, "bun-pm.wasm"));
+    await expect(verifyPublicationInputs(dist, descriptor)).rejects.toThrow(join(dist, "bun-pm.wasm"));
+  });
+  await withSnapshot(async (dist, snapshot) => {
+    expect(await readFile(join(snapshot.directory, "bun-pm.wasm"))).toEqual(Buffer.from(pmWasm));
+    expect((await stat(join(snapshot.directory, "bun-pm.wasm"))).mode & 0o777).toBe(0o400);
+    const report = greenReceipts(snapshot);
+    const pmEntry = report.reports[0]!.artifacts.find(artifact => artifact.name === "bun-pm.wasm");
+    expect(pmEntry).toBeDefined();
+    if (!pmEntry) throw new Error("Missing PM receipt");
+    pmEntry.sha256 = "0".repeat(64);
+    expect(() => verifyPublicationReport(snapshot, report)).toThrow("loaded SHA-256 for bun-pm.wasm");
+    await writeFile(join(dist, "bun-pm.wasm"), new Uint8Array(Array.from(pmWasm).concat([0, 2, 1, 120])));
+    const accepted = await acceptedPublicationArtifact(snapshot, greenReceipts(snapshot), descriptor);
+    expect(accepted.descriptor.pm?.sha256).toBe(describeGuest(pmWasm).sha256);
+    expect(accepted.files.pm && decodeGuest(accepted.files.pm.gzip)).toEqual(pmWasm);
+    await chmod(join(snapshot.directory, "bun-pm.wasm"), 0o600);
+    await writeFile(join(snapshot.directory, "bun-pm.wasm"), new Uint8Array(Array.from(pmWasm).concat([0, 2, 1, 120])));
+    await expect(acceptedPublicationArtifact(snapshot, greenReceipts(snapshot), descriptor)).rejects.toThrow("integrity mismatch");
   });
 });

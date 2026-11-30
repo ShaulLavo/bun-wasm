@@ -106,7 +106,7 @@ async function main() {
   const baseModule = base.module;
   const programs = new Map<WebAssembly.Module, SharedLinkPlan>();
   if (base.linkPlan) programs.set(baseModule, base.linkPlan);
-  const module = await nodeModule({ args: config.args, baseModule, wasmPath: config.wasmPath });
+  const module = await nodeModule({ args: config.args, bunOptions: config.env.BUN_OPTIONS, baseModule, wasmPath: config.wasmPath });
   const engines: Partial<Record<PairedEngine, WebAssembly.Module>> = {};
   for (const engine of pairedEngineKinds) {
     const path = config.engines[engine];
@@ -179,14 +179,16 @@ async function run(data: GuestData) {
       transport: data.transport, env, preopenCount: Object.keys(config.preopens).length, preopens: config.preopens,
       registry: (data.transport.data as { registry?: PipePublicationRegistryHandle } | undefined)?.registry,
       isSignalPending: () => signals.pending(),
-      postMessage: message => parentPort!.postMessage(message), finish,
+      postMessage: message => parentPort!.postMessage(message),
+      postFileHold: message => parentPort!.postMessage(message),
+      finish,
     });
     const wasi = new WASI({ version: "preview1", args: request?.argv ?? ["bun"].concat(args), env: processHost.env, preopens: config.preopens, returnOnExit: true });
     const imports: NodeWasiImports = { wasi_snapshot_preview1: wasi.wasiImport };
     let instance: WebAssembly.Instance;
     if (config.withNet && data.adapter === "bun") cliFetch = installCliFetch(imports, () => instance, processHost.client.wake);
     const host = processHost.install(imports, () => instance, cliFetch?.call);
-    const module = request && data.adapter === "bun" ? await nodeModule({ args, executable: request?.argv[0], baseModule: data.module, wasmPath: config.wasmPath }) : data.module;
+    const module = request && data.adapter === "bun" ? await nodeModule({ args, executable: request?.argv[0], bunOptions: env.BUN_OPTIONS, baseModule: data.module, wasmPath: config.wasmPath }) : data.module;
     if (data.linkPlan && module === data.module) linked = await linkNodeProgram(data.linkPlan, imports, config.engineAllocationFault);
     instance = linked?.entry ?? await WebAssembly.instantiate(module, imports);
     cliFetch?.install();

@@ -29,9 +29,61 @@ try {
   try {
     fs.fdatasyncSync(roFd);
     fs.fsyncSync(roFd);
+    const fdStat = fs.fstatSync(roFd, { bigint: true });
+    const pathStat = fs.statSync(syncPath, { bigint: true });
+    assert.equal(fdStat.dev, pathStat.dev);
+    assert.equal(fdStat.ino, pathStat.ino);
+    fs.futimesSync(roFd, 1500000000, 1500000001);
+    assert.equal(Math.trunc(fs.statSync(syncPath).mtimeMs), 1500000001000);
   } finally {
     fs.closeSync(roFd);
   }
+
+  // Positioned write on an O_APPEND descriptor appends rather than overwriting offset 0.
+  const appendPath = join(root, "append-pwrite.txt");
+  fs.writeFileSync(appendPath, "abc");
+  const appendFd = fs.openSync(appendPath, "a+");
+  try {
+    fs.writeSync(appendFd, Buffer.from("X"), 0, 1, 0);
+  } finally {
+    fs.closeSync(appendFd);
+  }
+  assert.equal(fs.readFileSync(appendPath, "utf8"), "abcX");
+
+  // Concurrent independent O_APPEND opens across child processes never lose writes.
+  const logPath = join(root, "concurrent-append.log");
+  const appendWorker = join(root, "append-worker.mjs");
+  const goPath = join(root, "append-go");
+  fs.writeFileSync(logPath, "");
+  fs.writeFileSync(
+    appendWorker,
+    `
+      import fs from "node:fs";
+      const [logPath, readyPath, goPath] = process.argv.slice(2);
+      const fd = fs.openSync(logPath, "a");
+      fs.writeFileSync(readyPath, "");
+      while (!fs.existsSync(goPath)) await Bun.sleep(5);
+      for (let i = 0; i < 2000; i++) {
+        if (fs.writeSync(fd, "x") !== 1) throw new Error("short write");
+      }
+      fs.closeSync(fd);
+    `,
+  );
+  const workerIds = ["0", "1", "2", "3"];
+  const appendChildren = workerIds.map(id =>
+    Bun.spawn({
+      cmd: [process.execPath, appendWorker, logPath, join(root, `append-ready-${id}`), goPath],
+      stdout: "pipe",
+      stderr: "pipe",
+    }),
+  );
+  while (!workerIds.every(id => fs.existsSync(join(root, `append-ready-${id}`)))) {
+    await Bun.sleep(5);
+  }
+  fs.writeFileSync(goPath, "");
+  const appendExits = await Promise.all(appendChildren.map(child => child.exited));
+  assert.deepEqual(appendExits, [0, 0, 0, 0]);
+  assert.equal(fs.statSync(logPath).size, 8000);
   const roHandle = await fs.promises.open(syncPath, "r");
   try {
     await roHandle.datasync();

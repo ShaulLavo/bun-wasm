@@ -579,9 +579,8 @@ fn process_functions(store: &mut Store<Host>) -> Vec<Func> {
 /// bash-web's shell guest imports two small namespaces besides runtime_proc. On this host it is
 /// never the terminal owner: it reads inherited stdio, reports 80x24 geometry and owns no phase.
 /// The prompt hooks use bash-web's no-provider contract: unavailable text operations return -1,
-/// while the output position is the neutral value 0. The native filesystem has no Waffle inode
-/// metadata, so the permission query answers ENOTSUP (docs/host-abi.md "Inode permission query"
-/// allows it) and the shell treats access as unknown.
+/// while the output position is the neutral value 0. `runtime_fs.path_permissions_get` is
+/// installed alongside the other `runtime_fs` queries in `process::wasi::links`.
 pub fn add_shell_imports(linker: &mut Linker<Host>) -> Result<()> {
     linker.func_wrap("shell_terminal", "inherited_fd", |index: i32| -> i32 {
         if (0..3).contains(&index) { index } else { -1 }
@@ -603,11 +602,6 @@ pub fn add_shell_imports(linker: &mut Linker<Host>) -> Result<()> {
         |_: i32, _: i32, _: i32| -> i32 { -1 },
     )?;
     linker.func_wrap("shell_terminal", "output_position", || -> i32 { 0 })?;
-    linker.func_wrap(
-        "runtime_fs",
-        "path_permissions_get",
-        |_: i32, _: i32, _: i32, _: i32, _: i32| -> i32 { 58 },
-    )?;
     Ok(())
 }
 

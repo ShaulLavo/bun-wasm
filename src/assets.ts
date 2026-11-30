@@ -12,17 +12,24 @@ export interface BunWasmFile {
   readonly bytes: number;
 }
 
-export type BunWasmAsset = ProgramFiles<BunWasmFile>;
+export type BunWasmAsset = ProgramFiles<BunWasmFile> & { readonly pm?: BunWasmFile };
+
+function parseBunWasmFile(file: unknown): BunWasmFile {
+  if (!file || typeof file !== "object" || !("url" in file) || typeof file.url !== "string"
+    || !("sha256" in file) || typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(file.sha256)
+    || !("bytes" in file) || typeof file.bytes !== "number" || !Number.isSafeInteger(file.bytes) || file.bytes < 8) {
+    throw new BunWasmAssetError("Guest descriptor requires a URL, SHA-256 hash and a valid byte count");
+  }
+  return { url: file.url, sha256: file.sha256, bytes: file.bytes };
+}
 
 export function parseBunWasmAsset(value: unknown): BunWasmAsset {
-  return parseProgramFiles(value, file => {
-    if (!file || typeof file !== "object" || !("url" in file) || typeof file.url !== "string"
-      || !("sha256" in file) || typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(file.sha256)
-      || !("bytes" in file) || typeof file.bytes !== "number" || !Number.isSafeInteger(file.bytes) || file.bytes < 8) {
-      throw new BunWasmAssetError("Guest descriptor requires a URL, SHA-256 hash and a valid byte count");
-    }
-    return { url: file.url, sha256: file.sha256, bytes: file.bytes };
-  });
+  if (!value || typeof value !== "object" || !("pm" in value)) {
+    return parseProgramFiles(value, parseBunWasmFile);
+  }
+  const { pm, ...rest } = value as Record<string, unknown>;
+  const base = parseProgramFiles(rest, parseBunWasmFile);
+  return pm === undefined ? base : { ...base, pm: parseBunWasmFile(pm) };
 }
 
 export class BunWasmAssetError extends Error {
@@ -233,6 +240,32 @@ export async function loadBunWasm(options: LoadBunWasmOptions = {}): Promise<Web
   const fetch = options.fetch ?? globalThis.fetch;
   const bytes = await loadFile(core, fetch);
   if (files.kind !== "single") return prepareProgram({ kind: files.kind, core: bytes, side: await loadFile(files.side, fetch) });
+  return prepareProgram({ kind: "single", core: bytes });
+}
+
+export interface LoadBunPmWasmOptions {
+  /** Verified descriptor for `bun-pm.wasm` (checks byte count and SHA-256 before compiling). */
+  readonly pmAsset?: BunWasmFile;
+  /** Direct URL to `bun-pm.wasm` (raw or gzipped) when no descriptor is provided. */
+  readonly pmUrl?: string | URL;
+  readonly fetch?: (url: string) => Promise<Response>;
+}
+
+/** Load and prepare the standalone `bun-pm.wasm` guest (verified when `pmAsset` is supplied). */
+export async function loadBunPmWasm(options: LoadBunPmWasmOptions): Promise<WebAssembly.Module> {
+  const fetcher = options.fetch ?? globalThis.fetch;
+  if (options.pmAsset) {
+    const file = options.pmUrl ? { ...options.pmAsset, url: options.pmUrl.toString() } : options.pmAsset;
+    return prepareProgram({ kind: "single", core: await loadFile(file, fetcher) });
+  }
+  if (!options.pmUrl) throw new BunWasmAssetError("Package-manager guest requires pmAsset or pmUrl");
+  const url = options.pmUrl.toString();
+  const response = await fetcher(url);
+  if (!response.ok) throw new BunWasmAssetError(`${url}: HTTP ${response.status}`);
+  const raw = new Uint8Array(await response.arrayBuffer());
+  const bytes = raw.byteLength >= 2 && raw[0] === 0x1f && raw[1] === 0x8b
+    ? new Uint8Array(await new Response(new Response(raw).body!.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+    : raw;
   return prepareProgram({ kind: "single", core: bytes });
 }
 

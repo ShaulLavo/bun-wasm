@@ -13,6 +13,8 @@ import { assertShippedGuestHasNoNames } from "./wasm-name-sections.ts";
 import { requiredGuestCompanions, verifyGuestBuildReceipt, verifyGuestCompanions, type GuestBuildReceipt, type ArtifactIdentity } from "./guest-build-receipt.ts";
 
 const artifacts = ["bun.wasm", "bun-jsc.wasm", "bun-browser.wasm"] as const;
+const PM_ARTIFACT = "bun-pm.wasm";
+const requiredArtifacts = ["bun.wasm", "bun-jsc.wasm", "bun-browser.wasm", PM_ARTIFACT] as const;
 const browsers = ["chromium", "firefox", "webkit"] as const;
 interface ArtifactReceipt { name: string; sha256: string; bytes: number }
 interface SnapshotArtifact extends ArtifactReceipt { receipt: GuestBuildReceipt }
@@ -20,11 +22,28 @@ export interface PublicationSnapshot {
   directory: string;
   artifacts: readonly ArtifactReceipt[];
   selected: SnapshotArtifact;
+  pm: SnapshotArtifact;
+}
+
+async function verifyRequiredPmInput(dist: string, descriptor: GuestDescriptor): Promise<void> {
+  if (!descriptor.pm) {
+    throw new Error("Guest publication requires a bun-pm.wasm descriptor for split cores");
+  }
+  const path = join(dist, PM_ARTIFACT);
+  const receiptPath = `${path}.build.json`;
+  const candidate = await readFile(path);
+  const receipt: unknown = JSON.parse(await readFile(receiptPath, "utf8"));
+  assertShippedGuestHasNoNames(PM_ARTIFACT, candidate);
+  verifyGuestBuildReceipt(candidate, receipt);
+  if (guestBuilds[receipt.sourceManifest.build].artifact !== PM_ARTIFACT) {
+    throw new Error(`Guest publication engine mismatch: ${PM_ARTIFACT}`);
+  }
+  verifyGuest(candidate, descriptor.pm);
 }
 
 /** Missing siblings are a hard failure for publication, never a skipped gate. */
 export async function verifyPublicationInputs(dist: string, descriptor: GuestDescriptor): Promise<void> {
-  const allowedReceipts = new Set(artifacts.map(name => `${name}.build.json`));
+  const allowedReceipts = new Set(requiredArtifacts.map(name => `${name}.build.json`));
   const entries = await readdir(dist).catch(error => {
     if (error.code !== "ENOENT") throw error;
     return [] as string[];
@@ -37,7 +56,7 @@ export async function verifyPublicationInputs(dist: string, descriptor: GuestDes
     throw new Error(`Guest publication has unexpected build receipts: ${unexpectedReceipts.join(", ")}`);
   }
   const missing: string[] = [];
-  for (const name of artifacts) {
+  for (const name of requiredArtifacts) {
     const path = join(dist, name);
     const metadata = await stat(path).catch(error => {
       if (error.code !== "ENOENT") throw error;
@@ -66,6 +85,26 @@ export async function verifyPublicationInputs(dist: string, descriptor: GuestDes
     if (described.sha256 === descriptor.core.sha256 && described.bytes === descriptor.core.bytes && matchesProgram(receipt, descriptor)) matched = true;
   }
   if (!matched) throw new Error("Guest publication integrity mismatch: upload is not one of the tested matrix artifacts");
+  await verifyRequiredPmInput(dist, descriptor);
+}
+
+async function snapshotRequiredPm(dist: string, descriptor: GuestDescriptor, directory: string): Promise<SnapshotArtifact> {
+  if (!descriptor.pm) {
+    throw new Error("Guest publication requires a bun-pm.wasm descriptor for split cores");
+  }
+  const path = join(dist, PM_ARTIFACT);
+  const bytes = await readFile(path);
+  assertShippedGuestHasNoNames(PM_ARTIFACT, bytes);
+  const receipt = JSON.parse(await readFile(`${path}.build.json`, "utf8"));
+  verifyGuestBuildReceipt(bytes, receipt);
+  if (guestBuilds[receipt.sourceManifest.build].artifact !== PM_ARTIFACT) {
+    throw new Error(`Guest publication engine mismatch: ${PM_ARTIFACT}`);
+  }
+  verifyGuest(bytes, descriptor.pm);
+  const described = describeGuest(bytes);
+  await writeFile(join(directory, PM_ARTIFACT), bytes, { flag: "wx", mode: 0o400 });
+  await writeFile(join(directory, `${PM_ARTIFACT}.build.json`), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o400 });
+  return { name: PM_ARTIFACT, sha256: described.sha256, bytes: described.bytes, receipt };
 }
 
 /** The caller owns directory cleanup. Copy into new inodes, never links to a live build. */
@@ -97,9 +136,11 @@ export async function snapshotPublicationInputs(dist: string, descriptor: GuestD
     await writeFile(join(directory, name), side, { flag: "wx", mode: 0o400 });
     loaded.push({ name, sha256: described.sha256, bytes: described.bytes });
   }
+  const pm = await snapshotRequiredPm(dist, descriptor, directory);
+  loaded.push({ name: pm.name, sha256: pm.sha256, bytes: pm.bytes });
   for (const artifact of receipts) await verifyGuestCompanions(artifact.receipt, directory);
   await chmod(directory, 0o500);
-  return { directory, artifacts: loaded, selected };
+  return { directory, artifacts: loaded, selected, pm };
 }
 
 function matchesProgram(receipt: GuestBuildReceipt, descriptor: GuestDescriptor): boolean {
@@ -146,7 +187,7 @@ export function verifyPublicationReport(snapshot: PublicationSnapshot, report: u
 async function runAcceptance(snapshot: PublicationSnapshot, output: string, signal: AbortSignal): Promise<void> {
   const web = fileURLToPath(new URL("../web/", import.meta.url));
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(process.execPath, [join(web, "tests/browser-engine-interruption.ts")].concat(browsers), {
+    const child = spawn(process.execPath, [join(web, "tests/browser-engine-interruption.ts"), "--pm"].concat(browsers), {
       cwd: web,
       env: { ...process.env, BUN_WASM_INTERRUPTION_DIST: snapshot.directory, ENGINE_INTERRUPTION_OUTPUT: output },
       stdio: "inherit",
@@ -177,9 +218,12 @@ export async function acceptedPublicationArtifact(snapshot: PublicationSnapshot,
   await verifyGuestCompanions(snapshot.selected.receipt, snapshot.directory);
   const kind = snapshot.selected.receipt.program.kind;
   const origin = new URL(descriptor.core.url).origin;
-  if (kind === "single") return prepareGuest({ kind, core: bytes }, origin);
+  if (!descriptor.pm) throw new Error("Guest publication requires a bun-pm.wasm descriptor for split cores");
+  const pm = await readFile(join(snapshot.directory, PM_ARTIFACT));
+  verifyGuest(pm, descriptor.pm);
+  if (kind === "single") return prepareGuest({ kind, core: bytes, pm }, origin);
   const side = await readFile(join(snapshot.directory, programProfile(kind).side));
-  return prepareGuest({ kind, core: bytes, side }, origin);
+  return prepareGuest({ kind, core: bytes, side, pm }, origin);
 }
 
 export async function acceptGuestPublication(dist: string, descriptor: GuestDescriptor, signal: AbortSignal): Promise<GuestArtifact> {

@@ -199,7 +199,7 @@ fn read_package() -> Option<Map<String, Value>> {
     }
 }
 
-pub fn run(args: Vec<String>, parser: &dyn Transpiler) -> i32 {
+pub fn run(args: Vec<String>, _parser: &dyn Transpiler) -> i32 {
     let flags = match flags(args) {
         Ok(flags) => flags,
         Err(code) => return code,
@@ -290,7 +290,8 @@ pub fn run(args: Vec<String>, parser: &dyn Transpiler) -> i32 {
     }
     if needs_install {
         println!();
-        return crate::install::run("install", Vec::new(), parser);
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
+        return crate::bunx::run_bun_install(&cwd, false, None);
     }
     0
 }

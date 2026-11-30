@@ -208,6 +208,7 @@ def provenance(opts, wasm):
             "wasm_sha256": digest(wasm),
             "companions_sha256": {name: digest(wasm.with_name(name)) for name in companions(opts)},
             "tools_sha256": digest(wasm.with_name("bun-tools.wasm")) if wasm.with_name("bun-tools.wasm").is_file() else None,
+            "pm_sha256": digest(wasm.with_name("bun-pm.wasm")) if wasm.with_name("bun-pm.wasm").is_file() else None,
             "runner_sha256": digest(Path(__file__)),
             "launcher_sha256": digest(opts.launcher) if opts.engine != "browser" else digest(ROOT / "web/scripts/node-host.mjs"),
             "host_sources": {path: digest(ROOT / path) for path in BROWSER_HOST_SOURCES} if opts.engine == "browser" else {},
@@ -502,6 +503,11 @@ def main():
                 shutil.copyfile(wasm.with_name("bun-tools.wasm"), frozen_tools)
                 if digest(frozen_tools) != meta["tools_sha256"]:
                     raise RuntimeError("Tools changed during suite setup; rerun with stable artifacts")
+            if meta["pm_sha256"] is not None:
+                frozen_pm = scratch / "bun-pm.wasm"
+                shutil.copyfile(wasm.with_name("bun-pm.wasm"), frozen_pm)
+                if digest(frozen_pm) != meta["pm_sha256"]:
+                    raise RuntimeError("Package manager changed during suite setup; rerun with stable artifacts")
             run_workers(opts, frozen_wasm, source, scratch, preloads, records, selected)
     finally:
         write_results(opts, meta, records, selected)

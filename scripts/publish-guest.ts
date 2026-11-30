@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   GUEST_BUCKET, GUEST_CACHE_CONTROL, GUEST_ORIGIN,
   assertStandaloneArtifactModule, decodeGuest, parseGuestDescriptor, parseGuestFileDescriptor,
-  readArtifactFile, readGuestArtifact, validateArtifactName, verifyGuest, writeGuestDescriptor,
+  readArtifactFile, readGuestArtifact, readPmArtifactFile, validateArtifactName, verifyGuest, writeGuestDescriptor,
 } from "./guest-artifact.ts";
 import type { GuestArtifact, GuestDescriptor, GuestFile, GuestFileDescriptor } from "./guest-artifact.ts";
 
@@ -82,13 +82,28 @@ export async function publishArtifact(file: GuestFile, name: string, publisher: 
 export async function publishGuest(artifact: GuestArtifact, publisher: GuestPublisher): Promise<GuestDescriptor> {
   const descriptor = parseGuestDescriptor(artifact.descriptor);
   const files = mapProgramFiles(artifact.files, snapshotFile);
+  const pmFile = artifact.files.pm ? snapshotFile(artifact.files.pm) : undefined;
   if (files.kind !== descriptor.kind) throw new Error("Guest descriptor does not match program kind");
+  if (Boolean(pmFile) !== Boolean(descriptor.pm)) {
+    throw new Error("Guest descriptor does not match package-manager guest identity");
+  }
   const coreName = files.kind === "single" ? "bun.wasm" : programProfile(files.kind).core;
   const core = files.core;
   if (JSON.stringify(core.descriptor) !== JSON.stringify(descriptor.core)) throw new Error("Guest descriptor does not match core identity");
   verifyGuest(core.gzip, descriptor.core);
   if (core.key !== `${descriptor.core.sha256}/${coreName}.gz`) throw new Error("Guest key does not match its SHA-256");
   if (programKind(new WebAssembly.Module(Uint8Array.from(decodeGuest(core.gzip)))) !== files.kind) throw new Error("Guest core engine declaration mismatch");
+  if (pmFile && descriptor.pm) {
+    if (JSON.stringify(pmFile.descriptor) !== JSON.stringify(descriptor.pm)) {
+      throw new Error("Guest descriptor does not match package-manager guest identity");
+    }
+    verifyGuest(pmFile.gzip, descriptor.pm);
+    if (pmFile.key !== `${descriptor.pm.sha256}/bun-pm.wasm.gz`) throw new Error("Guest key does not match its SHA-256");
+    if (programKind(new WebAssembly.Module(Uint8Array.from(decodeGuest(pmFile.gzip)))) !== "single") {
+      throw new Error("Package-manager guest must be a single-module WASM file");
+    }
+    await publishFile(pmFile, "bun-pm.wasm", publisher);
+  }
   if (files.kind !== "single" && descriptor.kind !== "single") {
     if (JSON.stringify(files.side.descriptor) !== JSON.stringify(descriptor.side)) throw new Error("Guest descriptor does not match paired engine identity");
     verifyGuest(files.side.gzip, descriptor.side);
@@ -169,8 +184,14 @@ async function runCliPublish(context: CliPublishContext): Promise<void> {
     console.log(JSON.stringify(descriptor, null, 2));
     return;
   }
-  const requested = (await readGuestArtifact(context.inputPath, context.origin)).descriptor;
-  const artifact = await acceptGuestPublication(resolve(context.dist), requested, context.signal);
+  let requested = (await readGuestArtifact(context.inputPath, context.origin)).descriptor;
+  const distDir = resolve(context.dist);
+  const distPmPath = join(distDir, "bun-pm.wasm");
+  if (!requested.pm && existsSync(distPmPath)) {
+    const pmFile = await readPmArtifactFile(distPmPath, context.origin);
+    requested = { ...requested, pm: pmFile.descriptor };
+  }
+  const artifact = await acceptGuestPublication(distDir, requested, context.signal);
   // Resolve the site's lockfile-pinned Wrangler only after full acceptance.
   const r2 = createR2Publisher({ accountId: context.accountId, token: context.token, bucket: context.bucket, scratch: context.scratch, wrangler: resolveWrangler(), signal: context.signal });
   const descriptor = await publishGuest(artifact, r2);

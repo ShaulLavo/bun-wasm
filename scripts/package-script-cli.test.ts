@@ -35,7 +35,7 @@ test("CLI dispatch distinguishes Node files, Bun commands, run aliases and eval 
         assert!(matches!(parse(args(&["run", "app.js"]), "bun"), Command::Run(Entry::File(file), _, _, _, RunFlags { mode: RunMode::Once, experimental_stream_iter: false }) if file == "app.js"));
         assert!(matches!(parse(args(&["run", "test"]), "bun"), Command::Run(Entry::File(file), _, _, _, RunFlags { mode: RunMode::Once, experimental_stream_iter: false }) if file == "test"));
         assert!(matches!(parse(args(&["build", "app.js", "--outdir", "out"]), "bun"), Command::Build(values) if values == args(&["app.js", "--outdir", "out"])));
-        assert!(matches!(parse(args(&["install", "--frozen-lockfile"]), "bun"), Command::Install(command, values) if command == "install" && values == args(&["--frozen-lockfile"])));
+        assert!(matches!(parse(args(&["install", "--frozen-lockfile"]), "bun"), Command::Install));
         assert!(matches!(parse(args(&["--no-install", "--smol", "run", "-e", "42"]), "bun"), Command::Run(Entry::Eval(code), _, _, _, RunFlags { mode: RunMode::Once, experimental_stream_iter: false }) if code == "42"));
         assert!(matches!(parse(args(&["run", "-e", "bruh", "-b", "entry.ts", "foo", "-a"]), "bun"),
           Command::Run(Entry::File(file), values, _, exec_argv, RunFlags { mode: RunMode::Once, experimental_stream_iter: false }) if file == "entry.ts" && values == args(&["foo", "-a"]) && exec_argv == args(&["-e", "bruh", "-b"])));

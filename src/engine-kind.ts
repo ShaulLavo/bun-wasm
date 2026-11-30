@@ -275,7 +275,7 @@ export function programKindForBuild(build: unknown): ProgramKind {
   switch (build) {
     case "quickjs": case "quickjs-minimal": return "quickjs";
     case "jsc": return "jsc";
-    case "browser": case "source-cache-browser": case "tools": return "single";
+    case "browser": case "source-cache-browser": case "tools": case "pm": return "single";
     default: throw new TypeError(`Unknown guest build: ${String(build)}`);
   }
 }

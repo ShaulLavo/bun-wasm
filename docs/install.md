@@ -1,10 +1,12 @@
 # Installing npm packages
 
 `bun install` (`bun i`, or `bun ci` for a frozen lockfile), `bun add` (`bun a`), `bun remove` (`bun rm`, `bun r`,
-`bun uninstall`), `bun update`, `bun x` and `bun pm ls` run in all three engines. The installer runs in
-Rust before starting the JS engine. The native launcher supplies network access;
-the playground and sandbox use their existing page fetch bridge. Plain wasmtime
-without a network host cannot download packages.
+`bun uninstall`), `bun update`, `bun x`, `bun pm`, `bun why`, `bun outdated`, `bun link`, `bun unlink`, `bun patch`,
+`bun dedupe` and `bun prune` run across all three engines via the lazy `bun-pm.wasm` binary, which
+compiles upstream Bun's package manager (`vendor/bun/src/install`) to `wasm32-wasip1`. Core JS guests (`bun.wasm`,
+`bun-jsc.wasm`, `bun-browser.wasm`) do not carry installer code; the host loads `bun-pm.wasm` on demand when a
+package-manager command runs. The native launcher supplies network access; the playground and sandbox use their page
+fetch bridge. Plain wasmtime without a network host cannot download packages.
 
 ```sh
 bun install
@@ -17,7 +19,7 @@ bun x prettier@3.6.2 --version
 bun pm ls
 ```
 
-Set `BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY` or `npm_config_registry`, `--registry`, or
+Set `BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY` or `npm_config_registry`, `--registry`, `.npmrc`, or
 `bunfig.toml` to use a different registry:
 
 ```toml
@@ -25,78 +27,41 @@ Set `BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY` or `npm_config_registry`, `--re
 registry = "https://registry.npmjs.org"
 ```
 
-The installer fetches abbreviated npm packuments, selects versions with Bun's
-`bun_semver`, verifies SHA-512 integrity (SHA-1 for older registry records), and
-extracts tarballs with Rust `flate2` and `tar`. Bun's data parsers read
-package.json, bunfig.toml and the JSONC text lockfile. Root dependencies take
-priority in the hoisted node_modules tree; incompatible transitive versions go
-under their dependent package. Required peers are installed, incompatible peers
-produce warnings, optional peers are skipped, and unavailable optional packages
-produce warnings. Platform selection uses the guest's advertised `linux` OS and
-`wasm32` architecture. Absent or empty `os`/`cpu` rules allow any platform;
-positive lists select platforms and `!` entries exclude them. Incompatible
-optional packages and their optional-only descendants are excluded from archive
-downloads and extraction. An incompatible required dependency fails installation,
-including when a required consumer shares a hoisted package with an optional dependency.
+The installer fetches npm packuments, resolves versions and workspaces with upstream `bun_install` and `bun_semver`,
+verifies SHA-512 integrity (SHA-1 for older registry records), and extracts tarballs with Rust `flate2` and `tar`
+through upstream `bun_libarchive`'s path normalization and deferred-symlink checks. Both hoisted and isolated linkers
+are supported. Platform selection uses the guest's advertised `linux` OS and `wasm32` architecture and substitutes
+official WASM companion packages (such as `esbuild-wasm`, `@rollup/wasm-node`, and `@next/swc-wasm-nodejs`) when
+applicable. Matching upstream Bun, required dependencies whose `os`/`cpu` metadata excludes `linux`/`wasm32` produce
+an `unsupported platform` warning and are skipped without failing the install.
 
-Locked installs keep the complete dependency graph even when some packages cannot
-be installed on this platform. If a compact lock field contains lossy `none`
-platform metadata, the installer reads metadata for that exact pinned version
-through the existing cache and registry policy. It never substitutes the latest
-version or replaces the original locked metadata. An optional metadata failure
-keeps the package's lock row and lock-only descendants; required unresolved
-metadata remains an error.
-
-New lockfiles use Bun's text `bun.lock` version 2/config version 1. Simple project
-output matches native Bun's lockfile byte for byte, checked against a local
-registry golden. Existing locked resolutions and integrity hashes are reused,
-including when a dist-tag changes. `--frozen-lockfile` and `bun ci` reject semantic
-changes before installation or writes. Successful frozen installs preserve the
-existing lockfile bytes, including metadata property order and formatting.
-Unlocked installs can still update or migrate locks. `--production` omits dev
+New lockfiles use Bun's text `bun.lock` format. Existing locked resolutions and integrity hashes are reused, including
+when a dist-tag changes. `--frozen-lockfile` and `bun ci` reject missing or out-of-date lockfiles (including native
+lockfiles that require WASM platform reconciliation) before installation or writes. `--production` omits dev
 dependencies and preserves the full lockfile.
 
 Tarballs and packuments are cached in `$BUN_INSTALL_CACHE_DIR`, or
-`$HOME/.bun/install/cache/bun-wasm` (relative to cwd when HOME is absent).
-`BUN_WASM_INSTALL_CACHE=off` turns off the archive and packument cache: no
-tarball or packument is read from it or written to it. The sandbox and the
-playground set it, because in the browser that cache lives in the IndexedDB
-workspace, where writing and reading archives back costs more than fetching them
-again through the browser's caches. With it off, the five-minute packument
-lifetime and the guest fallback for archives over the capture budget below don't
-apply: those requests follow the browser's HTTP cache policy. `bun x` still keeps
-its isolated installations under the cache directory's `bunx` folder, as native
-Bun keeps its own; they are installed tools, not downloads.
-Packuments expire after five minutes; integrity-checked tarballs do not expire.
-The browser persists successful unauthenticated tarballs up to its 4 MiB
-cache-only capture budget in Cache Storage under `bun-wasm-install-v2`, after
-the response has been consumed. Larger downloads still stream to the guest and
-remain eligible for its integrity-checked cache. Metadata uses the guest cache,
-where configured credentials can be checked before persistence. These caches can
-be removed to reclaim space.
-`BUN_CONFIG_HTTP_IDLE_TIMEOUT` sets the download idle timeout in seconds, with
-a default of 300. Failed downloads are not retried.
+`$HOME/.bun/install/cache` (`node_modules/.bun-cache` when `HOME` is absent).
+`BUN_WASM_INSTALL_CACHE=off` redirects the installer's cache to an ephemeral temporary directory that is cleaned up on
+exit (including error exits), so no cache files persist in the workspace filesystem while extraction still works
+normally. The sandbox and the playground set it, because in the browser that cache lives in the IndexedDB
+workspace, where writing and reading archives back costs more than fetching them again through the browser's caches.
+`bun x` still keeps its isolated installations under the cache directory's `bunx` folder, as native Bun keeps its own;
+they are installed tools, not downloads.
+The browser persists successful unauthenticated tarballs up to its 4 MiB cache-only capture budget in Cache Storage
+under `bun-wasm-install-v2`, after the response has been consumed. Larger downloads still stream to the guest and
+remain eligible for its integrity-checked cache. Metadata uses the guest cache, where configured credentials are
+checked before persistence. These caches can be removed to reclaim space.
+`BUN_CONFIG_HTTP_IDLE_TIMEOUT` sets the download idle timeout in seconds, with a default of 300.
 
-An install that starts without `node_modules` (and without `--frozen-lockfile`
-or `--lockfile-only`) downloads and extracts packages while it waits on
-registry metadata. It stages them in its own `bun-wasm-early-<random>`
-directory under `$TMPDIR` (or `/tmp`), and moves them into `node_modules` once
-the dependency graph is final. Each install removes only its own staging
-directory. When the temporary directory resolves to the project or a directory
-inside it, or can't be resolved, the install does none of this work and runs
-as usual. An install that is killed leaves its staging behind. The sandbox and
-playground remove `/tmp/bun-wasm-early-*` when they boot, before any guest
-runs. With the native launcher, leftovers are left to the system's temporary
-file cleaner.
-
-Lifecycle scripts are always skipped, including scripts on trusted dependencies
-and the root project. Packages with install hooks produce a `Blocked N
-postinstalls` message. No native executables run. Workspace members and local directory links use the
-hoisted graph. npm aliases select the target package without changing its files.
-Git and isolated-linker installs and package patches are not implemented.
-Root string overrides can replace root and transitive dependency specifiers. Symlinks and hardlinks inside npm
-tarballs are rejected. Downloads and expanded packages are limited to 256 MiB;
-the graph is limited to 10,000 packages and 128 nesting levels.
+Root lifecycle scripts and scripts on packages listed in `trustedDependencies` run through `/bin/sh` (the native
+launcher lazily registers sibling `bash-web-shell.wasm` and `bash-web-env.wasm` when present beside `--wasm`, unless
+explicitly overridden with `--shell` / `--env-utility`). Untrusted dependency install scripts are blocked by default
+and report `Blocked N postinstalls`. Pass `--ignore-scripts` to skip all lifecycle scripts (including root scripts),
+for example in minimal hosts that do not register `/bin/sh`. `bun patch <pkg>` prepares an unlinked package copy
+and `bun install` applies existing `patchedDependencies`, while `bun patch --commit` and `bun patch-commit` (like
+`git+` dependencies) require a guest `git` executable on `PATH`, which is not bundled in the default launcher or
+browser guest. Workspace members, catalogs, root overrides, and npm aliases follow upstream Bun's installer semantics.
 
 ## Remote tarball dependencies
 
@@ -109,26 +74,32 @@ A dependency or root string override can name an HTTP or HTTPS tarball directly:
 }
 ```
 
-The archive's package.json supplies the version and dependency graph. Its name
-must match the requested package. An explicit npm alias such as
-`alias: "npm:actual@https://packages.example/releases/opaque.tgz"` permits a
-renamed install. Filenames do not determine package identity or version. The
-same safe extraction and platform checks apply as for registry packages.
+The archive's package.json supplies the version and dependency graph, and the
+dependency key determines its installed name in `node_modules` (matching native
+Bun). Filenames do not determine package identity or version. The same safe
+extraction and platform checks apply as for registry packages.
 URL queries, fragments and embedded credentials are unsupported.
 
 The first resolution, including `--lockfile-only`, downloads the archive and
 records its observed SHA-512 digest in the ordinary bun.lock integrity slot.
 There is no expected digest before that first resolution. Compare the generated
 integrity with the publisher's expected value before committing the lockfile.
-Later installs verify the locked digest, including cache hits, `--force` and
-`bun update` for an unchanged URL. Changing a URL records a new source and
-reinstalls it even when its name and version stay the same. Frozen installs
-reject lock changes before installation or writes.
+Matching upstream Bun, later installs reuse already-extracted packages from the
+cache on warm cache hits and verify the locked digest whenever an archive is
+downloaded (including cold-cache installs, `BUN_WASM_INSTALL_CACHE=off`, and
+`--frozen-lockfile` without a warm cache). Non-frozen `bun install --force` and
+`bun update` re-download direct remote tarball URL dependencies and re-pin their
+digest in `bun.lock` with a warning when the bytes change, while cached registry
+packages and transitive overrides reuse their extracted cache until the cache is
+cleared. Changing a URL records a new source and reinstalls it even when its name and version stay the same. Frozen
+installs reject lock changes before installation or writes.
 
-Explicit URL resolution and installation failures are errors even when the
-replaced edge was optional. Ordinary unavailable registry optional dependencies
-still produce warnings. A URL override does not change an outer package's loader,
-platform fallback order, or an engine's WebAssembly capabilities.
+Matching upstream Bun, resolution and download failures on required URL
+dependencies and overrides fail the install without publishing `bun.lock`, while
+failures on optional dependency edges (including optional edges overridden to a
+URL) warn, skip the optional package, and continue. A URL override does not
+change an outer package's loader, platform fallback order, or an engine's
+WebAssembly capabilities.
 
 ## Workspaces and commands
 
@@ -141,16 +112,15 @@ non-root preopens; the bounded upstream comparison records that separate limit.
 
 The installer discovers `workspaces` arrays and object-form `packages` patterns,
 along with `catalog:` and `catalog:<name>` definitions from `workspaces.catalog`/
-`workspaces.catalogs`, top-level `catalog`/`catalogs`, `pnpm-workspace.yaml`, and
-`.yarnrc.yml`. Like native Bun 1.4.5, `bun update` persists changed
-`pnpm-workspace.yaml` catalogs into root `package.json` under
+`workspaces.catalogs`, top-level `catalog`/`catalogs`, and `pnpm-workspace.yaml`.
+Matching upstream Bun, `.yarnrc.yml` catalogs are read only during `yarn.lock`
+migration (projects with standalone `.yarnrc.yml` catalogs and no `yarn.lock`
+should move those entries into root `package.json` under `workspaces.catalog`/
+`workspaces.catalogs` or migrate with `yarn.lock`), and `bun update` persists
+changed `pnpm-workspace.yaml` catalogs into root `package.json` under
 `workspaces.catalog` and `workspaces.catalogs` without modifying
-`pnpm-workspace.yaml`, and `package.json` takes precedence over external YAML
-catalogs on subsequent installs. Unlike native Bun 1.4.5, which only reads
-`.yarnrc.yml` catalogs during `yarn.lock` migration and rejects them when no
-`yarn.lock` is present, the guest also loads `.yarnrc.yml` catalogs directly
-without `yarn.lock` and persists `bun update` changes into root `package.json`
-without modifying `.yarnrc.yml`.
+`pnpm-workspace.yaml` (`package.json` takes precedence over external YAML
+catalogs on subsequent installs).
 Members are linked into `node_modules`. Local `link:` and directory `file:`
 dependencies resolve relative to the declaring manifest. Running `bun add` from
 a member updates its manifest and the root lockfile.
@@ -175,57 +145,19 @@ extracting packages. Both paths use the same canonical writer and retain workspa
 pins. See [migration behavior and native validation](lockfile-migration.md), including
 unsupported source protocols and the installed native Bun's Berry limitation.
 
-## Real Bun installer spike
-
-The pinned source is `4ceda2c2868d3a7703c7737ddd9de7244ec384df`. No vendor
-patches were added for this task.
-
-The existing `scripts/port-check.sh bun_install` cannot check this crate from
-our outer workspace, which excludes Bun's installer. The script also hardcodes
-its target directory and `-j12`, so the isolated probe used its equivalent
-`cargo check --target wasm32-wasip1 --keep-going --message-format short -j6`
-under a 4 GiB systemd scope. A disposable standalone manifest depended on
-`vendor/bun/src/install` and patched libc to this repository's `third_party/libc`.
-Checking the vendor workspace directly first failed on six missing mmap/MAP
-names because it did not inherit that patch.
-
-The corrected probe found **22 compiler errors**, four in `bun_dns` and eighteen
-in `bun_spawn`. DNS needs `sockaddr_un`, `AI_V4MAPPED`, `AI_ADDRCONFIG` and
-`AI_ALL`. Process code lacks WASI Poller/SpawnOptions/SpawnProcessResult and
-stdio variants, plus ctrl_c and OS-specific match implementations. Those
-failures prevent reaching `bun_http` and `bun_install` typechecking.
-`bun_install_types`, `bun_semver`, `bun_parsers`, `bun_resolver`, the libarchive
-Rust wrapper and `bun_event_loop` typechecked.
-
-There are additional execution blockers after compilation:
-
-- `src/http/HTTPThread.rs:1202` unconditionally starts a native thread and exits
-  when spawning fails. The existing inline ThreadPool patch does not cover it.
-- `src/install/PackageManager.rs:2329` initializes the uSockets loop;
-  `:2508` starts that HTTP thread.
-- `src/install/NetworkTask.rs:40` embeds AsyncHTTP, callbacks, streaming state
-  and intrusive queues. A fetch adapter must replace that execution boundary.
-- `src/install/TarballStream.rs:617` calls libarchive;
-  `src/install/extract_tarball.rs:308` uses libdeflate. Typechecking the Rust
-  wrapper does not supply the C libraries.
-- Lifecycle and git paths pull in process facilities even when scripts are
-  disabled.
-
-The probe did not establish a working port within a few days. The runtime path
-keeps the current task bounded while reusing Bun's semver and data parsers.
-Bun's metadata parser (`src/install/npm.rs:2314`) and lock writer
-(`src/install/lockfile/bun.lock.rs`) depend on installer-internal package tables,
-so they cannot be linked as independent parser/serializer libraries.
-
 ## Verification
 
-The native Rust installer tests cover locked and unlocked platform selection,
-required versus optional consumers, transitive dependencies, pinned metadata
-recovery, real archive extraction and frozen lock-byte preservation. Run them with
-`cargo test --locked --offline -p bunwasm-runtime --lib --no-default-features --features engine-host install::`.
-These source tests are not browser guest acceptance or proof of complete framework
-support; the unchanged application and lockfile must also pass against the built
-guest.
+Package-manager unit tests in `crates/bunwasm-pm` cover platform substitutions,
+Wasm binding promotion, archive extraction containment, and CLI argument
+normalization. Run them with `cargo test --locked --offline -p bunwasm-pm`.
+End-to-end guest conformance runs against both the native Wasmtime launcher
+(QuickJS) and the Node-hosted browser engine:
+
+```bash
+INSTALL_ENGINES=quickjs,browser bun test scripts/install-conformance.test.ts
+bun tests/install/security.ts
+bun tests/install/migration-review.ts
+```
 
 `tests/install/run.mjs` starts a local CORS registry with deterministic tarballs.
 It tests aliases, add/remove, all dev flags, exact versions, hoisting conflicts,
@@ -237,12 +169,6 @@ Tests never contact npm. `web/tests/browser-install.mjs` drives
 three engines. The headless Node host uses a separate fetch worker during synchronous
 Rust CLI startup, then keeps its existing asynchronous network adapter for JS.
 See [the fixture README](install-fixtures.md).
-
-`BUN_WASM_INSTALL_TRACE=1 bun install` prints where an install spent its wall time
-to stderr: network waits (`net-idle`), metadata and tarball downloads with their
-bytes, cache reads and writes, integrity checks, extraction split into inflating,
-directory creation and file writes, publication and binary links. Each row shows
-milliseconds, calls and KiB.
 
 The install subset is
 `cli/install` (113 files), run unchanged with `scripts/bun-suite.sh --network

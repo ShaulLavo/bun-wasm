@@ -7,7 +7,7 @@ import { memoryGroupPolicy } from "../host-memory-policy";
 import { playgroundProfile, registerPlaygroundBun, templateProfile, type PlaygroundProfile } from "./program-profile";
 import { ENGINE_BIN } from "../../../src/executable-paths";
 import { BrowserPrograms, ProvisionAbortedError, type ProvisioningStatus } from "../browser-programs";
-import { ENGINES, type Engine, WasmMissing, createToolsLoader, engineBuildHint, engineUnavailable, isEngine, loadEngineProgram, loadWasm, mb, registerModuleScope } from "../engine-loader";
+import { ENGINES, type Engine, WasmMissing, createPmLoader, createToolsLoader, engineBuildHint, engineUnavailable, isEngine, loadEngineProgram, loadWasm, mb, registerModuleScope } from "../engine-loader";
 import { installCompileObserver, measurementEnvironment } from "../compile-observer";
 import { HOME, examples } from "../examples";
 import { PAGE_INSTALL_ENV } from "../install-cache";
@@ -1278,6 +1278,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     if (wasm instanceof Error) throw wasm;
     if (this.abandoned) throw new Error("Playground startup was abandoned before Bun registration");
     const loadTools = createToolsLoader();
+    const loadPm = createPmLoader();
     const registration = await registerPlaygroundBun({
       runtime,
       engine: this.engine,
@@ -1292,6 +1293,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
           workerUrl: entryAssetUrl(scoped ? "./__bunwasm/worker.js" : "./worker.js").href,
           notificationWorkerUrl: entryAssetUrl("./notification-worker.js").href,
           loadTools,
+          loadPm,
         })(context, service);
       },
       abandoned: () => this.abandoned,

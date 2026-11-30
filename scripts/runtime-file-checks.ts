@@ -17,9 +17,9 @@ const isolatedDispatchPriority = [
   "scripts/package-port-typed.test.ts",
   "scripts/install-tarballs.test.ts",
   "scripts/install-metadata.test.ts",
+  "scripts/install-conformance.test.ts",
   "scripts/legacy-cli-runtime.test.ts",
   "scripts/wasm-validation.test.ts",
-  "scripts/install-selection.test.ts",
 ];
 
 export function runtimeJobs(value: string): RuntimeJobs {

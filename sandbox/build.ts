@@ -64,6 +64,7 @@ if (copyWasm(jscSource, "bun-jsc.wasm")) {
 copyWasm(resolve(here, process.env.BUN_BROWSER_WASM ?? "../dist/bun-browser.wasm"), "bun-browser.wasm");
 
 copyWasm(resolve(here, process.env.BUN_TOOLS_WASM ?? "../dist/bun-tools.wasm"), "bun-tools.wasm");
+copyWasm(resolve(here, process.env.BUN_PM_WASM ?? "../dist/bun-pm.wasm"), "bun-pm.wasm");
 const staging = guests.map(async ({ source, name }) => {
   await stageGuestWasm(source, name, out, engineBuilds);
   console.log(`${name}: ${source} (${(statSync(source).size / 1024 / 1024).toFixed(1)} MB)`);

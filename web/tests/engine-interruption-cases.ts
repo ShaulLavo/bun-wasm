@@ -100,8 +100,8 @@ const engineInputs: Record<InterruptionEngine, readonly string[]> = {
 /** The core file each paired engine's page loads; its side is resolved from the core's declaration. */
 export function interruptionCore(engine: InterruptionEngine): string { return engineInputs[engine][0]!; }
 
-export function interruptionInputs(engines: readonly InterruptionEngine[]): string[] {
-  return ["bun-browser.wasm"].concat(engines.flatMap(engine => engineInputs[engine]));
+export function interruptionInputs(engines: readonly InterruptionEngine[], pm = false): string[] {
+  return ["bun-browser.wasm"].concat(engines.flatMap(engine => engineInputs[engine]), pm ? ["bun-pm.wasm"] : []);
 }
 
 /** Waffle's stop: a page SIGKILL, then Worker.terminate() on a guest spinning in JavaScript. */
@@ -124,7 +124,7 @@ export function nativeStopProofNames(engine: string): string[] {
     .concat(nativeMatchesPollingEngines.some(name => name === engine) ? [nativeMatchesStopProofName] : []);
 }
 
-export function interruptionProofs(engines: readonly InterruptionEngine[]) {
+export function interruptionProofs(engines: readonly InterruptionEngine[], pm = false) {
   const paired: { engine: string; route: string; name: string }[] = engines.flatMap(engine => [
     { engine, route: "legacy", name: "default-2-status-130" },
     { engine, route: "legacy", name: "default-15-status-143" },
@@ -148,5 +148,5 @@ export function interruptionProofs(engines: readonly InterruptionEngine[]) {
     { engine: "browser", route: "runtimeProcess", name: stopProofName },
     { engine: "browser", route: "legacy", name: "legacy-preview1-root-clock-EINTR-dequeue-and-nonsticky-wait" },
     { engine: "browser", route: "legacy", name: "legacy-preview1-child-clock-EINTR-dequeue-and-nonsticky-wait" },
-  ]);
+  ], pm ? [{ engine: "browser", route: "pm", name: "pm-install" }] : []);
 }

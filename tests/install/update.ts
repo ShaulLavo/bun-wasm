@@ -36,29 +36,37 @@ async function run(...args: string[]) {
     assert.equal(code, 0, `bun ${args.join(" ")}\n${output}`);
   } finally { clearTimeout(timer); children.delete(child); }
 }
-async function hoistedMemberUpdate(shared: boolean, names: readonly string[]) {
+async function hoistedMemberUpdate(shared: "none" | "exact" | "range", names: readonly string[]) {
   rmSync(join(scratch, "bun.lock"), { force: true });
   rmSync(join(scratch, "node_modules"), { recursive: true, force: true });
   rmSync(join(scratch, "packages"), { recursive: true, force: true });
   const manifest = join(scratch, "package.json");
-  const dependencies = shared ? { versioned: "1.0.0" } : { "is-number": "7.0.0" };
+  const dependencies = shared === "none" ? { "is-number": "7.0.0" } : { versioned: "1.0.0" };
   writeFileSync(manifest, JSON.stringify({ workspaces: ["packages/*"], dependencies }));
   mkdirSync(join(scratch, "packages/member"), { recursive: true });
   const member = join(scratch, "packages/member/package.json");
   writeFileSync(member, JSON.stringify({ name: "member", version: "1.0.0", dependencies: { versioned: "1.0.0" } }));
   await run("install");
-  if (shared) writeFileSync(manifest, JSON.stringify({ workspaces: ["packages/*"], dependencies: { versioned: "^1.0.0" } }));
+  if (shared === "range") writeFileSync(manifest, JSON.stringify({ workspaces: ["packages/*"], dependencies: { versioned: "^1.0.0" } }));
   writeFileSync(member, JSON.stringify({ name: "member", version: "1.0.0", dependencies: { versioned: "^1.0.0" } }));
   await run("update", ...names, "--cwd", "/packages/member");
   const nested = join(scratch, "packages/member/node_modules/versioned/package.json");
   const resolved = existsSync(nested) ? nested : join(scratch, "node_modules/versioned/package.json");
   assert.equal(JSON.parse(readFileSync(resolved, "utf8")).version, "1.1.0", "member update retained a hoisted resolution pin");
-  if (shared) assert.equal(JSON.parse(readFileSync(join(scratch, "node_modules/versioned/package.json"), "utf8")).version, "1.0.0", "member update advanced a shared root pin");
-  console.log("member update refreshes a hoisted edge and preserves root ownership", shared ? "shared" : "member-only", names.length ? "named" : "all");
+  if (shared === "exact") {
+    assert.equal(JSON.parse(readFileSync(join(scratch, "node_modules/versioned/package.json"), "utf8")).version, "1.0.0", "member update advanced a shared exact root pin");
+  }
+  if (shared === "range") {
+    assert.equal(JSON.parse(readFileSync(join(scratch, "node_modules/versioned/package.json"), "utf8")).version, "1.1.0", "upstream Bun coalesces compatible root range onto the moved version");
+  }
+  console.log("member update refreshes a hoisted edge and matches upstream root ownership", shared, names.length ? "named" : "all");
 }
 
 try {
   registry = await createRegistry([packageFixture("versioned", "2.1.0")]);
+  // Upstream Bun and npm-pick-manifest select dist-tags.latest when it satisfies the range;
+  // advance latest past ^1.0.0 so ^1.0.0 resolves to 1.1.0 instead of the default latest=1.0.0 fixture tag.
+  registry.latest.set("versioned", "2.1.0");
   const manifest = join(scratch, "package.json");
   writeFileSync(manifest, JSON.stringify({ dependencies: { "rehoist-parent": "2.0.0" } }));
   await run("install");
@@ -86,7 +94,7 @@ try {
   rmSync(join(scratch, "node_modules"), { recursive: true });
   rmSync(join(scratch, "packages"), { recursive: true });
   }
-  for (const shared of [false, true]) {
+  for (const shared of ["none", "exact", "range"] as const) {
     for (const names of [["versioned"], []]) await hoistedMemberUpdate(shared, names);
   }
 } finally { await cleanup(); }

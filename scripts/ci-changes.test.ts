@@ -514,7 +514,7 @@ test("shared engine bridge and errno adapter inputs retain their JSC and shared 
 });
 
 for (const path of [
-  "crates/bunwasm-runtime/src/install/resolve/tarball.rs", "tests/install/registry.mjs",
+  "crates/bunwasm-pm/src/wasi_archive.rs", "tests/install/registry.mjs",
   "scripts/install-tarballs.test.ts", "scripts/install-metadata.test.ts",
   "scripts/install-fixture-command.ts", "scripts/install-fixture-command.test.ts",
   "scripts/install-download-fixture.ts", "scripts/install-demand-fixture.ts",

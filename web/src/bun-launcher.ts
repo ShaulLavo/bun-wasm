@@ -14,7 +14,7 @@ import { pageFacts } from "./engine-stack-budget.js";
 import type { BunNetworkOptions } from "./net/helper.js";
 import { runtimeRelay } from "./net/relay.js";
 import { readOutcome } from "waffle/proc/outcome";
-import { isToolCommand } from "./tool-command.js";
+import { isPmCommand, isToolCommand } from "./tool-command.js";
 import { installLookupServer } from "./net/lookup.js";
 import { runtimeSharedObjectRoute, type SharedObjectRoute } from "./shared-objects/runtime.js";
 import { entryAssetName } from "./entry-assets.js";
@@ -37,6 +37,8 @@ export interface BunLauncherOptions {
   preview1?: Preview1LauncherOptions;
   /** Optional tools artifact supplied by the embedding application, loaded only for lint/fmt. */
   loadTools?(): Promise<WebAssembly.Module>;
+  /** Optional package-manager artifact supplied by the embedding application, loaded on first PM command. */
+  loadPm?(): Promise<WebAssembly.Module>;
 }
 
 /** Where a worker URL is resolved from: the page, as `new Worker(url)` does. */
@@ -70,10 +72,13 @@ async function launchBunProcess(engine: Engine, options: BunLauncherOptions, con
   let disposeLookup: (() => void) | undefined;
   let released = false;
   let sharedRoute: SharedObjectRoute | undefined;
+  let releaseHelper: ((owned: RuntimeNetworkHelper) => void) | undefined;
   const releaseNetwork = () => {
     const owned = helper;
     helper = undefined;
-    owned?.dispose();
+    if (!owned) return;
+    if (releaseHelper) releaseHelper(owned);
+    else owned.dispose();
   };
   const unregister = context.registerRevocation(() => {
     revoked = true;
@@ -116,12 +121,20 @@ async function launchBunProcess(engine: Engine, options: BunLauncherOptions, con
   let attempt: number | undefined;
   try {
     if (!active()) throw new Error("Bun process launch was revoked");
-    const module = options.loadTools && isToolCommand(context.request.argv.slice(1), context.request.argv[0])
-      ? await options.loadTools() : context.module;
+    let module = context.module;
+    const commandArgs = context.request.argv.slice(1);
+    const executable = context.request.argv[0];
+    const bunOptions = context.request.env.BUN_OPTIONS;
+    if (options.loadTools && isToolCommand(commandArgs, executable, bunOptions)) {
+      module = await options.loadTools();
+    } else if (options.loadPm && isPmCommand(commandArgs, executable, bunOptions)) {
+      module = await options.loadPm();
+    }
     if (!active()) throw new Error("Bun process launch was revoked");
-    const [{ createRing }, { createBunNetworkHelper, dispatchBunNetwork }, network] = await Promise.all([
+    const [{ createRing }, { createBunNetworkHelper, dispatchBunNetwork, disposeBunNetworkHelper }, network] = await Promise.all([
       import("./net/ring.js"), import("./net/helper.js"), options.runtime.network(),
     ]);
+    releaseHelper = disposeBunNetworkHelper;
     if (!active()) throw new Error("Bun process launch was revoked");
     const ring = createRing();
     socketRoot = await options.runtime.filesystem.directoryHandle("/");

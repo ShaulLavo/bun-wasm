@@ -3,6 +3,7 @@
 //! macro hooks, and a do-nothing uSockets loop for the mini event loop. Hooks
 //! whose signatures use bundler types live in `bunwasm-build` (`stubs.rs`).
 use core::ffi::c_void;
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 // ── highway ───────────────────────────────────────────────────────────────
 
@@ -236,11 +237,32 @@ extern "C" fn uws_get_loop() -> *mut c_void {
     LOOP.with(|l| *l).cast()
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn us_wakeup_loop(_loop: *mut c_void) {}
+static LOOP_TICK_HOOK: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+static LOOP_WAKEUP_PENDING: AtomicBool = AtomicBool::new(false);
 
 #[unsafe(no_mangle)]
-extern "C" fn us_loop_run_bun_tick(_loop: *mut c_void, _timeout: *const c_void, _now_ns: u64) {}
+extern "C" fn us_wakeup_loop(_loop: *mut c_void) {
+    LOOP_WAKEUP_PENDING.store(true, Ordering::Release);
+}
+
+/// Install a callback invoked by `us_loop_run_bun_tick`. `blocking` is true
+/// when the caller asked `uws::Loop::tick()` to wait for events and false for
+/// `tick_without_idle()` or when `us_wakeup_loop` already requested an immediate wakeup.
+pub fn set_loop_tick_hook(hook: fn(bool)) {
+    LOOP_TICK_HOOK.store(hook as *const () as *mut c_void, Ordering::Release);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn us_loop_run_bun_tick(_loop: *mut c_void, timeout: *const c_void, _now_ns: u64) {
+    let raw = LOOP_TICK_HOOK.load(Ordering::Acquire);
+    if raw.is_null() {
+        return;
+    }
+    let blocking = timeout.is_null() && !LOOP_WAKEUP_PENDING.swap(false, Ordering::AcqRel);
+    // SAFETY: `set_loop_tick_hook` only ever stores a `fn(bool)`.
+    let hook: fn(bool) = unsafe { core::mem::transmute(raw) };
+    hook(blocking);
+}
 
 #[cfg(test)]
 mod tests {
@@ -262,5 +284,33 @@ mod tests {
             h.update(chunk);
         }
         assert_eq!(h.digest(), one_shot(&long, 5));
+    }
+
+    #[test]
+    fn wakeup_prevents_next_blocking_tick_without_losing_pending_signal() {
+        use core::sync::atomic::AtomicUsize;
+
+        static LAST_BLOCKING: AtomicUsize = AtomicUsize::new(99);
+        fn record(blocking: bool) {
+            LAST_BLOCKING.store(usize::from(blocking), Ordering::SeqCst);
+        }
+
+        set_loop_tick_hook(record);
+        LOOP_WAKEUP_PENDING.store(false, Ordering::SeqCst);
+
+        // Ordinary blocking tick blocks when no wakeup is pending.
+        us_loop_run_bun_tick(core::ptr::null_mut(), core::ptr::null(), 0);
+        assert_eq!(LAST_BLOCKING.load(Ordering::SeqCst), 1);
+
+        // `us_wakeup_loop` makes the next blocking tick non-blocking even if a
+        // non-blocking tick runs in between, then clears the wakeup for subsequent ticks.
+        us_wakeup_loop(core::ptr::null_mut());
+        let non_null = core::ptr::dangling::<c_void>();
+        us_loop_run_bun_tick(core::ptr::null_mut(), non_null, 0);
+        assert_eq!(LAST_BLOCKING.load(Ordering::SeqCst), 0);
+        us_loop_run_bun_tick(core::ptr::null_mut(), core::ptr::null(), 0);
+        assert_eq!(LAST_BLOCKING.load(Ordering::SeqCst), 0);
+        us_loop_run_bun_tick(core::ptr::null_mut(), core::ptr::null(), 0);
+        assert_eq!(LAST_BLOCKING.load(Ordering::SeqCst), 1);
     }
 }

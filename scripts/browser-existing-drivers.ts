@@ -21,7 +21,7 @@ export function existingDriverCommand(owner: ExistingOwner, context: BrowserGues
 
 function markers(owner: Exclude<ExistingOwner, "tools-integrity">, browser: string, engine: CoverageEngine): string[] {
   const slash = `${browser}/${engine}`, space = `${browser} ${engine}`;
-  if (owner === "installer-links") return [`ok ${slash}: bin warnings, lock, bun run, script, bunx, fatal non-link error`, "1 passed, 0 failed"];
+  if (owner === "installer-links") return [`ok ${slash}: bin warnings, lock, bun run, script, bunx, fatal non-link error`, `ok ${slash}: cross-tab bunx lease`, "2 passed, 0 failed"];
   if (owner === "preview-websocket") return [`ok   ${slash}: preview WebSocket preserves browser Origin and Host`,
     `ok   ${slash}: preview gone after foreground teardown`, `ok   ${slash}: no page errors`, "all passed"];
   return [`ok ${space} #1: Bun/Node subprocess APIs, nested workers, large stdin, cwd, files, timeout`].concat([

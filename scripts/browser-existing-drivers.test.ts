@@ -20,7 +20,7 @@ type Owner = typeof owners[number];
 const driverNames = { "installer-links": "browser-installer-links.ts", subprocess: "browser-subprocess.ts", "preview-websocket": "browser-net.mjs", "tools-integrity": "browser-tools.ts" };
 
 function success(owner: Owner, leg: CoverageLeg, engine: CoverageEngine, programs: ReadonlyMap<string, Uint8Array>): string[] {
-  if (owner === "installer-links") return [`ok ${leg}/${engine}: bin warnings, lock, bun run, script, bunx, fatal non-link error`, "1 passed, 0 failed"];
+  if (owner === "installer-links") return [`ok ${leg}/${engine}: bin warnings, lock, bun run, script, bunx, fatal non-link error`, `ok ${leg}/${engine}: cross-tab bunx lease`, "2 passed, 0 failed"];
   if (owner === "preview-websocket") return [`ok   ${leg}/${engine}: preview WebSocket preserves browser Origin and Host`,
     `ok   ${leg}/${engine}: preview gone after foreground teardown`, `ok   ${leg}/${engine}: no page errors`, "all passed"];
   if (owner === "subprocess") return [`ok ${leg} ${engine} #1: Bun/Node subprocess APIs, nested workers, large stdin, cwd, files, timeout`,

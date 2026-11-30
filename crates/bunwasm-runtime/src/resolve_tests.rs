@@ -749,3 +749,68 @@ fn package_mocks_replace_the_import_entry() {
         Ok(Resolved::Builtin(key))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn canonicalizes_isolated_store_symlinks_for_transitive_dependencies() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "node_modules/.bun/is-odd@3.0.1/node_modules/is-odd/package.json",
+        r#"{"name":"is-odd","main":"index.js"}"#,
+    );
+    fixture.write(
+        "node_modules/.bun/is-odd@3.0.1/node_modules/is-odd/index.js",
+        "module.exports = require('is-number');\n",
+    );
+    fixture.write(
+        "node_modules/.bun/is-number@7.0.0/node_modules/is-number/package.json",
+        r#"{"name":"is-number","main":"index.js"}"#,
+    );
+    fixture.write(
+        "node_modules/.bun/is-number@7.0.0/node_modules/is-number/index.js",
+        "module.exports = true;\n",
+    );
+    symlink(
+        "../../is-number@7.0.0/node_modules/is-number",
+        fixture.path("node_modules/.bun/is-odd@3.0.1/node_modules/is-number"),
+    )
+    .unwrap();
+    symlink(
+        ".bun/is-odd@3.0.1/node_modules/is-odd",
+        fixture.path("node_modules/is-odd"),
+    )
+    .unwrap();
+    fixture.file("index.ts");
+
+    let canonical_odd = std::fs::canonicalize(
+        fixture.path("node_modules/.bun/is-odd@3.0.1/node_modules/is-odd/index.js"),
+    )
+    .unwrap()
+    .to_string_lossy()
+    .into_owned();
+    let canonical_num = std::fs::canonicalize(
+        fixture.path("node_modules/.bun/is-number@7.0.0/node_modules/is-number/index.js"),
+    )
+    .unwrap()
+    .to_string_lossy()
+    .into_owned();
+
+    let resolver = Resolver::new();
+    let from = fixture.path("index.ts");
+    for kind in [Kind::Require, Kind::Import] {
+        let odd = resolver.resolve("is-odd", &from, kind).unwrap();
+        assert_eq!(odd, Resolved::File(canonical_odd.clone()));
+        assert_eq!(
+            resolver.resolve("is-number", &canonical_odd, kind),
+            Ok(Resolved::File(canonical_num.clone()))
+        );
+    }
+    // Resolving directly from the symlinked entry path still locates sibling isolated deps.
+    let symlink_entry = fixture.path("node_modules/is-odd/index.js");
+    assert_eq!(
+        resolver.resolve("is-number", &symlink_entry, Kind::Require),
+        Ok(Resolved::File(canonical_num))
+    );
+}

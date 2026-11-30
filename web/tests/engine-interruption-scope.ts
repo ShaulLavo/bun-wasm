@@ -28,6 +28,7 @@ export interface EngineInterruptionScope {
   service: ProcessService;
   children: ReadonlyMap<number, EngineInterruptionChild>;
   spawn(source: string): EngineInterruptionChild;
+  spawnArgs(argv: readonly string[]): EngineInterruptionChild;
   drain(child: EngineInterruptionChild): void;
   wait(child: EngineInterruptionChild): number;
   outcome(child: EngineInterruptionChild): Promise<ProcessExit>;
@@ -39,7 +40,8 @@ export interface EngineInterruptionScope {
  * controller is page-local: the child always executes in the production Bun/preview1 worker.
  * Preview1 is our cooperative byte-encoded signal-clock guest, not an untrusted upload. */
 export async function createRuntimeEngineScope(module: WebAssembly.Module, engine: Engine, runtime: Runtime,
-  workerUrl = new URL("./engine-interruption-worker.js", location.href).href, adapter: "bun" | "preview1" = "bun") {
+  workerUrl = new URL("./engine-interruption-worker.js", location.href).href, adapter: "bun" | "preview1" = "bun",
+  loadPm?: () => Promise<WebAssembly.Module>) {
   const filesystem = runtime.filesystem;
   const descriptors = new DescriptorTable();
   const identities: FilesystemIdentity[] = [];
@@ -68,7 +70,7 @@ export async function createRuntimeEngineScope(module: WebAssembly.Module, engin
     root.data = { filesystem: identity };
     const decoder = new TextDecoder();
     runtime.registerAdapter(adapter === "preview1" ? "preview1" : `bun:${engine}`,
-      adapter === "preview1" ? preview1Launcher({ workerUrl }) : bunLauncher(engine, { runtime, workerUrl, notificationWorkerUrl: "./notification-worker.js" }));
+      adapter === "preview1" ? preview1Launcher({ workerUrl }) : bunLauncher(engine, { runtime, workerUrl, notificationWorkerUrl: "./notification-worker.js", loadPm }));
     const executable = "/usr/libexec/engine-probe";
     await filesystem.mkdirp("/usr/libexec");
     await filesystem.writeFile(executable, new Uint8Array([1]));
@@ -113,18 +115,22 @@ export async function createRuntimeEngineScope(module: WebAssembly.Module, engin
     fs = new FilesystemClient(filesystem.connect(identity));
     const memory = new WebAssembly.Memory({ initial: 1 });
     const abi = new ProcessABI({ memory, descriptors, fs, pid: client.pid, processIdentity: client.processIdentity, service: client, signals: client.signals, wake: client.wake });
+    const spawnArgs = (argv: readonly string[]): EngineInterruptionChild => {
+      if (children.size) throw new Error("one generic guest per interruption scope");
+      const request = new TextEncoder().encode(JSON.stringify({ executable, argv, cwd: "/home/user", env: {}, job: -1,
+        fds: [0, 1, 2].map(fd => ({ parent: fd, child: fd })) }));
+      new Uint8Array(memory.buffer, 64, request.length).set(request);
+      const pid = abi.imports.spawn!(64, request.length);
+      const child = children.get(pid);
+      if (!child) throw new Error(`generic admission did not publish child state (${pid})`);
+      return child;
+    };
     return {
       service: pageService, children,
       spawn(source: string) {
-        if (children.size) throw new Error("one generic guest per interruption scope");
-        const request = new TextEncoder().encode(JSON.stringify({ executable, argv: ["bun", "-e", source], cwd: "/home/user", env: {}, job: -1,
-          fds: [0, 1, 2].map(fd => ({ parent: fd, child: fd })) }));
-        new Uint8Array(memory.buffer, 64, request.length).set(request);
-        const pid = abi.imports.spawn!(64, request.length);
-        const child = children.get(pid);
-        if (!child) throw new Error(`generic admission did not publish child state (${pid})`);
-        return child;
+        return spawnArgs(["bun", "-e", source]);
       },
+      spawnArgs,
       drain(_child: EngineInterruptionChild) { if (failure) throw failure; },
       wait(child: EngineInterruptionChild) { return readOutcome(outcomes.get(child.pid)!)?.status ?? -2; },
       async outcome(child: EngineInterruptionChild) { return (await pageService.ready()).waitForExit(client.pid, child.pid); },

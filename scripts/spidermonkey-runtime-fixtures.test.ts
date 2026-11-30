@@ -330,13 +330,13 @@ test("browser registration-record selection survives the experimental fixture in
 test("ordinary default invocation retains preflight, guest, launcher, and shell build steps", () => {
   const box = sandbox();
   const recordStep = '#!/bin/sh\nprintf "%s\\n" "$0" >> "$STEPS"\n';
-  for (const name of ["check-runtime.sh", "build.sh", "build-bash-web-shell.sh"]) put(join(box.root, "scripts", name), recordStep, true);
+  for (const name of ["check-runtime.sh", "build.sh", "build-bun-pm.sh", "build-bash-web-shell.sh"]) put(join(box.root, "scripts", name), recordStep, true);
   put(join(box.root, "tools/bin/cargo"), recordStep, true);
   const steps = join(box.root, "steps");
   const result = invoke(box, ["hello"], { STEPS: steps });
   expect(result.code).toBe(0);
   expect(readFileSync(steps, "utf8").trimEnd().split("\n")).toEqual([
-    join(box.root, "scripts/check-runtime.sh"), join(box.root, "scripts/build.sh"), join(box.root, "tools/bin/cargo"), join(box.root, "scripts/build-bash-web-shell.sh"),
+    join(box.root, "scripts/check-runtime.sh"), join(box.root, "scripts/build.sh"), join(box.root, "tools/bin/cargo"), join(box.root, "scripts/build-bun-pm.sh"), join(box.root, "scripts/build-bash-web-shell.sh"),
   ]);
 });
 

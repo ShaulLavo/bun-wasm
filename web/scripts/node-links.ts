@@ -9,13 +9,14 @@
 // stored as the guest wrote them. Node has no `openat2(RESOLVE_BENEATH)`, so a link swapped in
 // by another process between this walk and uvwasi's call is the one gap left.
 // docs/bun-patches/node-wasi-guest-symlinks.md describes the contract.
-import { lstatSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
+import { accessSync, constants, lstatSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
 
 type Preview1 = Record<string, (...args: never[]) => number>;
 type Call = (...args: unknown[]) => number;
 
 const BADF = 8, EXIST = 20, FAULT = 21, ILSEQ = 25, LOOP = 32, NAMETOOLONG = 37, NOENT = 44, NOTDIR = 54, PERM = 63;
-const O_CREAT = 1, O_EXCL = 4;
+const O_CREAT = 1, O_DIRECTORY = 2, O_EXCL = 4;
+const FD_READ = 1n << 1n, FD_WRITE = 1n << 6n, FD_APPEND = 1;
 const MAX_LINKS = 40;
 const PATH_LIMIT = 32 << 10;
 const ERRNO: Record<string, number> = {
@@ -213,6 +214,14 @@ class Memory {
     for (const bytes of encoded) { memory.set(bytes, at); ptrs.push(at); at += bytes.length; }
     try { return call(ptrs); } finally { this.bytes().set(saved, start); }
   }
+  /** Borrow `size` bytes at the end of guest memory (disjoint from `outputs`), restoring them after. */
+  scratch<T>(size: number, outputs: readonly (readonly [number, number])[], call: (at: number) => T): T | undefined {
+    const memory = this.bytes();
+    const start = this.region(memory.length, size, outputs);
+    if (start === undefined) return undefined;
+    const saved = memory.slice(start, start + size);
+    try { return call(start); } finally { this.bytes().set(saved, start); }
+  }
   /** The top of memory, or just below an output, whichever misses every output. */
   private region(size: number, total: number, outputs: readonly (readonly [number, number])[]): number | undefined {
     const candidates = [size - total].concat(outputs.map(([at]) => at - total));
@@ -224,20 +233,45 @@ class Memory {
  * `runtime_fs.path_realpath`, docs/host-abi.md): the absolute guest path, or a WASI errno. */
 export type NodeRealpath = (fd: number, path: string) => string | number;
 
+/** Inode permission query in the guest namespace from a Node WASI descriptor (Waffle's
+ * `runtime_fs.path_permissions_get`, docs/host-abi.md): `[mode, modeSupported, access, accessSupported]` or a WASI errno. */
+export type NodePermissions = (fd: number, path: string) => readonly [number, number, number, number] | number;
+
+export interface NodeOpenedFile {
+  host: string;
+  dev: bigint;
+  ino: bigint;
+  readable: boolean;
+  writable: boolean;
+  append: boolean;
+  fdflags: number;
+}
+
+export interface NodeLinks {
+  realpath: NodeRealpath;
+  permissions: NodePermissions;
+  openedFile(fd: number): NodeOpenedFile | undefined;
+  fileIo(fd: number, ptr: number, len: number, write: boolean): number;
+}
+
 /** Wrap uvwasi's path calls (taking Node WASI descriptors) to resolve in the guest namespace. */
-export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memory, preopens: Record<string, string>): NodeRealpath {
+export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memory, preopens: Record<string, string>): NodeLinks {
   const namespace = new GuestNamespace(preopens);
   const guest = new Memory(memory);
   const paths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
+  const files = new Map<number, NodeOpenedFile>();
   const original = wasi as unknown as Record<string, Call>;
+  const rawRead = original.fd_read;
+  const rawWrite = original.fd_write;
+  const rawFilestat = original.fd_filestat_get;
   for (const [name, op] of Object.entries(OPS)) {
     const call = original[name];
     if (!call) continue;
     original[name] = (...args: unknown[]) => {
       const result = resolvedCall(namespace, guest, paths, op, call, args);
       if (typeof result === "number") return result;
-      if (name === "path_open") return recordOpen(guest, paths, args, result);
-      if (name === "path_rename") return recordRename(paths, result);
+      if (name === "path_open") return recordOpen(namespace, guest, paths, files, rawFilestat, args, result);
+      if (name === "path_rename") return recordRename(namespace, paths, files, result);
       return result.errno;
     };
   }
@@ -246,10 +280,34 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   const close = original.fd_close;
   if (close) original.fd_close = (...args: unknown[]) => {
     const result = close(...args);
-    if (result === 0) paths.delete(args[0] as number);
+    if (result === 0) {
+      const fd = args[0] as number;
+      paths.delete(fd);
+      files.delete(fd);
+    }
     return result;
   };
-  return (fd, path) => realpath(namespace, paths, fd, path);
+  return {
+    realpath: (fd, path) => realpath(namespace, paths, fd, path),
+    permissions: (fd, path) => permissions(namespace, paths, fd, path),
+    openedFile: fd => files.get(fd),
+    fileIo: (fd, ptr, len, write) => ioDescriptor(guest, write ? rawWrite : rawRead, fd, ptr, len),
+  };
+}
+
+function ioDescriptor(guest: Memory, call: Call | undefined, fd: number, ptr: number, len: number): number {
+  if (!guest.inside(ptr, len)) return -FAULT;
+  if (!call) return -BADF;
+  if (len === 0) return 0;
+  const result = guest.scratch(12, [[ptr, len]], at => {
+    const view = new DataView(guest.bytes().buffer);
+    view.setUint32(at, ptr, true);
+    view.setUint32(at + 4, len, true);
+    const errno = call(fd, at, 1, at + 8);
+    if (errno !== 0) return -errno;
+    return new DataView(guest.bytes().buffer).getUint32(at + 8, true);
+  });
+  return result ?? -FAULT;
 }
 
 function realpath(namespace: GuestNamespace, paths: Map<number, string>, fd: number, path: string): string | number {
@@ -260,6 +318,31 @@ function realpath(namespace: GuestNamespace, paths: Map<number, string>, fd: num
   const resolved = namespace.resolve(start, path, true, true);
   if (typeof resolved === "number") return resolved;
   return namespace.kind(resolved.guest).kind === "missing" ? NOENT : resolved.guest;
+}
+
+function canAccess(host: string, flag: number): boolean {
+  try { accessSync(host, flag); return true; } catch { return false; }
+}
+
+function permissions(
+  namespace: GuestNamespace,
+  paths: Map<number, string>,
+  fd: number,
+  path: string,
+): readonly [number, number, number, number] | number {
+  const start = paths.get(fd);
+  if (start === undefined) return BADF;
+  if (namespace.kind(joinGuest(start, ".")).kind !== "directory") return NOTDIR;
+  const resolved = namespace.resolve(start, path, true);
+  if (typeof resolved === "number") return resolved;
+  const host = resolved.relative === "." ? resolved.mount.host : `${resolved.mount.host}/${resolved.relative}`;
+  let stat;
+  try { stat = lstatSync(host); } catch (error) { return errnoOf(error); }
+  const isDir = stat.isDirectory();
+  const readBit = canAccess(host, constants.R_OK) ? 4 : 0;
+  const writeBit = canAccess(host, constants.W_OK) ? 2 : 0;
+  const execBit = isDir && canAccess(host, constants.X_OK) ? 1 : 0;
+  return [stat.mode & 0o7777, 0o7777, readBit | writeBit | execBit, isDir ? 7 : 6] as const;
 }
 
 /** A call's errno and the guest paths of its path arguments. */
@@ -307,21 +390,81 @@ function resolvedCall(namespace: GuestNamespace, guest: Memory, paths: Map<numbe
   return { errno, guests };
 }
 
-function recordOpen(guest: Memory, paths: Map<number, string>, args: unknown[], outcome: Outcome): number {
+function fileIdentity(
+  guest: Memory,
+  call: Call | undefined,
+  fd: number,
+  outputs: readonly (readonly [number, number])[],
+): { dev: bigint; ino: bigint; filetype: number } | undefined {
+  if (!call) return undefined;
+  return guest.scratch(64, outputs, at => {
+    if (call(fd, at) !== 0) return undefined;
+    const view = new DataView(guest.bytes().buffer);
+    return {
+      dev: view.getBigUint64(at, true),
+      ino: view.getBigUint64(at + 8, true),
+      filetype: view.getUint8(at + 16),
+    };
+  });
+}
+
+function recordOpenedFile(
+  guest: Memory,
+  rawFilestat: Call | undefined,
+  files: Map<number, NodeOpenedFile>,
+  fd: number,
+  host: string,
+  out: number,
+  args: unknown[],
+): void {
+  if ((Number(args[4]) & O_DIRECTORY) !== 0) return;
+  const rights = BigInt(args[5] as bigint | number);
+  const readable = (rights & FD_READ) !== 0n;
+  const writable = (rights & FD_WRITE) !== 0n;
+  if (!readable && !writable) return;
+  const identity = fileIdentity(guest, rawFilestat, fd, [[out, 4]]);
+  if (!identity || identity.filetype !== 4) return;
+  const fdflags = Number(args[7]) & 0b11111;
+  const append = writable && (fdflags & FD_APPEND) !== 0;
+  files.set(fd, { host, dev: identity.dev, ino: identity.ino, readable, writable, append, fdflags });
+}
+
+function recordOpen(
+  namespace: GuestNamespace,
+  guest: Memory,
+  paths: Map<number, string>,
+  files: Map<number, NodeOpenedFile>,
+  rawFilestat: Call | undefined,
+  args: unknown[],
+  outcome: Outcome,
+): number {
   const opened = outcome.guests?.[0];
   if (outcome.errno !== 0 || opened === undefined) return outcome.errno;
   const out = args[8] as number;
   const fd = new DataView(guest.bytes().buffer, out, 4).getUint32(0, true);
   paths.set(fd, opened);
+  files.delete(fd);
+  const host = namespace.host(opened);
+  if (host !== undefined) recordOpenedFile(guest, rawFilestat, files, fd, host, out, args);
   return 0;
 }
 
 /** A renamed directory moves this process's open descriptors under it, as on Linux. */
-function recordRename(paths: Map<number, string>, outcome: Outcome): number {
+function recordRename(
+  namespace: GuestNamespace,
+  paths: Map<number, string>,
+  files: Map<number, NodeOpenedFile>,
+  outcome: Outcome,
+): number {
   const [from, to] = outcome.guests ?? [];
   if (outcome.errno !== 0 || from === undefined || to === undefined) return outcome.errno;
   for (const [fd, path] of paths) {
-    if (path === from || path.startsWith(from + "/")) paths.set(fd, to + path.slice(from.length));
+    if (path !== from && !path.startsWith(from + "/")) continue;
+    const moved = to + path.slice(from.length);
+    paths.set(fd, moved);
+    const file = files.get(fd);
+    const host = file ? namespace.host(moved) : undefined;
+    if (file && host !== undefined) files.set(fd, { ...file, host });
   }
   return 0;
 }

@@ -118,6 +118,24 @@ pub trait Transpiler {
         )))
     }
 
+    /// Parse a `.npmrc` file using Bun's upstream INI loader and return its
+    /// resolved `cache` directory, if configured.
+    fn parse_npmrc_cache_dir(&self, _path: &std::path::Path) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Parse `.npmrc` files with Bun's upstream INI loader and return a
+    /// deterministic fingerprint of the resolved `BunInstall` configuration.
+    fn fingerprint_npmrc(&self, _paths: &[&std::path::Path]) -> Vec<u8> {
+        Vec::new()
+    }
+
+    /// Classify whether a dependency version specifier is a mutable npm dist-tag
+    /// using Bun's upstream `dependency::Tag::infer` / `bun_semver` rules.
+    fn is_dependency_dist_tag(&self, _range: &str) -> bool {
+        false
+    }
+
     fn transpile(&self, source: &str, path: &str, loader: Loader) -> Result<String, String>;
 
     /// Like [`Transpiler::transpile`], plus the source map v3 `mappings`

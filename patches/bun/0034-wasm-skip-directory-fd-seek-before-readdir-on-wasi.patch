@@ -1,0 +1,40 @@
+From 15ea49e0230f0f0a7a172a5d1904f4f426cc2c5c Mon Sep 17 00:00:00 2001
+From: Shaul Lavochkin <shaul9191@gmail.com>
+Date: Sun, 29 Nov 2026 12:43:22 +0200
+Subject: [PATCH 34/34] wasm: skip directory fd seek before readdir on wasi
+
+---
+ src/install/isolated_install/Installer.rs | 4 ++--
+ src/sys/dir.rs                            | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/src/install/isolated_install/Installer.rs b/src/install/isolated_install/Installer.rs
+index f15efec8..e3d3224b 100644
+--- a/src/install/isolated_install/Installer.rs
++++ b/src/install/isolated_install/Installer.rs
+@@ -1622,8 +1622,8 @@ impl<'a> Installer<'a> {
+         };
+ 
+         if !hardlinked {
+-            // rewind the dir cursor the hardlink walk consumed (Windows restarts the scan itself)
+-            #[cfg(not(windows))]
++            // rewind the dir cursor the hardlink walk consumed (Windows and WASI restart the scan at 0)
++            #[cfg(all(not(windows), not(target_os = "wasi")))]
+             sys::set_file_offset(folder_dir, 0)?;
+ 
+             #[cfg(windows)]
+diff --git a/src/sys/dir.rs b/src/sys/dir.rs
+index 0c5964f2..95269100 100644
+--- a/src/sys/dir.rs
++++ b/src/sys/dir.rs
+@@ -108,8 +108,8 @@ impl Dir {
+     /// Continues past an entry that cannot be deleted, and returns the first error.
+     pub fn delete_children(&self) -> Maybe<()> {
+         // On POSIX, a listing resumes where the last one through this handle stopped, so rewind.
+-        // On Windows, every listing starts from the beginning.
+-        #[cfg(not(windows))]
++        // On Windows and WASI, every listing starts from the beginning (WASI readdir cookie 0).
++        #[cfg(all(not(windows), not(target_os = "wasi")))]
+         set_file_offset(self.fd, 0)?;
+         let mut names: Vec<Vec<u8>> = Vec::new();
+         let mut entries = dir_iterator::iterate(self.fd);

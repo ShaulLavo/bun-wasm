@@ -1,5 +1,0 @@
-{
-  "owner": "runtime",
-  "isolation": "process",
-  "path": "scripts/install-early.test.ts"
-}

@@ -140,6 +140,7 @@ pub(crate) fn install(table: &mut Table, state: &Rc<State>) {
     let state = directories.clone();
     table.add("closeAllDirs", move |_| {
         state.borrow_mut().close_all();
+        crate::bunx::release_active_lease();
         Ok(Val::Undefined)
     });
     let state = directories;

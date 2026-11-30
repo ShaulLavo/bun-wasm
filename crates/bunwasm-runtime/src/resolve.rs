@@ -497,6 +497,20 @@ impl Resolver {
         from_dir: &str,
         kind: Kind,
     ) -> Result<Resolved, String> {
+        let resolved = self.resolve_in_raw(spec, from, from_dir, kind)?;
+        Ok(match resolved {
+            Resolved::File(path) => Resolved::File(host::realpath(&path).unwrap_or(path)),
+            Resolved::Builtin(name) => Resolved::Builtin(name),
+        })
+    }
+
+    fn resolve_in_raw(
+        &self,
+        spec: &str,
+        from: &str,
+        from_dir: &str,
+        kind: Kind,
+    ) -> Result<Resolved, String> {
         if spec.starts_with("file:") {
             let path = file_url_to_path(spec).ok_or_else(|| format!("Invalid file URL: {spec}"))?;
             return self
@@ -514,13 +528,20 @@ impl Resolver {
                 .resolve_imports_field(spec, from_dir, kind)
                 .ok_or_else(|| not_found_module(spec, from));
         }
-        self.resolve_package(spec, from_dir, kind).ok_or_else(|| {
-            if spec.contains('/') {
-                not_found_module(spec, from)
-            } else {
-                format!("Cannot find package '{spec}' from '{from}'")
-            }
-        })
+        self.resolve_package(spec, from_dir, kind)
+            .or_else(|| {
+                let real_dir = host::realpath(from_dir).ok()?;
+                (real_dir != from_dir)
+                    .then(|| self.resolve_package(spec, &real_dir, kind))
+                    .flatten()
+            })
+            .ok_or_else(|| {
+                if spec.contains('/') {
+                    not_found_module(spec, from)
+                } else {
+                    format!("Cannot find package '{spec}' from '{from}'")
+                }
+            })
     }
 
     pub fn notes(&self) -> Vec<ResolveNote> {

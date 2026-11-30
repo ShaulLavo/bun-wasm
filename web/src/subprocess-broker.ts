@@ -26,6 +26,7 @@ export interface SubprocessBrokerOptions {
   network?: BunNetworkOptions;
   preview1?: Preview1LauncherOptions;
   loadTools?(): Promise<WebAssembly.Module>;
+  loadPm?(): Promise<WebAssembly.Module>;
   output?(fd: 1 | 2, data: Uint8Array): void;
   rootFilesystem?: FilesystemIdentity;
   rootAcknowledged?(): boolean;
@@ -40,7 +41,7 @@ export class SubprocessBroker {
   private releaseRootLease?: () => void;
   private rootGroup?: RootMemoryGroupMember;
   constructor(workerUrl: string, private runtime: ProcessRuntime, private options: SubprocessBrokerOptions = {}) {
-    installBunAdapters(runtime, workerUrl, options.loadTools, options.network, options.preview1);
+    installBunAdapters(runtime, workerUrl, options.loadTools, options.network, options.preview1, options.loadPm);
   }
 
   register(name: string, entry: ExecutableRegistration): void {
@@ -163,7 +164,7 @@ export class SubprocessBroker {
 const programFiles = new WeakMap<ProcessRuntime, Promise<void>>();
 const installedAdapters = new WeakSet<ProcessRuntime>();
 /** Immutable engine-qualified registrations; concurrent runs never replace a global engine alias. */
-export function installBunAdapters(runtime: ProcessRuntime, workerUrl: string, loadTools?: () => Promise<WebAssembly.Module>, network?: BunNetworkOptions, preview1?: Preview1LauncherOptions): void {
+export function installBunAdapters(runtime: ProcessRuntime, workerUrl: string, loadTools?: () => Promise<WebAssembly.Module>, network?: BunNetworkOptions, preview1?: Preview1LauncherOptions, loadPm?: () => Promise<WebAssembly.Module>): void {
   if (installedAdapters.has(runtime)) return;
   const packages = packageService(runtime);
   const removals: Array<() => void> = [];
@@ -177,7 +178,7 @@ export function installBunAdapters(runtime: ProcessRuntime, workerUrl: string, l
     removals.push(runtime.registerAdapter("preview1", preview1Launcher({ workerUrl, runtime, network, preview1 })));
     const notificationWorkerUrl = siblingWorkerUrl(workerUrl, "notification-worker.js");
     const engines: readonly Engine[] = pairedEngineKinds;
-    for (const engine of engines.concat(["browser"])) removals.push(runtime.registerAdapter(`bun:${engine}`, bunLauncher(engine, { workerUrl, notificationWorkerUrl, loadTools, runtime, network })));
+    for (const engine of engines.concat(["browser"])) removals.push(runtime.registerAdapter(`bun:${engine}`, bunLauncher(engine, { workerUrl, notificationWorkerUrl, loadTools, loadPm, runtime, network })));
     const prepared = (programFiles.get(runtime) ?? Promise.resolve()).then(() => preparePackageContinuation(runtime));
     programFiles.set(runtime, prepared.then(() => { packages.commit(); }, error => { rollback(); throw error; }));
     void programFiles.get(runtime)!.catch(() => {});

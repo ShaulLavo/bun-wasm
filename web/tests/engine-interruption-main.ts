@@ -140,7 +140,7 @@ async function disposeRuntime(owner: Runtime | undefined): Promise<void> {
   finally { if (runtime === owner) runtime = undefined; }
 }
 const decoder = new TextDecoder();
-const checks: { engine: Engine; name: string; route?: EngineInterruptionRoute; delivery?: string; evidence: unknown; elapsedMs?: number }[] = [];
+const checks: { engine: Engine; name: string; route?: EngineInterruptionRoute | "pm"; delivery?: string; evidence: unknown; elapsedMs?: number }[] = [];
 function guestFinished(worker: ObservedWorker | undefined): boolean {
   // The exit message follows stdout/stderr on the same Worker message channel.
   // Wait for that FIFO barrier as well as actual unwind before declaring a marker
@@ -161,13 +161,19 @@ function assertDeferredHandledSignal(worker: ObservedWorker): void {
   equal(evidence.handledBeforeLoopFinished, 0, "no mode0 dequeue before synchronous CPU work yields");
   equal(evidence.checkpointNonzero, 0, "mode4 is a non-dequeue fatal checkpoint");
 }
-async function scope(module: WebAssembly.Module, engine: Engine, route: EngineInterruptionRoute = "legacy", adapter: "bun" | "preview1" = "bun") {
+async function scope(
+  module: WebAssembly.Module,
+  engine: Engine,
+  route: EngineInterruptionRoute = "legacy",
+  adapter: "bun" | "preview1" = "bun",
+  loadPm?: () => Promise<WebAssembly.Module>,
+) {
   const workerName = engine === "browser" && adapter !== "preview1" ? "worker.js" : "engine-interruption-worker.js";
   const owner = await fixtureRuntime();
   let base: EngineInterruptionScope;
   try {
     // Every root is now a generic process; the "legacy" label only names the older case set.
-    base = await createRuntimeEngineScope(module, engine, owner, new URL(`./${workerName}`, location.href).href, adapter);
+    base = await createRuntimeEngineScope(module, engine, owner, new URL(`./${workerName}`, location.href).href, adapter, loadPm);
   } catch (error) { await disposeRuntime(owner); throw error; }
   const resources = currentCase;
   const context = { read: () => Array.from(base.children.values(), child => ({
@@ -178,6 +184,7 @@ async function scope(module: WebAssembly.Module, engine: Engine, route: EngineIn
   resources?.contexts.push(context);
   let disposed = false;
   const owned = { ...base,
+    filesystem: owner.filesystem,
     kill(child: Child, signal: EngineSignal, delivery: EngineSignalDelivery = route === "legacy" ? "host" : "page-kill") { return base.kill(child, signal, delivery); },
     async ready(child: Child): Promise<ObservedWorker> {
       try { await until(() => { base.drain(child); return child.stderr.includes("ready\n"); }, "guest ready", 15_000, () => guestFinished(guestWorkers.get(child.pid))); }
@@ -722,6 +729,40 @@ async function loadCandidate(engine: Engine, name: string, prefix = "/") {
   return { module: await prepareProgram({ kind, core: bytes, side }), hash, artifacts };
 }
 
+async function testBrowserPmInstall(browserModule: WebAssembly.Module, pmModule: WebAssembly.Module): Promise<void> {
+  const owned = await scope(browserModule, "browser", "legacy", "bun", async () => pmModule);
+  try {
+    await owned.filesystem.writeFile("/home/user/package.json", JSON.stringify({ name: "pm-acceptance", dependencies: {} }));
+    await owned.filesystem.flush();
+    const child = owned.spawnArgs(["bun", "install"]);
+    await owned.exit(child, 0);
+    const worker = guestWorkers.get(child.pid);
+    truth(worker, "pm acceptance worker not observed");
+    checks.push({
+      engine: "browser",
+      route: "pm",
+      name: "pm-install",
+      evidence: { stdout: child.stdout, stderr: child.stderr },
+    });
+  } finally { await owned.dispose(); }
+}
+
+async function runBrowserPmAcceptance(
+  artifacts: { engine: Engine; name: string; sha256: string; bytes: number }[],
+  modules: readonly { engine: Engine; module: WebAssembly.Module }[],
+): Promise<void> {
+  let pmModule: WebAssembly.Module | undefined;
+  await runCase({ engine: "browser", route: "artifact", name: "load-pm" }, async () => {
+    const loaded = await loadCandidate("browser", "bun-pm.wasm");
+    pmModule = loaded.module;
+    artifacts.push(...loaded.artifacts);
+  });
+  const browserModule = modules.find(entry => entry.engine === "browser")?.module;
+  if (!pmModule || !browserModule) return;
+  const readyPm = pmModule;
+  await runCase({ engine: "browser", route: "pm", name: "pm-install" }, () => testBrowserPmInstall(browserModule, readyPm));
+}
+
 void (async () => {
   const benchmarks: unknown[] = [];
   const artifacts: { engine: Engine; name: string; sha256: string; bytes: number }[] = [];
@@ -770,7 +811,11 @@ void (async () => {
         await testSleepSyncSignals(loaded, engine);
       }
     }
-    if (!busyPhase) { await testPreview1Clock(true); await testPreview1Clock(false); }
+    if (!busyPhase) {
+      await testPreview1Clock(true);
+      await testPreview1Clock(false);
+      if (new URLSearchParams(location.search).has("pm")) await runBrowserPmAcceptance(artifacts, modules);
+    }
     functionalComplete = true;
     // Never start timings when even one functional scenario is RED. Functional
     // matrix runs have already retained every safely reachable independent case.

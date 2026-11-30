@@ -8,12 +8,12 @@ import { assertShippedGuestHasNoNames } from "./wasm-name-sections.ts";
 
 type Source = ProgramInputSnapshot["source"];
 export const browserProgramFiles = ["bun-browser.wasm", "bun-browser.wasm.build.json", "bun-tools.wasm", "bun-tools.wasm.build.json",
-  "bun.wasm", "bun.wasm.build.json", "quickjs.wasm", "quickjs.wasm.engine.json"] as const;
+  "bun-pm.wasm", "bun-pm.wasm.build.json", "bun.wasm", "bun.wasm.build.json", "quickjs.wasm", "quickjs.wasm.engine.json"] as const;
 
 export async function verifyBrowserProgram(directory: string, source: Source) {
   const files: { name: string; bytes: Uint8Array }[] = [];
   const programs = [];
-  for (const build of ["browser", "tools", "quickjs"] as const) {
+  for (const build of ["browser", "tools", "pm", "quickjs"] as const) {
     const name = guestBuilds[build].artifact;
     const bytes = await Bun.file(join(directory, name)).bytes();
     assertShippedGuestHasNoNames(name, bytes);

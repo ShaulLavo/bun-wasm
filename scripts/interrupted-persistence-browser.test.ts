@@ -353,8 +353,9 @@ async function waitForExtractedPackage(page: Page, timeoutMs: number): Promise<v
   while (Date.now() < deadline) {
     const found = await page.evaluate(async () => {
       const pg = Reflect.get(globalThis, "playground") as unknown as PlaygroundHandle | undefined;
-      const files = await pg?.fs?.listFiles?.("/home/user");
-      return Boolean(files?.some(file => /stress-pkg-\d+(?:@[^/]+)?\/(?:index\.js|package\.json)$/.test(file)));
+      const homeFiles = (await pg?.fs?.listFiles?.("/home/user")) ?? [];
+      const tempFiles = (await pg?.fs?.listFiles?.("/tmp")) ?? [];
+      return homeFiles.concat(tempFiles).some(file => /stress-pkg-\d+(?:@[^/]+)?\/(?:index\.js|package\.json)$/.test(file));
     });
     if (found) return;
     await page.waitForTimeout(25);

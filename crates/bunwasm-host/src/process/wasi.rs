@@ -1,14 +1,102 @@
 //! Preview1 and runtime_proc use the same effective descriptor namespace. The
-//! process-owned streams are intercepted here; filesystem descriptors remain
-//! owned by Wasmtime and are deliberately not transferable through spawn.
+//! process-owned streams are intercepted here; regular files opened through
+//! preview1 can be inherited by spawned children, while directories stay private.
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use wasmtime::{Caller, Func, Linker, Store, Val, ValType};
 
+use super::descriptors::Endpoint;
 use super::{AGAIN, BADF, FAULT, INVAL};
 use crate::Host;
 use crate::guest::GuestMemory;
+use wasmtime_wasi::WasiView as _;
+use wasmtime_wasi::filesystem::{Descriptor, FilePerms, OpenMode};
+
+const ALL_FILE_RIGHTS: u64 = (1u64 << 29) - 1;
+const RIGHT_READ: u64 = 1 << 1;
+const RIGHT_WRITE: u64 = 1 << 6;
+const RIGHT_ALLOCATE: u64 = 1 << 8;
+const RIGHT_READDIR: u64 = 1 << 14;
+const RIGHT_SET_SIZE: u64 = 1 << 22;
+const RIGHT_SET_TIMES: u64 = 1 << 23;
+
+fn file_descriptor_ptrs(caller: &mut Caller<'_, Host>) -> Vec<usize> {
+    caller
+        .data_mut()
+        .wasi
+        .ctx()
+        .table
+        .iter_mut()
+        .filter_map(|entry| match entry.downcast_ref::<Descriptor>() {
+            Some(Descriptor::File(file)) => Some(Arc::as_ptr(&file.file) as usize),
+            _ => None,
+        })
+        .collect()
+}
+
+fn file_rights(perms: FilePerms, open_mode: OpenMode) -> u64 {
+    let mut rights = ALL_FILE_RIGHTS;
+    if !open_mode.contains(OpenMode::READ) {
+        rights &= !(RIGHT_READ | RIGHT_READDIR);
+    }
+    if !open_mode.contains(OpenMode::WRITE) {
+        rights &= !RIGHT_WRITE;
+    }
+    if !perms.contains(FilePerms::WRITE) {
+        rights &= !(RIGHT_WRITE | RIGHT_SET_SIZE | RIGHT_SET_TIMES | RIGHT_ALLOCATE);
+    }
+    rights
+}
+
+/// Adopt the exact regular file handle that Wasmtime's `path_open` just opened into
+/// `WasiP1Ctx`'s resource table, without re-resolving the pathname or reopening it.
+fn adopt_opened_regular_file(
+    caller: &mut Caller<'_, Host>,
+    closing: &Delegated,
+    opened: i32,
+    existing: &[usize],
+    rights_base: u64,
+    rights_inheriting: u64,
+    fdflags: i32,
+) -> Result<Option<Arc<Endpoint>>> {
+    let mut found = None;
+    for entry in caller.data_mut().wasi.ctx().table.iter_mut() {
+        let Some(Descriptor::File(file)) = entry.downcast_ref::<Descriptor>() else {
+            continue;
+        };
+        let ptr = Arc::as_ptr(&file.file) as usize;
+        if existing.contains(&ptr) {
+            continue;
+        }
+        if !file.file.metadata().ok().is_some_and(|meta| meta.is_file()) {
+            return Ok(None);
+        }
+        if found.is_some() {
+            return Ok(None);
+        }
+        found = Some((Arc::clone(&file.file), file.perms, file.open_mode));
+    }
+    let Some((file, perms, open_mode)) = found else {
+        return Ok(None);
+    };
+    let _ = call(closing, caller, &[opened])?;
+    let std_file = match Arc::try_unwrap(file) {
+        Ok(file) => file.into_std(),
+        Err(arc) => match arc.try_clone() {
+            Ok(cloned) => cloned.into_std(),
+            Err(_) => return Ok(None),
+        },
+    };
+    let available = file_rights(perms, open_mode);
+    Ok(Some(Endpoint::file(
+        std_file,
+        available & rights_base,
+        available & rights_inheriting,
+        (fdflags as u16) & 0b11111,
+        open_mode.contains(OpenMode::WRITE),
+    )))
+}
 
 pub(crate) mod links;
 
@@ -149,6 +237,39 @@ fn span(size: usize, ptr: i32, len: usize) -> Option<std::ops::Range<usize>> {
     (end <= size).then_some(start..end)
 }
 
+struct ParsedIovecs {
+    iovecs: Vec<std::ops::Range<usize>>,
+    output: std::ops::Range<usize>,
+}
+
+/// Validate and decode a preview1 iovec table together with its 4-byte output word.
+fn read_iovecs(
+    caller: &Caller<'_, Host>,
+    memory: &GuestMemory,
+    ptr: i32,
+    count: i32,
+    out: i32,
+) -> Result<Result<ParsedIovecs, i32>> {
+    let size = memory.len(caller);
+    let Some(len) = (count as u32 as usize).checked_mul(8) else {
+        return Ok(Err(-FAULT));
+    };
+    let (Some(input), Some(output)) = (span(size, ptr, len), span(size, out, 4)) else {
+        return Ok(Err(-FAULT));
+    };
+    let table = memory.read(caller, input).context("iovec table")?;
+    let mut iovecs = Vec::new();
+    for iovec in table.as_chunks::<8>().0.iter() {
+        let ptr = i32::from_le_bytes(iovec[..4].try_into().unwrap());
+        let len = u32::from_le_bytes(iovec[4..].try_into().unwrap()) as usize;
+        let Some(at) = span(size, ptr, len) else {
+            return Ok(Err(-FAULT));
+        };
+        iovecs.push(at);
+    }
+    Ok(Ok(ParsedIovecs { iovecs, output }))
+}
+
 /// WASI fd_read/fd_write block, unlike their immediate runtime_proc variants.
 /// Validate the complete iovec and output before doing any observable I/O.
 fn io(
@@ -160,23 +281,10 @@ fn io(
     out: i32,
 ) -> Result<i32> {
     let memory = memory(caller)?;
-    let size = memory.len(&*caller);
-    let Some(len) = (count as u32 as usize).checked_mul(8) else {
-        return Ok(-FAULT);
+    let ParsedIovecs { iovecs, output } = match read_iovecs(&*caller, &memory, ptr, count, out)? {
+        Ok(parsed) => parsed,
+        Err(errno) => return Ok(errno),
     };
-    let (Some(input), Some(output)) = (span(size, ptr, len), span(size, out, 4)) else {
-        return Ok(-FAULT);
-    };
-    let table = memory.read(&*caller, input).context("iovec table")?;
-    let mut iovecs = Vec::new();
-    for iovec in table.as_chunks::<8>().0.iter() {
-        let ptr = i32::from_le_bytes(iovec[..4].try_into().unwrap());
-        let len = u32::from_le_bytes(iovec[4..].try_into().unwrap()) as usize;
-        let Some(at) = span(size, ptr, len) else {
-            return Ok(-FAULT);
-        };
-        iovecs.push(at);
-    }
     let mut total = 0u32;
     for at in iovecs {
         if at.is_empty() {
@@ -232,6 +340,154 @@ fn store_word(
     memory
         .write(caller, at, &word.to_le_bytes())
         .context("validated output word")
+}
+
+/// Store one little-endian 64-bit word at an already validated guest offset.
+fn store_u64(
+    memory: &GuestMemory,
+    caller: &mut Caller<'_, Host>,
+    at: usize,
+    word: u64,
+) -> Result<()> {
+    memory
+        .write(caller, at, &word.to_le_bytes())
+        .context("validated output u64")
+}
+
+fn patch_dir_inheriting(
+    caller: &mut Caller<'_, Host>,
+    out: i32,
+    dir_inheriting: u64,
+) -> Result<()> {
+    let memory = memory(caller)?;
+    let Some(at) = span(memory.len(&*caller), out, 24) else {
+        return Ok(());
+    };
+    if memory.read(&*caller, at.start..at.start + 1).as_deref() == Some(&[3]) {
+        store_u64(&memory, caller, at.start + 16, dir_inheriting)?;
+    }
+    Ok(())
+}
+
+/// Positioned I/O (`fd_pread` / `fd_pwrite`) on a promoted or inherited regular file.
+fn pio(
+    caller: &mut Caller<'_, Host>,
+    write: bool,
+    fd: i32,
+    ptr: i32,
+    count: i32,
+    offset: u64,
+    out: i32,
+) -> Result<i32> {
+    let memory = memory(caller)?;
+    let ParsedIovecs { iovecs, output } = match read_iovecs(&*caller, &memory, ptr, count, out)? {
+        Ok(parsed) => parsed,
+        Err(errno) => return Ok(errno),
+    };
+    let mut total = 0u32;
+    let mut cursor = offset;
+    for at in iovecs {
+        if at.is_empty() {
+            continue;
+        }
+        let result = if write {
+            memory.view(&mut *caller, std::slice::from_ref(&at), |bytes, host| {
+                host.processes.pwrite(fd, bytes[0], cursor)
+            })
+        } else {
+            memory.fill(&mut *caller, at.clone(), |bytes, host| {
+                host.processes.pread(fd, bytes, cursor)
+            })
+        }
+        .context("validated iovec")?;
+        if result < 0 {
+            if total == 0 {
+                return Ok(-result);
+            }
+            break;
+        }
+        total += result as u32;
+        cursor = cursor.saturating_add(result as u64);
+        if result as usize != at.len() {
+            break;
+        }
+    }
+    store_word(&memory, caller, output.start, total)?;
+    Ok(0)
+}
+
+/// Dispatch preview1 file-only descriptor calls for promoted/inherited regular files.
+fn promoted_file_call(caller: &mut Caller<'_, Host>, name: &str, args: &[Val]) -> Result<i32> {
+    let fd = args[0].unwrap_i32();
+    match name {
+        "fd_seek" => {
+            let memory = memory(caller)?;
+            let Some(out) = span(memory.len(&*caller), args[3].unwrap_i32(), 8) else {
+                return Ok(-FAULT);
+            };
+            match caller
+                .data()
+                .processes
+                .seek(fd, args[1].unwrap_i64(), args[2].unwrap_i32())
+            {
+                Ok(pos) => {
+                    store_u64(&memory, caller, out.start, pos)?;
+                    Ok(0)
+                }
+                Err(error) => Ok(-error),
+            }
+        }
+        "fd_tell" => {
+            let memory = memory(caller)?;
+            let Some(out) = span(memory.len(&*caller), args[1].unwrap_i32(), 8) else {
+                return Ok(-FAULT);
+            };
+            match caller.data().processes.tell(fd) {
+                Ok(pos) => {
+                    store_u64(&memory, caller, out.start, pos)?;
+                    Ok(0)
+                }
+                Err(error) => Ok(-error),
+            }
+        }
+        "fd_pread" | "fd_pwrite" => pio(
+            caller,
+            name == "fd_pwrite",
+            fd,
+            args[1].unwrap_i32(),
+            args[2].unwrap_i32(),
+            args[3].unwrap_i64() as u64,
+            args[4].unwrap_i32(),
+        ),
+        "fd_advise" => Ok(-caller.data().processes.advise(fd)),
+        "fd_allocate" => Ok(-caller.data().processes.allocate(
+            fd,
+            args[1].unwrap_i64() as u64,
+            args[2].unwrap_i64() as u64,
+        )),
+        "fd_fdstat_set_flags" => Ok(-caller
+            .data()
+            .processes
+            .set_flags(fd, args[1].unwrap_i32() as u16)),
+        "fd_fdstat_set_rights" => Ok(-caller.data().processes.set_rights(
+            fd,
+            args[1].unwrap_i64() as u64,
+            args[2].unwrap_i64() as u64,
+        )),
+        "fd_filestat_set_times" => Ok(-caller.data().processes.set_times(
+            fd,
+            args[1].unwrap_i64() as u64,
+            args[2].unwrap_i64() as u64,
+            args[3].unwrap_i32() as u32,
+        )),
+        "fd_readdir" => Ok(-super::NOTDIR),
+        "fd_sync" | "fd_datasync" => Ok(-caller.data().processes.sync(fd, name == "fd_datasync")),
+        "fd_filestat_set_size" => Ok(-caller
+            .data()
+            .processes
+            .set_size(fd, args[1].unwrap_i64() as u64)),
+        _ => Ok(-BADF),
+    }
 }
 
 /// Merge stream, filesystem and clock readiness with nonblocking preview1 scans.
@@ -298,14 +554,15 @@ fn poll_oneoff(
         for sub in subscriptions.as_chunks::<48>().0.iter() {
             if process(sub, caller.data()) {
                 let fd = i32::from_le_bytes(sub[16..20].try_into().unwrap());
-                let readiness = caller.data().processes.readiness(fd, sub[8] == 2);
-                if !matches!(readiness, Ok((false, false))) {
+                let readiness = caller.data().processes.poll_readiness(fd, sub[8] == 2);
+                if !matches!(readiness, Ok((false, false, _))) {
                     let mut event = [0; 32];
                     event[..8].copy_from_slice(&sub[..8]);
                     event[10] = sub[8];
                     match readiness {
-                        Ok((_, hungup)) => {
-                            event[24..26].copy_from_slice(&u16::from(hungup).to_le_bytes())
+                        Ok((_, hungup, nbytes)) => {
+                            event[16..24].copy_from_slice(&nbytes.to_le_bytes());
+                            event[24..26].copy_from_slice(&u16::from(hungup).to_le_bytes());
                         }
                         Err(error) => event[8..10].copy_from_slice(&(-error as u16).to_le_bytes()),
                     }
@@ -440,23 +697,39 @@ struct Namespace {
     closing: Arc<Delegated>,
     files: HashMap<i32, i32>,
     preopens: HashSet<i32>,
+    /// Preserved `fs_rights_inheriting` for non-preopen directories opened via `path_open`.
+    /// Wasmtime's preview1 `fd_fdstat_get` copies a subdirectory's stripped `fs_rights_base`
+    /// into `fs_rights_inheriting`, dropping `FD_WRITE`/`FD_SEEK`/`FD_FILESTAT_SET_SIZE`.
+    dir_inheriting: HashMap<i32, u64>,
     /// Each file's guest path as opened, where a guest-namespace retry starts (`links`).
     paths: HashMap<i32, String>,
     roots: links::Roots,
+    /// Actual Wasmtime descriptor of a synthetic read-only `/` preopen for shell children.
+    virtual_root: Option<i32>,
 }
 impl Namespace {
-    fn new(dirs: Vec<(std::path::PathBuf, String)>, closing: Arc<Delegated>) -> Self {
+    fn new(
+        dirs: Vec<(std::path::PathBuf, String)>,
+        closing: Arc<Delegated>,
+        virtual_root: Option<i32>,
+    ) -> Self {
         let preopens: HashSet<i32> = (3..3 + dirs.len() as i32).collect();
         Self {
             initialized: false,
             closing,
             files: preopens.iter().map(|&fd| (fd, fd)).collect(),
             preopens,
+            dir_inheriting: HashMap::new(),
             paths: (3..)
                 .zip(dirs.iter().map(|(_, guest)| guest.clone()))
                 .collect(),
             roots: links::Roots::new(dirs),
+            virtual_root,
         }
+    }
+    pub(super) fn is_virtual_root(&self, fd: i32) -> bool {
+        self.virtual_root
+            .is_some_and(|root| self.files.get(&fd) == Some(&root))
     }
     /// Wasmtime's descriptor for preopen `index`, while some guest descriptor still holds it.
     fn root_fd(&self, index: usize) -> Option<i32> {
@@ -495,6 +768,7 @@ impl Namespace {
     fn remove(&mut self, fd: i32) {
         self.files.remove(&fd);
         self.preopens.remove(&fd);
+        self.dir_inheriting.remove(&fd);
         self.paths.remove(&fd);
     }
     fn close(&mut self, caller: &mut Caller<'_, Host>, fd: i32) -> Result<i32> {
@@ -528,6 +802,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
     let namespace = Arc::new(Mutex::new(Namespace::new(
         store.data().processes.dirs().to_vec(),
         close.clone(),
+        store.data().processes.virtual_root_fd(),
     )));
     let read = original(linker, store, "fd_read")?;
     let write = original(linker, store, "fd_write")?;
@@ -694,11 +969,33 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             move |mut caller, args, results| {
                 let mut state = state.lock().unwrap();
                 state.initialize(&mut caller)?;
+                let fd = args[0].unwrap_i32();
+                if caller.data().processes.is_file(fd) {
+                    drop(state);
+                    results[0] = Val::I32(promoted_file_call(&mut caller, name, args)?);
+                    return Ok(());
+                }
                 let mut args = args.to_vec();
-                let Some(&actual) = state.files.get(&args[0].unwrap_i32()) else {
+                let Some(&actual) = state.files.get(&fd) else {
                     results[0] = Val::I32(-BADF);
                     return Ok(());
                 };
+                if name == "fd_fdstat_set_rights"
+                    && let Some(&current) = state.dir_inheriting.get(&fd)
+                {
+                    let next = args[2].unwrap_i64() as u64;
+                    if (next & !current) != 0 {
+                        results[0] = Val::I32(-super::NOTCAPABLE);
+                        return Ok(());
+                    }
+                    args[0] = Val::I32(actual);
+                    let result = call_values(&delegate, &mut caller, &args)?;
+                    if result == 0 {
+                        state.dir_inheriting.insert(fd, next);
+                    }
+                    results[0] = Val::I32(result);
+                    return Ok(());
+                }
                 args[0] = Val::I32(actual);
                 results[0] = Val::I32(call_values(&delegate, &mut caller, &args)?);
                 Ok(())
@@ -792,6 +1089,9 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             }
             let actual = state.files.remove(&from).unwrap();
             let preopen = state.preopens.remove(&from);
+            if let Some(inheriting) = state.dir_inheriting.remove(&from) {
+                state.dir_inheriting.insert(to, inheriting);
+            }
             if let Some(path) = state.paths.remove(&from) {
                 state.paths.insert(to, path);
             }
@@ -843,9 +1143,14 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             ];
             links::follow_trailing_slash(&mut caller, &links::OPEN, &mut args)?;
             args[0] = Val::I32(actual);
+            let existing = if flags & 2 == 0 {
+                file_descriptor_ptrs(&mut caller)
+            } else {
+                Vec::new()
+            };
             let mut result = call_values(&open, &mut caller, &args)?;
             let mut guest = None;
-            if result == links::PERM {
+            if result == links::PERM || (result != 0 && state.is_virtual_root(fd)) {
                 args[0] = Val::I32(fd);
                 let guests;
                 (result, guests) = links::retry(
@@ -865,6 +1170,21 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                 .read(&caller, output.clone())
                 .context("validated descriptor output")?;
             let opened = i32::from_le_bytes(opened.try_into().unwrap());
+            if flags & 2 == 0
+                && let Some(endpoint) = adopt_opened_regular_file(
+                    &mut caller,
+                    &state.closing,
+                    opened,
+                    &existing,
+                    rights as u64,
+                    inheriting as u64,
+                    fdflags,
+                )?
+            {
+                caller.data_mut().processes.adopt_file(external, endpoint);
+                store_word(&memory, &mut caller, output.start, external as u32)?;
+                return Ok(0);
+            }
             let guest = match (guest, state.paths.get(&fd)) {
                 (Some(guest), _) => Some(guest),
                 (None, Some(base)) => links::read_path(&mut caller, path, length)?
@@ -875,6 +1195,14 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             if let Some(guest) = guest {
                 state.paths.insert(external, guest);
             }
+            let parent_inheriting = state
+                .dir_inheriting
+                .get(&fd)
+                .copied()
+                .unwrap_or(ALL_FILE_RIGHTS);
+            state
+                .dir_inheriting
+                .insert(external, (inheriting as u64) & parent_inheriting);
             state.files.insert(external, opened);
             caller.data_mut().processes.reserve_file(external);
             store_word(&memory, &mut caller, output.start, external as u32)?;
@@ -930,19 +1258,28 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         move |mut caller: Caller<'_, Host>, fd: i32, out: i32| -> Result<i32> {
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            let Some((terminal, rights)) = caller.data().processes.fdstat(fd) else {
-                return match state.files.get(&fd) {
-                    Some(&actual) => call(&fdstat, &mut caller, &[actual, out]),
-                    None => Ok(-BADF),
+            let Some((filetype, fdflags, rights, inheriting)) = caller.data().processes.fdstat(fd)
+            else {
+                let Some(&actual) = state.files.get(&fd) else {
+                    return Ok(-BADF);
                 };
+                let result = call(&fdstat, &mut caller, &[actual, out])?;
+                if result == 0
+                    && let Some(&dir_inheriting) = state.dir_inheriting.get(&fd)
+                {
+                    patch_dir_inheriting(&mut caller, out, dir_inheriting)?;
+                }
+                return Ok(result);
             };
             let memory = memory(&mut caller)?;
             let Some(at) = span(memory.len(&caller), out, 24) else {
                 return Ok(-FAULT);
             };
             let mut output = [0; 24];
-            output[0] = if terminal { 2 } else { 0 };
+            output[0] = filetype;
+            output[2..4].copy_from_slice(&fdflags.to_le_bytes());
             output[8..16].copy_from_slice(&rights.to_le_bytes());
+            output[16..24].copy_from_slice(&inheriting.to_le_bytes());
             memory
                 .write(&mut caller, at.start, &output)
                 .context("validated fdstat")?;
@@ -956,19 +1293,20 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         move |mut caller: Caller<'_, Host>, fd: i32, out: i32| -> Result<i32> {
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            let Some((terminal, _)) = caller.data().processes.fdstat(fd) else {
+            let Some(result) = caller.data().processes.filestat(fd) else {
                 return match state.files.get(&fd) {
                     Some(&actual) => call(&filestat, &mut caller, &[actual, out]),
                     None => Ok(-BADF),
                 };
             };
+            let output = match result {
+                Ok(output) => output,
+                Err(error) => return Ok(-error),
+            };
             let memory = memory(&mut caller)?;
             let Some(at) = span(memory.len(&caller), out, 64) else {
                 return Ok(-FAULT);
             };
-            let mut output = [0; 64];
-            output[16] = if terminal { 2 } else { 0 };
-            output[24..32].copy_from_slice(&1u64.to_le_bytes());
             memory
                 .write(&mut caller, at.start, &output)
                 .context("validated filestat")?;
@@ -1029,17 +1367,22 @@ fn install_watches(
             }
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            // Pipes and terminals are runtime_proc streams, not files or directories.
-            if caller.data().processes.owns(fd) {
-                return Ok(INVAL);
-            }
-            let Some(&actual) = state.files.get(&fd) else {
-                return Ok(BADF);
-            };
-            drop(state);
-            let node = match descriptor_node(&stat, &mut caller, scratch, actual)? {
-                Ok(node) => node,
-                Err(errno) => return Ok(errno),
+            let node = if let Some(inode) = caller.data().processes.file_inode(fd) {
+                drop(state);
+                inode
+            } else {
+                // Pipes and terminals are runtime_proc streams, not files or directories.
+                if caller.data().processes.owns(fd) {
+                    return Ok(INVAL);
+                }
+                let Some(&actual) = state.files.get(&fd) else {
+                    return Ok(BADF);
+                };
+                drop(state);
+                match descriptor_node(&stat, &mut caller, scratch, actual)? {
+                    Ok(node) => node,
+                    Err(errno) => return Ok(errno),
+                }
             };
             match caller.data_mut().watches.open(node, flags & 1 != 0) {
                 Ok(id) => {
