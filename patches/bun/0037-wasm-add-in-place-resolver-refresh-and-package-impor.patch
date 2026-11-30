@@ -1,4 +1,4 @@
-From b169bf88e456608b1fbf82f8b7b646a4f05e7e4d Mon Sep 17 00:00:00 2001
+From 0b670deb31a19e7836e703f8a2d9c6ca045bf244 Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Mon, 30 Nov 2026 12:35:36 +0200
 Subject: [PATCH 37/37] wasm: add in-place resolver refresh and package import
@@ -7,12 +7,12 @@ Subject: [PATCH 37/37] wasm: add in-place resolver refresh and package import
 ---
  src/bun_alloc/lib.rs          |  16 +
  src/resolver/dir_info.rs      |  91 +++--
- src/resolver/fs.rs            | 168 +++++++--
- src/resolver/lib.rs           | 259 ++++++++++++--
+ src/resolver/fs.rs            | 181 +++++++--
+ src/resolver/lib.rs           | 240 ++++++++++--
  src/resolver/package_json.rs  |  88 +++--
- src/resolver/resolver.rs      | 645 +++++++++++++++++++++++++++-------
+ src/resolver/resolver.rs      | 678 +++++++++++++++++++++++++++-------
  src/resolver/tsconfig_json.rs |   4 +
- 7 files changed, 1025 insertions(+), 246 deletions(-)
+ 7 files changed, 1049 insertions(+), 249 deletions(-)
 
 diff --git a/src/bun_alloc/lib.rs b/src/bun_alloc/lib.rs
 index 7204df28..5ef0ef4f 100644
@@ -219,7 +219,7 @@ index b90cba73..f60bcf9a 100644
 +    Ok(unsafe { slot_ptr_at(map, result.index) }.expect("put assigned a non-sentinel index"))
  }
 diff --git a/src/resolver/fs.rs b/src/resolver/fs.rs
-index e26790b6..a69b18a5 100644
+index e26790b6..969fdff0 100644
 --- a/src/resolver/fs.rs
 +++ b/src/resolver/fs.rs
 @@ -97,6 +97,7 @@ pub trait EntryKindResolver {
@@ -446,7 +446,7 @@ index e26790b6..a69b18a5 100644
          self.data.put_static_key_hashed(name_hash, key, stored)?;
  
          if !I::IS_VOID {
-@@ -609,6 +699,14 @@ impl DirEntry {
+@@ -609,10 +699,24 @@ impl DirEntry {
          if query_.is_empty() || query_.len() > MAX_PATH_BYTES {
              return None;
          }
@@ -461,7 +461,17 @@ index e26790b6..a69b18a5 100644
          let mut scratch_lookup_buffer = bun_paths::path_buffer_pool::get();
  
          let query = strings::copy_lowercase_if_needed(query_, &mut scratch_lookup_buffer[..]);
-@@ -626,6 +724,14 @@ impl DirEntry {
+         let &result_ptr = self.data.get(query)?;
++        // On case-sensitive targets (Linux / WASI), isolated runtime resolution
++        // requires an exact basename match (matching native Bun 1.4.4).
++        #[cfg(not(any(target_os = "macos", windows)))]
++        if !crate::active_entries_map().is_null() && unsafe { (*result_ptr).base() } != query_ {
++            return None;
++        }
+         Some(EntryLookup {
+             entry: result_ptr,
+             _marker: core::marker::PhantomData,
+@@ -626,7 +730,20 @@ impl DirEntry {
          query_lower: &'static [u8],
      ) -> Option<EntryLookup<'a>> {
          Self::debug_assert_entries_mutex_held();
@@ -474,13 +484,28 @@ index e26790b6..a69b18a5 100644
 +            });
 +        }
          let &result_ptr = self.data.get(query_lower)?;
++        #[cfg(not(any(target_os = "macos", windows)))]
++        if !crate::active_entries_map().is_null() && unsafe { (*result_ptr).base() } != query_lower
++        {
++            return None;
++        }
          Some(EntryLookup {
              entry: result_ptr,
+             _marker: core::marker::PhantomData,
+@@ -636,7 +753,7 @@ impl DirEntry {
+     /// True if a cached entry exists for the given already-lowercase name.
+     pub fn has_comptime_query(&self, query_lower: &'static [u8]) -> bool {
+         Self::debug_assert_entries_mutex_held();
+-        self.data.contains_key(query_lower)
++        self.get_comptime_query(query_lower).is_some()
+     }
+ }
+ 
 diff --git a/src/resolver/lib.rs b/src/resolver/lib.rs
-index 182261e0..9092ac87 100644
+index 182261e0..f5c10ab4 100644
 --- a/src/resolver/lib.rs
 +++ b/src/resolver/lib.rs
-@@ -24,6 +24,106 @@ pub mod tsconfig_json;
+@@ -24,6 +24,115 @@ pub mod tsconfig_json;
  pub use error::Error;
  pub use error::Result as CrateResult;
  
@@ -575,6 +600,15 @@ index 182261e0..9092ac87 100644
 +        });
 +        Self { prev }
 +    }
++
++    /// Temporarily hide the active refresh scope while invoking caller-supplied
++    /// Rust callbacks so external code can never observe or retain references
++    /// into a `RefreshableResolver`'s private entries map or ephemeral arena.
++    #[inline]
++    pub(crate) fn suspend() -> Self {
++        let prev = ACTIVE_REFRESH_SCOPE.with(|cell| cell.replace(ActiveRefreshScope::EMPTY));
++        Self { prev }
++    }
 +}
 +
 +impl Drop for ActiveRefreshScopeGuard {
@@ -587,7 +621,7 @@ index 182261e0..9092ac87 100644
  // ── Re-exported resolver surface ──────────────────────────────────────────
  // Real types live in the `resolver` / `result` / `options` /
  // `standalone_module_graph` sibling modules; the header re-exports them so
-@@ -49,7 +149,8 @@ pub use tsconfig_json::TSConfigJSON;
+@@ -49,7 +158,8 @@ pub use tsconfig_json::TSConfigJSON;
  /// Re-export so dependents can spell `bun_resolver::install_types::AutoInstaller`.
  pub use ::bun_install_types::resolver_hooks as install_types;
  pub use resolver::{
@@ -597,82 +631,7 @@ index 182261e0..9092ac87 100644
  };
  pub use result::{
      DebugLogs, DirEntryResolveQueueItem, ExternalKind, FlushMode, LoadResult, MatchResult,
-@@ -90,13 +191,18 @@ pub mod fs {
-     static FILENAME_STORE_ZST: FilenameStore = FilenameStore(());
- 
-     macro_rules! string_store_impl {
--        ($t:ty, $zst:ident, $backing:ident) => {
-+        ($t:ty, $zst:ident, $backing:ident, $ephemeral:expr) => {
-             impl $t {
-                 #[inline]
-                 pub fn instance() -> &'static Self {
-                     &$zst
-                 }
-                 pub fn append_slice(&self, value: &[u8]) -> crate::CrateResult<&'static [u8]> {
-+                    if $ephemeral
-+                        && let Some(slice) = crate::intern_ephemeral_slice(value)
-+                    {
-+                        return Ok(slice);
-+                    }
-                     // SAFETY: `$backing()` returns the raw `*mut` process-lifetime singleton;
-                     // `BSSStringList::append` takes `*mut Self` and serializes
-                     // all mutation through its internal `mutex` (no aliased `&mut` is ever
-@@ -107,6 +213,11 @@ pub mod fs {
-                         .map_err(|_| crate::Error::Alloc(bun_alloc::AllocError))
-                 }
-                 pub fn append_parts(&self, parts: &[&[u8]]) -> crate::CrateResult<&'static [u8]> {
-+                    if $ephemeral
-+                        && let Some(slice) = crate::intern_ephemeral_parts(parts)
-+                    {
-+                        return Ok(slice);
-+                    }
-                     // SAFETY: see `append_slice`.
-                     unsafe { bun_alloc::BSSStringList::append($backing(), &parts) }
-                         .map_err(|_| crate::Error::Alloc(bun_alloc::AllocError))
-@@ -136,11 +247,16 @@ pub mod fs {
-             }
-         };
-     }
--    string_store_impl!(DirnameStore, DIRNAME_STORE_ZST, dirname_store_backing);
--    string_store_impl!(FilenameStore, FILENAME_STORE_ZST, filename_store_backing);
-+    string_store_impl!(DirnameStore, DIRNAME_STORE_ZST, dirname_store_backing, false);
-+    string_store_impl!(
-+        FilenameStore,
-+        FILENAME_STORE_ZST,
-+        filename_store_backing,
-+        true
-+    );
- 
-     macro_rules! string_store_append_impl {
--        ($t:ty, $backing:ident) => {
-+        ($t:ty, $backing:ident, $ephemeral:expr) => {
-             impl $t {
-                 /// Interns `value` into the never-freed backing store and
-                 /// returns the `'static` copy.
-@@ -149,6 +265,11 @@ pub mod fs {
-                     &self,
-                     value: &[u8],
-                 ) -> core::result::Result<&'static [u8], bun_alloc::AllocError> {
-+                    if $ephemeral
-+                        && let Some(slice) = crate::intern_ephemeral_slice(value)
-+                    {
-+                        return Ok(slice);
-+                    }
-                     // SAFETY: `$backing()` returns the raw `*mut` process-lifetime singleton;
-                     // `BSSStringList::append` takes `*mut Self` and serializes all mutation
-                     // through its internal `mutex`. Returned slice borrows its never-freed
-@@ -170,8 +291,8 @@ pub mod fs {
-             }
-         };
-     }
--    string_store_append_impl!(DirnameStore, dirname_store_backing);
--    string_store_append_impl!(FilenameStore, filename_store_backing);
-+    string_store_append_impl!(DirnameStore, dirname_store_backing, false);
-+    string_store_append_impl!(FilenameStore, filename_store_backing, true);
- 
-     // ── FileSystem ───────────────────────────────────────────────────────
- 
-@@ -810,11 +931,22 @@ pub mod fs {
+@@ -810,11 +920,22 @@ pub mod fs {
      /// Fixed-capacity (2048-entry) BSS-backed hash map for the directory-entry
      /// cache. Keys are not stored — only their hashes — so lookups cannot
      /// recover key bytes (`BSSMapInner` is the keyless inner shape).
@@ -696,7 +655,7 @@ index 182261e0..9092ac87 100644
      /// Resolver-side wrapper over `EntriesOptionMap` exposing the BSSMap surface
      /// (`get`, `get_or_put`, `at_index`, `put`, `mark_not_found`). ZST handle —
      /// every call resolves to the `entries_option_map()` singleton; this keeps
-@@ -838,14 +970,13 @@ pub mod fs {
+@@ -838,14 +959,13 @@ pub mod fs {
          }
          #[inline]
          fn inner(&mut self) -> &mut EntriesOptionMap {
@@ -718,7 +677,7 @@ index 182261e0..9092ac87 100644
              // SAFETY: `entries_option_map()` yields the process-static `*mut`
              // singleton. `&mut self` proves the caller holds the unique
              // `RealFS.entries` field (see struct invariant), and the returned
-@@ -993,11 +1124,11 @@ pub mod fs {
+@@ -993,11 +1113,11 @@ pub mod fs {
          }
  
          /// Iterate `handle` and populate a
@@ -732,7 +691,7 @@ index 182261e0..9092ac87 100644
              dir_: &'static [u8],
              generation: Generation,
              handle: Fd,
-@@ -1015,7 +1146,7 @@ pub mod fs {
+@@ -1015,7 +1135,7 @@ pub mod fs {
              while let Some(entry_) = iter.next()? {
                  // debug("readdir entry {}", BStr::new(entry_.name.slice()));
                  dir.add_entry_with_store(
@@ -741,7 +700,7 @@ index 182261e0..9092ac87 100644
                      &entry_,
                      &mut filename_store,
                      &iterator,
-@@ -1034,13 +1165,30 @@ pub mod fs {
+@@ -1034,13 +1154,30 @@ pub mod fs {
              dir: &[u8],
              err: crate::Error,
          ) -> crate::CrateResult<&'static mut EntriesOption> {
@@ -772,7 +731,7 @@ index 182261e0..9092ac87 100644
                      },
                  )));
              }
-@@ -1049,6 +1197,7 @@ pub mod fs {
+@@ -1049,6 +1186,7 @@ pub mod fs {
                  EntriesOption::Err(dir_entry::Err {
                      original_err: err,
                      canonical_error: err,
@@ -780,7 +739,7 @@ index 182261e0..9092ac87 100644
                  }),
              )?;
              // SAFETY: BSSMap-owned slot; outlives caller (process-static singleton).
-@@ -1088,6 +1237,7 @@ pub mod fs {
+@@ -1088,6 +1226,7 @@ pub mod fs {
  
              let mut in_place: Option<*mut DirEntry> = None;
  
@@ -788,7 +747,7 @@ index 182261e0..9092ac87 100644
              let mut cache_result = self.entries.get_or_put(dir)?;
              if cache_result.has_checked_if_exists() {
                  if let Some(cached_result) = self.entries.at_index(cache_result.index) {
-@@ -1099,17 +1249,24 @@ pub mod fs {
+@@ -1099,17 +1238,24 @@ pub mod fs {
                      // scrutinee directly so no second `&mut *cached_ptr` is materialized
                      // while the first is on the borrow stack (Stacked Borrows hygiene).
                      match unsafe { &mut *cached_ptr } {
@@ -815,7 +774,7 @@ index 182261e0..9092ac87 100644
                          },
                      )));
                  }
-@@ -1149,11 +1306,18 @@ pub mod fs {
+@@ -1149,11 +1295,18 @@ pub mod fs {
                  DirnameStore::instance().append_slice(dir)?
              };
  
@@ -839,7 +798,7 @@ index 182261e0..9092ac87 100644
              let mut entries = match self.readdir(store_fd, prev, dir, generation, handle, iterator)
              {
                  Ok(e) => e,
-@@ -1216,6 +1380,7 @@ pub mod fs {
+@@ -1216,6 +1369,7 @@ pub mod fs {
              dir_: &[u8],
              base: &[u8],
              existing_fd: Fd,
@@ -847,7 +806,7 @@ index 182261e0..9092ac87 100644
              store_fd: bool,
          ) -> crate::CrateResult<EntryCache> {
              use bun_paths::resolve_path::{join_abs_string_buf_checked, platform};
-@@ -1323,8 +1488,11 @@ pub mod fs {
+@@ -1323,8 +1477,13 @@ pub mod fs {
  
                  let mut buf2 = bun_paths::path_buffer_pool::get();
                  if let Ok(real) = bun_sys::get_fd_path(Fd::from_system(handle), &mut buf2) {
@@ -855,13 +814,15 @@ index 182261e0..9092ac87 100644
 -                        Interned::from_static(FilenameStore::instance().append_slice(real)?);
 +                    cache.symlink = if real == prev_symlink.as_bytes() {
 +                        prev_symlink
++                    } else if let Some(slice) = crate::intern_ephemeral_slice(real) {
++                        Interned::from_static(slice)
 +                    } else {
 +                        Interned::from_static(FilenameStore::instance().append_slice(real)?)
 +                    };
                  }
                  return Ok(cache);
              }
-@@ -1394,8 +1562,11 @@ pub mod fs {
+@@ -1394,8 +1553,13 @@ pub mod fs {
                      EntryKind::File
                  };
                  if !symlink.is_empty() {
@@ -869,13 +830,15 @@ index 182261e0..9092ac87 100644
 -                        Interned::from_static(FilenameStore::instance().append_slice(symlink)?);
 +                    cache.symlink = if prev_symlink.as_bytes() == symlink {
 +                        prev_symlink
++                    } else if let Some(slice) = crate::intern_ephemeral_slice(symlink) {
++                        Interned::from_static(slice)
 +                    } else {
 +                        Interned::from_static(FilenameStore::instance().append_slice(symlink)?)
 +                    };
                  }
  
                  Ok(cache)
-@@ -1419,9 +1590,10 @@ pub mod fs {
+@@ -1419,9 +1583,10 @@ pub mod fs {
              dir: &[u8],
              base: &[u8],
              existing_fd: bun_sys::Fd,
@@ -887,7 +850,7 @@ index 182261e0..9092ac87 100644
          }
      }
  
-@@ -1470,9 +1642,15 @@ pub mod fs {
+@@ -1470,9 +1635,15 @@ pub mod fs {
              // `open_dir`/`readdir`/`read_directory_error` doesn't conflict.
              // `entries_mutex` held by the caller; sole `&mut` to this slot.
              let result_ptr = std::ptr::from_mut::<EntriesOption>(self.entries.at_index(index)?);
@@ -904,7 +867,7 @@ index 182261e0..9092ac87 100644
                      let e_ptr: *mut DirEntry = std::ptr::from_mut::<DirEntry>(*existing);
                      // SAFETY: BSSMap-owned `DirEntry` (boxed/leaked into `EntriesOption`); `entries_mutex` held.
                      let dir = unsafe { (*e_ptr).dir };
-@@ -1481,16 +1659,23 @@ pub mod fs {
+@@ -1481,16 +1652,23 @@ pub mod fs {
                      let handle = match bun_sys::open_dir_for_iteration(Fd::cwd(), dir) {
                          Ok(h) => h,
                          Err(err) => {
@@ -1086,7 +1049,7 @@ index 1aa43e1a..9804276f 100644
      pub(crate) root: Entry,
  }
 diff --git a/src/resolver/resolver.rs b/src/resolver/resolver.rs
-index 194f5a9d..2ded2d97 100644
+index 194f5a9d..da573a48 100644
 --- a/src/resolver/resolver.rs
 +++ b/src/resolver/resolver.rs
 @@ -286,24 +286,63 @@ use bun_ast::SideEffects;
@@ -1204,7 +1167,7 @@ index 194f5a9d..2ded2d97 100644
              prefer_module_field: from.prefer_module_field,
              // Transient per-resolve scratch (only set for `require(..., {paths})`);
              // never carried across worker init.
-@@ -785,6 +845,17 @@ impl<'a> Resolver<'a> {
+@@ -785,6 +845,36 @@ impl<'a> Resolver<'a> {
          self.dir_cache
      }
  
@@ -1219,10 +1182,29 @@ index 194f5a9d..2ded2d97 100644
 +            .expect("unreachable")
 +    }
 +
++    #[inline]
++    fn intern_transient_filename_slice(&self, bytes: &[u8]) -> crate::CrateResult<&'static [u8]> {
++        if let Some(slice) = crate::intern_ephemeral_slice(bytes) {
++            return Ok(slice);
++        }
++        Fs::FilenameStore::instance().append_slice(bytes)
++    }
++
++    #[inline]
++    fn intern_transient_filename_parts(&self, parts: &[&[u8]]) -> &'static [u8] {
++        if let Some(slice) = crate::intern_ephemeral_parts(parts) {
++            return slice;
++        }
++        self.fs_ref()
++            .filename_store
++            .append_parts(parts)
++            .expect("unreachable")
++    }
++
      /// Unique-borrow of the `DirInfo` BSSMap singleton.
      ///
      /// Centralizes the `unsafe { &mut *self.dir_cache() }` retag that every
-@@ -949,6 +1020,10 @@ impl<'a> Resolver<'a> {
+@@ -949,6 +1039,10 @@ impl<'a> Resolver<'a> {
              // Route through the per-monomorphization singleton so this field and
              // `DirInfo::get_parent()` / `get_enclosing_browser_scope()` share storage.
              dir_cache: DirInfo::hash_map_instance(),
@@ -1233,7 +1215,7 @@ index 194f5a9d..2ded2d97 100644
              mutex: &RESOLVER_MUTEX,
              caches: CacheSet::init(),
              opts,
-@@ -1642,6 +1717,7 @@ impl<'a> Resolver<'a> {
+@@ -1642,6 +1736,7 @@ impl<'a> Resolver<'a> {
              // map in place under that lock. The entry pointer stays valid after
              // unlock (EntryStore-owned).
              if let Some(query) = dir.get_entry(self.generation, name.filename) {
@@ -1241,7 +1223,7 @@ index 194f5a9d..2ded2d97 100644
                  // SAFETY: rfs points at the process-global RealFS; the lazy-stat
                  // rewrite inside `symlink()` is serialized on the per-entry mutex.
                  let symlink_path = unsafe { query.entry().symlink(self.rfs_ptr(), self.store_fd) };
-@@ -1712,7 +1788,11 @@ impl<'a> Resolver<'a> {
+@@ -1712,7 +1807,11 @@ impl<'a> Resolver<'a> {
                          }
                      }
  
@@ -1249,12 +1231,12 @@ index 194f5a9d..2ded2d97 100644
 +                    let symlink = if prev_symlink.as_bytes() == &buf[..out_len] {
 +                        prev_symlink.as_bytes()
 +                    } else {
-+                        Fs::FilenameStore::instance().append_slice(&buf[..out_len])?
++                        self.intern_transient_filename_slice(&buf[..out_len])?
 +                    };
                      if let Some(debug) = self.debug_logs.as_mut() {
                          debug.add_note_fmt(format_args!(
                              "Resolved symlink \"{}\" to \"{}\"",
-@@ -2108,12 +2188,7 @@ impl<'a> Resolver<'a> {
+@@ -2108,12 +2207,7 @@ impl<'a> Resolver<'a> {
  
              return ResultUnion::Success(Result {
                  path_pair: PathPair {
@@ -1268,7 +1250,7 @@ index 194f5a9d..2ded2d97 100644
                      secondary: None,
                  },
                  flags: ResultFlags::IS_EXTERNAL,
-@@ -2136,12 +2211,7 @@ impl<'a> Resolver<'a> {
+@@ -2136,12 +2230,7 @@ impl<'a> Resolver<'a> {
                      {
                          // Is the path disabled?
                          if remap.is_empty() {
@@ -1282,7 +1264,7 @@ index 194f5a9d..2ded2d97 100644
                              _path.is_disabled = true;
                              return ResultUnion::Success(Result {
                                  path_pair: PathPair {
-@@ -2491,6 +2561,8 @@ impl<'a> Resolver<'a> {
+@@ -2491,6 +2580,8 @@ impl<'a> Resolver<'a> {
          first_bust || second_bust
      }
  
@@ -1291,7 +1273,7 @@ index 194f5a9d..2ded2d97 100644
      /// bust both the named file and a parent directory, because `./hello` can resolve
      /// to `./hello.js` or `./hello/index.js`
      pub fn bust_dir_cache_from_specifier(
-@@ -3416,7 +3488,7 @@ impl<'a> Resolver<'a> {
+@@ -3416,7 +3507,7 @@ impl<'a> Resolver<'a> {
              // SAFETY: `Exists` index was assigned by `put`; resolver mutex held.
              // The slot pointer is rooted at the singleton, so the returned ref
              // survives the caller's later map reborrows.
@@ -1300,7 +1282,7 @@ index 194f5a9d..2ded2d97 100644
                  .map(|p| unsafe { DirInfoRef::from_raw(p) }));
          }
          // SAFETY: PORT (Stacked Borrows) — derive `rfs` from the raw `*mut FileSystem`
-@@ -3495,7 +3567,11 @@ impl<'a> Resolver<'a> {
+@@ -3495,7 +3586,11 @@ impl<'a> Resolver<'a> {
                  new_entry
                      .add_entry_with_store(
                          // SAFETY: see block-wide note above.
@@ -1313,7 +1295,7 @@ index 194f5a9d..2ded2d97 100644
                          &_value,
                          &mut filename_store,
                          (),
-@@ -3504,9 +3580,7 @@ impl<'a> Resolver<'a> {
+@@ -3504,9 +3599,7 @@ impl<'a> Resolver<'a> {
              }
              if let Some(existing) = in_place {
                  // SAFETY: see block-wide note above.
@@ -1324,7 +1306,7 @@ index 194f5a9d..2ded2d97 100644
              }
  
              if self.store_fd {
-@@ -3579,6 +3653,7 @@ impl<'a> Resolver<'a> {
+@@ -3579,6 +3672,7 @@ impl<'a> Resolver<'a> {
              allocators::NOT_FOUND,
              open_dir,
              Some(package_id),
@@ -1332,7 +1314,7 @@ index 194f5a9d..2ded2d97 100644
          )?;
          // SAFETY: `dir_info_ptr` is the BSSMap slot just filled by `dir_info_uncached`.
          Ok(Some(unsafe { DirInfoRef::from_raw(dir_info_ptr) }))
-@@ -3828,12 +3903,7 @@ impl<'a> Resolver<'a> {
+@@ -3828,12 +3922,7 @@ impl<'a> Resolver<'a> {
                  let absolute_out_path: &[u8] = entry_query
                      .entry()
                      .abs_path_or_fill(|| {
@@ -1346,7 +1328,7 @@ index 194f5a9d..2ded2d97 100644
                      })
                      .as_bytes();
                  let module_type = if let Some(pkg) = resolved_dir_info.package_json() {
-@@ -3997,12 +4067,7 @@ impl<'a> Resolver<'a> {
+@@ -3997,12 +4086,7 @@ impl<'a> Resolver<'a> {
                  .fs_ref()
                  .abs_buf_checked(&parts, bufs!(remap_path))
                  .ok_or(())?;
@@ -1360,7 +1342,7 @@ index 194f5a9d..2ded2d97 100644
          }) else {
              return false;
          };
-@@ -4081,14 +4146,12 @@ impl<'a> Resolver<'a> {
+@@ -4081,14 +4165,12 @@ impl<'a> Resolver<'a> {
              let _ = e.close_fd();
          });
  
@@ -1381,7 +1363,7 @@ index 194f5a9d..2ded2d97 100644
  
          // `use_shared_buffer = false` above, so `entry_contents` is
          // `Contents::Owned`/`Empty`. `TSConfigJSON` owns `Box<[u8]>` copies of
-@@ -4100,17 +4163,20 @@ impl<'a> Resolver<'a> {
+@@ -4100,17 +4182,20 @@ impl<'a> Resolver<'a> {
              other => other.as_slice().to_vec(),
          };
  
@@ -1411,7 +1393,7 @@ index 194f5a9d..2ded2d97 100644
  
          // `baseUrl` can be longer than a path buffer. Joins against it are checked, so a long one never matches.
          if result.has_base_url() {
-@@ -4150,8 +4216,10 @@ impl<'a> Resolver<'a> {
+@@ -4150,8 +4235,10 @@ impl<'a> Resolver<'a> {
          file: &[u8],
          dirname_fd: FD,
          package_id: Option<Install::PackageID>,
@@ -1423,7 +1405,7 @@ index 194f5a9d..2ded2d97 100644
          // NOTE: `IncludeDependencies` is a
          // const generic on `PackageJSON::parse`, `IncludeScripts` is runtime (it only
          // gates one branch).
-@@ -4160,29 +4228,47 @@ impl<'a> Resolver<'a> {
+@@ -4160,29 +4247,47 @@ impl<'a> Resolver<'a> {
          } else {
              IncludeScripts::IgnoreScripts
          };
@@ -1480,7 +1462,7 @@ index 194f5a9d..2ded2d97 100644
      }
  
      fn dir_info_cached(&mut self, path: &[u8]) -> crate::CrateResult<Option<DirInfoRef>> {
-@@ -4210,6 +4296,18 @@ impl<'a> Resolver<'a> {
+@@ -4210,6 +4315,18 @@ impl<'a> Resolver<'a> {
          // `self.mutex` is `&'static Mutex` (Copy) — bind it first so the guard
          // doesn't keep `self` borrowed across the body.
          let _unlock = self.mutex.lock_guard();
@@ -1499,7 +1481,7 @@ index 194f5a9d..2ded2d97 100644
          let mut input_path = raw_input_path;
  
          if is_dot_slash(input_path) || input_path == b"." {
-@@ -4277,14 +4375,17 @@ impl<'a> Resolver<'a> {
+@@ -4277,14 +4394,17 @@ impl<'a> Resolver<'a> {
          let top_result = self
              .dir_cache_mut()
              .get_or_put(path_without_trailing_slash)?;
@@ -1523,7 +1505,7 @@ index 194f5a9d..2ded2d97 100644
      }
  
      /// Cold tail of [`dir_info_cached_maybe_log`]: the directory walk +
-@@ -4299,6 +4400,7 @@ impl<'a> Resolver<'a> {
+@@ -4299,6 +4419,7 @@ impl<'a> Resolver<'a> {
          enable_logging: bool,
          input_path: &[u8],
          top_result: allocators::Result,
@@ -1531,7 +1513,7 @@ index 194f5a9d..2ded2d97 100644
      ) -> crate::CrateResult<Option<DirInfoRef>> {
          let dir_info_uncached_path_buf = bufs!(dir_info_uncached_path);
  
-@@ -4313,10 +4415,18 @@ impl<'a> Resolver<'a> {
+@@ -4313,10 +4434,18 @@ impl<'a> Resolver<'a> {
          // in-bounds of the `MAX_PATH_BYTES` buffer, which outlives this fn.
          let path: &mut [u8] = &mut dir_info_uncached_path_buf[..input_path_len + 1];
  
@@ -1551,7 +1533,7 @@ index 194f5a9d..2ded2d97 100644
              fd: FD::INVALID,
          });
          let mut top = Dirname::dirname(&path[..input_path_len]);
-@@ -4358,10 +4468,35 @@ impl<'a> Resolver<'a> {
+@@ -4358,10 +4487,35 @@ impl<'a> Resolver<'a> {
              debug_assert!(top.as_ptr() == root_path.as_ptr());
              let result = self.dir_cache_mut().get_or_put(top)?;
  
@@ -1588,7 +1570,7 @@ index 194f5a9d..2ded2d97 100644
              // Path has more uncached components than our fixed queue can hold.
              // This only happens for user-controlled absolute import paths with
              // hundreds of short components — no real directory is this deep.
-@@ -4371,7 +4506,7 @@ impl<'a> Resolver<'a> {
+@@ -4371,7 +4525,7 @@ impl<'a> Resolver<'a> {
              queue[i].write(DirEntryResolveQueueItem {
                  unsafe_path: bun_ptr::RawSlice::new(top),
                  result,
@@ -1597,7 +1579,7 @@ index 194f5a9d..2ded2d97 100644
                  fd: FD::INVALID,
              });
  
-@@ -4381,16 +4516,20 @@ impl<'a> Resolver<'a> {
+@@ -4381,16 +4535,20 @@ impl<'a> Resolver<'a> {
                          // SAFETY: slot was written immediately above.
                          let slot = unsafe { queue[i].assume_init_mut() };
                          slot.safe_path = bun_ptr::RawSlice::new(entries.dir);
@@ -1626,7 +1608,7 @@ index 194f5a9d..2ded2d97 100644
                      }
                  }
              }
-@@ -4398,18 +4537,39 @@ impl<'a> Resolver<'a> {
+@@ -4398,18 +4556,39 @@ impl<'a> Resolver<'a> {
              top = Dirname::dirname(top);
          }
  
@@ -1670,7 +1652,7 @@ index 194f5a9d..2ded2d97 100644
                      fd: FD::INVALID,
                  });
                  if let Some(top_entry) = rfs!().entries.get(top) {
-@@ -4418,16 +4578,20 @@ impl<'a> Resolver<'a> {
+@@ -4418,16 +4597,20 @@ impl<'a> Resolver<'a> {
                              // SAFETY: slot was written immediately above.
                              let slot = unsafe { queue[i].assume_init_mut() };
                              slot.safe_path = bun_ptr::RawSlice::new(entries.dir);
@@ -1699,7 +1681,7 @@ index 194f5a9d..2ded2d97 100644
                          }
                      }
                  }
-@@ -4547,6 +4711,20 @@ impl<'a> Resolver<'a> {
+@@ -4547,6 +4730,20 @@ impl<'a> Resolver<'a> {
                              if err == crate::Error::Sys(bun_errno::SystemErrno::ENOTDIR)
                                  || err == crate::Error::Sys(bun_errno::SystemErrno::EISDIR)
                              {
@@ -1720,7 +1702,7 @@ index 194f5a9d..2ded2d97 100644
                                  return Ok(None);
                              }
                              // A permission-denied ancestor (sandboxed drive roots, x-only
-@@ -4579,8 +4757,35 @@ impl<'a> Resolver<'a> {
+@@ -4579,8 +4776,35 @@ impl<'a> Resolver<'a> {
                              //
                              //   openat(dfd: CWD, filename: "node_modules/react", flags: RDONLY|DIRECTORY) = -1 ENOENT (No such file or directory)
                              //   ...
@@ -1758,7 +1740,7 @@ index 194f5a9d..2ded2d97 100644
                              if err != crate::Error::Sys(bun_errno::SystemErrno::ENOENT) {
                                  if enable_logging {
                                      let pretty = queue_top_unsafe_path;
-@@ -4667,7 +4872,13 @@ impl<'a> Resolver<'a> {
+@@ -4667,7 +4891,13 @@ impl<'a> Resolver<'a> {
  
              if let Some(cached_entry) = rfs!().entries.at_index(cached_dir_entry_result.index) {
                  if let Fs::file_system::real_fs::EntriesOption::Entries(entries) = cached_entry {
@@ -1773,7 +1755,7 @@ index 194f5a9d..2ded2d97 100644
                          dir_entries_option = cached_entry;
                          needs_iter = false;
                      } else {
-@@ -4716,7 +4927,11 @@ impl<'a> Resolver<'a> {
+@@ -4716,7 +4946,11 @@ impl<'a> Resolver<'a> {
                          new_entry
                              .add_entry_with_store(
                                  // SAFETY: see block-wide note above.
@@ -1786,7 +1768,7 @@ index 194f5a9d..2ded2d97 100644
                                  &_value,
                                  &mut filename_store,
                                  (),
-@@ -4726,8 +4941,7 @@ impl<'a> Resolver<'a> {
+@@ -4726,8 +4960,7 @@ impl<'a> Resolver<'a> {
                  }
                  if let Some(existing) = in_place {
                      // SAFETY: see block-wide note above.
@@ -1796,7 +1778,7 @@ index 194f5a9d..2ded2d97 100644
                  }
                  new_entry.fd = if self.store_fd { open_dir } else { FD::INVALID };
                  // NOTE: `DirEntry.data` is a `HashMap`
-@@ -4763,10 +4977,21 @@ impl<'a> Resolver<'a> {
+@@ -4763,10 +4996,21 @@ impl<'a> Resolver<'a> {
                  )?;
              }
  
@@ -1820,7 +1802,7 @@ index 194f5a9d..2ded2d97 100644
              // reborrows inside `dir_info_uncached` cannot pop them.
              let dir_info_ptr: *mut DirInfo::DirInfo = unsafe {
                  DirInfo::put_slot(
-@@ -4777,7 +5002,7 @@ impl<'a> Resolver<'a> {
+@@ -4777,7 +5021,7 @@ impl<'a> Resolver<'a> {
              }?;
              // SAFETY: `top_parent.index` is a sentinel or a slot assigned by
              // `put`; resolver mutex held.
@@ -1829,7 +1811,7 @@ index 194f5a9d..2ded2d97 100644
                  .map(|p| unsafe { DirInfoRef::from_raw(p) });
  
              self.dir_info_uncached(
-@@ -4791,6 +5016,7 @@ impl<'a> Resolver<'a> {
+@@ -4791,6 +5035,7 @@ impl<'a> Resolver<'a> {
                  top_parent.index,
                  open_dir,
                  None,
@@ -1837,7 +1819,7 @@ index 194f5a9d..2ded2d97 100644
              )?;
  
              top_parent = queue_top.result;
-@@ -5080,6 +5306,17 @@ impl<'a> Resolver<'a> {
+@@ -5080,6 +5325,17 @@ impl<'a> Resolver<'a> {
          .resolve_imports(import_path, &imports_map.root);
  
          if esm_resolution.status == crate::package_json::Status::PackageResolve {
@@ -1855,7 +1837,7 @@ index 194f5a9d..2ded2d97 100644
              // https://github.com/oven-sh/bun/issues/4972
              // Resolve a subpath import to a Bun or Node.js builtin
              //
-@@ -5451,10 +5688,7 @@ impl<'a> Resolver<'a> {
+@@ -5451,10 +5707,7 @@ impl<'a> Resolver<'a> {
                          .abs_buf_checked(&parts, bufs!(index))
                          .ok_or(())?;
                      Ok::<_, ()>(Interned::from_static(
@@ -1867,7 +1849,7 @@ index 194f5a9d..2ded2d97 100644
                      ))
                  }) else {
                      return MatchStatus::NotFound;
-@@ -5954,12 +6188,7 @@ impl<'a> Resolver<'a> {
+@@ -5954,12 +6207,7 @@ impl<'a> Resolver<'a> {
                          .fs_ref()
                          .abs_buf_checked(&abs_path_parts, bufs!(load_as_file))
                          .ok_or(())?;
@@ -1881,7 +1863,29 @@ index 194f5a9d..2ded2d97 100644
                  }) else {
                      dec_ret!(None);
                  };
-@@ -6140,12 +6369,7 @@ impl<'a> Resolver<'a> {
+@@ -6046,19 +6294,13 @@ impl<'a> Resolver<'a> {
+                                         {
+                                             let parts: [&[u8]; 2] = [entry_dir, &buffer[..]];
+                                             Interned::from_static(
+-                                                self.fs_ref()
+-                                                    .filename_store
+-                                                    .append_parts(&parts)
+-                                                    .expect("unreachable"),
++                                                self.intern_transient_filename_parts(&parts),
+                                             )
+                                         } else {
+                                             let parts: [&[u8]; 3] =
+                                                 [entry_dir, SEP_STR.as_bytes(), &buffer[..]];
+                                             Interned::from_static(
+-                                                self.fs_ref()
+-                                                    .filename_store
+-                                                    .append_parts(&parts)
+-                                                    .expect("unreachable"),
++                                                self.intern_transient_filename_parts(&parts),
+                                             )
+                                         }
+                                     })
+@@ -6140,12 +6382,7 @@ impl<'a> Resolver<'a> {
                      path: query
                          .entry()
                          .abs_path_or_fill(|| {
@@ -1895,7 +1899,7 @@ index 194f5a9d..2ded2d97 100644
                          })
                          .as_bytes(),
                      dirname_fd,
-@@ -6168,6 +6392,7 @@ impl<'a> Resolver<'a> {
+@@ -6168,6 +6405,7 @@ impl<'a> Resolver<'a> {
          parent_index: allocators::IndexType,
          fd: FD,
          package_id: Option<Install::PackageID>,
@@ -1903,7 +1907,7 @@ index 194f5a9d..2ded2d97 100644
      ) -> crate::CrateResult<()> {
          let result = _result;
  
-@@ -6203,8 +6428,15 @@ impl<'a> Resolver<'a> {
+@@ -6203,8 +6441,15 @@ impl<'a> Resolver<'a> {
          *info = DirInfo::DirInfo {
              abs_path: path,
              // .abs_real_path = path,
@@ -1920,7 +1924,7 @@ index 194f5a9d..2ded2d97 100644
              ..Default::default()
          };
  
-@@ -6390,12 +6622,7 @@ impl<'a> Resolver<'a> {
+@@ -6390,12 +6635,7 @@ impl<'a> Resolver<'a> {
                                  bufs!(dir_info_uncached_filename),
                              )
                          {
@@ -1934,7 +1938,7 @@ index 194f5a9d..2ded2d97 100644
  
                              if let Some(logs) = self.debug_logs.as_mut() {
                                  let mut buf = Vec::new();
-@@ -6449,6 +6676,8 @@ impl<'a> Resolver<'a> {
+@@ -6449,6 +6689,8 @@ impl<'a> Resolver<'a> {
                                  FD::INVALID
                              },
                              package_id,
@@ -1943,7 +1947,7 @@ index 194f5a9d..2ded2d97 100644
                          )
                          .ok()
                          .flatten()
-@@ -6461,6 +6690,8 @@ impl<'a> Resolver<'a> {
+@@ -6461,6 +6703,8 @@ impl<'a> Resolver<'a> {
                                  FD::INVALID
                              },
                              None,
@@ -1952,7 +1956,7 @@ index 194f5a9d..2ded2d97 100644
                          )
                          .ok()
                          .flatten()
-@@ -6998,3 +7229,163 @@ impl Dirname {
+@@ -6998,3 +7242,167 @@ impl Dirname {
          &path[0..end_index + 1]
      }
  }
@@ -2040,6 +2044,10 @@ index 194f5a9d..2ded2d97 100644
 +        mut is_package_import_override: F,
 +    ) -> crate::CrateResult<ResolvedPath> {
 +        unsafe fn call_override<F: FnMut(&[u8]) -> bool>(ctx: *mut (), spec: &[u8]) -> bool {
++            // Suspend the private refresh scope before entering caller code so
++            // external callbacks cannot observe the private entries map or
++            // transient string arena.
++            let _suspend = crate::ActiveRefreshScopeGuard::suspend();
 +            // SAFETY: `ctx` points at `is_package_import_override` on this stack frame;
 +            // the scopeguard clears `package_import_override_hook` before returning.
 +            unsafe { (&mut *ctx.cast::<F>())(spec) }

@@ -123,11 +123,16 @@ try {
     Bun.resolveSync("./change/child.ts", freshFrom),
     join(root, "fresh-app/change/child.ts"),
   );
-  // Coexisting case-differing files keep their exact entries on case-sensitive filesystems
+  // Coexisting case-differing files keep their exact entries on case-sensitive filesystems,
+  // and a lone mismatched-case specifier fails rather than matching another spelling.
+  write("fresh-app/Exact.ts", "export const exact = true;\n");
+  assert.equal(Bun.resolveSync("./Exact.ts", freshFrom), join(root, "fresh-app/Exact.ts"));
+  assert.throws(() => Bun.resolveSync("./exact.ts", freshFrom));
   write("fresh-app/Pair.js", "export const who = 'upper';\n");
   write("fresh-app/pair.js", "export const who = 'lower';\n");
   assert.equal(Bun.resolveSync("./Pair.js", freshFrom), join(root, "fresh-app/Pair.js"));
   assert.equal(Bun.resolveSync("./pair.js", freshFrom), join(root, "fresh-app/pair.js"));
+  assert.throws(() => Bun.resolveSync("./PAIR.js", freshFrom));
   // Double-slash referrers do not loop on missing bare packages or `#imports` aliases
   const doubleSlashFrom = `/${freshFrom}`;
   assert.throws(() => Bun.resolveSync("missing-double-slash-pkg", doubleSlashFrom));

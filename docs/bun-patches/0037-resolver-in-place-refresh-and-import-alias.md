@@ -32,14 +32,18 @@ Two small upstream hooks are needed without duplicating resolver logic:
    / `owned_strings` in `src/resolver/fs.rs`), dropping and reclaiming every
    slot on refresh, directory error, or resolver drop with zero `EntryStore` or
    `FilenameStore` growth regardless of how many distinct names cycle through a
-   directory. Monotonic `u64` generation tracking (`GLOBAL_RESOLVER_GENERATION`,
+   directory. Public `FilenameStore` and `DirnameStore` APIs remain strictly
+   process-lifetime; only crate-private resolver helpers route transient paths
+   into `ephemeral_strings`, and `ActiveRefreshScopeGuard::suspend()` hides the
+   private scope before entering caller-supplied override callbacks. Monotonic
+   `u64` generation tracking (`GLOBAL_RESOLVER_GENERATION`,
    `DirEntry.full_generation`, `dir_entry::Err.full_generation`, and
    `DirInfo.generation` + `Flags::Missing`) refreshes stale `DirInfo`,
    `DirEntry`, and cached `EntriesOption::Err` slots in place without `u16::MAX`
    wrap-around, deduplicates ancestor-queue slots and guards `dir_info_uncached`
-   against self-parent cycles on unnormalized paths such as `//app`,
-   disambiguates coexisting case-differing entries on case-sensitive filesystems
-   via `DirEntry.case_collisions`, uses a recycled temporary `Log` in
+   against self-parent cycles on unnormalized paths such as `//app`, enforces
+   exact-case lookup on case-sensitive targets and disambiguates coexisting
+   case-differing entries via `DirEntry.case_collisions`, uses a recycled temporary `Log` in
    `parse_tsconfig` so `tsconfig.json` and `extends` chains do not grow
    `dirname_store`, reuses unchanged `PackageJSON` parses
    (`src/resolver/package_json.rs`), overwrites changed `PackageJSON` boxes in

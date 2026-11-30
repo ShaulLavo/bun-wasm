@@ -1266,6 +1266,7 @@ fn tsconfig_base_url_and_esm_extension_order_match_plugin_imports() {
 #[test]
 fn case_colliding_files_and_dirs_preserve_distinct_exact_entries() {
     let fixture = Fixture::new();
+    fixture.file("Exact.ts");
     fixture.file("Pair.js");
     fixture.file("pair.js");
     fixture.file("Sub/a.js");
@@ -1275,6 +1276,16 @@ fn case_colliding_files_and_dirs_preserve_distinct_exact_entries() {
     let resolver = Resolver::new();
     let from = fixture.path("index.ts");
 
+    assert_eq!(
+        resolver.resolve("./Exact.ts", &from, Kind::Import),
+        Ok(Resolved::File(fixture.path("Exact.ts")))
+    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(resolver.resolve("./exact.ts", &from, Kind::Import).is_err());
+        assert!(resolver.resolve("./PAIR.js", &from, Kind::Import).is_err());
+        assert!(resolver.resolve("./sub/a.js", &from, Kind::Import).is_err());
+    }
     assert_eq!(
         resolver.resolve("./Pair.js", &from, Kind::Import),
         Ok(Resolved::File(fixture.path("Pair.js")))
