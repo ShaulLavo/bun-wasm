@@ -15,6 +15,9 @@ pub(crate) const BUNX_ENTRY_PREFIX: &str = "ready-";
 pub(crate) const BUNX_LEASES_DIR: &str = ".leases";
 pub(crate) const BUNX_LEASE_ID_PREFIX: &str = "bunx-lease-";
 pub(crate) const BUNX_LEASE_TMP_PREFIX: &str = ".tmp-lease-";
+pub(crate) const BUNX_STAGING_PREFIX: &str = ".staging-";
+pub(crate) const BUNX_STAGING_LEASE_PREFIX: &str = ".staging-lease-";
+pub(crate) const BUNX_STAGING_TMP_PREFIX: &str = ".tmp-staging-lease-";
 pub(crate) const BUCKET_LOCK_STALE_SECS: u64 = 10;
 pub(crate) const BUCKET_LOCK_WAIT_SECS: u64 = 30;
 
@@ -36,6 +39,27 @@ impl Drop for BucketLock {
         if let Some(lock_path) = self.lock_path.take() {
             let _ = fs::remove_file(lock_path);
         }
+        if let Some(listener) = self.listener.take() {
+            let _ = host::close(listener);
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct StagingLease {
+    staging_path: PathBuf,
+    lease_path: PathBuf,
+    listener: Option<i32>,
+}
+
+impl Drop for StagingLease {
+    fn drop(&mut self) {
+        // Remove any unpublished staging tree while the staging lease and listener
+        // remain live so concurrent `bun pm cache rm` never races with cleanup.
+        if self.staging_path.exists() {
+            let _ = fs::remove_dir_all(&self.staging_path);
+        }
+        let _ = fs::remove_file(&self.lease_path);
         if let Some(listener) = self.listener.take() {
             let _ = host::close(listener);
         }
@@ -384,6 +408,43 @@ pub(crate) fn try_lock_bucket(bucket: &Path, create_bucket: bool) -> Result<Opti
     )
 }
 
+fn create_choosing_file(
+    prefixes: &BakeryPrefixes,
+    create_dir: bool,
+    tmp_path: &Path,
+    choosing_path: &Path,
+    payload: &[u8],
+    deadline: SystemTime,
+) -> Result<bool> {
+    for attempt in 0..4 {
+        if create_dir && let Err(err) = fs::create_dir_all(&prefixes.dir) {
+            if is_read_only_error(&err) {
+                return Ok(false);
+            }
+            return Err(err.to_string());
+        }
+        match fs::read_dir(&prefixes.dir) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound && create_dir && attempt < 3 => {
+                continue;
+            }
+            Err(_) => return Ok(false),
+        }
+        match write_atomic_lock_file(tmp_path, choosing_path, payload) {
+            Ok(()) => return Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && create_dir && attempt < 3 => {
+                continue;
+            }
+            Err(err) if is_read_only_error(&err) || err.kind() == io::ErrorKind::NotFound => {
+                wait_while_read_only_lock_live(prefixes, deadline)?;
+                return Ok(false);
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn try_lock_bucket_with_wait(
     bucket: &Path,
     create_bucket: bool,
@@ -394,15 +455,6 @@ pub(crate) fn try_lock_bucket_with_wait(
     }
     let prefixes = canonical_bucket_lock_prefixes(bucket);
     let create_dir = create_bucket || prefixes.dir != bucket;
-    if create_dir && let Err(err) = fs::create_dir_all(&prefixes.dir) {
-        if is_read_only_error(&err) {
-            return Ok(None);
-        }
-        return Err(err.to_string());
-    }
-    if !prefixes.dir.is_dir() || fs::read_dir(&prefixes.dir).is_err() {
-        return Ok(None);
-    }
     let deadline = SystemTime::now() + wait;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
@@ -416,13 +468,16 @@ pub(crate) fn try_lock_bucket_with_wait(
     let tmp_path = prefixes.dir.join(format!("{}{id}", prefixes.tmp));
     let choosing_name = format!("{}{id}", prefixes.choosing);
     let choosing_path = prefixes.dir.join(&choosing_name);
-    if let Err(err) = write_atomic_lock_file(&tmp_path, &choosing_path, payload.as_bytes()) {
-        if is_read_only_error(&err) || err.kind() == io::ErrorKind::NotFound {
-            drop(guard);
-            wait_while_read_only_lock_live(&prefixes, deadline)?;
-            return Ok(None);
-        }
-        return Err(err.to_string());
+    if !create_choosing_file(
+        &prefixes,
+        create_dir,
+        &tmp_path,
+        &choosing_path,
+        payload.as_bytes(),
+        deadline,
+    )? {
+        drop(guard);
+        return Ok(None);
     }
     guard.choosing_path = Some(choosing_path.clone());
 
@@ -616,32 +671,108 @@ pub(crate) fn try_write_lease_in_dir(
     Some(lease_path)
 }
 
+fn write_staging_lease_file(
+    leases_dir: &Path,
+    tmp_path: &Path,
+    lease_path: &Path,
+    payload: &[u8],
+) -> Result<()> {
+    for attempt in 0..4 {
+        fs::create_dir_all(leases_dir).map_err(|e| e.to_string())?;
+        match write_atomic_lock_file(tmp_path, lease_path, payload) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && attempt < 3 => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err(format!(
+        "Failed to create bunx staging lease in {}",
+        leases_dir.display()
+    ))
+}
+
+fn create_staging_dir_with_retry(bunx_dir: &Path, staging_path: &Path) -> Result<()> {
+    for attempt in 0..4 {
+        fs::create_dir_all(bunx_dir).map_err(|e| e.to_string())?;
+        match fs::create_dir(staging_path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && attempt < 3 => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err(format!(
+        "Failed to create bunx staging directory {}",
+        staging_path.display()
+    ))
+}
+
+pub(crate) fn create_leased_staging_dir(
+    cache_root: &Path,
+    bunx_dir: &Path,
+) -> Result<(PathBuf, StagingLease)> {
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let id = format!("{:032x}", u128::from_le_bytes(random));
+    let staging_name = format!("{BUNX_STAGING_PREFIX}{id}");
+    let staging_path = bunx_dir.join(&staging_name);
+    let leases_dir = cache_root.join(".bunx-leases");
+    let tmp_path = leases_dir.join(format!("{BUNX_STAGING_TMP_PREFIX}{id}"));
+    let lease_path = leases_dir.join(format!("{BUNX_STAGING_LEASE_PREFIX}{staging_name}"));
+    let (listener, payload) = open_lock_payload(bunx_dir, &id)?;
+    if let Err(err) =
+        write_staging_lease_file(&leases_dir, &tmp_path, &lease_path, payload.as_bytes())
+    {
+        if let Some(listener) = listener {
+            let _ = host::close(listener);
+        }
+        return Err(err);
+    }
+    let lease = StagingLease {
+        staging_path: staging_path.clone(),
+        lease_path,
+        listener,
+    };
+    create_staging_dir_with_retry(bunx_dir, &staging_path)?;
+    Ok((staging_path, lease))
+}
+
 fn remove_path_no_follow(path: &Path) -> io::Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
-    if meta.file_type().is_dir() {
+    let result = if meta.file_type().is_dir() {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
 fn clear_bunx_bucket(bucket: &Path) -> io::Result<()> {
-    let _lock = try_lock_bucket(bucket, false)
-        .map_err(io::Error::other)?
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("Could not lock bunx cache bucket {}", bucket.display()),
-            )
-        })?;
+    let Some(_lock) = try_lock_bucket(bucket, false).map_err(io::Error::other)? else {
+        if !bucket.exists() {
+            return Ok(());
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("Could not lock bunx cache bucket {}", bucket.display()),
+        ));
+    };
     sweep_dead_leases_locked(bucket);
+    let entries = match fs::read_dir(bucket) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
     let mut kept_any = false;
     let mut other_entries = Vec::new();
-    for entry in fs::read_dir(bucket)? {
+    for entry in entries {
         let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
             other_entries.push(entry.path());
@@ -672,26 +803,76 @@ fn clear_bunx_bucket(bucket: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn clear_bunx_dir(bunx_dir: &Path) -> io::Result<()> {
+fn clear_staging_entry(cache_dir: &Path, name: &str, path: &Path) -> io::Result<()> {
+    let lease_path = cache_dir
+        .join(".bunx-leases")
+        .join(format!("{BUNX_STAGING_LEASE_PREFIX}{name}"));
+    match check_lease_file(&lease_path) {
+        LeaseStatus::Live => Ok(()),
+        LeaseStatus::Dead => {
+            remove_path_no_follow(path)?;
+            let _ = fs::remove_file(&lease_path);
+            Ok(())
+        }
+        LeaseStatus::Missing => {
+            if lock_file_is_stale(path) {
+                remove_path_no_follow(path)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn sweep_dead_staging_leases(leases_dir: &Path) {
+    let Ok(entries) = fs::read_dir(leases_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let path = entry.path();
+        if name.starts_with(BUNX_STAGING_LEASE_PREFIX) {
+            if matches!(check_lease_file(&path), LeaseStatus::Dead) {
+                let _ = fs::remove_file(path);
+            }
+            continue;
+        }
+        if name.starts_with(BUNX_STAGING_TMP_PREFIX)
+            && matches!(check_bucket_lock_file(&path), LeaseStatus::Dead)
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn clear_bunx_dir(cache_dir: &Path, bunx_dir: &Path) -> io::Result<()> {
     let entries = match fs::read_dir(bunx_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
     for entry in entries {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
         let path = entry.path();
         let Ok(name) = entry.file_name().into_string() else {
             remove_path_no_follow(&path)?;
             continue;
         };
-        if name.starts_with(".staging-") {
-            if lock_file_is_stale(&path) {
-                remove_path_no_follow(&path)?;
-            }
+        if name.starts_with(BUNX_STAGING_PREFIX) {
+            clear_staging_entry(cache_dir, &name, &path)?;
             continue;
         }
-        if entry.file_type()?.is_dir() {
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        if file_type.is_dir() {
             clear_bunx_bucket(&path)?;
         } else {
             remove_path_no_follow(&path)?;
@@ -711,14 +892,25 @@ pub fn clear_cache_dir_preserving_live_bunx(cache_dir: &Path) -> io::Result<()> 
     };
     let mut has_bunx = false;
     for entry in entries {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
         let Ok(name) = entry.file_name().into_string() else {
             remove_path_no_follow(&entry.path())?;
             continue;
         };
-        if name == "bunx" && entry.file_type()?.is_dir() {
-            has_bunx = true;
-            continue;
+        if name == "bunx" {
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            };
+            if file_type.is_dir() {
+                has_bunx = true;
+                continue;
+            }
         }
         if name == ".bunx-leases" {
             continue;
@@ -726,8 +918,10 @@ pub fn clear_cache_dir_preserving_live_bunx(cache_dir: &Path) -> io::Result<()> 
         remove_path_no_follow(&entry.path())?;
     }
     if has_bunx {
-        clear_bunx_dir(&cache_dir.join("bunx"))?;
+        clear_bunx_dir(cache_dir, &cache_dir.join("bunx"))?;
     }
-    let _ = fs::remove_dir(cache_dir.join(".bunx-leases"));
+    let leases_dir = cache_dir.join(".bunx-leases");
+    sweep_dead_staging_leases(&leases_dir);
+    let _ = fs::remove_dir(leases_dir);
     Ok(())
 }

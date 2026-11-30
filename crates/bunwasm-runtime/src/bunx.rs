@@ -919,12 +919,8 @@ fn ensure_bunx_install(
     if no_install {
         return Err(format!("Executable not found: {bin_name}"));
     }
-    fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-    let mut random = [0u8; 16];
-    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-    let staging = cache.join(format!(".staging-{:x}", u128::from_le_bytes(random)));
-    fs::create_dir(&staging).map_err(|e| e.to_string())?;
-    let install_result = install_into_staging(
+    let (staging, _staging_lease) = create_leased_staging_dir(&cache_root, &cache)?;
+    install_into_staging(
         &staging,
         &bucket,
         &cache_root,
@@ -933,17 +929,13 @@ fn ensure_bunx_install(
         bunfig.as_deref(),
         npmrc.as_deref(),
         force_fresh,
-    );
-    if staging.exists() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    install_result
+    )
 }
 
 use crate::bunx_lease::{
-    BUNX_ENTRY_PREFIX, LeaseHandle, has_active_lease_locked, lease_locations, lease_tmp_prefix,
-    leases_dir_writable, open_lease_listener, sweep_dead_leases_locked, try_lock_bucket,
-    try_write_lease_in_dir,
+    BUNX_ENTRY_PREFIX, LeaseHandle, create_leased_staging_dir, has_active_lease_locked,
+    lease_locations, lease_tmp_prefix, leases_dir_writable, open_lease_listener,
+    sweep_dead_leases_locked, try_lock_bucket, try_write_lease_in_dir,
 };
 #[cfg(test)]
 use crate::bunx_lease::{
@@ -2426,6 +2418,77 @@ mod tests {
         assert!(
             snapshot_other_choosing(&missing_prefixes, "self").is_err(),
             "choosing scan must fail closed on read_dir error"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn staging_lease_survives_cache_rm_and_concurrent_clear_ignores_missing_bucket() {
+        let root = std::env::temp_dir().join(format!("bunx-staging-rm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bunx_dir = root.join("bunx");
+        let (staging, staging_lease) = create_leased_staging_dir(&root, &bunx_dir).unwrap();
+        let staged_file = staging.join("package.json");
+        fs::write(&staged_file, "{}").unwrap();
+        let staging_name = staging.file_name().unwrap().to_str().unwrap().to_owned();
+        let lease_file = root
+            .join(".bunx-leases")
+            .join(format!(".staging-lease-{staging_name}"));
+        assert!(lease_file.is_file(), "staging lease marker must be created");
+
+        let orphan_staging = bunx_dir.join(".staging-unleased-orphan");
+        fs::create_dir_all(&orphan_staging).unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        for path in [&staging, &lease_file, &orphan_staging] {
+            let file = fs::File::open(path).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(old))
+                .unwrap();
+        }
+
+        clear_cache_dir_preserving_live_bunx(&root).unwrap();
+        assert!(
+            staged_file.is_file(),
+            "aged leased staging dir must survive bun pm cache rm"
+        );
+        assert!(
+            !orphan_staging.exists(),
+            "aged unleased staging dir must be removed"
+        );
+
+        drop(staging_lease);
+        assert!(
+            !staging.exists(),
+            "dropping StagingLease must remove staging"
+        );
+        assert!(
+            !lease_file.exists(),
+            "dropping StagingLease must remove staging lease marker"
+        );
+
+        // Two concurrent cache clears racing on the same idle bucket must both succeed.
+        let bucket = bunx_dir.join("bucket-race");
+        let ready = bucket.join("ready-0000000000000001-aaaaaaaaaaaaaaaa");
+        fs::create_dir_all(&ready).unwrap();
+        fs::write(ready.join("payload.txt"), "idle").unwrap();
+        let root_a = root.clone();
+        let root_b = root.clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let barrier_a = barrier.clone();
+        let t1 = std::thread::spawn(move || {
+            barrier_a.wait();
+            clear_cache_dir_preserving_live_bunx(&root_a)
+        });
+        let t2 = std::thread::spawn(move || {
+            barrier.wait();
+            clear_cache_dir_preserving_live_bunx(&root_b)
+        });
+        t1.join().unwrap().unwrap();
+        t2.join().unwrap().unwrap();
+        assert!(!bucket.exists(), "idle bucket must be removed");
+        assert!(
+            !root.join(".bunx-leases").exists(),
+            "empty .bunx-leases must be removed"
         );
 
         let _ = fs::remove_dir_all(&root);

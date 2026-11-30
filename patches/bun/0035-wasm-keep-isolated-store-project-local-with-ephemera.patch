@@ -1,23 +1,23 @@
-From 4948f1173b362ad443f17579402ef95de8c63fe7 Mon Sep 17 00:00:00 2001
+From f70260dfd23eb62f31b9160c895a1efa3803d4be Mon Sep 17 00:00:00 2001
 From: Shaul Lavochkin <shaul9191@gmail.com>
 Date: Sun, 29 Nov 2026 16:06:04 +0200
 Subject: [PATCH] wasm: keep isolated store project-local with ephemeral cache
  and ignore missing temp dir in pm cache rm
 
 ---
- src/install/PackageInstall.rs                 | 11 +++++++-
+ src/install/PackageInstall.rs                 | 12 +++++++-
  src/install/PackageManager.rs                 | 23 +++++++++++----
  .../PackageManager/PackageManagerOptions.rs   | 11 ++++++--
- src/install/isolated_install.rs               |  7 ++++-
+ src/install/isolated_install.rs               |  8 +++++-
  src/install/wasi_platform.rs                  | 14 ++++++++++
  src/runtime/cli/package_manager_command.rs    | 28 +++++++++++++++----
- 6 files changed, 78 insertions(+), 16 deletions(-)
+ 6 files changed, 80 insertions(+), 16 deletions(-)
 
 diff --git a/src/install/PackageInstall.rs b/src/install/PackageInstall.rs
-index 2ee8de04..16d15e1f 100644
+index 2ee8de04..e79770a0 100644
 --- a/src/install/PackageInstall.rs
 +++ b/src/install/PackageInstall.rs
-@@ -144,7 +144,16 @@ impl Method {
+@@ -144,7 +144,17 @@ impl Method {
          match self {
              Method::Clonefile | Method::ClonefileEachDir => cfg!(target_os = "macos"),
              Method::Hardlink | Method::Copyfile => true,
@@ -26,6 +26,7 @@ index 2ee8de04..16d15e1f 100644
 +                #[cfg(target_os = "wasi")]
 +                {
 +                    !crate::wasi_platform::has_ephemeral_cache()
++                        && !crate::wasi_platform::is_bunx_install()
 +                }
 +                #[cfg(not(target_os = "wasi"))]
 +                {
@@ -110,17 +111,18 @@ index 95ace4a1..8f8a637e 100644
                      #[cfg(target_os = "wasi")]
                      self.enable.set(Enable::EXPLICIT_FROZEN_LOCKFILE, true);
 diff --git a/src/install/isolated_install.rs b/src/install/isolated_install.rs
-index 236b626d..ba86b76f 100644
+index 236b626d..4a788719 100644
 --- a/src/install/isolated_install.rs
 +++ b/src/install/isolated_install.rs
-@@ -1767,7 +1767,12 @@ pub(crate) fn install_isolated_packages(
+@@ -1767,7 +1767,13 @@ pub(crate) fn install_isolated_packages(
          manager.warn_incorrect_peers(&peers_served_in(&store, &*lockfile, Some(&linked)));
      }
  
 -    let global_store_path: Option<Vec<u8>> = if manager.options.enable.global_virtual_store() {
 +    #[cfg(target_os = "wasi")]
 +    let use_global_store = manager.options.enable.global_virtual_store()
-+        && !crate::wasi_platform::has_ephemeral_cache();
++        && !crate::wasi_platform::has_ephemeral_cache()
++        && !crate::wasi_platform::is_bunx_install();
 +    #[cfg(not(target_os = "wasi"))]
 +    let use_global_store = manager.options.enable.global_virtual_store();
 +    let global_store_path: Option<Vec<u8>> = if use_global_store {

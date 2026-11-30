@@ -17,7 +17,10 @@ files into `<cache_dir>/`, leaving dangling symlinks after exit cleanup.
 Adding a WASI-only `wasi_platform::has_ephemeral_cache()` hook keeps the
 isolated store project-local (`node_modules/.bun`) and rejects
 `Method::Symlink` (falling back to the default hardlink/copyfile backend)
-whenever the cache is ephemeral.
+whenever the cache is ephemeral. Both checks also trigger when
+`wasi_platform::is_bunx_install()` is true so published `bun x` trees stay
+self-contained and do not symlink into `<cache_dir>/links/` or cached package
+directories that `bun pm cache rm` deletes while a `bun x` tool is running.
 
 In `PackageManager.rs`, a WASI-only `BUN_WASM_PROJECT_NPMRC` env path lets
 `bun x` pass the caller project's `.npmrc` path directly to `bun-pm.wasm`
@@ -42,7 +45,7 @@ succeeds after clearing the install cache.
 
 | Patch or source | Class | Change |
 | --- | --- | --- |
-| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` and `Method::Symlink` when WASI cache is ephemeral, read optional `BUN_WASM_PROJECT_NPMRC` in `PackageManager.rs`, skip project-scoped `frozenLockfile`/`production`/`dryRun` during `bun x` staging installs via `is_bunx_install()`, coordinate `bun pm cache rm` with live `bun x` bucket locks and leases, and treat `ENOENT` on `platform_temp_dir()` as an empty bunx cache. |
+| [0035](#0035-keep-isolated-store-project-local-with-ephemeral-cache-and-ignore-missing-temp-dir-in-bun-pm-cache-rm) | WASI port | Disable `global_virtual_store` and `Method::Symlink` when WASI cache is ephemeral or during `bun x` installs (`is_bunx_install()`), read optional `BUN_WASM_PROJECT_NPMRC` in `PackageManager.rs`, skip project-scoped `frozenLockfile`/`production`/`dryRun` during `bun x` staging installs, coordinate `bun pm cache rm` with live `bun x` bucket locks and leases, and treat `ENOENT` on `platform_temp_dir()` as an empty bunx cache. |
 
 [Parent context](bun-patch-series.md).
 

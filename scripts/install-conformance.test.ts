@@ -1886,6 +1886,63 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
   }
 }
 
+async function verifyCacheRmGlobalStoreStagingAndConcurrency(
+  target: InstallFixtureTarget,
+  directory: string,
+  holdBase: string,
+  armNextRegistryPause: () => { reached: Promise<void>; release: () => void },
+) {
+  // 1. `bun x` with `[install] globalStore = true` must be self-contained so `bun pm cache rm`
+  //    removing `<cache>/links` cannot break a running `bun x` CLI.
+  const gsDir = join(directory, "bunx-global-store-cache-rm");
+  mkdirSync(gsDir, { recursive: true });
+  writeFileSync(join(gsDir, "bunfig.toml"), '[install]\nlinker = "isolated"\nglobalStore = true\n');
+  const gsEnv = { NPM_CONFIG_REGISTRY: holdBase, BUN_INSTALL_CACHE_DIR: "/gs-cache" };
+  const gsHold = runPm(target, gsDir, ["x", "hold-cli@1.0.0", "/go.txt", "/ready.txt"], gsEnv);
+  await waitForFile(join(gsDir, "ready.txt"), "globalStore hold-cli to start");
+  await runPm(target, gsDir, ["pm", "cache", "rm"], gsEnv);
+  writeFileSync(join(gsDir, "go.txt"), "go");
+  assert.equal((await gsHold).trim(), "payload:1.0.0");
+
+  // 2. A slow cold `bun x` install whose staging dir is older than the 10s lock cutoff must
+  //    survive `bun pm cache rm` via its process-lifetime staging lease.
+  const stagingDir = join(directory, "bunx-staging-cache-rm");
+  mkdirSync(stagingDir, { recursive: true });
+  const stagingEnv = { NPM_CONFIG_REGISTRY: holdBase, BUN_INSTALL_CACHE_DIR: "/staging-cache" };
+  const gate = armNextRegistryPause();
+  const coldInstall = runPm(target, stagingDir, ["x", "hold-cli@1.0.0"], stagingEnv);
+  try {
+    await gate.reached;
+    const bunxDir = join(stagingDir, "staging-cache/bunx");
+    const deadline = Date.now() + 15_000;
+    let stagingEntry: string | undefined;
+    while (!stagingEntry) {
+      if (existsSync(bunxDir)) {
+        stagingEntry = readdirSync(bunxDir).find(name => name.startsWith(".staging-"));
+      }
+      if (!stagingEntry) {
+        assert.ok(Date.now() < deadline, "timed out waiting for bunx .staging-* directory");
+        await new Promise(resolveWait => setTimeout(resolveWait, 25));
+      }
+    }
+    const stagingPath = join(bunxDir, stagingEntry);
+    const oldTime = new Date(Date.now() - 60_000);
+    utimesSync(stagingPath, oldTime, oldTime);
+    await runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv);
+    assert.ok(existsSync(stagingPath), "active bunx staging dir must survive bun pm cache rm even when >10s old");
+  } finally {
+    gate.release();
+  }
+  assert.equal((await coldInstall).trim(), "payload:1.0.0");
+
+  // 3. Two concurrent `bun pm cache rm` calls racing on the same bunx bucket must both exit 0.
+  await Promise.all([
+    runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
+    runPm(target, stagingDir, ["pm", "cache", "rm"], stagingEnv),
+  ]);
+  assert.ok(!existsSync(join(stagingDir, "staging-cache/bunx")), "concurrent cache rm must clear idle bunx dir");
+}
+
 async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget, directory: string) {
   const holdVersions = ["1.0.0", "2.0.0", "3.0.0"].map(ver =>
     packageFixture(
@@ -1935,6 +1992,19 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
   const holdTags: Record<string, string> = { "hold-cli": "1.0.0", "dep-leaf": "1.0.0", "dep-cli": "1.0.0" };
   const holdPackages = holdVersions.concat(depLeafVersions, [depCliPkg]);
   let holdBase = "";
+  let pendingPause: { notifyReached: () => void; releaseWait: Promise<void> } | null = null;
+  const armNextRegistryPause = () => {
+    let notifyReached!: () => void;
+    const reached = new Promise<void>(resolveReached => {
+      notifyReached = resolveReached;
+    });
+    let release!: () => void;
+    const releaseWait = new Promise<void>(resolveRelease => {
+      release = resolveRelease;
+    });
+    pendingPause = { notifyReached, releaseWait };
+    return { reached, release };
+  };
   const holdServer = createServer((req, res) => {
     const archive = holdPackages.find(
       p => `/tarballs/${p.manifest.name}-${p.manifest.version}.tgz` === req.url,
@@ -1951,20 +2021,30 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
       res.end();
       return;
     }
-    const versions = Object.fromEntries(
-      matching.map(p => [
-        p.manifest.version,
-        {
-          ...p.manifest,
-          dist: {
-            tarball: `${holdBase}/tarballs/${p.manifest.name}-${p.manifest.version}.tgz`,
-            integrity: p.integrity,
+    const respond = () => {
+      const versions = Object.fromEntries(
+        matching.map(p => [
+          p.manifest.version,
+          {
+            ...p.manifest,
+            dist: {
+              tarball: `${holdBase}/tarballs/${p.manifest.name}-${p.manifest.version}.tgz`,
+              integrity: p.integrity,
+            },
           },
-        },
-      ]),
-    );
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ name: pkgName, "dist-tags": { latest: holdTags[pkgName] }, versions }));
+        ]),
+      );
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ name: pkgName, "dist-tags": { latest: holdTags[pkgName] }, versions }));
+    };
+    if (pendingPause && pkgName === "hold-cli") {
+      const pause = pendingPause;
+      pendingPause = null;
+      pause.notifyReached();
+      void pause.releaseWait.then(respond);
+      return;
+    }
+    respond();
   });
   await new Promise<void>(resolveListen => holdServer.listen(0, "127.0.0.1", resolveListen));
   const holdAddr = holdServer.address();
@@ -2012,6 +2092,7 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget,
       assert.equal((await runPm(target, depDir, ["x", "dep-cli@latest"], depEnv)).trim(), "2.0.0");
     }
     await verifyKilledLeaseAndReadOnlyNoInstall(target, directory, holdBase, holdTags);
+    await verifyCacheRmGlobalStoreStagingAndConcurrency(target, directory, holdBase, armNextRegistryPause);
   } finally {
     holdServer.closeAllConnections();
     await new Promise<void>(resolveClose => holdServer.close(() => resolveClose()));
