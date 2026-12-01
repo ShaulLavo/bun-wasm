@@ -1,6 +1,6 @@
 // Attach-only worker identity observer. No-op unless spawned with `#attach:<workerInstanceId>`.
 const PEER_CHANNEL = "bun-wasm:fs-worker-peer";
-const PEER_ALIVE_PREFIX = "waffle:multitab:v1:peer-alive:";
+const PEER_ALIVE_PREFIX = "waffle:multitab:v2:peer-alive:";
 
 function installAttachObserver(): void {
   const hash = typeof self !== "undefined" ? self.location?.hash : undefined;

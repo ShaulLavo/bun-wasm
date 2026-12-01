@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readdir, rename, rm, symlink } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { PreparationFlow, restorePackedBun } from "../../tests/shell-product/prepare-flow";
-import { assertInstalledWaffle, assertWafflePeer, stageReleasedWaffle, stageWaffle, waffleCommits, waffleSourceRoot, writeWaffleSelection } from "../../tests/shell-product/waffle-stage";
+import { assertInstalledWaffle, assertWafflePeer, stageReleasedWaffle, stageWaffle, unifyRuntimeSpecifiers, waffleCommits, waffleSourceRoot, writeWaffleSelection } from "../../tests/shell-product/waffle-stage";
 
 const root = resolve(import.meta.dir, "../..");
 function directory(name: string) {
@@ -41,13 +41,6 @@ async function detachPackage(directory: string) {
   await cp(directory, owned, { recursive: true, dereference: true, errorOnExist: true, force: false });
   await rm(directory, { recursive: true, force: true });
   await rename(owned, directory);
-}
-async function unifyRuntimeSpecifiers(rootDirectory: string) {
-  const scopedScope = join(rootDirectory, "node_modules/@waffle-os");
-  const scopedRuntime = join(scopedScope, "runtime");
-  await mkdir(scopedScope, { recursive: true });
-  await rm(scopedRuntime, { recursive: true, force: true });
-  await symlink("../waffle", scopedRuntime, "dir");
 }
 const onSignal = () => { process.exitCode = 130; flow.cancel(new Error("Shell product preparation interrupted")); };
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, onSignal);

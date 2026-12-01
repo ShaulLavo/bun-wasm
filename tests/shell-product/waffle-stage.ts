@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import release from "../../scripts/waffle-release-inputs.json";
@@ -144,6 +144,14 @@ async function assertInstalledPackage(directory: string, name: string, selected:
     assert.equal(await realpath(requireFromPackage.resolve(`${specifier}/package.json`)), runtime, `One physical runtime peer (${name} -> ${specifier})`);
   }
   assert.equal(await realpath(join(resolveRuntimePackage(join(directory, "src/index.ts")).path, "package.json")), runtime, "One physical runtime peer");
+}
+
+export async function unifyRuntimeSpecifiers(rootDirectory: string): Promise<void> {
+  const scopedScope = join(rootDirectory, "node_modules/@waffle-os");
+  const scopedRuntime = join(scopedScope, "runtime");
+  await mkdir(scopedScope, { recursive: true });
+  await rm(scopedRuntime, { recursive: true, force: true });
+  await symlink("../waffle", scopedRuntime, "dir");
 }
 
 export async function assertInstalledWaffle(installation: string, selected: string) {

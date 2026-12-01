@@ -28,7 +28,7 @@ import type { Run, RunHooks, RunOptions, RunResult } from "../../web/src/runner"
 import { getVfsDescriptor, UNSAVED_CHANGES_LOST, WORKSPACE_TAKEN_OVER } from "../../web/src/shared-fs";
 import { DEFAULT_QUEUED_DELETION_TIMEOUT_MS, START_FRESH_BUSY, settleQueuedDeletion, startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
 import { errorText, measureStartup } from "../../web/src/startup";
-import { entryAssetName, entryAssetUrl } from "../../web/src/entry-assets";
+import { entryAssetUrl } from "../../web/src/entry-assets";
 import { openTerminal } from "../../web/src/terminal-mount";
 import { linkLocalUrls } from "../../web/src/terminal-links";
 import { copy } from "../../web/src/playground/showcase-copy";
@@ -409,7 +409,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private createWorkspaceRuntime(): WorkspaceRuntime {
     const mode = getVfsDescriptor(this.params.get("mode") ?? "fast").mode;
     const wsName = workspaceName(this.template);
-    const fsWorker = entryAssetName("fs-worker.js");
     const workerInstanceId = crypto.randomUUID();
     const pageAlive = pageAliveLockName(wsName, this.tabId);
 
@@ -423,12 +422,9 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
         observer = createWorkerIdentityObserver(workerInstanceId, this.tabId, pageAlive);
       }
       const baseWorkerUrl = entryAssetUrl("./fs-worker.js");
-      let fsWorkerUrl: URL | undefined;
-      if (this.attachEnabled) {
-        fsWorkerUrl = new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`);
-      } else if (fsWorker !== "fs-worker.js") {
-        fsWorkerUrl = baseWorkerUrl;
-      }
+      const fsWorkerUrl = this.attachEnabled
+        ? new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`)
+        : baseWorkerUrl;
 
       const filesystem = mode === "memory"
         ? { mode: "memory" as const, name: wsName }
@@ -439,7 +435,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
         };
       runtime = createRuntime({
         filesystem,
-        ...(fsWorkerUrl ? { workers: { fs: fsWorkerUrl } } : {}),
+        workers: { fs: fsWorkerUrl },
         memoryGroups: memoryGroupPolicy(this.engine, navigator.userAgent),
       });
       sharedObjects = installBunSharedObjects(runtime);

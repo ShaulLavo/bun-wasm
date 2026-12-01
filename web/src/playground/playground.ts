@@ -24,7 +24,7 @@ import type { BrowserSession, SessionState } from "bash-web/session";
 import { START_FRESH_BUSY, startFresh, unreadableWorkspace } from "../start-fresh";
 import { errorText } from "../startup";
 import { commandChunks } from "../startup-cache";
-import { entryAssetName, entryAssetUrl } from "../entry-assets";
+import { entryAssetUrl } from "../entry-assets";
 import { openTerminal } from "../terminal-mount";
 import { installPreviewLinks } from "./preview-links";
 import { Editor } from "./editor";
@@ -915,7 +915,6 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       this.pageAliveLock = await acquireLockHandle(pageAliveLockName(this.workspaceName, this.tabId), { mode: "exclusive", signal: bootSignal });
     }
 
-    const fsWorker = entryAssetName("fs-worker.js");
     const workerInstanceId = crypto.randomUUID();
     const pageAlive = pageAliveLockName(this.workspaceName, this.tabId);
     let observer: WorkerIdentityObserver | undefined;
@@ -928,12 +927,9 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
         observer = createWorkerIdentityObserver(workerInstanceId, this.tabId, pageAlive);
       }
       const baseWorkerUrl = entryAssetUrl("./fs-worker.js");
-      let fsWorkerUrl: URL | undefined;
-      if (this.attachEnabled) {
-        fsWorkerUrl = new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`);
-      } else if (fsWorker !== "fs-worker.js") {
-        fsWorkerUrl = baseWorkerUrl;
-      }
+      const fsWorkerUrl = this.attachEnabled
+        ? new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`)
+        : baseWorkerUrl;
 
       const filesystem = mode === "memory"
         ? { mode: "memory" as const, name: this.workspaceName }
@@ -944,7 +940,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
         };
       runtime = createRuntime({
         filesystem,
-        ...(fsWorkerUrl ? { workers: { fs: fsWorkerUrl } } : {}),
+        workers: { fs: fsWorkerUrl },
         memoryGroups: memoryGroupPolicy(this.engine, navigator.userAgent),
       });
       sharedObjects = installRuntimeSharedObjects(runtime);

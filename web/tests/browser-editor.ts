@@ -243,7 +243,7 @@ try {
   for (const app of ["sandbox", "web"]) {
     const prefix = app === "web" ? "/playground" : "/sandbox";
     const outdir = join(scratch, app);
-    let filesystemOwners = 0;
+    const filesystemOwners = new Set<string>();
     const config = browserBuildConfig([join(root, app, "src/main.ts"), join(root, "web/src/fs-worker.ts")], outdir);
     const build = await Bun.build({
       ...config,
@@ -253,8 +253,9 @@ try {
         setup(build) {
           // Keep the page runtime and real filesystem worker. Pause the filesystem it
           // actually owns, not the old web re-export used only for message constants.
-          build.onResolve({ filter: /^\.\/browser\/shared-fs\.js$/ }, () => {
-            filesystemOwners++;
+          build.onResolve({ filter: /^\.\/browser\/shared-fs\.js$/ }, ({ importer }) => {
+            if (!importer.endsWith("/runtime.ts")) return;
+            filesystemOwners.add(importer);
             return { path: join(root, "web/tests/fixtures/startup-filesystem.ts") };
           });
           // Execution is disabled at explicit engine/Shell seams. Runtime, filesystem,
@@ -298,7 +299,7 @@ try {
       }] satisfies Bun.BunPlugin[]).concat(config.plugins ?? []),
     });
     assert.equal(build.success, true, build.logs.map(String).join("\n"));
-    assert.equal(filesystemOwners, 1, `${app}: startup gate must instrument the runtime-owned filesystem`);
+    assert.equal(filesystemOwners.size, 1, `${app}: startup gate must instrument the runtime-owned filesystem`);
     addEditorAssets(build, prefix, outdir);
     assets.set(`${prefix}/`, Bun.file(join(root, app, "index.html")));
   }
