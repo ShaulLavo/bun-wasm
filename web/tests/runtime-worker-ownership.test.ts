@@ -1,11 +1,13 @@
 import { fixtureModule } from "./process-module-fixture.ts";
-import { controlLoad } from "waffle/proc/control";
+import { controlLoad } from "waffle/adapter/worker";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import { expect, test } from "bun:test";
-import { claimOutcome, readOutcome } from "waffle/proc/outcome";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { createFilesystemIdentity, revokeFilesystem, type FilesystemIdentity } from "waffle/fs";
-import { createWorkerProcessTransport, WorkerProcessClient, workerProcessState, type WorkerProcessMessage } from "waffle/proc/worker-client";
+import { claimOutcome, readOutcome } from "waffle/adapter/worker";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { createFilesystemIdentity } from "waffle/adapter/host";
+import { revokeFilesystem, type FilesystemIdentity } from "waffle/adapter/worker";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
+import { WorkerProcessClient, type WorkerProcessMessage } from "waffle/adapter/worker";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { startRun } from "../src/runner";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";

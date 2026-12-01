@@ -12,7 +12,7 @@ import { workerProofLabels } from "./producer-closure.ts";
 setDefaultTimeout(120_000);
 
 const repository = join(import.meta.dir, "..");
-const dependencyWebAssets = ["programs/shell-engine.wasm", "programs/env.wasm", "network.wasm", "__bunwasm/network.wasm", "chunks/network.wasm", "__bunwasm/chunks/network.wasm", "programs/base/waffle-coreutils/dist/coreutils.wasm.gz"];
+const dependencyWebAssets = ["programs/shell-engine.wasm", "programs/env.wasm", "network.wasm", "__bunwasm/network.wasm", "chunks/network.wasm", "__bunwasm/chunks/network.wasm", "programs/base/coreutils/dist/coreutils.wasm.gz"];
 const source = `import {execFileSync} from "node:child_process";
 export const hash=(bytes)=>new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 export const identity=()=>({head:execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),tree:execFileSync("git",["rev-parse","HEAD^{tree}"],{encoding:"utf8"}).trim()});

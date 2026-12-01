@@ -1,8 +1,8 @@
 import { parentPort, workerData } from "node:worker_threads";
-import type { WorkerProcessTransport } from "waffle/proc/worker-client";
+import type { WorkerProcessTransport } from "waffle/adapter/worker";
 
 const nativeWait = Atomics.wait;
-let wake: ReturnType<typeof import("waffle/proc/worker-client").workerProcessState>["wake"] | undefined;
+let wake: ReturnType<typeof import("waffle/adapter/host").workerProcessState>["wake"] | undefined;
 let generation = 0;
 let result: string | undefined;
 Atomics.wait = ((word: Int32Array, index: number, expected: number, milliseconds?: number) => {
@@ -17,11 +17,8 @@ Atomics.wait = ((word: Int32Array, index: number, expected: number, milliseconds
 }) as typeof Atomics.wait;
 // Install this fixture's native-wait observer before Waffle captures its intrinsics.
 // The production modules remain unchanged and expose no mutable instrumentation hook.
-const { controlLoad } = await import("waffle/proc/control");
-const { DescriptorTable } = await import("waffle/core/descriptors");
-const { MemFS } = await import("waffle/fs/memory");
-const { ProcessABI } = await import("waffle/proc/abi");
-const { workerProcessState } = await import("waffle/proc/worker-client");
+const { controlLoad, DescriptorTable, MemFS, ProcessABI } = await import("waffle/adapter/worker");
+const { workerProcessState } = await import("waffle/adapter/host");
 const state = workerProcessState((workerData as { transport: WorkerProcessTransport }).transport);
 const { signals } = state;
 wake = state.wake;

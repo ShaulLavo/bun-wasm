@@ -1,5 +1,5 @@
 import { createRuntime } from "waffle";
-import type { PreviewServer } from "waffle/browser/preview";
+import type { PreviewServer } from "waffle/preview";
 import { observePreviewPaths, readPreviewPaths } from "../../scripts/app-matrix/preview-paths";
 import { HostedPreviews } from "../src/hosted-previews";
 
@@ -22,7 +22,7 @@ if (!suppliedBridge) throw new Error("Missing native fixture bridge");
 const bridgeURL = new URL(suppliedBridge);
 if (bridgeURL.protocol !== "ws:" || bridgeURL.hostname !== "127.0.0.2" || bridgeURL.username || bridgeURL.password) throw new Error("Invalid native fixture bridge");
 
-const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", location.href) } });
+const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
 const previews = new HostedPreviews(() => runtime);
 Reflect.set(globalThis, "playground", { previews });
 observePreviewPaths();

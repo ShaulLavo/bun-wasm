@@ -3,7 +3,7 @@ import { createScriptEvaluation } from "./script-evaluation.ts";
 import { createStackPrograms } from "./stack-programs.ts";
 import { observePromise } from "./promise-reactions.ts";
 import { installNativeStreamState } from "./native-stream-state.ts";
-import { memoryViews } from "waffle/core/memory-views";
+import { memoryViews } from "waffle/adapter/worker";
 import { isWasmMemoryBuffer, transferArrayBuffers } from "./buffer-transfer.ts";
 import { ContentModules } from "./content-modules.ts";
 import { createModuleRecords } from "./module-records.ts";

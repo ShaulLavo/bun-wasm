@@ -1,4 +1,4 @@
-import { bootstrap, preview1Executor, type RuntimeWorkerRequest } from "waffle/browser/worker";
+import { bootstrap, preview1Executor, type RuntimeWorkerRequest } from "waffle/adapter/worker";
 
 // Noninteractive tools keep Waffle's plain executor and never load terminal code.
 globalThis.onmessage = async (event: MessageEvent<RuntimeWorkerRequest>) => {

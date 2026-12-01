@@ -1,6 +1,6 @@
 // Real shared-group guest on the production Browser host: startRun, Waffle's broker and worker.
 import { createRuntime } from "waffle";
-import { BrowserProcessBroker } from "waffle/browser/process-broker";
+import { BrowserProcessBroker } from "waffle/adapter/host";
 import { prepareProgram } from "../../src/assets.ts";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { startRun } from "../src/runner";
@@ -238,7 +238,7 @@ async function run() {
   const entry = query.get("entry") ?? "browser-guest.ts";
   const fixture = query.has("oxc") ? "/" : FIXTURE;
   const runtime = createRuntime({
-    filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", location.href) },
+    filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) },
     memoryGroups: BUN_MEMORY_GROUP_POLICY,
   });
   await installFixtureTree(runtime.filesystem, fixture, entries, path => bytes(fixtureFileUrl(path)));

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { SpawnRequest } from "waffle/proc/types";
+import type { SpawnRequest } from "waffle/adapter/host";
 import { bunRuntimeProcFixture, bunRuntimeProcScenarios } from "./bun-runtime-proc-fixtures";
 
 for (const scenario of bunRuntimeProcScenarios) test(`external generic root fixture ${scenario.name} retains requests, fds and blocking job status checks`, () => {

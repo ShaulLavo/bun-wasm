@@ -1,4 +1,4 @@
-import { checkedProcessCwd } from "waffle/proc/types";
+import { checkedProcessCwd } from "waffle/adapter/host";
 
 export interface PackagePhase {
   readonly name: string;

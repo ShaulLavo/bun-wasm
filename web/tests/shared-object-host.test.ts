@@ -8,12 +8,13 @@ import { bunLauncher } from "../src/bun-launcher";
 import { installBunSharedObjects } from "../../src/shared-objects";
 import { processRuntimeFixture } from "./process-runtime-fixture";
 import { networkPathScopeFixture, socketDirectoryFixture } from "./socket-runtime-fixture";
-import type { RuntimeProcessContext, ProcessService } from "waffle";
+import type { RuntimeProcessContext } from "waffle/adapter/host";
+import type { ProcessService } from "waffle";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
 import type { RunRequest } from "../src/bun-executor";
 import type { SharedObjects } from "../src/shared-objects/protocol";
-import { memoryViews } from "waffle/core/memory-views";
-import { outcomeWord } from "waffle/proc/outcome";
+import { memoryViews } from "waffle/adapter/worker";
+import { outcomeWord } from "waffle/adapter/host";
 import { isWasmMemoryBuffer, transferArrayBuffers } from "../src/buffer-transfer";
 import { createScriptEvaluation } from "../src/script-evaluation.ts";
 

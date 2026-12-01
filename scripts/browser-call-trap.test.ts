@@ -4,7 +4,7 @@ import { withAdmission } from "./goals-matrix/scope-fixture";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
-import { memoryViews } from "waffle/core/memory-views";
+import { memoryViews } from "waffle/adapter/worker";
 import { prepareProgram } from "../src/assets.ts";
 import { programCoreMemoryLimits, recordProgramMemory } from "../src/program-memory.ts";
 import type { EngineHostOptions } from "../web/src/engine-host.js";

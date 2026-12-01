@@ -1,1 +1,1 @@
-export * from "waffle/browser/net/protocol";
+export * from "waffle/adapter/net";

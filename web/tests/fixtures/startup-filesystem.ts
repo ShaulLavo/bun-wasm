@@ -1,5 +1,7 @@
-import { SharedFilesystem as Filesystem } from "waffle/browser/shared-fs";
-export * from "waffle/browser/shared-fs";
+import { SharedFilesystem as Filesystem } from "waffle/adapter/host";
+export { UNSAVED_CHANGES_LOST, WORKSPACE_TAKEN_OVER } from "waffle";
+export type { SharedFilesystemState, SharedFilesystemStatus, SharedFilesystemStateObserver } from "waffle";
+export type { ResolvedEntry } from "waffle/workspaces";
 
 const initialParams = new URLSearchParams(location.search);
 if (initialParams.has("takeover-startup") || initialParams.has("wait-startup")) {

@@ -1,7 +1,7 @@
 {
-  "url": "https://registry.npmjs.org/bash-web/-/bash-web-0.0.114.tgz",
-  "sha256": "8d5406f8dbcbf5a95636b31adf06d854699e2f9e07489314bdb7f43af31ac3a4",
-  "bytes": 5890327,
-  "version": "0.0.114",
-  "sourceCommit": "e92c9e5d7bb4b5fb9ea9c8b8471bddfe72170f99"
+  "url": "https://registry.npmjs.org/bash-web/-/bash-web-0.0.115.tgz",
+  "sha256": "bb0165e5a889b71130ae96fdec65920c2f4b65ccc01c89b6d49df726ff504b63",
+  "bytes": 6762833,
+  "version": "0.0.115",
+  "sourceCommit": "e015b8f6a844be199cdc5579dc24826df2c0b7cd"
 }

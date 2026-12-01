@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { PreviewHostExchange, PreviewHostOpen, PreviewHostOutput } from "waffle/browser/preview-host";
+import type { PreviewHostExchange, PreviewHostOpen, PreviewHostOutput } from "waffle/preview";
 import { CookieJar } from "../src/preview-origin/cookie-jar";
 import { PortSession } from "../src/preview-origin/port-session";
 import type { NavigationAnswer, SessionReply } from "../src/preview-origin/protocol";

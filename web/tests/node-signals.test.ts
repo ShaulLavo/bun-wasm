@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createNodeSignalController } from "../scripts/node-signals.ts";
-import { setSignalDisposition, takeSignal, createSignalState } from "waffle/proc/signals";
+import { setSignalDisposition, takeSignal, createSignalState } from "waffle/adapter/host";
 
 for (const signal of [2, 15, 13]) {
   test(`Node root default ${signal} seals typed status before worker teardown`, () => {
@@ -67,7 +67,7 @@ for (const mode of ["raise", "pending-removal", "checkpoint"]) test(`Node ${mode
   const hostUrl = new URL("../scripts/node-process.ts", import.meta.url).href;
   const workerSource = `
     import { parentPort, workerData } from "node:worker_threads";
-    import { workerProcessState } from "waffle/proc/worker-client";
+    import { workerProcessState } from "waffle/adapter/host";
     import { createNodeSignalController } from ${JSON.stringify(controllerUrl)};
     import { createNodeProcess } from ${JSON.stringify(hostUrl)};
     const signals = createNodeSignalController(workerProcessState(workerData.transport).signals);
@@ -88,7 +88,7 @@ for (const mode of ["raise", "pending-removal", "checkpoint"]) test(`Node ${mode
   `;
   const driver = `
     import { Worker } from "node:worker_threads";
-    import { createWorkerProcessTransport, workerProcessState } from "waffle/proc/worker-client";
+    import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
     import { createNodeSignalController } from ${JSON.stringify(controllerUrl)};
     const transport = createWorkerProcessTransport();
     const signals = createNodeSignalController(workerProcessState(transport).signals);

@@ -17,7 +17,7 @@ function summary(result: BunRunResult) {
 
 async function scenarios() {
   // The documented example, line for line apart from `asset`.
-  const runtime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "/fs-worker.js" } });
   await installBunAdapters(runtime, { workerUrl, notificationWorkerUrl, asset });
   const { exitCode, stdout } = await runBun(runtime, ["-e", "console.log(Bun.version)"]);
 
@@ -58,7 +58,7 @@ async function scenarios() {
   await runtime.dispose();
 
   // Direct tarball downloads trigger network.rewritePackageUrl with kind === "tarball".
-  const rewriteRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  const rewriteRuntime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "/fs-worker.js" } });
   const rewrittenKinds: string[] = [];
   await installBunAdapters(rewriteRuntime, {
     workerUrl,
@@ -85,7 +85,7 @@ async function scenarios() {
   await rewriteRuntime.dispose();
 
   // Cold `bun x` works when Bun is registered only at a custom executable path.
-  const customRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  const customRuntime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "/fs-worker.js" } });
   await installBunAdapters(customRuntime, {
     workerUrl,
     notificationWorkerUrl,
@@ -102,7 +102,7 @@ async function scenarios() {
 
   // Cold `bunx` alias routes its internal install through sibling `bun` (not `bunx install`)
   // and cold `bun x` reads the project's `bunfig.toml` registry without NPM_CONFIG_REGISTRY.
-  const bunxRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  const bunxRuntime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "/fs-worker.js" } });
   await installBunAdapters(bunxRuntime, {
     workerUrl,
     notificationWorkerUrl,
@@ -132,7 +132,7 @@ async function scenarios() {
 
   // Overriding only the core URL via `wasmUrl` must still honor a verified `asset.pm` descriptor.
   const verifiedPm = await (await fetch("/verified-pm.json")).json();
-  const mirrorRuntime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  const mirrorRuntime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "/fs-worker.js" } });
   await installBunAdapters(mirrorRuntime, {
     workerUrl,
     notificationWorkerUrl,
@@ -169,7 +169,7 @@ async function scenarios() {
  * published guest fails here.
  */
 async function publishedDefault() {
-  const runtime = createRuntime({ filesystem: { workerURL: "/fs-worker.js", mode: "memory" } });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "/fs-worker.js" } });
   await installBunAdapters(runtime, { workerUrl, notificationWorkerUrl });
   await runtime.filesystem.mkdirp("/app");
   await runtime.filesystem.writeFile("/app/package.json", JSON.stringify({ name: "published-app" }));

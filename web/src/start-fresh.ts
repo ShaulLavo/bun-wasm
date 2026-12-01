@@ -1,4 +1,4 @@
-import { deleteWorkspace, openIdleWorkspace } from "waffle";
+import { deleteWorkspace, openIdleWorkspace } from "waffle/workspaces";
 import { acquireLockHandle, presenceLockName } from "./workspace-claims";
 
 /** Shown when another tab still holds the workspace; Waffle then deletes nothing. */
@@ -87,12 +87,22 @@ export async function startFresh(
 
   try {
     const selection = { mode: "fast", name } as const;
+    const removeUnreadable = async (): Promise<"deleted" | "missing" | "busy"> => {
+      const removed = await storage.remove(selection);
+      if (typeof removed === "object") return await removed.settled;
+      return removed;
+    };
     let opened: Awaited<ReturnType<typeof openIdleWorkspace>>;
     try { opened = await storage.open(selection); } catch (error) {
       if (!codes(error).includes("INVALID_VFS_FORMAT")) throw error;
-      return await storage.remove(selection);
+      return await removeUnreadable();
     }
-    if (typeof opened === "string") return opened;
+    if (opened === "busy" || opened === "missing") return opened;
+    if (opened === "exists") return "readable";
+    if ("status" in opened && opened.status === "unreadable") {
+      if (!codes(opened.error).includes("INVALID_VFS_FORMAT")) throw opened.error;
+      return await removeUnreadable();
+    }
     await opened.close();
     return "readable";
   } finally {

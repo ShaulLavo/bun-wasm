@@ -1,7 +1,7 @@
-import { PersistentBackend } from "waffle/fs/persistent";
-import { IndexedDBStorage } from "waffle/fs/indexeddb";
-import { OpfsStorage } from "waffle/fs/opfs";
-import type { StorageBackend, PersistenceBatch } from "waffle/fs/storage";
+import { PersistentBackend } from "../node_modules/waffle/fs/persistent.ts";
+import { IndexedDBStorage } from "../node_modules/waffle/fs/indexeddb.ts";
+import { OpfsStorage } from "../node_modules/waffle/fs/opfs.ts";
+import type { StorageBackend, PersistenceBatch } from "waffle/adapter/host";
 import corpus from "./fixtures/persistence-corpus.json";
 import { runStorageTests, storageTests } from "waffle/testing/storage-browser";
 import { runOpfsStorageTests, opfsStorageTests } from "waffle/testing/opfs-storage-browser";

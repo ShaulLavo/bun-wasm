@@ -2,15 +2,16 @@ import { pairedEngineKinds } from "../../src/engine-kind.ts";
 // Bun's composition over the page runtime's process service. The service owns admission,
 // supervision, descriptors, signals and worker lifetimes; this adds Bun's engine programs, the
 // run that roots a process tree. Executable resolution belongs to the guest and its PATH.
-import type { ProcessExit } from "waffle/proc";
-import { checkedSignal } from "waffle/proc/types";
-import type { SignalTransport } from "waffle/proc/signals";
-import type { ProcessService, RuntimeSupervisor, MemoryDeclaration, SharedControlGrant } from "waffle";
-import type { RootMemoryGroupMember } from "waffle/runtime";
-import type { SharedLinkPlan } from "waffle/link";
+import type { ProcessExit, SharedControlGrant } from "waffle/adapter/host";
+import { checkedSignal } from "waffle/adapter/host";
+import type { SignalTransport } from "waffle/adapter/host";
+import type { ProcessService, MemoryDeclaration } from "waffle";
+import type { RuntimeSupervisor } from "waffle/adapter/host";
+import type { RootMemoryGroupMember } from "waffle/adapter/host";
+import type { SharedLinkPlan } from "waffle/adapter/host";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
-import type { WorkerProcessMessage, WorkerProcessTransport } from "waffle/proc/worker-client";
-import type { FilesystemIdentity } from "waffle/fs";
+import type { WorkerProcessMessage, WorkerProcessTransport } from "waffle/adapter/host";
+import type { FilesystemIdentity } from "waffle/adapter/host";
 import { bunLauncher, preview1Launcher, siblingWorkerUrl, type Preview1LauncherOptions } from "./bun-launcher.js";
 import type { BunNetworkOptions } from "./net/helper.js";
 import type { Engine } from "./bun-executor.js";
@@ -80,7 +81,7 @@ export class SubprocessBroker {
   /** Roots this run's process tree at a worker the page started with `transport`. */
   async adoptRuntimeRoot(transport: WorkerProcessTransport, memory: readonly MemoryDeclaration[] | "group", cancelled?: () => boolean): Promise<SharedControlGrant | undefined> {
     if (this.disposed) throw new Error("Process broker is disposed");
-    const { workerProcessState } = await import("waffle/proc/worker-client");
+    const { workerProcessState } = await import("./lazy-worker-process.js");
     const state = workerProcessState(transport);
     this.root = { pid: state.pid, job: state.job, ...state.signals };
     const service = await this.processService();

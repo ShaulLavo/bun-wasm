@@ -1,5 +1,5 @@
-import { claimOutcome, outcomeWord, readOutcome } from "waffle/proc/outcome";
-import { createSignalState, requestSignal, signalPending, type SignalTransport } from "waffle/proc/signals";
+import { claimOutcome, outcomeWord, readOutcome } from "waffle/adapter/host";
+import { createSignalState, requestSignal, signalPending, type SignalTransport } from "waffle/adapter/host";
 const NativeSharedBuffer = SharedArrayBuffer;
 const nativeHasInstance = Function.prototype[Symbol.hasInstance];
 const nativeApply = Reflect.apply;

@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { createFilesystemConnection } from "waffle/fs";
+import { createFilesystemConnection } from "waffle/adapter/host";
 import { workerControlFixture } from "./worker-control-fixture";
 import { processRuntimeFixture } from "./process-runtime-fixture";
 import { networkPathScopeFixture, socketDirectoryFixture } from "./socket-runtime-fixture";
-import { outcomeWord } from "waffle/proc/outcome";
-import type { ProcessService, RuntimeProcessContext } from "waffle";
+import { outcomeWord } from "waffle/adapter/host";
+import type { ProcessService } from "waffle";
+import type { RuntimeProcessContext } from "waffle/adapter/host";
 import { bunLauncher, preview1Launcher } from "../src/bun-launcher";
 import { createBunExecutor, type RunRequest } from "../src/bun-executor";
 import { runtimeRelay } from "../src/net/relay";
@@ -13,7 +14,7 @@ import { retainedMemorySnapshots } from "../src/memory-telemetry";
 import * as memoryTelemetry from "../src/memory-telemetry";
 
 // Only the launch request is under test; the real service and ABI are covered elsewhere.
-interface Launch { workerUrl: string; memoryGroup?: unknown; request: Record<string, any>; network?: { connection: Record<string, unknown>; dispose(): void }; cleanup?(): void | Promise<void>; executableName?(name: string): string }
+interface Launch { worker: string; memoryGroup?: unknown; request: Record<string, any>; network?: { connection: Record<string, unknown>; dispose(): void }; cleanup?(): void | Promise<void>; executableName?(name: string): string }
 const activeCleanups: Array<() => void | Promise<void>> = [];
 function service(launches: Launch[]): ProcessService {
   return { networkPathScope: networkPathScopeFixture, launchWorker(_context: unknown, options: Launch) { launches.push(options); if (options.cleanup) activeCleanups.push(options.cleanup); return { terminate() {} }; } } as unknown as ProcessService;
@@ -50,7 +51,7 @@ const workerUrls = ["./worker.js", "worker.js", "https://cdn.test/assets/worker.
 for (const workerUrl of workerUrls) for (const engine of ["quickjs", "jsc", "browser"] as const) {
   test(`${engine} with worker URL ${workerUrl} passes it unchanged and caches nothing`, async () => {
     const launched = await launch(engine, workerUrl);
-    expect(launched.workerUrl).toBe(workerUrl);
+    expect(launched.worker).toBe(workerUrl);
     expect(launched.request).toMatchObject({ engine, adapter: "bun", args: ["bun", "-e", "0"], env: { A: "1", PWD: "/work", BUNWASM_EXEC_PATH: "/bin/bun" } });
     expect(launched.request).not.toHaveProperty("moduleCache");
     launched.cleanup!();
@@ -72,7 +73,7 @@ for (const [workerUrl, expected] of [
 ] as const) test(`preview1 worker is a sibling of ${workerUrl}`, async () => {
   const launches: Launch[] = [];
   await preview1Launcher({ workerUrl })(context, service(launches));
-  expect(launches[0]!.workerUrl).toBe(expected);
+  expect(launches[0]!.worker).toBe(expected);
   expect(launches[0]!.request).toMatchObject({ module, args: ["bun", "-e", "0"], env: { A: "1", PWD: "/work" } });
 });
 

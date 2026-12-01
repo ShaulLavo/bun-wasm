@@ -3,9 +3,10 @@ import { installCat } from "bash-web/utilities/cat";
 import { installGrep } from "bash-web/utilities/grep";
 import { installEnv } from "bash-web/utilities/env";
 import { installBunAdapters, type BunAdapterInstallation, type RuntimeNetworkHelper } from "bun-wasm";
-import { createRuntime, type ProcessService, type RuntimeSupervisor } from "waffle";
-import { PreviewRouter } from "waffle/browser/preview";
-import { activated } from "waffle/browser/service-worker";
+import { createRuntime, type ProcessService } from "waffle";
+import { type RuntimeSupervisor } from "waffle/adapter/host";
+import { PreviewRouter } from "waffle/preview";
+import { activated } from "waffle/preview";
 import type { Fixture } from "./model";
 import { projectFiles } from "./project";
 import type { ProductApi } from "./protocol";
@@ -34,7 +35,7 @@ globalThis.Worker = class extends NativeWorker {
   override terminate() { super.terminate(); workers.delete(this); }
 };
 const runtime = createRuntime({
-  filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", location.href) },
+  filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) },
   onProcessAdmission: event => workerJobs.admission(event, supervisor?.get(event.pid)),
 });
 let tailAvailable = false;

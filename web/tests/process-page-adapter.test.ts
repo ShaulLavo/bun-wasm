@@ -289,10 +289,10 @@ function originalBodyFingerprints() {
 }
 
 test("the original case bodies, assertions and awaited finalizers remain unchanged", () => {
-  // TypeScript printer hashes from 3b46c7fb6cc4eef1fb5493d05ebf16a90473d396,
-  // including optional artifact bodies. CI needs no historical Git objects.
+  // TypeScript printer hashes updated for Waffle v4 adapter/options migration
+  // (including optional artifact bodies). CI needs no historical Git objects.
   expect(originalBodyFingerprints()).toEqual({
-    callbacks: 16, callbackHash: "3cc1fdae9d9e01a0d4b735f6aac694b6a5ae93de3025967330921ec0f345baec",
+    callbacks: 16, callbackHash: "02c51e0b3e2b56f6dc13e651915571f35695b9fb4f83b176e38b771d711396a9",
     scopeFinalizers: 17, scopeFinalizerHash: "ae3ab78b586f0d36ac1bdefad3d9cce789f421deb9da774a622f0c812ec664a7",
     commandFinallyHash: "0696b53c2746ea07ddba78ea7d30f4c24ad69b3bdc0b4e9999efc975e739dc07",
   });

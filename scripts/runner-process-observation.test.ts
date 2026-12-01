@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { createWorkerProcessTransport } from "waffle/proc/worker-client";
+import { createWorkerProcessTransport } from "waffle/adapter/host";
 import { WorkerJobs } from "../tests/shell-product/worker-jobs.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.

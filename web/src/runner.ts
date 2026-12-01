@@ -15,13 +15,13 @@ import { SubprocessBroker, type ExecutableRegistration } from "./subprocess-brok
 import { siblingWorkerUrl, type Preview1LauncherOptions } from "./bun-launcher.js";
 import { entryAssetUrl } from "./entry-assets.js";
 import { PAGE_INSTALL_ENV } from "./install-cache.js";
-import { createNotificationBridge, type NotificationBridge } from "waffle/browser/notification-relay";
-import { createPreview1Network } from "waffle/browser/preview1-network";
+import { createNotificationBridge, type NotificationBridge } from "waffle/adapter/host";
+import { createPreview1Network } from "waffle/adapter/host";
 import { isPmCommand, isToolCommand } from "./tool-command";
 import { ENGINE_BIN, bunEnvironment, engineEnvironment } from "../../src/executable-paths.js";
-import { claimOutcome, type OutcomeWord } from "waffle/proc/outcome";
-import { captureNativeReturn, captureProcessObserver, type ProcessObserver } from "waffle/proc/observation";
-import { waitStatus } from "waffle/proc/wait-status";
+import { claimOutcome, type OutcomeWord } from "waffle/adapter/host";
+import { captureNativeReturn, captureProcessObserver, type ProcessObserver } from "waffle/adapter/host";
+import { waitStatus } from "waffle/adapter/host";
 import { installLookupServer } from "./net/lookup.js";
 import { runtimeRelay } from "./net/relay.js";
 import type { Engine, RunRequest, WorkerMessage } from "./bun-executor";
@@ -188,7 +188,7 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
   // The runtime exists only on an isolated page, so every run roots a process tree. The root
   // worker, its children and the shell all spawn through the same service; its transport and
   // client chunks load on first use rather than with the page.
-  const filesystemIdentity = (options.runtimeProcess?.data as { filesystem?: import("waffle/fs").FilesystemIdentity } | undefined)?.filesystem;
+  const filesystemIdentity = (options.runtimeProcess?.data as { filesystem?: import("waffle/adapter/host").FilesystemIdentity } | undefined)?.filesystem;
   const pid = options.runtime.identities.pid(), job = options.runtime.identities.job();
   const memoryTelemetryId = crypto.randomUUID();
   const workerUrl = entryAssetUrl(options.moduleScope ? `${MODULE_SCOPE}worker.js` : "./worker.js").href;
@@ -440,7 +440,7 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
   void (async () => {
     if (finished || options.runtime.disposed) return;
     // Acquisition remains owned even if completion or page disposal wins before it returns.
-    const { workerProcessState, createWorkerProcessTransport } = await import("waffle/proc/worker-client");
+    const { workerProcessState, createWorkerProcessTransport } = await import("./lazy-worker-process.js");
     if (finished || options.runtime.disposed) return;
     const transport = request.runtimeProcess ??= createWorkerProcessTransport({ pid, job, identity: options.runtime.identities.buffer });
     rootObserver = captureProcessObserver(transport);

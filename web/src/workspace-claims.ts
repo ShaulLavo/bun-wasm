@@ -1,5 +1,5 @@
 import type { Runtime } from "waffle";
-import { FilesystemClient } from "waffle/fs/client";
+import { FilesystemClient } from "waffle/adapter/host";
 export { acquireLockHandle, presenceLockName, raceAbort, type LockHandle } from "./web-locks";
 import { acquireLockHandle, raceAbort } from "./web-locks";
 

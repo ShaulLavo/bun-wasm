@@ -1,10 +1,11 @@
 import { installBunAdapters, loadBunWasm, ENGINE_BIN } from "bun-wasm";
 import { createRuntime, type Runtime, type ProcessService } from "waffle";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { createProcessFilesystemIdentity } from "waffle/fs";
-import { PipePublicationRegistry } from "waffle/proc/pipes";
-import { createWorkerProcessTransport, WorkerProcessClient, workerProcessState } from "waffle/proc/worker-client";
-import { createRuntimeTerminalCodec } from "waffle/browser/runtime-terminals";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { createProcessFilesystemIdentity } from "waffle/adapter/host";
+import { PipePublicationRegistry } from "waffle/adapter/host";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
 
 const NativeWorker = globalThis.Worker;
 const workers = new Set<Worker>();
@@ -50,7 +51,7 @@ async function run() {
   check(crossOriginIsolated, "cross-origin isolated fixture");
   let stdout = "", stderr = "";
   const decoder = new TextDecoder();
-  runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", location.href) } });
+  runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
   try {
     const asset = { url: new URL("./bun.wasm", location.href).href, bytes: 15398503,
       sha256: "24bd79657c033294298565597ce1d60b4640d77756b53bae84abd1bf908add56",

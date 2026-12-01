@@ -1,6 +1,7 @@
 import { bytes } from "waffle";
-import { PipePublicationRegistry } from "waffle/proc/pipes";
-import { workerProcessState, type WorkerProcessTransport } from "waffle/proc/worker-client";
+import { PipePublicationRegistry } from "waffle/adapter/host";
+import { workerProcessState } from "waffle/adapter/host";
+import { type WorkerProcessTransport } from "waffle/adapter/worker";
 import { fixtureReservations } from "../../tests/helpers/process-reservations.ts";
 
 /** Real control admission for isolated bootstrap tests, without inventing a worker grant. */

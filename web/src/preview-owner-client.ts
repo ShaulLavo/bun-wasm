@@ -1,4 +1,4 @@
-import type { PreviewHostAuthorization, PreviewHostDispatcher, PreviewHostExchange, PreviewHostInput } from "waffle/browser/preview-host";
+import type { PreviewHostAuthorization, PreviewHostDispatcher, PreviewHostExchange, PreviewHostInput } from "waffle/preview";
 import { encode, MAX_EXCHANGES, MAX_FRAME, OWNER_PATH, ownerFrame, type HostFrame, type OwnerFrame } from "./preview-owner-protocol";
 
 export class PreviewCleanupError extends AggregateError {

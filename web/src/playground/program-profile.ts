@@ -1,5 +1,6 @@
-import type { GuestLauncher, Runtime } from "waffle";
-import { FilesystemClient } from "waffle/fs/client";
+import type { GuestLauncher } from "waffle/programs";
+import type { Runtime } from "waffle";
+import { FilesystemClient } from "waffle/adapter/host";
 import { isSharedGroupCore, pairedEngines, type Engine } from "../../../src/engine-kind";
 import { projectTemplate } from "./project-templates";
 import { ENGINE_BIN } from "../../../src/executable-paths";

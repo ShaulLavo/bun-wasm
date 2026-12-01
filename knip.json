@@ -177,7 +177,8 @@
         "tests/**/*.{ts,mjs,js}"
       ],
       "ignoreDependencies": [
-        "waffle-base"
+        "@waffle-os/base",
+        "@waffle-os/runtime"
       ]
     },
     "site": {

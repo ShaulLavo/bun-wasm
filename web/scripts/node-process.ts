@@ -1,15 +1,16 @@
-import { readOutcome } from "waffle/proc/outcome";
+import { readOutcome } from "waffle/adapter/host";
 import { closeSync, constants, fdatasyncSync, fstatSync, fsyncSync, ftruncateSync, futimesSync, openSync, readSync, writeSync } from "node:fs";
 import { threadId } from "node:worker_threads";
-import { DescriptorTable, OpenDescription, type Stream } from "waffle/core/descriptors";
-import { installNodeWasiDescriptors, nodeWasiDescriptor, type NodeWasiImports } from "waffle/proc/node-wasi";
-import { ProcessErrno, ProcessError } from "waffle/proc/types";
-import { MemFS } from "waffle/fs/memory";
-import { memoryViews } from "waffle/core/memory-views";
-import { ProcessABI, ProcessSignalExit } from "waffle/proc/abi";
-import { WorkerProcessClient, type WorkerDescriptorCodec, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/proc/worker-client";
-import { WorkerPipeHost } from "waffle/proc/worker-pipes";
-import type { PipePublicationRegistryHandle } from "waffle/proc/pipes";
+import { DescriptorTable, OpenDescription, type Stream } from "waffle/adapter/worker";
+import { installNodeWasiDescriptors, nodeWasiDescriptor, type NodeWasiImports } from "waffle/adapter/node";
+import { ProcessErrno, ProcessError } from "waffle/adapter/host";
+import { MemFS } from "waffle/adapter/worker";
+import { memoryViews } from "waffle/adapter/worker";
+import { ProcessABI, ProcessSignalExit } from "waffle/adapter/worker";
+import { WorkerProcessClient, type WorkerDescriptorCodec } from "waffle/adapter/worker";
+import { type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
+import { WorkerPipeHost } from "waffle/adapter/host";
+import type { PipePublicationRegistryHandle } from "waffle/adapter/host";
 import { HOST_CALL_FD, installHostSlotsViaImport, type SlotImpls } from "../src/net/trampoline.ts";
 import { writeStdio } from "./node-stdio.ts";
 import { createNodeSignalController } from "./node-signals.ts";
@@ -17,7 +18,7 @@ import { installNodeLinks, type NodeLinks, type NodeOpenedFile, type NodePermiss
 import { nodePathProbe } from "./node-probe.ts";
 import type { EngineNet } from "../src/net/host.ts";
 
-export type { NodeWasiImports } from "waffle/proc/node-wasi";
+export type { NodeWasiImports } from "waffle/adapter/node";
 
 type HostCall = (slot: number, a: number, b: number, c: number, d: number) => number;
 const RIGHT_FD_DATASYNC = 1n << 0n;

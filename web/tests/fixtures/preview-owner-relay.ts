@@ -1,6 +1,6 @@
 import { connect } from "node:net";
-import { createPreviewHostRelay } from "waffle/browser/preview-host";
-import type { PreviewServer } from "waffle/browser/preview";
+import { createPreviewHostRelay } from "waffle/preview";
+import type { PreviewServer } from "waffle/preview";
 import type { OwnerBinding } from "../../src/preview-owner-client";
 
 const originPorts = new Map<string, Map<string, number>>();

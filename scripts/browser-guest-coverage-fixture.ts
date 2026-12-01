@@ -36,7 +36,7 @@ export async function coverageFixture(cleanup: Set<string>, selection: BrowserGu
   fixtureFile(out, "site/sandbox/engine-builds.json", JSON.stringify({ "bun-browser.wasm": hash(wasm) }));
   for (const name of ["main.js", "sw.js", "worker.js", "fs-worker.js", "notification-worker.js", "preview1-worker.js"]) fixtureFile(site, name, "fixture, never executed");
   for (const name of ["shell-engine.wasm", "env.wasm"]) fixtureFile(site, "programs/" + name, wasm);
-  const { basePrograms }: typeof import("waffle-base") = await import(Bun.resolveSync("waffle-base", join(root, "web")));
+  const { basePrograms }: typeof import("@waffle-os/base") = await import(Bun.resolveSync("@waffle-os/base", join(root, "web")));
   for (const program of basePrograms) {
     if (!program.wasm) continue;
     const path = fileURLToPath(program.wasm), family = basename(resolve(dirname(path), ".."));

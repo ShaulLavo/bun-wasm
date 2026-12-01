@@ -5,7 +5,7 @@ import { cliShimFixture } from "./cli-shim-fixture.ts";
 import { preview1SignalClockGuest } from "./engine-interruption-preview1.ts";
 import { runtimeProcFixture, runtimeProcJobWaitFixture } from "./runtime-proc-fixtures.ts";
 import { expect, test } from "bun:test";
-import { createSignalState, publishSignal, setSignalDisposition, signalDisposition, takeSignal } from "waffle/proc/signals";
+import { createSignalState, publishSignal, setSignalDisposition, signalDisposition, takeSignal } from "waffle/adapter/host";
 import { processFixture, processFixtureModes, type ProcessFixture } from "./process-fixtures";
 
 test.each(processFixtureModes)("original preview1 %s fixture validates without toolchains", mode => {

@@ -1,6 +1,8 @@
 import type { Runtime } from "waffle";
-import { fileTimeMs } from "waffle/core/filesystem";
-import type { Node } from "waffle/fs/memory";
+import { fileTimeMs } from "waffle/adapter/host";
+import type { MemFS } from "waffle/adapter/worker";
+
+type Node = NonNullable<ReturnType<MemFS["lookup"]>>;
 
 type Entry = NonNullable<Awaited<ReturnType<Runtime["filesystem"]["lookup"]>>>;
 

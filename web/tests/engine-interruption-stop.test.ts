@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { captureNativeReturn, captureProcessObserver } from "waffle/proc/observation";
-import { claimOutcome } from "waffle/proc/outcome";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/proc/worker-client";
+import { captureNativeReturn, captureProcessObserver } from "waffle/adapter/host";
+import { claimOutcome } from "waffle/adapter/host";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { CooperativeWorkerStop } from "./engine-interruption-stop";
 
 function fixture() {

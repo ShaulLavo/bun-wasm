@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
-import { createRuntime, type ProgramDefinition, type RuntimeProcessContext } from "waffle";
-import type { HostLauncher } from "waffle/runtime";
-import { DescriptorTable, type Stream } from "waffle/core/descriptors";
+import { createRuntime } from "waffle";
+import { type ProgramDefinition } from "waffle/programs";
+import { type RuntimeProcessContext } from "waffle/adapter/host";
+import type { HostLauncher } from "waffle/adapter/host";
+import { DescriptorTable, type Stream } from "waffle/adapter/worker";
 import { createProgramShell } from "./fixtures/program-shell.js";
-import { createRuntimeTerminalCodec } from "waffle/browser/runtime-terminals";
-import { createWorkerPipeCodec } from "waffle/proc/worker-pipes";
+import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
+import { createWorkerPipeCodec } from "waffle/adapter/worker";
 import { installBunAdapters } from "../../src/bun-adapter.js";
 import { PACKAGE_ADAPTER, PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.js";
 import { guest } from "../../scripts/fixtures/shared-objects/executor-guest.js";
@@ -54,7 +56,7 @@ type Registration = "package" | "playground" | "broker";
 type Installation = { dispose(): void };
 
 async function using(mode: string, run: (f: Fixture) => Promise<void>, held = false, registration: Registration = "package") {
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL(import.meta.resolve("waffle/browser/fs-worker")) } });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const tables: DescriptorTable[] = [];
   const remove: Array<() => void> = [];
   const installations: Installation[] = [];
@@ -197,7 +199,7 @@ async function setup({ runtime, tables, remove, mode, held, gate, installations,
   installed = await registerConsumer(owner, registration);
   installations.push(installed);
   remove.push(runtime.registerAdapter("caller", (context, service) => service.launchWorker<Request>(context, {
-    workerUrl, request: { module: context.module, engine: "quickjs", slots: "off", net: null, trace: false, mode, args: context.request.argv, env: context.request.env },
+    worker: workerUrl, request: { module: context.module, engine: "quickjs", slots: "off", net: null, trace: false, mode, args: context.request.argv, env: context.request.env },
     onMessage(message) { observations.push(message); },
   })));
   remove.push(runtime.registerProgram("/caller", { module, adapter: "caller", cooperative: true }));
@@ -269,7 +271,7 @@ for (const registration of ["playground", "broker"] as const) {
 
 for (const registration of ["playground", "broker"] as const) {
   test(`${registration} marker conflict rolls back registrations and permits a fresh install`, async () => {
-    const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL(import.meta.resolve("waffle/browser/fs-worker")) } });
+    const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
     try {
       await runtime.filesystem.mkdirp("/.bun-wasm");
       await runtime.filesystem.writeFile(PACKAGE_CONTINUATION, "foreign marker");

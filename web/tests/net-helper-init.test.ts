@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { NetHost } from "waffle/browser/net/host";
-import { AGAIN, ERROR, type NetRequest } from "waffle/browser/net/protocol";
-import { createRing } from "waffle/browser/net/ring";
+import { NetHost } from "waffle/adapter/net";
+import { AGAIN, ERROR, type NetRequest } from "waffle/adapter/net";
+import { createRing } from "waffle/adapter/net";
 
 async function changed(read: () => Uint8Array | number, failed: () => Error | undefined) {
   for (let turn = 0; turn < 100; turn++) {

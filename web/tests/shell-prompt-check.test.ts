@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Runtime } from "waffle";
 import { createContext, runInContext } from "node:vm";
-import { MemFS } from "waffle/fs/memory";
+import { MemFS } from "waffle/adapter/worker";
 import { pageEntry } from "./page-entry";
 import { createPrompt, type PromptContext } from "bash-web/prompt";
 import { importPromptRepository, promptRepositoryFixtures, type PromptRepositoryFixture } from "./shell-prompt-fixture";

@@ -1,4 +1,4 @@
-import { FilesystemClient, type FilesystemCompletion } from "waffle/fs/client";
+import { FilesystemClient, type FilesystemCompletion } from "waffle/adapter/host";
 import type { Runtime } from "waffle";
 
 declare const playground: { fs?: Pick<Runtime["filesystem"], "fork"> };

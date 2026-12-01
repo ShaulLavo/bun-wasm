@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { Worker } from "node:worker_threads";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { captureProcessObserver } from "waffle/proc/observation";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { captureProcessObserver } from "waffle/adapter/host";
 import { NodeProcessBroker } from "../scripts/node-spawn.ts";
 
 class OwnedWorker extends Worker {

@@ -2,15 +2,9 @@
 // shell) puts a Waffle terminal session context and its input buffer in each child's spawn metadata;
 // Bun attaches them so that its stdin reads the foreground job's keys. stdout and stderr keep
 // Waffle's default host output. Without the metadata, stdin keeps its ordinary end-of-file.
-import type { Stream } from "waffle/core/descriptors";
-import {
-  attachTerminal,
-  attachTerminalInput,
-  createTerminalInputPolicy,
-  terminalControls,
-  type TerminalContext,
-} from "waffle/browser/runtime-terminals";
-import type { RuntimeWorkerRequest } from "waffle/browser/worker";
+import type { Stream } from "waffle/adapter/worker";
+import { attachTerminal, attachTerminalInput, createTerminalInputPolicy, terminalControls, type TerminalContext } from "waffle/adapter/worker";
+import type { RuntimeWorkerRequest } from "waffle/adapter/worker";
 
 interface TerminalMetadata {
   readonly terminalContext: TerminalContext;

@@ -1,20 +1,20 @@
 import { fixtureReservations } from "../../tests/helpers/process-reservations.ts";
-const { createRuntimeNetwork }: typeof import("../../node_modules/waffle/browser/net/runtime.ts") = await import(
-  new URL("./browser/net/runtime.ts", import.meta.resolve("waffle/package.json")).href
-);
-import { BrowserProcessBroker } from "waffle/browser/process-broker";
-import { MemoryBackend } from "waffle/fs/backend";
-import { FilesystemService } from "waffle/fs/service";
-import { createFilesystemConnection, FilesystemError } from "waffle/fs/protocol";
-import { MemFS } from "waffle/fs/memory";
-import { connectFilesystemIdentity, createFilesystemIdentity, type FilesystemIdentity } from "waffle/fs";
-import { ExecutableRegistry } from "waffle/proc/registry";
-import { ProcessIdentityAllocator } from "waffle/proc/identity";
-import { ProcessTable } from "waffle/proc/table";
-import { compileInterruptible } from "waffle/interrupt/loader";
+import { createRuntimeNetwork } from "waffle/adapter/net";
+import { BrowserProcessBroker } from "waffle/adapter/host";
+import { MemoryBackend } from "waffle/adapter/host";
+import { FilesystemService } from "waffle/adapter/host";
+import { createFilesystemConnection, FilesystemError } from "waffle/adapter/host";
+import { MemFS } from "waffle/adapter/worker";
+import { connectFilesystemIdentity, createFilesystemIdentity, type FilesystemIdentity } from "waffle/adapter/host";
+import { ExecutableRegistry } from "waffle/adapter/host";
+import { ProcessIdentityAllocator } from "waffle/adapter/host";
+import { ProcessTable } from "waffle/adapter/host";
+import { compileInterruptible } from "waffle/testing/interrupt";
 import { getVfsDescriptor } from "waffle";
-import { createProcessIdentity } from "waffle/browser/process-context";
-import type { GuestLauncher, ProcessService, RuntimeFilesystem, RuntimeConsumer } from "waffle";
+import { createProcessIdentity } from "waffle/adapter/host";
+import type { GuestLauncher } from "waffle/programs";
+import type { ProcessService, RuntimeFilesystem } from "waffle";
+import type { RuntimeConsumer } from "waffle/adapter/host";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
 
 /** Process-service fixture with injected filesystem and activation barriers.
@@ -22,15 +22,17 @@ import type { ProcessRuntime } from "../../src/process-runtime.js";
  * hook. The last borrower disposes that owner; no persistent storage or browser cache is used.
  */
 export function processRuntimeFixture(overrides: Partial<RuntimeFilesystem>, options: {
-  activate?: () => Promise<typeof import("waffle/proc")>;
+  activate?: () => Promise<typeof import("../../node_modules/waffle/proc/index.ts")>;
   sharedMemory?: ProcessRuntime["sharedMemory"];
 } = {}): ProcessRuntime {
   const unused = (): never => { throw new Error("Unexpected filesystem operation in process-only fixture"); };
   let filesystem: RuntimeFilesystem = {
-    vfs: getVfsDescriptor("memory"), state: { status: "ready" }, workspace: undefined, resolvePath: unused, ownershipLost: false, createIdentity: () => createFilesystemIdentity(), fork: unused, connect: unused,
+    vfs: getVfsDescriptor("memory"), state: { status: "ready" }, workspace: undefined, machineId: undefined,
+    ready: async () => {}, resolvePath: unused, stat: unused, bindRoot: unused, watch: unused,
+    ownershipLost: false, createIdentity: () => createFilesystemIdentity(), fork: unused, connect: unused,
     revoke() {}, reap() {}, async quiesce() {}, drain: unused, flush: unused,
-    lookup: unused, readFile: unused, listFiles: unused, directoryHandle: unused,
-    mkdirp: unused, writeFile: unused, remove: unused, move: unused, ...overrides,
+    lookup: unused, readFile: unused, readText: unused, listFiles: unused, directoryHandle: unused,
+    mkdirp: unused, writeFile: unused, writeFileDurable: unused, remove: unused, move: unused, ...overrides,
   };
   let ownedReservations: ReturnType<typeof fixtureReservations> | undefined;
   const identities = new ProcessIdentityAllocator();

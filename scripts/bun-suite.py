@@ -157,7 +157,7 @@ def runtime_package_provenance():
     consumer = ROOT / "web"
     # Resolve as an ESM import from the consumer, not a require condition or a
     # guessed cache pathname. package.json need not be a public package export.
-    resolver = "import { fileURLToPath } from 'node:url'; console.log(fileURLToPath(import.meta.resolve('waffle/core')));"
+    resolver = "import { fileURLToPath } from 'node:url'; console.log(fileURLToPath(import.meta.resolve('waffle/adapter/node')));"
     try:
         entry = Path(subprocess.check_output(["node", "--input-type=module", "--eval", resolver], cwd=consumer, text=True, stderr=subprocess.PIPE).strip()).resolve()
     except (OSError, subprocess.CalledProcessError) as error:

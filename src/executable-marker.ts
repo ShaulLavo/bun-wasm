@@ -1,4 +1,4 @@
-import type { FilesystemClient } from "waffle/fs/client";
+import type { FilesystemClient } from "waffle/adapter/host";
 
 export class BunWasmExecutableConflictError extends Error {
   readonly code = "BUN_WASM_EXECUTABLE_CONFLICT";

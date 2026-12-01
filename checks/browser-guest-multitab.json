@@ -20,7 +20,6 @@
     "web/src/web-locks.ts",
     "web/src/workspace-claims.ts",
     "web/src/workspace-provision.ts",
-    "web/src/workspace-watch.ts",
     "web/src/browser-programs.ts",
     "web/src/start-fresh.ts",
     "web/src/preview.ts",

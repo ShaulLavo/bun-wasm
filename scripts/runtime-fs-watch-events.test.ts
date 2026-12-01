@@ -4,9 +4,9 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { resourceFrames } from "./resource-frame-source";
-import { GuestWatchTable } from "../web/node_modules/waffle/fs/guest-watch.ts";
+import { GuestWatchTable } from "../web/node_modules/waffle/core/guest-watch.ts";
 import { MemoryBackend } from "../web/node_modules/waffle/fs/backend.ts";
-import { WatchService } from "../web/node_modules/waffle/fs/watch-service.ts";
+import { WatchService } from "../web/node_modules/waffle/fs/watch/watch-service.ts";
 import { FilesystemError } from "../web/node_modules/waffle/core/filesystem.ts";
 import type { WatchBatch } from "../web/node_modules/waffle/fs/watch.ts";
 

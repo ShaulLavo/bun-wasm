@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ProcessSignalExit } from "waffle/proc/abi";
+import { ProcessSignalExit } from "waffle/adapter/worker";
 import { probeCell, probeLength, snapshotProbe } from "./engine-interruption-probe";
 import { assertFatalSleepSync, assertHandledSleepSync, observeProcessPoll, sleepSyncActivityLimit, sleepSyncDurationMs, sleepSyncSignalGuest } from "./engine-interruption-sleep";
 

@@ -1,6 +1,7 @@
-import { controlLoad, controlNotify, controlWait } from "waffle/proc/control";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/proc/worker-client";
-import { requestSignal, setSignalDisposition, takeSignal } from "waffle/proc/signals";
+import { controlLoad, controlNotify, controlWait } from "waffle/adapter/worker";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
+import { requestSignal } from "waffle/adapter/host";
+import { setSignalDisposition, takeSignal } from "waffle/adapter/worker";
 
 const context = self as unknown as DedicatedWorkerGlobalScope;
 const post = context.postMessage.bind(context);

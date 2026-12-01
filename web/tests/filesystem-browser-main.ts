@@ -2,7 +2,7 @@ import { fixtureModule } from "./process-module-fixture.ts";
 import { createRuntime, type RuntimeFilesystem, type Runtime } from "waffle";
 import { startRun } from "../src/runner";
 
-const runtime = createRuntime({ filesystem: { workerURL: new URL("./fs-worker.js", location.href) } });
+const runtime = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
 const fs = runtime.filesystem;
 const decoder = new TextDecoder();
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -59,7 +59,7 @@ try {
     globalThis.Worker = class extends NativeWorker {
       constructor(_url: string | URL, options?: WorkerOptions) { super("./filesystem-browser-failure.js", options); }
     };
-    failed = createRuntime({ filesystem: { workerURL: new URL("./fs-worker.js", location.href) } });
+    failed = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
   } finally { globalThis.Worker = NativeWorker; }
   try {
     const error = await failed!.filesystem.mkdirp("/startup").then(() => undefined, error => error);

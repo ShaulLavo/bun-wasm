@@ -1,16 +1,16 @@
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { controlStore } from "waffle/proc/control";
+import { controlStore } from "waffle/adapter/host";
 // Exercise the actual Node WASI fd table, not a stub that happens to choose different numbers.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { WASI } from "node:wasi";
 import { Worker } from "node:worker_threads";
-import { OpenDescription } from "waffle/core/descriptors";
-import { nodeWasiDescriptor } from "waffle/proc/node-wasi";
-import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/proc/worker-client";
-import type { SpawnRequest } from "waffle/proc/types";
-import { WorkerPipeBroker } from "waffle/proc/worker-pipes";
+import { OpenDescription } from "waffle/adapter/worker";
+import { nodeWasiDescriptor } from "waffle/adapter/node";
+import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/adapter/host";
+import type { SpawnRequest } from "waffle/adapter/host";
+import { WorkerPipeBroker } from "waffle/adapter/node";
 import { createNodeProcess, type NodeWasiImports } from "../../scripts/node-process.ts";
 
 // Original minimal guest with exported memory and an empty _start. Starting Node WASI binds

@@ -66,7 +66,7 @@ async function runCase(mode: unknown) {
   let relay: Awaited<ReturnType<typeof relayOwner>> | undefined;
   let output = "";
   try {
-    const actual = await acquireOwned(owner, shutdown.signal, () => createRuntime({ filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", location.href) } }), runtime => runtime.dispose());
+    const actual = await acquireOwned(owner, shutdown.signal, () => createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } }), runtime => runtime.dispose());
     tracked = trackCaseRuntime(actual);
     const runtime = tracked.runtime;
     runtimeOwner = runtime;

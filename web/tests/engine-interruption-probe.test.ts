@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { WasiExit } from "waffle/core";
+import { WasiExit } from "waffle/adapter/worker";
 import { DefaultSignal } from "../src/default-signal";
-import { ProcessSignalExit } from "waffle/proc/abi";
-import { claimOutcome, outcomeWord, readOutcome } from "waffle/proc/outcome";
-import { RuntimeWorkerSignal } from "waffle/browser/worker";
+import { ProcessSignalExit } from "waffle/adapter/worker";
+import { claimOutcome, outcomeWord, readOutcome } from "waffle/adapter/host";
+import { RuntimeWorkerSignal } from "waffle/adapter/worker";
 import { assertFatalEngineCompletion, assertNativeEngineCompletion, engineInterruptionFailure, observeEngineImports, observePreview1Dequeue, observeEventLoopWait, observedEngineStart, probeCell, probeLength, snapshotProbe, suppressBudgetNotifications } from "./engine-interruption-probe";
 
 function fixture() {

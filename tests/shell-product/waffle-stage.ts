@@ -111,11 +111,18 @@ function installedWaffleEntries(lock: unknown, specifier: string): [string, stri
   const selected: [string, string][] = [];
   for (const [key, entry] of Object.entries(lock.packages)) {
     assert.ok(Array.isArray(entry) && typeof entry[0] === "string", `Invalid installed lock entry ${key}`);
-    const name = /^(waffle(?:-[a-z0-9-]+)?|@waffle\/[a-z0-9-]+|@waffle-os\/runtime)@/.exec(entry[0])?.[1];
+    const name = /^(waffle(?:-[a-z0-9-]+)?|@waffle\/[a-z0-9-]+|@waffle-os\/[a-z0-9-]+)@/.exec(entry[0])?.[1];
     if (name) selected.push([key, name]);
     else assert.ok(!/(?:^|\/)waffle$/.test(key), "Invalid runtime lock identity");
   }
-  assert.deepEqual(selected.filter(([, name]) => name === "waffle" || name === waffleRuntimeName).map(([key]) => key), ["waffle"], "One runtime lock entry");
+  const runtimeEntries = selected.filter(([, name]) => name === "waffle" || name === waffleRuntimeName);
+  const runtimeKeys = runtimeEntries.map(([key]) => key).sort();
+  assert.ok(
+    (runtimeKeys.length === 1 && runtimeKeys[0] === "waffle")
+      || (runtimeKeys.length === 2 && runtimeKeys[0] === waffleRuntimeName && runtimeKeys[1] === "waffle"
+        && Array.isArray(lock.packages[waffleRuntimeName]) && lock.packages[waffleRuntimeName][0] === runtime[0]),
+    "One runtime lock entry",
+  );
   return selected;
 }
 
@@ -123,8 +130,9 @@ async function assertInstalledPackage(directory: string, name: string, selected:
   const metadata: unknown = await Bun.file(join(directory, "package.json")).json();
   assertExactHostInterface(packageHostInterface(metadata, name), provided, name);
   assert.ok(isRecord(metadata) && metadata.name === name, `Installed ${name} identity`);
-  assertWafflePeer(isRecord(metadata.peerDependencies) ? metadata.peerDependencies.waffle : undefined, selected, name);
-  assert.ok(!isRecord(metadata.dependencies) || metadata.dependencies.waffle === undefined, `${name}: published runtime dependency is not placement metadata`);
+  const peer = isRecord(metadata.peerDependencies) ? (metadata.peerDependencies[waffleRuntimeName] ?? metadata.peerDependencies.waffle) : undefined;
+  assertWafflePeer(peer, selected, name);
+  assert.ok(!isRecord(metadata.dependencies) || (metadata.dependencies.waffle === undefined && metadata.dependencies[waffleRuntimeName] === undefined), `${name}: published runtime dependency is not placement metadata`);
   assert.equal(await realpath(join(resolveRuntimePackage(join(directory, "src/index.ts")).path, "package.json")), runtime, "One physical runtime peer");
 }
 

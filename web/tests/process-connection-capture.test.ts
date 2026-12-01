@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createFilesystemIdentity } from "waffle/fs";
+import { createFilesystemIdentity } from "waffle/adapter/host";
 import { bytes, SharedMemoryAdmissionError, type SharedMemorySnapshot } from "waffle";
 import { createProcessConnectionCapture, connectProcessFilesystem, type ConnectionRuntime } from "./process-connection-capture";
 import { createProcessPageSuite } from "./process-page-suite";

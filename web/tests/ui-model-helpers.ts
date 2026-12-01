@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 import { EditorState } from "@codemirror/state";
 import * as stateModule from "@codemirror/state";
 import * as viewModule from "@codemirror/view";
-import { declareModuleMemory, pages, type Runtime, type RuntimeOptions } from "waffle";
-import { MemoryBackend } from "waffle/fs/backend";
-import { FilesystemService } from "waffle/fs/service";
-import { createFilesystemConnection, FilesystemError } from "waffle/fs/protocol";
+import { CommandStdioError, UNSAVED_CHANGES_LOST, VfsError, WORKSPACE_TAKEN_OVER, declareModuleMemory, pages, type FilesystemWatchHandle, type FilesystemWatchOptions, type Runtime, type RuntimeOptions } from "waffle";
+import { MemoryBackend } from "waffle/adapter/host";
+import { FilesystemService } from "waffle/adapter/host";
+import { createFilesystemConnection, FilesystemError } from "waffle/adapter/host";
 import { getVfsDescriptor } from "../src/shared-fs";
 import * as engineLoader from "../src/engine-loader";
 import { profileAsset } from "../src/program-profile";
@@ -49,9 +49,21 @@ export function filesystemFixture() {
   const services: FilesystemService[] = [];
   const ports: MessagePort[] = [];
   const control = { holdWrites: false, checkpoints: 0, beforeWrite: undefined as ((path: string) => void) | undefined };
+  const watchers = new Set<{ path: string; options: FilesystemWatchOptions }>();
   const fs: Runtime["filesystem"] = {
-    vfs: getVfsDescriptor("memory"), ownershipLost: false, workspace: undefined,
+    vfs: getVfsDescriptor("memory"), ownershipLost: false, workspace: undefined, machineId: undefined,
     state: { status: "ready" as const },
+    ready: async () => {}, stat: unsupported, bindRoot: unsupported,
+    watch(path: string, options: FilesystemWatchOptions): FilesystemWatchHandle {
+      const entry = { path, options };
+      watchers.add(entry);
+      return {
+        ready: Promise.resolve(),
+        async rebind() {},
+        async dispose() { watchers.delete(entry); },
+      };
+    },
+    writeFileDurable: unsupported,
     directoryHandle: unsupported, createIdentity: unsupported, connect: unsupported,
     revoke: unsupported, reap: unsupported, quiesce: unsupported, drain: unsupported, move: unsupported,
     async resolvePath(path) {
@@ -75,6 +87,7 @@ export function filesystemFixture() {
     },
     async lookup(path: string): ReturnType<Runtime["filesystem"]["lookup"]> { return directories.has(path) ? { kind: "dir", ino: 0, mtime: 0, ctime: 0, children: new Map() } : files.has(path) ? { kind: "file", ino: 0, mtime: 0, ctime: 0 } : undefined; },
     async readFile(path: string) { return reads.get(path)?.promise ?? (files.has(path) ? new TextEncoder().encode(files.get(path)) : undefined); },
+    async readText(path: string) { const bytes = await fs.readFile(path); return bytes ? new TextDecoder().decode(bytes) : undefined; },
     async listFiles(root = "/") { return Array.from(files.keys()).filter(path => path.startsWith(root)); },
     async writeFile(path: string, contents: string | Uint8Array) {
       const text = typeof contents === "string" ? contents : new TextDecoder().decode(contents);
@@ -150,7 +163,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
   let runtime = { filesystem: filesystem(fixture), disposed: false, dispose: async () => {}, processes: async () => {}, registerAdapter: () => () => {}, registerHostAdapter: () => () => {}, registerProgram: () => () => {} };
   const boundary = {
     ...stateModule, ...viewModule, EditorView: View, EditorState,
-    ...engineLoader, declareModuleMemory, pages,
+    ...engineLoader, CommandStdioError, UNSAVED_CHANGES_LOST, VfsError, WORKSPACE_TAKEN_OVER, getVfsDescriptor, declareModuleMemory, pages,
     FitAddon: class { fit() {} }, Terminal: TerminalFixture,
     createRuntime: (options?: RuntimeOptions) => boundary.onCreateRuntime(options),
     onCreateRuntime: (_options?: RuntimeOptions) => { storageEvents.push("runtime"); return runtime = { ...runtime }; },
@@ -241,7 +254,8 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
   const replacements: Record<string, string[]> = {
     "@codemirror/state": Object.keys(stateModule), "@codemirror/view": Object.keys(viewModule),
     "@xterm/addon-fit": ["FitAddon"], "@xterm/xterm": ["Terminal"],
-    waffle: ["createRuntime", "declareModuleMemory", "pages", "storedWorkspaces", "openIdleWorkspace", "deleteWorkspace"],
+    waffle: ["CommandStdioError", "UNSAVED_CHANGES_LOST", "VfsError", "WORKSPACE_TAKEN_OVER", "getVfsDescriptor", "createRuntime", "declareModuleMemory", "pages"],
+    "waffle/workspaces": ["storedWorkspaces", "openIdleWorkspace", "deleteWorkspace"],
     "browser-programs": ["BrowserPrograms", "ProvisionAbortedError", "ProvisionRollbackError"],
     "workspace-storage": ["WorkspaceStorage"],
     "engine-loader": ["ENGINES", "WasmMissing", "createPmLoader", "createToolsLoader", "engineBuildHint", "engineUnavailable", "isEngine", "loadEngineProgram", "loadWasm", "mb", "registerModuleScope"],

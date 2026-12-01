@@ -125,13 +125,13 @@ test("a clean consumer installs prepared Waffle Node exports without lifecycle s
       assert.equal(alias.createRuntime, scoped.createRuntime);
       const relay = createRequire(require.resolve("@waffle-os/relay"));
       const shell = createRequire(require.resolve("bash-web"));
-      assert.equal(relay.resolve("@waffle-os/runtime"), shell.resolve("waffle"));
+      assert.equal(relay.resolve("@waffle-os/runtime"), shell.resolve("@waffle-os/runtime"));
       assert.equal(typeof (await import("@waffle-os/relay")).createRelayConnect, "function");
       for (const specifier of ${JSON.stringify(specifiers)}) await import(specifier);
       for (const specifier of ${JSON.stringify(browserOnlySpecifiers)}) {
         await assert.rejects(import(specifier), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
       }
-      const { Wasi } = await import("waffle/core");
+      const { Wasi } = await import("waffle/adapter/node");
       const text = value => [value.length].concat(Array.from(new TextEncoder().encode(value)));
       const section = (id, bytes) => [id, bytes.length].concat(bytes);
       const module = new WebAssembly.Module(Uint8Array.from(
@@ -162,8 +162,8 @@ test("browser builds resolve Waffle through the installed consumer package", asy
     const entry = join(root, "web/src/main.ts");
     const installed = resolveRuntimePackage(entry);
     expect(installed.metadata.name).toBe(waffleRuntimeName);
-    expect(installed.source("@waffle-os/runtime/core")).toBe(installed.source("waffle/core"));
-    expect(installed.relativeInput(installed.source("waffle/core"))).toBe("core/index.ts");
+    expect(installed.source("@waffle-os/runtime/adapter/worker")).toBe(installed.source("waffle/adapter/worker"));
+    expect(installed.relativeInput(installed.source("waffle/adapter/worker"))).toBe("adapter/worker.ts");
     const { outdir: _outdir, ...config } = browserBuildConfig([entry], join(scratch, "dist"), { runtimeWorker: true });
     const result = await Bun.build(config);
     if (!result.success) throw new Error(result.logs.map(String).join("\n"));

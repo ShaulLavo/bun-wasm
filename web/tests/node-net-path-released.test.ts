@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createRuntime } from "waffle";
-import { FilesystemClient } from "waffle/fs";
-import type { NetRequest } from "waffle/browser/net/protocol";
+import { FilesystemClient } from "waffle/adapter/host";
+import type { NetRequest } from "waffle/adapter/net";
 import { createRing } from "../src/net/ring";
 import { createBunNetworkHelper, dispatchBunNetwork } from "../src/net/helper";
 
@@ -10,7 +10,7 @@ type Reply = { kind: "net"; req: NetRequest } | { kind: "listening"; path: strin
   | { kind: "error"; error: string };
 
 test("Node adapter uses released Runtime100 socket nodes, streams, half-close and acknowledged unlink", async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", import.meta.resolve("waffle/browser/shared-fs")) } });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const identity = runtime.filesystem.createIdentity();
   const client = new FilesystemClient(runtime.filesystem.connect(identity));
   const ring = createRing();
@@ -52,7 +52,7 @@ test("Node adapter uses released Runtime100 socket nodes, streams, half-close an
 });
 
 test("Node adapter binds and dials an abstract name on the released Runtime network namespace", async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", import.meta.resolve("waffle/browser/shared-fs")) } });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const ring = createRing();
   let helper: ReturnType<typeof createBunNetworkHelper> | undefined;
   let worker: Worker | undefined;

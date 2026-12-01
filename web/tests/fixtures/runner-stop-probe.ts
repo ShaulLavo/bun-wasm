@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createRuntime } from "waffle";
-import { BrowserProcessBroker } from "waffle/browser/process-broker";
-import { FilesystemService, MemoryBackend, type FilesystemConnection } from "waffle/fs";
-import { workerProcessState } from "waffle/proc/worker-client";
+import { BrowserProcessBroker } from "waffle/adapter/host";
+import { FilesystemService, MemoryBackend, type FilesystemConnection } from "waffle/adapter/host";
+import { workerProcessState } from "waffle/adapter/host";
 import { startRun } from "../../src/runner.ts";
 import type { RunRequest, WorkerMessage } from "../../src/bun-executor.ts";
 import { fixtureModule } from "../process-module-fixture.ts";
@@ -57,7 +57,7 @@ function install(mode: Mode) {
   Object.defineProperty(globalThis, "Worker", { configurable: true, value: OwnedWorker });
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.test/") });
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: false });
-  const runtime = createRuntime({ filesystem: { workerURL: "https://example.test/fs-worker.js", mode: "memory" }, processHost: options => trackBroker(options, state) });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "https://example.test/fs-worker.js" }, processHost: options => trackBroker(options, state) });
   return { state, runtime, previous };
 }
 function contains(error: unknown, reason: Error): boolean {

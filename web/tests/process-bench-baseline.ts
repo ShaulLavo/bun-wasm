@@ -4,7 +4,7 @@ import { createRuntime } from "waffle";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { SubprocessHost } from "../src/subprocess.js";
 import { measureProcessStarts } from "./process-benchmark";
-const runtime = createRuntime({ filesystem: { workerURL: new URL("./fs-worker.js", location.href) } });
+const runtime = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
 const fs = runtime.filesystem;
 let sample = 0;
 const decoder = new TextDecoder();

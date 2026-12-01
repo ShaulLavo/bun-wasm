@@ -1,6 +1,6 @@
-import type { RuntimeWorkerRequest } from "waffle/browser/worker";
+import type { RuntimeWorkerRequest } from "waffle/adapter/worker";
 import type { RunRequest } from "../src/bun-executor";
-import { workerProcessState } from "waffle/proc/worker-client";
+import { workerProcessState } from "waffle/adapter/host";
 
 type ProbeRequest = Pick<RuntimeWorkerRequest, "runtimeProcess"> & Partial<Pick<RunRequest, "engine" | "adapter">>;
 /** Exact views of the real generic request, including nonzero signal-record offsets.

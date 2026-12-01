@@ -111,7 +111,6 @@
     "web/src/web-locks.ts",
     "web/src/workspace-claims.ts",
     "web/src/workspace-provision.ts",
-    "web/src/workspace-watch.ts",
     "web/src/sw.ts",
     "web/src/sw-routing.ts",
     "web/src/preview-html.ts",

@@ -172,7 +172,7 @@ function requestedGitRevision(name: string, before: string, after: unknown, root
 }
 
 function requestedWaffleVersion(name: string, after: unknown, root: Record<string, unknown>, manifest: Record<string, unknown>): boolean {
-  if (name !== "@waffle-os/relay" && name !== "@waffle-os/runtime" && name !== "waffle") return false;
+  if (name !== "@waffle-os/base" && name !== "@waffle-os/relay" && name !== "@waffle-os/runtime" && name !== "waffle") return false;
   if (!Array.isArray(after)) return false;
   for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
     const previous = object(root[field] ?? {})[name];

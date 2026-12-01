@@ -25,6 +25,7 @@ async function fixture(run: (options: SysrootOptions) => Promise<void>) {
     }
     await writeFile(join(options.sdk, "VERSION"), "fake SDK for bootstrap tests\n");
     await writeFile(join(options.waffle, "patches/wasi-libc/preopen-scan.patch"), "fixture patch\n");
+    await writeFile(join(options.waffle, "patches/wasi-libc/command-cwd-startup.patch"), "fixture cwd patch\n");
     await writeFile(join(options.waffle, "scripts/builder.ts"), `
 const output = process.argv[2];
 await Bun.write(output + "/lib/wasm32-wasip1/libc.a", "fixture patched libc");

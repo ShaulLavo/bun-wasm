@@ -5,9 +5,9 @@ import { startRun, type Run } from "../src/runner";
 import { Previews } from "../src/preview";
 import type { BunNetworkOptions } from "../src/net/helper";
 import { installBunAdapters } from "../../src/bun-adapter";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/proc/worker-client";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { bunRuntimeProcFixture } from "./bun-runtime-proc-fixtures";
-import type { RuntimeWorkerMessage } from "waffle/browser/worker";
+import type { RuntimeWorkerMessage } from "waffle/adapter/worker";
 
 const workers = new Set<Worker>();
 const NativeWorker = globalThis.Worker;
@@ -23,7 +23,7 @@ globalThis.Worker = class extends NativeWorker {
   }
   override terminate() { workers.delete(this); super.terminate(); }
 };
-const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", location.href) } });
+const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
 const previews = new Previews();
 const listeners = new Map<number, RuntimeNetworkHelper>();
 const stopped: number[] = [];

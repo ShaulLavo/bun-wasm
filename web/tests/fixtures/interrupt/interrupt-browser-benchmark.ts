@@ -1,4 +1,4 @@
-import { rewriteInterrupts } from "waffle/interrupt/rewriter";
+import { rewriteInterrupts } from "waffle/testing/interrupt";
 import { interruptWorkloadFixture } from "./interrupt-browser-workload";
 import { ownInterruptWorker, releaseInterruptWorker } from "./interrupt-browser-control";
 import type { BunBuildSample, InterruptWorkerRequest } from "./interrupt-browser-worker";

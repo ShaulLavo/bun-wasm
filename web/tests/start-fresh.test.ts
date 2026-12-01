@@ -64,3 +64,19 @@ test("Start fresh still checks and deletes when disposal fails, and passes a bus
   } finally { console.warn = warn; }
   expect(calls).toEqual(["dispose", "open fast bun-wasm-workspace", "delete fast bun-wasm-workspace"]);
 });
+
+test("Start fresh handles v4 unreadable status and queued deletion", async () => {
+  const calls: string[] = [];
+  const waffle = {
+    open: async (selection: { mode: "fast"; name: string }) => {
+      calls.push(`open ${selection.mode} ${selection.name}`);
+      return { status: "unreadable" as const, error: vfsError("INVALID_VFS_FORMAT") } as never;
+    },
+    remove: async (selection: { mode: "fast"; name: string }) => {
+      calls.push(`delete ${selection.mode} ${selection.name}`);
+      return { status: "queued" as const, settled: Promise.resolve("deleted" as const) };
+    },
+  };
+  expect(await startFresh(undefined, "bun-wasm-workspace", waffle)).toBe("deleted");
+  expect(calls).toEqual(["open fast bun-wasm-workspace", "delete fast bun-wasm-workspace"]);
+});

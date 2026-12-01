@@ -60,7 +60,7 @@ jq --arg url "$runtime_url" --arg version "$version" --arg revision "$revision" 
   --arg manifestHash "$(sha256sum "$scratch/runtime-package.json" | cut -d ' ' -f1)" \
   '.hostInterface = $interface | .url = $url | .sha256 = $sha256 | .bytes = $bytes | .version = $version | .sourceCommit = $revision | .packageManifestSha256 = $manifestHash' \
   "$record" > "$scratch/record.json"
-for file in package.json scripts/build-wasi-libc.sh patches/wasi-libc/preopen-scan.patch; do
+for file in package.json scripts/build-wasi-libc.sh patches/wasi-libc/preopen-scan.patch patches/wasi-libc/command-cwd-startup.patch; do
   curl -fsSL --max-time 120 "https://raw.githubusercontent.com/ShaulLavo/waffle/${revision}/packages/waffle/${file}" -o "$scratch/input"
   if [[ "$file" == package.json ]]; then
     require_interface "$scratch/input" "Runtime source"
@@ -91,9 +91,11 @@ jq --arg url "$relay_url" --arg version "$relay_version" --arg revision "$relay_
   '.relay = {url: $url, version: $version, sourceCommit: $revision, sha256: $hash, bytes: $bytes, hostInterface: $interface}' \
   "$scratch/record.json" > "$scratch/next.json"
 mv "$scratch/next.json" "$scratch/record.json"
-base_url=$(jq -r '.peerDependencies["waffle-base"]' package.json)
-program_tag=$(printf '%s' "$base_url" | cut -d/ -f8)
-manifest_url="https://github.com/ShaulLavo/waffle/releases/download/${program_tag}/program-release.json"
+base_version=$(jq -er '.peerDependencies["@waffle-os/base"]' package.json)
+[[ "$base_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected an exact npm version for @waffle-os/base" >&2; exit 1; }
+program_tag="programs-v${base_version}"
+base_url="${registry}/@waffle-os/base/-/base-${base_version}.tgz"
+manifest_url="https://github.com/ShaulLavo/waffle/releases/download/${program_tag}/program-release-manifest.json"
 bun scripts/ci-release-download.ts "$manifest_url" "$scratch/programs.json" 120000
 # The record keeps the release schema and the commit of the tools that packed it. A normal release
 # is packed by the tools at its own source commit; a peer rebind names its separate tool commit.
@@ -103,7 +105,7 @@ identity=$(jq -ce --arg tag "$program_tag" '
     elif .operation != "peer-rebind" then error("Unsupported program release operation: \(.operation)")
     elif .rebind.toolDirty != false then error("Program rebind tools were not clean")
     else .rebind.toolCommit end;
-  if .schema != "waffle-program-release/2" then error("Unsupported program release schema: \(.schema)")
+  if .schema != "waffle-program-release/3" then error("Unsupported program release schema: \(.schema)")
   elif .tag != $tag then error("Program release manifest names \(.tag), not \($tag)")
   elif .dirty != false or .tagState != "tagged" then error("Program release was not packed from its clean tag")
   elif (.sourceCommit | type == "string" and test("^[0-9a-f]{40}$") | not) then error("The original program source commit is not a full revision")
@@ -114,7 +116,7 @@ if ! jq -e --argjson expected "$host_interface" '.runtime.waffleHostInterface ==
   echo "Program family host interface does not match the consumer" >&2
   exit 1
 fi
-base=$(jq -ce --arg url "$base_url" '[.packages[] | select(.name == "waffle-base" and .url == $url)] | if length == 1 then .[0] else error("Missing base release") end' "$scratch/programs.json")
+base=$(jq -ce --arg url "$base_url" '[.packages[] | select(.name == "@waffle-os/base" and .url == $url)] | if length == 1 then .[0] else error("Missing base release") end' "$scratch/programs.json")
 if ! jq -e '
   def revision: type == "string" and test("^[0-9a-f]{40}$");
   def source_path: type == "string" and length > 0 and (startswith("/") | not)
@@ -125,12 +127,12 @@ if ! jq -e '
   echo 'Base source directory or tree is invalid' >&2
   exit 1
 fi
-bun scripts/ci-release-download.ts "$base_url" "$scratch/base.tgz" 120000
+curl -fsSL --max-time 120 "$base_url" -o "$scratch/base.tgz"
 test "$(sha256sum "$scratch/base.tgz" | cut -d ' ' -f1)" = "$(jq -r '.sha256' <<< "$base")"
 test "$(wc -c < "$scratch/base.tgz")" = "$(jq -r '.bytes' <<< "$base")"
 tar -xOf "$scratch/base.tgz" package/package.json > "$scratch/base-package.json"
 require_interface "$scratch/base-package.json" Base
-jq -e --arg version "$(jq -er '.version' <<< "$base")" '.name == "waffle-base" and .version == $version' "$scratch/base-package.json" > /dev/null
+jq -e --arg version "$(jq -er '.version' <<< "$base")" '.name == "@waffle-os/base" and .version == $version' "$scratch/base-package.json" > /dev/null
 jq --arg tag "$program_tag" --arg commit "$(jq -er '.sourceCommit' "$scratch/programs.json")" \
   --arg url "$manifest_url" --arg hash "$(sha256sum "$scratch/programs.json" | cut -d ' ' -f1)" \
   --argjson bytes "$(wc -c < "$scratch/programs.json")" --argjson base "$base" --argjson identity "$identity" \

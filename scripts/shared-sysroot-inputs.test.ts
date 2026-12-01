@@ -21,6 +21,7 @@ test("shared receipts and input keys cannot cross the default profile", () => {
     mkdirSync(join(scratch, "waffle/patches/wasi-libc"), { recursive: true });
     writeFileSync(join(scratch, "waffle/scripts/build-wasi-libc.sh"), "must not execute\n");
     writeFileSync(join(scratch, "waffle/patches/wasi-libc/preopen-scan.patch"), "fixture-preopen\n");
+    writeFileSync(join(scratch, "waffle/patches/wasi-libc/command-cwd-startup.patch"), "fixture-cwd\n");
     const result = Bun.spawnSync([process.execPath, "-e", `
       import assert from "node:assert/strict";
       import {mkdir, symlink} from "node:fs/promises";

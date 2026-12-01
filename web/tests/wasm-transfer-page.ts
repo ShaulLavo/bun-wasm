@@ -9,7 +9,7 @@ globalThis.Worker = class extends NativeWorker {
   constructor(url: string | URL, options?: WorkerOptions) { super(url, options); workers.add(this); }
   override terminate() { workers.delete(this); super.terminate(); }
 };
-const runtime = createRuntime({ filesystem: { workerURL: new URL("./fs-worker.js", location.href) } });
+const runtime = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
 const shared = installRuntimeSharedObjects(runtime);
 let stdout = "", stderr = "";
 let run: ReturnType<typeof startRun> | undefined;

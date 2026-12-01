@@ -1,4 +1,4 @@
-import type { WorkerExecutor, WorkerSetupContext } from "waffle/browser/worker";
+import type { WorkerExecutor, WorkerSetupContext } from "waffle/adapter/worker";
 import type { RunRequest } from "../../src/bun-executor";
 
 export const captureBytes = 65536;

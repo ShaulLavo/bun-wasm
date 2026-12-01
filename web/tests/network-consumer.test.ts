@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { outcomeWord } from "waffle/proc/outcome";
+import { outcomeWord } from "waffle/adapter/host";
 import { processRuntimeFixture } from "./process-runtime-fixture";
 import { networkPathScopeFixture, socketDirectoryFixture } from "./socket-runtime-fixture";
-import type { ProcessService, RuntimeProcessContext } from "waffle";
+import type { ProcessService } from "waffle";
+import type { RuntimeProcessContext } from "waffle/adapter/host";
 import { bunLauncher } from "../src/bun-launcher";
 import type { RunRequest } from "../src/bun-executor";
 
@@ -41,11 +42,11 @@ test("Bun child launches receive a per-process networking ring", async () => {
   } finally { await options.runtime.dispose(); }
 });
 
-import { NetHost } from "waffle/browser/net/host";
-import { createRing } from "waffle/browser/net/ring";
-import { AGAIN } from "waffle/browser/net/protocol";
+import { NetHost } from "waffle/adapter/net";
+import { createRing } from "waffle/adapter/net";
+import { AGAIN } from "waffle/adapter/net";
 import { createBunNetworkHelper, dispatchBunNetwork, type BunNetworkOptions, type RuntimeNetworkHelper } from "../src/net/helper";
-import { claimOutcome } from "waffle/proc/outcome";
+import { claimOutcome } from "waffle/adapter/host";
 
 test("borrowed sessions share ports, duplex bytes, half-close and release only their owner", async () => {
   const runtime = processRuntimeFixture({ directoryHandle: socketDirectoryFixture });
@@ -124,7 +125,7 @@ test("child launch revocation during activation allocates no session", async () 
   const gate = Promise.withResolvers<typeof capability>();
   let allocations = 0, revoke = () => {};
   runtime.network = () => gate.promise;
-  const network = { lookup: capability.lookup.bind(capability), createHelper(options: Parameters<typeof capability.createHelper>[0]) { allocations++; return capability.createHelper(options); } };
+  const network = { ...capability, lookup: capability.lookup.bind(capability), createHelper(options: Parameters<typeof capability.createHelper>[0]) { allocations++; return capability.createHelper(options); } };
   const context = { identity: { pid: 1, parentPid: 0, host: null }, module: new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])), outcome: outcomeWord(), registerRevocation(hook: () => void) { revoke = hook; return () => {}; }, request: { executable: "/bin/bun", argv: ["bun"], env: {}, cwd: "/" } } as unknown as RuntimeProcessContext;
   const service = { networkPathScope: networkPathScopeFixture, launchWorker() { throw new Error("must not launch"); } } as unknown as ProcessService;
   try {

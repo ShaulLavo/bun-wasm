@@ -1,8 +1,8 @@
 import { TypedEventTarget } from "@remix-run/component";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { createRuntime, type Runtime } from "waffle";
-import { FilesystemClient } from "waffle/fs/client";
+import { createRuntime, type FilesystemWatchHandle, type Runtime } from "waffle";
+import { FilesystemClient } from "waffle/adapter/host";
 import { memoryGroupPolicy } from "../host-memory-policy";
 import { playgroundProfile, registerPlaygroundBun, templateProfile, type PlaygroundProfile } from "./program-profile";
 import { ENGINE_BIN } from "../../../src/executable-paths";
@@ -56,7 +56,6 @@ import {
   withProvisionBinsLock,
   withProvisionSeedLock,
 } from "../workspace-provision";
-import { startWorkspaceWatch, type WorkspaceWatchHandle } from "../workspace-watch";
 
 type Filesystem = Runtime["filesystem"];
 export type Status = { text: string; kind: "" | "ok" | "error" };
@@ -175,7 +174,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   private browserPrograms?: BrowserPrograms;
   private previews?: Previews;
   private bunRegistration?: { dispose(): void };
-  private watch?: WorkspaceWatchHandle;
+  private watch?: FilesystemWatchHandle;
+  private workspaceEpoch = 0;
   private identityObserver?: WorkerIdentityObserver;
   private shell?: BrowserSession;
   private shellState: SessionState = "starting";
@@ -695,8 +695,10 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     this.disposePreviewRecovery?.();
     this.disposePreviewRecovery = undefined;
     this.bootAbortController?.abort();
-    this.watch?.stop();
+    this.workspaceEpoch++;
+    const watch = this.watch;
     this.watch = undefined;
+    const watchDisposal = watch?.dispose().catch(() => {});
     for (const prov of this.uncommittedProvisions) prov.controller.abort();
 
     const initialFs = this.fs ?? null;
@@ -709,6 +711,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       void this.previews?.dispose();
     }
 
+    if (watchDisposal) await withDeadline(watchDisposal, deadline);
     const retireOk = await this.retireRuntimeForTeardown(deadline);
     await this.finalizeTeardown(retireOk, initialFs, initialWorkerIdentity, failedBeforeStartup);
   }
@@ -884,22 +887,23 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
         observer = createWorkerIdentityObserver(workerInstanceId, this.tabId, pageAlive);
       }
       const baseWorkerUrl = entryAssetUrl("./fs-worker.js");
-      const workerURL = this.attachEnabled
-        ? new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`)
-        : fsWorker !== "fs-worker.js"
-          ? baseWorkerUrl
-          : undefined;
+      let fsWorkerUrl: URL | undefined;
+      if (this.attachEnabled) {
+        fsWorkerUrl = new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`);
+      } else if (fsWorker !== "fs-worker.js") {
+        fsWorkerUrl = baseWorkerUrl;
+      }
 
       const filesystem = mode === "memory"
-        ? { mode: "memory" as const, name: this.workspaceName, ...(workerURL ? { workerURL } : {}) }
+        ? { mode: "memory" as const, name: this.workspaceName }
         : {
           mode,
           name: this.workspaceName,
-          ...(workerURL ? { workerURL } : {}),
           ...(this.attachEnabled ? { whenBusy: "attach" as const } : {}),
         };
       runtime = createRuntime({
         filesystem,
+        ...(fsWorkerUrl ? { workers: { fs: fsWorkerUrl } } : {}),
         memoryGroups: memoryGroupPolicy(this.engine, navigator.userAgent),
       });
       sharedObjects = installRuntimeSharedObjects(runtime);
@@ -1131,13 +1135,28 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     await editor.open(this.template ? `${HOME}/${this.template.editorFile}` : editor.path);
 
     if (this.attachEnabled) {
-      this.watch = startWorkspaceWatch({
-        fs,
-        targetPath: HOME,
-        onPaths: (paths) => editor.syncPaths(paths),
-        onReconcile: () => editor.syncFromFs(),
+      const watchEpoch = ++this.workspaceEpoch;
+      const watch = fs.watch(HOME, {
+        recursive: true,
+        onEvents: async (events) => {
+          if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
+          const paths = Array.from(new Set(events.map((event) => event.name)));
+          if (paths.length === 0) return;
+          await editor.syncPaths(paths);
+        },
+        onResync: async () => {
+          if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
+          await editor.syncFromFs();
+        },
+        onError: (error) => {
+          if (!this.disposed && !fs.ownershipLost) this.report(error);
+        },
+        onTerminal: (error) => {
+          if (!this.disposed && !fs.ownershipLost) this.report(error);
+        },
       });
-      await raceAbort(this.watch.ready, bootSignal);
+      this.watch = watch;
+      await raceAbort(watch.ready, bootSignal);
     }
 
     this.printWelcomeBanner(term, fs);

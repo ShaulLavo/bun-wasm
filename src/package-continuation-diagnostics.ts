@@ -1,4 +1,4 @@
-import { Signal, type ProcessExit } from "waffle/proc/types";
+import { Signal, type ProcessExit } from "waffle/adapter/host";
 import type { PackagePhase, PackagePlan } from "./package-continuation-plan.js";
 
 // Same WASI-to-Node conversion as spawn.ts::processError, including its unmapped E32.

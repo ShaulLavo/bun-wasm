@@ -1,6 +1,6 @@
 // Rust CLI commands run synchronously before the host JS engine starts. Keep
 // their fetches on a worker so WASI poll can wait without blocking Node I/O.
-import { memoryViews } from "waffle/core/memory-views";
+import { memoryViews } from "waffle/adapter/worker";
 import * as net from "node:net";
 import { MessageChannel, MessagePort, Worker, receiveMessageOnPort, workerData } from "node:worker_threads";
 import type { NodeWasiImports } from "./node-process.ts";

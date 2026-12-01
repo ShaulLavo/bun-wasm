@@ -1,5 +1,5 @@
 import { programIsStartless, recordProgramMemory } from "./program-memory.ts";
-import { prepareLinkPlan, type SharedLinkPlan } from "waffle/link";
+import { prepareLinkPlan, type SharedLinkPlan } from "waffle/adapter/host";
 import { engineLinkPlan } from "./quickjs-program.ts";
 import { memoryMaximumBytes, parseProgramFiles, programKind, type ProgramFiles } from "./engine-kind.ts";
 import { BUN_WASM_ASSET } from "./guest-asset.generated.ts";

@@ -1,4 +1,4 @@
-import type { PreviewServer } from "waffle/browser/preview";
+import type { PreviewServer } from "waffle/preview";
 
 interface PreviewPath { sequence: number; port: number; method: string; target: string }
 

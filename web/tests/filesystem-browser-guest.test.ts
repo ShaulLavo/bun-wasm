@@ -1,8 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  FilesystemClient, FilesystemService, MemoryBackend, connectFilesystemIdentity,
-  createFilesystemConnection, revokeFilesystem,
-} from "waffle/fs";
+import { FilesystemClient, FilesystemService, MemoryBackend, connectFilesystemIdentity, createFilesystemConnection, revokeFilesystem } from "waffle/adapter/host";
 
 class GuestMessageChannel {
   constructor() { throw new Error("guest MessageChannel used by host transport"); }

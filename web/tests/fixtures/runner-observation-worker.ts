@@ -1,4 +1,4 @@
-import { captureProcessObserver } from "waffle/proc/observation";
+import { captureProcessObserver } from "waffle/adapter/worker";
 import type { RunRequest } from "../../src/bun-executor.ts";
 
 const host = self as unknown as DedicatedWorkerGlobalScope;

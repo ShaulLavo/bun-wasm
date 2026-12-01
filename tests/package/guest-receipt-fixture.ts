@@ -88,8 +88,8 @@ checksum = "${"2".repeat(64)}"
     init(root);
     fixtureGit(root, "add", ".");
     fixtureGit(root, "commit", "-m", "pinned repository source");
-    for (const path of ["sysroot/bun-wasm-sysroot.json", "sysroot/include/stdio.h", "sysroot/lib/wasm32-wasip1/libc.a", "sdk/VERSION", "sdk/lib/clang/builtins.a", "rustlib/libstd.rlib", "rust-src/Cargo.toml", "rust-src/Cargo.lock", "rust-src/std/src/lib.rs", "waffle/package.json", "waffle/scripts/build-wasi-libc.sh", "waffle/patches/wasi-libc/preopen-scan.patch", "private/secret.txt"]) await put(root, path);
-    await put(root, "sysroot/bun-wasm-sysroot.json", JSON.stringify({ builderSha256: hash("fixture\n"), patchSha256: hash("fixture\n"), libcSha256: hash("fixture\n"), sdkVersion: "fixture\n" }));
+    for (const path of ["sysroot/bun-wasm-sysroot.json", "sysroot/include/stdio.h", "sysroot/lib/wasm32-wasip1/libc.a", "sdk/VERSION", "sdk/lib/clang/builtins.a", "rustlib/libstd.rlib", "rust-src/Cargo.toml", "rust-src/Cargo.lock", "rust-src/std/src/lib.rs", "waffle/package.json", "waffle/scripts/build-wasi-libc.sh", "waffle/patches/wasi-libc/preopen-scan.patch", "waffle/patches/wasi-libc/command-cwd-startup.patch", "private/secret.txt"]) await put(root, path);
+    await put(root, "sysroot/bun-wasm-sysroot.json", JSON.stringify({ builderSha256: hash("fixture\n"), patchSha256: hash("fixture\n"), commandCwdPatchSha256: hash("fixture\n"), libcSha256: hash("fixture\n"), sdkVersion: "fixture\n" }));
     for (const path of ["CMakeLists.txt", "cmake/input.cmake", "include/openssl/evp.h", "crypto/input.c", "ssl/handshake.cc", "gen/sources.cmake", "third_party/input.h", "util/input.c", "decrepit/cfb/cfb.cc", "decrepit/blowfish/blowfish.cc", "decrepit/macros.h"]) await put(root, `vendor/boringssl/${path}`);
     await put(root, "fake-tool", "#!/bin/sh\nprintf 'fixture tool 1\\n'\n");
     await chmod(join(root, "fake-tool"), 0o700);

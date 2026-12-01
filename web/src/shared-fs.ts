@@ -1,6 +1,6 @@
-import { SharedFilesystem as RuntimeFilesystem, type SharedFilesystemOptions } from "waffle/browser/shared-fs";
-export { getVfsDescriptor, WORKSPACE_TAKEN_OVER, UNSAVED_CHANGES_LOST } from "waffle/browser/shared-fs";
-export type { SharedFilesystemOptions } from "waffle/browser/shared-fs";
+import { SharedFilesystem as RuntimeFilesystem, type SharedFilesystemOptions } from "waffle/adapter/host";
+export { getVfsDescriptor, WORKSPACE_TAKEN_OVER, UNSAVED_CHANGES_LOST } from "waffle";
+export type { SharedFilesystemOptions } from "waffle/adapter/host";
 
 /** Bun owns its existing persistence namespace; the runtime supplies the filesystem service. */
 export class SharedFilesystem extends RuntimeFilesystem {

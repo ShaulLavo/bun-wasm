@@ -1,4 +1,4 @@
-import { FilesystemClient } from "waffle/fs";
+import { FilesystemClient } from "waffle/adapter/host";
 
 class GuestMessageChannel {
   constructor() { throw new Error("guest MessageChannel used by host transport"); }

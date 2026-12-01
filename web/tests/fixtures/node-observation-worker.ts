@@ -1,6 +1,6 @@
 import { parentPort } from "node:worker_threads";
-import { captureProcessObserver } from "waffle/proc/observation";
-import type { WorkerProcessTransport } from "waffle/proc/worker-client";
+import { captureProcessObserver } from "waffle/adapter/worker";
+import type { WorkerProcessTransport } from "waffle/adapter/worker";
 
 parentPort!.once("message", (request: { transport: WorkerProcessTransport; gate: SharedArrayBuffer }) => {
   const observer = captureProcessObserver(request.transport);

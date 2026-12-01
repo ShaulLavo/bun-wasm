@@ -1,4 +1,4 @@
-import { captureProcessObserver, type ProcessObservationTransfer, type ProcessObserver } from "waffle/proc/observation";
+import { captureProcessObserver, type ProcessObservationTransfer, type ProcessObserver } from "waffle/adapter/host";
 import { captureBytes, readCapture } from "./capture";
 
 type Member = { agent: string; argv: string[]; pid: number; buffer: SharedArrayBuffer; observer: ProcessObserver; messages: unknown[]; stop: string };

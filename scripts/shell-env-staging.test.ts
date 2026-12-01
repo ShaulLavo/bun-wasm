@@ -17,15 +17,18 @@ async function packageEntry(directory: string, name: string, source: string) {
 
 async function installation(root: string, layout: Layout) {
   const modules = join(root, "node_modules");
-  const base = layout === "isolated" ? join(modules, ".bun/base/node_modules/waffle-base") : join(modules, "waffle-base");
-  const family = layout === "hoisted" ? join(modules, "waffle-coreutils") : join(base, "node_modules/waffle-coreutils");
-  await Bun.write(join(root, "package.json"), JSON.stringify({ dependencies: { "waffle-base": "fixture" } }));
-  await packageEntry(base, "waffle-base", 'export { coreutilsPrograms as basePrograms } from "waffle-coreutils";');
-  await packageEntry(family, "waffle-coreutils", 'export const coreutilsPrograms = [{ path: "/usr/bin/env", aliases: ["/bin/env"], wasm: new URL("../payload%20%23%20%C3%BC/env.wasm", import.meta.url) }];');
+  const base = layout === "isolated" ? join(modules, ".bun/base/node_modules/@waffle-os/base") : join(modules, "@waffle-os/base");
+  const family = layout === "hoisted" ? join(modules, "@waffle-os/coreutils") : join(base, "node_modules/@waffle-os/coreutils");
+  await Bun.write(join(root, "package.json"), JSON.stringify({ dependencies: { "@waffle-os/base": "fixture" } }));
+  await packageEntry(base, "@waffle-os/base", 'export { coreutilsPrograms as basePrograms } from "@waffle-os/coreutils";');
+  await packageEntry(family, "@waffle-os/coreutils", 'export const coreutilsPrograms = [{ path: "/usr/bin/env", aliases: ["/bin/env"], wasm: new URL("../payload%20%23%20%C3%BC/env.wasm", import.meta.url) }];');
   const asset = join(family, "payload # ü/env.wasm");
   await Bun.write(asset, bytes);
-  if (layout === "isolated") await symlink(base, join(modules, "waffle-base"), "dir");
-  if (layout !== "hoisted") await Bun.write(join(modules, "waffle-coreutils/dist/env.wasm"), "wrong root package");
+  if (layout === "isolated") {
+    await mkdir(join(modules, "@waffle-os"), { recursive: true });
+    await symlink(base, join(modules, "@waffle-os/base"), "dir");
+  }
+  if (layout !== "hoisted") await Bun.write(join(modules, "@waffle-os/coreutils/dist/env.wasm"), "wrong root package");
   const dist = join(root, "dist");
   await mkdir(dist);
   return { asset, base, dist };
@@ -56,7 +59,7 @@ test("Shell env staging identifies a missing asset without using the root packag
     await rm(asset);
     const result = stage(root, dist);
     expect(result.exitCode).not.toBe(0);
-    expect(result.stderr.toString()).toContain("Missing waffle-base env WASM asset");
+    expect(result.stderr.toString()).toContain("Missing @waffle-os/base env WASM asset");
     expect(result.stderr.toString()).toContain(asset);
     expect(await Bun.file(join(dist, "bash-web-env.wasm")).exists()).toBe(false);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -66,10 +69,10 @@ test("Shell env staging identifies missing public env metadata", async () => {
   const root = await mkdtemp(join(tmpdir(), "bun-wasm-shell-env-metadata-"));
   try {
     const { base, dist } = await installation(root, "hoisted");
-    await packageEntry(base, "waffle-base", "export const basePrograms = [];");
+    await packageEntry(base, "@waffle-os/base", "export const basePrograms = [];");
     const result = stage(root, dist);
     expect(result.exitCode).not.toBe(0);
-    expect(result.stderr.toString()).toContain("waffle-base has no env WASM program");
+    expect(result.stderr.toString()).toContain("@waffle-os/base has no env WASM program");
     expect(await Bun.file(join(dist, "bash-web-env.wasm")).exists()).toBe(false);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

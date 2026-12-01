@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
-import type { Runtime, RuntimeProcessContext } from "waffle";
-import type { Stream } from "waffle/core/descriptors";
-import { setSignalDisposition, SignalDisposition } from "waffle/proc/signals";
+import type { Runtime } from "waffle";
+import type { RuntimeProcessContext } from "waffle/adapter/host";
+import type { Stream } from "waffle/adapter/worker";
+import { setSignalDisposition, SignalDisposition } from "waffle/adapter/host";
 import { packageContinuation, admittedIdentity } from "../../src/package-continuation.js";
 import { parsePackagePlan } from "../../src/package-continuation-plan.js";
 import { startupDiagnostic } from "../../src/package-continuation-diagnostics.js";
 import { fixture, plan, using, exit, main } from "./fixtures/package-continuation.js";
-import { claimTerminalAuthority, createTerminalInput, createTerminalInputPolicy, createTerminalSession } from "waffle/browser/runtime-terminals";
+import { claimTerminalAuthority, createTerminalInput, createTerminalInputPolicy, createTerminalSession } from "waffle/adapter/host";
 import { attachBunTerminal } from "../../web/src/bun-terminal.js";
-import { workerProcessState } from "waffle/proc/worker-client";
-import type { GuestLauncher } from "waffle";
+import { workerProcessState } from "waffle/adapter/host";
+import type { GuestLauncher } from "waffle/programs";
 
 function terminalValue<T>(result: { kind: "ok"; value: T } | { kind: "error"; code: string }): T {
   if (result.kind === "error") throw new Error(result.code);

@@ -1,7 +1,7 @@
-import type { DescriptorTable, Resource } from "waffle/core/descriptors";
-import { FilesystemClient } from "waffle/fs/client";
-import { shareFileResource, withFileOffset } from "waffle/core/open-file";
-import { CommandStdioError } from "waffle/proc/command";
+import type { DescriptorTable, Resource } from "waffle/adapter/worker";
+import { FilesystemClient } from "waffle/adapter/host";
+import { shareFileResource, withFileOffset } from "waffle/adapter/worker";
+import { CommandStdioError } from "waffle";
 
 /** Restricted CommandStdio adaptation: one awaited stderr writer shares its process's FS client. */
 export class ContinuationIO {

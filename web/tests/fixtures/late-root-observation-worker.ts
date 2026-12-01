@@ -1,5 +1,5 @@
-import { captureProcessObserver } from "waffle/proc/observation";
-import type { WorkerProcessTransport } from "waffle/proc/worker-client";
+import { captureProcessObserver } from "waffle/adapter/worker";
+import type { WorkerProcessTransport } from "waffle/adapter/worker";
 
 const host = self as unknown as DedicatedWorkerGlobalScope;
 host.onmessage = (event: MessageEvent<{ transport: WorkerProcessTransport; gate: SharedArrayBuffer }>) => {

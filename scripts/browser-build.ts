@@ -107,20 +107,33 @@ export function browserBuildConfig(entrypoints: string[], outdir: string, option
       setup(build) {
         // Shared web sources still use the app's installation. Explicit package
         // exports enforce the boundary; dotted Git-cache names are opaque paths.
+        // When the physical package path has no '..' segments, return the real
+        // path and do not register a relative-import onResolve hook: Bun 1.4.4
+        // disables package.json sideEffects tree-shaking whenever a relative
+        // onResolve hook is registered.
+        const pluginPath = (resolved: string, runtime: RuntimePackage) =>
+          runtime.physical.includes("..") ? resolved : realpathSync(resolved);
         build.onResolve({ filter: /^(?:waffle|@waffle-os\/runtime)(?:\/|$)/ }, ({ path }) => {
           runtimePackage ??= resolveRuntimePackage(main);
-          return { path: runtimePackage.source(path) };
+          return { path: pluginPath(runtimePackage.source(path), runtimePackage) };
         });
         build.onResolve({ filter: /(?:^|[\\/])node_modules[\\/]waffle[\\/]/ }, ({ path, importer }) => {
           runtimePackage ??= resolveRuntimePackage(main);
           const resolved = runtimePackage.relativeSource(path, importer);
-          if (resolved) return { path: resolved };
+          if (resolved) return { path: pluginPath(resolved, runtimePackage) };
         });
-        build.onResolve({ filter: /^\.\.?\// }, ({ path, importer }) => {
-          if (!runtimePackage) return;
-          const resolved = runtimePackage.relativeSource(path, importer);
-          if (resolved) return { path: resolved };
-        });
+        const hasDottedPhysicalCache = () => {
+          const packageDir = (createRequire(resolve(main)).resolve.paths(runtimeName) ?? [])
+            .map(directory => join(directory, runtimeName)).find(directory => existsSync(join(directory, "package.json")));
+          return packageDir !== undefined && dirname(realpathSync(join(packageDir, "package.json"))).includes("..");
+        };
+        if (hasDottedPhysicalCache()) {
+          build.onResolve({ filter: /^\.\.?\// }, ({ path, importer }) => {
+            if (!runtimePackage) return;
+            const resolved = runtimePackage.relativeSource(path, importer);
+            if (resolved) return { path: resolved };
+          });
+        }
         build.onEnd(result => runtimePackage && build.config.outdir ? publishNetworkAsset(result, runtimePackage, build.config.outdir) : undefined);
       },
     }]),

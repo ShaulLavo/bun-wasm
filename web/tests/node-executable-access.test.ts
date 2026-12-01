@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { attachPipePublicationRegistry, type PipePublicationRegistryHandle } from "waffle/proc/pipes";
-import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/proc/worker-client";
-import type { SpawnRequest } from "waffle/proc/types";
+import { attachPipePublicationRegistry } from "waffle/adapter/worker";
+import { type PipePublicationRegistryHandle } from "waffle/adapter/host";
+import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/adapter/host";
+import type { SpawnRequest } from "waffle/adapter/host";
 import { NodeProcessBroker, type NodeEngineModules } from "../scripts/node-spawn.ts";
 import { createNodeProcess, type NodeWasiImports } from "../scripts/node-process.ts";
 

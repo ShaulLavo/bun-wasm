@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
-import type { ProcessService, RuntimeProcessContext } from "waffle";
-import { outcomeWord } from "waffle/proc/outcome";
+import type { ProcessService } from "waffle";
+import type { RuntimeProcessContext } from "waffle/adapter/host";
+import { outcomeWord } from "waffle/adapter/host";
 import { ENGINE_BIN } from "../../src/executable-paths.ts";
 import { installActorObserver, selectActor } from "../../scripts/verify-engine-memory-browser.ts";
 import { bunLauncher } from "../src/bun-launcher.ts";

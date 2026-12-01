@@ -5,7 +5,7 @@ import { copyLaunchFailure, errorFact, launchFailureFact, maxLaunchFailureBytes 
 import { beginMemorySnapshot, endMemorySnapshot, publishBrowserCallTrap, recordLaunchFailure, recordMemorySnapshot, retainedMemorySnapshots, retainedMemoryProcesses, type FrozenAllocatorFailure } from "../src/memory-telemetry.ts";
 import { createMemoryPublisher } from "../src/memory-channel.ts";
 import { bytes, pages, type SharedMemorySnapshot } from "waffle";
-import { createWorkerProcessTransport, workerProcessDirectoryId } from "waffle/proc/worker-client";
+import { createWorkerProcessTransport, workerProcessDirectoryId } from "waffle/adapter/host";
 
 type Holder = SharedMemorySnapshot["holders"][number];
 

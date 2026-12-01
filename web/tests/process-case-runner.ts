@@ -1,14 +1,15 @@
-import { controlLoad } from "waffle/proc/control";
+import { controlLoad } from "waffle/adapter/host";
 import { createRuntime, type Runtime, type RuntimeOptions, type ProcessService } from "waffle";
-import { BrowserProcessBroker } from "waffle/browser/process-broker";
+import { BrowserProcessBroker } from "waffle/adapter/host";
 import { bunLauncher, preview1Launcher } from "../src/bun-launcher";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { FilesystemClient, createProcessFilesystemIdentity, revokeFilesystem, reapFilesystem, type FilesystemIdentity } from "waffle/fs";
-import { ProcessABI } from "waffle/proc/abi";
-import { ProcessError, ProcessErrno, type ProcessExit, type SpawnRequest } from "waffle/proc/types";
-import { readOutcome } from "waffle/proc/outcome";
-import { createWorkerProcessTransport, WorkerProcessClient, workerProcessSlots, workerProcessState, type WorkerProcessTransport } from "waffle/proc/worker-client";
-import { WorkerPipeHost } from "waffle/proc/worker-pipes";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { FilesystemClient, createProcessFilesystemIdentity, revokeFilesystem, reapFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
+import { ProcessABI } from "waffle/adapter/worker";
+import { ProcessError, ProcessErrno, type ProcessExit, type SpawnRequest } from "waffle/adapter/host";
+import { readOutcome } from "waffle/adapter/host";
+import { createWorkerProcessTransport, workerProcessSlots, workerProcessState, type WorkerProcessTransport } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { WorkerPipeHost } from "waffle/adapter/host";
 import { processFixture, type ProcessFixture } from "./process-fixtures";
 import { measureProcessStarts } from "./process-benchmark";
 import { connectProcessFilesystem, type ProcessConnectionCapture, type ProcessConnectionScope } from "./process-connection-capture";
@@ -86,7 +87,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
   }
   async function scope(entries: Record<string, ExecutableRegistration>, options: RuntimeOptions = {}, owner?: Runtime) {
     const connectionScope = diagnostics.capture?.scope(currentTest);
-    const runtime = owner ?? createRuntime({ ...options, filesystem: { workerURL: new URL("./fs-worker.js", location.href), name: databaseName } });
+    const runtime = owner ?? createRuntime({ ...options, filesystem: { mode: "fast", name: databaseName, ...options.filesystem }, workers: { fs: new URL("./fs-worker.js", location.href), ...options.workers } });
     activeRuntime = runtime;
     const filesystem = runtime.filesystem;
     const children = new Map<number, Child>(), controllers: Controller[] = [], failures: unknown[] = [];
@@ -313,7 +314,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
     await test("delayed-first-activation-does-not-block-other-shell-task", async () => {
       let release!: () => void; let activationCalls = 0;
       const gate = new Promise<void>(resolve => { release = resolve; });
-      const s = await scope({ tiny: { module: module("exit"), adapter: "preview1", cooperative: true } }, { processHost: options => new BrowserProcessBroker({ ...options, activate: async () => { activationCalls++; await gate; return import("waffle/proc"); } }) });
+      const s = await scope({ tiny: { module: module("exit"), adapter: "preview1", cooperative: true } }, { processHost: options => new BrowserProcessBroker({ ...options, activate: async () => { activationCalls++; await gate; return import("../node_modules/waffle/proc/index.ts"); } }) });
       try {
         const child = s.spawn("tiny");
         equal(waitStatus(child), -2, "delayed spawn returns before activation");
@@ -426,7 +427,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
     if (query.has("benchmark")) {
       // Filesystem startup is outside both candidate and baseline timing intervals. All
       // samples share the page owner, while each cold module gets a distinct registration.
-      const owner = createRuntime({ filesystem: { workerURL: new URL("./fs-worker.js", location.href) } });
+      const owner = createRuntime({ filesystem: { mode: "fast" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
       activeRuntime = owner;
       try {
         await owner.filesystem.mkdirp("/home/user"); await owner.filesystem.flush();

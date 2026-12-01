@@ -185,9 +185,6 @@
       "75d0eebef1c3b5ac",
       "e95e2b399f3bb724"
     ],
-    "sandbox/src/sandbox.ts": [
-      "ee3977c7cce18118"
-    ],
     "scripts/app-matrix/browser-error-phase-correction.test.ts": [
       "4f24940e9b2b0049",
       "e9216202649d5ef3"
@@ -625,9 +622,6 @@
     ],
     "web/src/playground/editor-pane.tsx": [
       "e3e6eb035ca0bbb1"
-    ],
-    "web/src/playground/playground.ts": [
-      "1fb3042f4948d66f"
     ],
     "web/src/preview-origin/sw-core.ts": [
       "51d6abd46f08bba2"

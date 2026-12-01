@@ -19,9 +19,10 @@ import { parseHostInterface } from "./waffle-release-inputs";
 import release from "./waffle-release-inputs.json";
 import { writeInstalledWaffleFixture } from "./fixtures/waffle-host-interface";
 import { WorkerJobs } from "../tests/shell-product/worker-jobs";
-import { confirmWorkerProcessJob, createWorkerProcessTransport, WorkerProcessClient, workerProcessState, type WorkerProcessTransport } from "waffle/proc/worker-client";
-import type { SpawnRequest } from "waffle/proc";
-import { DescriptorTable } from "waffle/core/descriptors";
+import { confirmWorkerProcessJob, createWorkerProcessTransport, workerProcessState, type WorkerProcessTransport } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import type { SpawnRequest } from "waffle/adapter/host";
+import { DescriptorTable } from "waffle/adapter/worker";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);

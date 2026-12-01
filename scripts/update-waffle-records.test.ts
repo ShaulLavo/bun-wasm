@@ -16,7 +16,12 @@ type Manifest = Record<string, unknown> & { packages: Array<Record<string, unkno
 const updater = join(import.meta.dir, "../.github/scripts/update-waffle-records.sh");
 const encode = (text: string) => new TextEncoder().encode(text);
 const digest = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-const runtimeFiles = ["package.json", "scripts/build-wasi-libc.sh", "patches/wasi-libc/preopen-scan.patch"] as const;
+const runtimeFiles = [
+  "package.json",
+  "scripts/build-wasi-libc.sh",
+  "patches/wasi-libc/preopen-scan.patch",
+  "patches/wasi-libc/command-cwd-startup.patch",
+] as const;
 
 // Network commands answer from a route table, so the real updater runs offline.
 const fakeCurl = `#!/usr/bin/env bash
@@ -49,9 +54,21 @@ const relayUrl = (version: string) =>
   `https://registry.npmjs.org/@waffle-os/relay/-/relay-${version}.tgz`;
 const pinnedRelay: Release = { version: record.relay.version, sourceCommit: record.relay.sourceCommit };
 
+const baseNpmUrl = (version: string) =>
+  `https://registry.npmjs.org/@waffle-os/base/-/base-${version}.tgz`;
+const publishedV3: Manifest = {
+  ...published,
+  schema: "waffle-program-release/3",
+  packages: published.packages.map((entry) =>
+    entry.name === "waffle-base"
+      ? { ...entry, name: "@waffle-os/base", url: baseNpmUrl(String(entry.version)) }
+      : entry,
+  ),
+};
+
 function baseUrl(manifest: Manifest): string {
-  const base = manifest.packages.find((entry) => entry.name === "waffle-base");
-  if (!base || typeof base.url !== "string") throw new Error("fixture manifest lacks waffle-base");
+  const base = manifest.packages.find((entry) => entry.name === "@waffle-os/base");
+  if (!base || typeof base.url !== "string") throw new Error("fixture manifest lacks @waffle-os/base");
   return base.url;
 }
 
@@ -89,14 +106,14 @@ async function fixture(manifest: Manifest, interfaces: Record<keyof typeof match
   await mkdir(join(root, "served"));
   await mkdir(join(root, "assets"));
   await copyFile(join(import.meta.dir, "ci-release-download.ts"), join(repository, "scripts/ci-release-download.ts"));
-  const originalBase = manifest.packages.find(entry => entry.name === "waffle-base");
+  const originalBase = manifest.packages.find(entry => entry.name === "@waffle-os/base");
   if (!originalBase || typeof originalBase.version !== "string") throw new Error("Missing fixture base version");
-  const base = await packFixture(root, "base", { "package.json": encode(JSON.stringify({ name: "waffle-base",
-    version: originalBase.version, waffleHostInterface: interfaces.base, peerDependencies: { waffle: "*" } })) });
+  const base = await packFixture(root, "base", { "package.json": encode(JSON.stringify({ name: "@waffle-os/base",
+    version: originalBase.version, waffleHostInterface: interfaces.base, peerDependencies: { "@waffle-os/runtime": "*" } })) });
   const tagged = { ...manifest,
     runtime: { ...published.runtime, waffleHostInterface: interfaces.programs },
     packages: manifest.packages.map((entry) => ({ ...entry, waffleHostInterface: interfaces.programs,
-      ...(entry.name === "waffle-base" ? { bytes: base.length, sha256: digest(base) } : {}) })),
+      ...(entry.name === "@waffle-os/base" ? { bytes: base.length, sha256: digest(base) } : {}) })),
   };
   const manifestBytes = encode(JSON.stringify(tagged));
   const routes: string[] = [];
@@ -105,6 +122,7 @@ async function fixture(manifest: Manifest, interfaces: Record<keyof typeof match
     "package.json": encode(JSON.stringify(runtimeMetadata, null, 2)),
     "scripts/build-wasi-libc.sh": encode("exact released builder"),
     "patches/wasi-libc/preopen-scan.patch": encode("exact reviewed source patch"),
+    "patches/wasi-libc/command-cwd-startup.patch": encode("exact reviewed command cwd patch"),
   };
   const runtimeManifest = encode(JSON.stringify(runtimeMetadata));
   const runtime = await packFixture(root, "runtime", { ...runtimeContents, "package.json": runtimeManifest });
@@ -115,7 +133,7 @@ async function fixture(manifest: Manifest, interfaces: Record<keyof typeof match
   const tags = new Map([[`@waffle-os/runtime@${record.version}`, record.sourceCommit], [`@waffle-os/relay@${relayRelease.version}`, relayRelease.sourceCommit]]);
   await writeFile(join(root, "tags"), Array.from(tags, ([tag, revision]) => `${tag}\t${revision}\n`).join(""));
   await serve(root, routes, baseUrl(tagged), base);
-  const manifestUrl = baseUrl(tagged).replace(/\/[^/]+$/, "/program-release.json");
+  const manifestUrl = `https://github.com/ShaulLavo/waffle/releases/download/programs-v${originalBase.version}/program-release-manifest.json`;
   await serve(root, routes, manifestUrl, manifestBytes);
   const sourcePaths = new Map<string, string>();
   for (const file of runtimeFiles) sourcePaths.set(file, await serve(root, routes,
@@ -128,7 +146,7 @@ async function fixture(manifest: Manifest, interfaces: Record<keyof typeof match
   await writeFile(join(repository, "package.json"), JSON.stringify({
     waffleHostInterface: record.hostInterface,
     devDependencies: { waffle: waffleRuntimePin, "@waffle-os/runtime": record.version },
-    peerDependencies: { "waffle-base": baseUrl(tagged), "@waffle-os/relay": relayRelease.version },
+    peerDependencies: { "@waffle-os/base": originalBase.version, "@waffle-os/relay": relayRelease.version },
   }));
   const before = JSON.stringify(record, null, 2);
   await writeFile(join(repository, "scripts/waffle-release-inputs.json"), before);
@@ -152,7 +170,7 @@ const readRecord = async (repository: string) =>
   JSON.parse(await readFile(join(repository, "scripts/waffle-release-inputs.json"), "utf8"));
 
 test("a published peer rebind keeps its schema and rebind tool commit through every update", async () => {
-  const f = await fixture(published);
+  const f = await fixture(publishedV3);
   try {
     for (let round = 0; round < 2; round++) {
       const result = runUpdater(f.root, f.repository);
@@ -163,7 +181,7 @@ test("a published peer rebind keeps its schema and rebind tool commit through ev
         sourceCommit: published.sourceCommit,
         manifest: { url: f.manifestUrl, bytes: f.manifestBytes.length, sha256: digest(f.manifestBytes) },
         base: f.basePin,
-        schema: "waffle-program-release/2",
+        schema: "waffle-program-release/3",
         toolCommit: published.rebind.toolCommit,
       });
     }
@@ -171,25 +189,26 @@ test("a published peer rebind keeps its schema and rebind tool commit through ev
 });
 
 test("a normal release records the source commit whose tools packed it", async () => {
-  const { rebind: _, ...release } = published;
+  const { rebind: _, ...release } = publishedV3;
   const f = await fixture({ ...release, operation: "release" });
   try {
     expect(runUpdater(f.root, f.repository).exitCode).toBe(0);
     const programs = (await readRecord(f.repository)).programs;
-    expect(programs.schema).toBe("waffle-program-release/2");
+    expect(programs.schema).toBe("waffle-program-release/3");
     expect(programs.toolCommit).toBe(published.sourceCommit);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
 const rejected: Array<[string, Manifest, string]> = [
-  ["schema 1", { ...published, schema: "waffle-program-release/1" }, "Unsupported program release schema"],
-  ["another tag", { ...published, tag: "programs-v0.0.14" }, "names programs-v0.0.14"],
-  ["a dirty pack", { ...published, dirty: true }, "clean tag"],
-  ["an untagged candidate", { ...published, tagState: "untagged-candidate" }, "clean tag"],
-  ["an unknown operation", { ...published, operation: "repack" }, "Unsupported program release operation"],
-  ["dirty rebind tools", { ...published, rebind: { ...published.rebind, toolDirty: true } }, "rebind tools were not clean"],
-  ["a missing rebind tool commit", { ...published, rebind: { ...published.rebind, toolCommit: undefined } }, "not a full revision"],
-  ["a short rebind tool commit", { ...published, rebind: { ...published.rebind, toolCommit: "acd64c1" } }, "not a full revision"],
+  ["schema 1", { ...publishedV3, schema: "waffle-program-release/1" }, "Unsupported program release schema"],
+  ["schema 2", { ...publishedV3, schema: "waffle-program-release/2" }, "Unsupported program release schema"],
+  ["another tag", { ...publishedV3, tag: "programs-v0.0.14" }, "names programs-v0.0.14"],
+  ["a dirty pack", { ...publishedV3, dirty: true }, "clean tag"],
+  ["an untagged candidate", { ...publishedV3, tagState: "untagged-candidate" }, "clean tag"],
+  ["an unknown operation", { ...publishedV3, operation: "repack" }, "Unsupported program release operation"],
+  ["dirty rebind tools", { ...publishedV3, rebind: { ...published.rebind, toolDirty: true } }, "rebind tools were not clean"],
+  ["a missing rebind tool commit", { ...publishedV3, rebind: { ...published.rebind, toolCommit: undefined } }, "not a full revision"],
+  ["a short rebind tool commit", { ...publishedV3, rebind: { ...published.rebind, toolCommit: "acd64c1" } }, "not a full revision"],
 ];
 
 for (const [label, manifest, diagnostic] of rejected) {
@@ -208,7 +227,7 @@ for (const [label, manifest, diagnostic] of rejected) {
 test("the updater binds relay bytes and source to its exact-interface release", async () => {
   // A relay pinned to another release than the runtime must take that release's commit.
   const relayRelease = { version: "0.0.1", sourceCommit: "1".repeat(40) };
-  const f = await fixture(published, matchingInterfaces, relayRelease);
+  const f = await fixture(publishedV3, matchingInterfaces, relayRelease);
   try {
     expect(runUpdater(f.root, f.repository).exitCode).toBe(0);
     const updated = await readRecord(f.repository);
@@ -227,7 +246,7 @@ test("the updater binds relay bytes and source to its exact-interface release", 
 for (const component of ["runtime", "relay", "programs", "base"] as const) {
   const current = record.hostInterface;
   for (const value of [undefined, null, current - 1, current + 1, String(current)]) test(`${component} rejects nonmatching interface ${JSON.stringify(value)} without rewriting the record`, async () => {
-    const f = await fixture(published, { ...matchingInterfaces, [component]: value });
+    const f = await fixture(publishedV3, { ...matchingInterfaces, [component]: value });
     try {
       const result = runUpdater(f.root, f.repository);
       expect(result.exitCode).not.toBe(0);
@@ -238,7 +257,7 @@ for (const component of ["runtime", "relay", "programs", "base"] as const) {
 }
 
 test("the updater rejects a native source file that differs from the runtime archive", async () => {
-  const f = await fixture(published);
+  const f = await fixture(publishedV3);
   try {
     const source = f.sourcePaths.get("scripts/build-wasi-libc.sh");
     if (!source) throw new Error("Missing fixture builder source");
@@ -252,7 +271,7 @@ test("the updater rejects a native source file that differs from the runtime arc
 
 
 test("the updater refuses an npm runtime archive URL outside the canonical registry", async () => {
-  const f = await fixture(published);
+  const f = await fixture(publishedV3);
   try {
     const original = await readFile(f.npmMetadata, "utf8");
     await writeFile(f.npmMetadata, original.replace("registry.npmjs.org", "example.invalid"));
@@ -265,7 +284,7 @@ test("the updater refuses an npm runtime archive URL outside the canonical regis
 
 
 test("a partial final write preserves the complete record and removes its sibling stage", async () => {
-  const f = await fixture(published);
+  const f = await fixture(publishedV3);
   try {
     await writeFile(join(f.root, "bin/cat"), '#!/usr/bin/env bash\nprintf copied > "$FIXTURE_ROOT/final-copy"\nhead -c 32 "$1"\nexit 1\n');
     await chmod(join(f.root, "bin/cat"), 0o755);
@@ -278,7 +297,7 @@ test("a partial final write preserves the complete record and removes its siblin
 });
 
 test("atomic record replacement preserves the existing file mode", async () => {
-  const f = await fixture(published);
+  const f = await fixture(publishedV3);
   try {
     const path = join(f.repository, "scripts/waffle-release-inputs.json");
     await chmod(path, 0o640);
@@ -290,7 +309,7 @@ test("atomic record replacement preserves the existing file mode", async () => {
 
 for (const value of [undefined, null, 0, "", "short", "g".repeat(40)]) {
   test(`the updater rejects original program source ${JSON.stringify(value)} without replacing it`, async () => {
-    const f = await fixture({ ...published, sourceCommit: value });
+    const f = await fixture({ ...publishedV3, sourceCommit: value });
     try {
       const result = runUpdater(f.root, f.repository);
       expect(result.exitCode).not.toBe(0);
@@ -312,8 +331,8 @@ const invalidBaseSources = [
 ];
 for (const { field, value } of invalidBaseSources) {
   test(`the updater rejects base ${field} ${JSON.stringify(value)} without replacing it`, async () => {
-    const manifest = { ...published, packages: published.packages.map(entry =>
-      entry.name === "waffle-base" ? { ...entry, [field]: value } : entry) };
+    const manifest = { ...publishedV3, packages: publishedV3.packages.map(entry =>
+      entry.name === "@waffle-os/base" ? { ...entry, [field]: value } : entry) };
     const f = await fixture(manifest);
     try {
       const result = runUpdater(f.root, f.repository);

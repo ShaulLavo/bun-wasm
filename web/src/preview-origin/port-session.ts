@@ -1,7 +1,7 @@
 // The IDE-page end of one attached MessagePort. The preview origin is untrusted: this handler
 // holds exactly one Waffle grant and supplies it itself, so nothing the other end sends can
 // select another server, port or owner. Malformed messages are dropped before they reach Waffle.
-import type { PreviewHostExchange, PreviewHostOutput, PreviewHostRelay } from "waffle/browser/preview-host";
+import type { PreviewHostExchange, PreviewHostOutput, PreviewHostRelay } from "waffle/preview";
 import type { CookieJar } from "./cookie-jar.js";
 import {
   MAX_EXCHANGES, sessionRequest, SOCKET_IDE_SILENCE_MS, socketRequest, type NavigationAnswer, type SessionReply, type SessionRequest,

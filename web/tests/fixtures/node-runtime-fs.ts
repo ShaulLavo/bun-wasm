@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WASI } from "node:wasi";
-import { createWorkerProcessTransport } from "waffle/proc/worker-client";
+import { createWorkerProcessTransport } from "waffle/adapter/host";
 import { createNodeProcess, type NodeWasiImports } from "../../scripts/node-process.ts";
 import { compileSections, section, utf8Name } from "../../src/nested/binary.ts";
 

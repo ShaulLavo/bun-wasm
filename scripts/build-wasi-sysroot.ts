@@ -49,6 +49,7 @@ export async function wasiSysrootInputs(options: Omit<SysrootOptions, "output">)
     sdkVersion: await readFile(join(sdk, "VERSION"), "utf8"),
     builderSha256: await hash(builder),
     patchSha256: await hash(join(waffle, "patches/wasi-libc/preopen-scan.patch")),
+    commandCwdPatchSha256: await hash(join(waffle, "patches/wasi-libc/command-cwd-startup.patch")),
     tools, sdkOverlays, environment,
     ...(options.profile === "shared-pic" ? {
       profile: "shared-pic",

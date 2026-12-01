@@ -27,10 +27,10 @@ export function initialJavaScript(outputs: OutputGraph, roots: readonly string[]
   return Array.from(seen).sort();
 }
 
-// Waffle 0.0.156's core graph measures 14,418 B gzip (0.0.147: 12,991 B). The growth is Waffle's
-// batched runtime_fs queries: path_realpath, watch_next and path_probe (Waffle PRs 651, 663, 664).
-// Reset the guard with 10.1% headroom: 15,872 B (15.5 KiB).
-const CORE_BUDGET_KIB = 15.5;
+// Waffle 0.0.166's core graph measures 18,787 B gzip (0.0.156: 14,418 B). The growth is Waffle's
+// kernel additions in core/: fd-reopen, poll-locks, paths, and guest-watch.
+// Reset the guard with 11.7% headroom: 20,992 B (20.5 KiB).
+const CORE_BUDGET_KIB = 20.5;
 export function checkCoreBudget(gzipBytes: number): void {
   const budget = CORE_BUDGET_KIB * 1024;
   if (gzipBytes > budget) throw new Error(`core exceeds ${budget} B gzip budget by ${gzipBytes - budget} B; inspect runtime/core imports and the layer report`);
@@ -38,13 +38,14 @@ export function checkCoreBudget(gzipBytes: number): void {
 
 /** Reservation/directory cells, process observation, signal and terminal turn control, and startup diagnostics
  * values are eager, not the supervisor, executable registry or worker service.
- * proc/command is only types and the inert CommandStdioError declaration, checked
- * by runtime-size.test.ts. proc/exec contains only completion-word helpers and
- * the unwind error type. Their bytes remain in the size totals. */
+ * proc/command is only types and the inert CommandStdioError declaration, and
+ * proc/command-options is pure synchronous command-option validation with zero
+ * runtime imports (checked by runtime-size.test.ts). proc/exec contains only
+ * completion-word helpers and the unwind error type. Their bytes remain in the size totals. */
 export function processServiceInputs(inputs: readonly string[], runtime: RuntimePackage): string[] {
   return inputs.filter(path => {
     const match = /^(?:dist\/)?proc\/(.+)\.(?:ts|js)$/.exec(runtime.relativeInput(path) ?? "");
-    return match !== null && !["identity", "stub", "intrinsics", "intrinsics/core", "intrinsics/host", "errors", "control", "directory", "outcome", "observation", "start-errno", "start-failure", "start-diagnostic", "wait-status", "signals", "terminal-turn", "types", "command", "exec"].includes(match[1]!);
+    return match !== null && !["identity", "stub", "intrinsics", "intrinsics/core", "intrinsics/host", "errors", "control", "directory", "outcome", "observation", "start-errno", "start-failure", "start-diagnostic", "wait-status", "signals", "terminal-turn", "types", "command", "command-options", "exec"].includes(match[1]!);
   });
 }
 export function checkLazyProcessService(inputs: readonly string[], runtime: RuntimePackage): void {
@@ -99,7 +100,8 @@ export function moduleContributions(
 async function layer(name: string, entries: readonly string[], guideKiB: number) {
   const outdir = resolve(root, ".runtime-size", name);
   const runtime = resolveRuntimePackage(resolve(root, "web/src/main.ts"));
-  const result = await build(browserBuildConfig(entries.map(path => path.startsWith("waffle") ? runtime.source(path) : resolve(root, path)), outdir));
+  const resolved = entries.map(path => path.startsWith("waffle:") ? resolve(runtime.path, path.slice("waffle:".length)) : resolve(root, path));
+  const result = await build(browserBuildConfig(resolved, outdir));
   const files = await Promise.all(result.outputs.filter((output) => output.path.endsWith(".js")).map(async (output) => ({ path: posix.normalize(output.path), ...await bytes(output) })));
   const sizes = totals(files);
   const inputs = moduleContributions(result.metafile!.outputs, runtime);
@@ -162,11 +164,11 @@ async function application(name: "web" | "sandbox", splitting: boolean, serviceW
 export async function runtimeSizeReport() {
   const previewSocketScript = await previewWebsocketScript();
   const layers = await Promise.all([
-    layer("core", ["waffle/core"], CORE_BUDGET_KIB),
-    layer("fs", ["waffle/fs"], 6),
-    layer("net", ["waffle/browser/net/host", "waffle/browser/net/helper", "waffle/browser/preview"], 14),
-    layer("proc", ["waffle/proc"], 8),
-    layer("proc-stub", ["waffle/proc/stub", "waffle/proc/outcome"], 1),
+    layer("core", ["waffle:core/index.ts"], CORE_BUDGET_KIB),
+    layer("fs", ["waffle:fs/index.ts"], 6),
+    layer("net", ["waffle:browser/net/host.ts", "waffle:browser/net/helper.ts", "waffle:browser/preview.ts"], 14),
+    layer("proc", ["waffle:proc/index.ts"], 8),
+    layer("proc-stub", ["waffle:proc/stub.ts", "waffle:proc/outcome.ts"], 1),
   ]);
   // This separately linked preview client uses a source-wrapper plugin; measure its real build.
   const net = layers.find((layer) => layer.name === "net")!;

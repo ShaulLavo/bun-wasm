@@ -1,1 +1,1 @@
-export * from "waffle/browser/net/ring";
+export * from "waffle/adapter/net";

@@ -1,12 +1,14 @@
 import { workerControlFixture } from "./worker-control-fixture.ts";
-import { Wasi } from "waffle/core";
-import { MemFS } from "waffle/fs/memory";
-import { DescriptorTable, OpenDescription } from "waffle/core/descriptors";
-import { FilesystemClient, FilesystemService, MemoryBackend, connectFilesystemIdentity, createFilesystemConnection, createProcessFilesystemIdentity } from "waffle/fs";
-import { createFilesystemDescriptorCodec } from "waffle/proc/filesystem-codec";
-import { WorkerProcessClient, createWorkerProcessTransport, installWorkerBindings, workerProcessState, type WorkerProcessMessage } from "waffle/proc/worker-client";
-import { bootstrap, type RuntimeWorkerMessage } from "waffle/browser/worker";
-import { readOutcome, startStatus } from "waffle/proc/outcome";
+import { Wasi } from "waffle/adapter/worker";
+import { MemFS } from "waffle/adapter/worker";
+import { DescriptorTable, OpenDescription } from "waffle/adapter/worker";
+import { FilesystemClient, createFilesystemConnection } from "waffle/adapter/worker";
+import { FilesystemService, MemoryBackend, connectFilesystemIdentity, createProcessFilesystemIdentity } from "waffle/adapter/host";
+import { createFilesystemDescriptorCodec } from "waffle/adapter/worker";
+import { WorkerProcessClient, installWorkerBindings, type WorkerProcessMessage } from "waffle/adapter/worker";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
+import { bootstrap, type RuntimeWorkerMessage } from "waffle/adapter/worker";
+import { readOutcome, startStatus } from "waffle/adapter/worker";
 
 function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message); }
 // Original preview1 fixture: a real empty command plus an exported imported fd_read.

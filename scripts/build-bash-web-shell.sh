@@ -6,7 +6,7 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=/dev/null
 source "$root/env.sh"
-commit=e92c9e5d7bb4b5fb9ea9c8b8471bddfe72170f99
+commit=e015b8f6a844be199cdc5579dc24826df2c0b7cd
 source_dir="${BASH_WEB_SOURCE:-$CARGO_TARGET_DIR/bash-web-source}"
 if [[ "$(git -C "$source_dir" rev-parse HEAD 2>/dev/null)" != "$commit" ]]; then
   if [[ -n "${BASH_WEB_SOURCE:-}" ]]; then
@@ -33,7 +33,7 @@ target="$CARGO_TARGET_DIR/bash-web-shell"
   -j "${JOBS:-2}" -p shell-engine --bin shell-runtime)
 mkdir -p "$root/dist"
 guest="$target/wasm32-wasip1/release/shell-runtime.wasm"
-(cd "$root" && bun --eval 'import { verifyWasiGuest } from "waffle/program-build-tools"; verifyWasiGuest(process.argv[1], { filesystemAdapter: "waffle_program_support::runtime::wasi" });' "$guest")
+(cd "$root" && bun --eval 'import { verifyWasiGuest } from "waffle/tooling"; verifyWasiGuest(process.argv[1], { filesystemAdapter: "waffle_program_support::runtime::wasi" });' "$guest")
 # LLVM symbol suffixes carry build paths. Ship the verified guest without custom sections.
 wasm-tools strip --all "$guest" -o "$root/dist/bash-web-shell.wasm"
 bun "$root/scripts/bash-web-guests.ts" stage-env "$root" "$root/dist"

@@ -1,1 +1,1 @@
-import "waffle/browser/notification-worker";
+import "waffle/workers/notification";

@@ -1,7 +1,7 @@
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import type { PreviewHostAuthorization, PreviewHostInput, PreviewHostOpen, PreviewHostOutput } from "waffle/browser/preview-host";
+import type { PreviewHostAuthorization, PreviewHostInput, PreviewHostOpen, PreviewHostOutput } from "waffle/preview";
 import { NativeHTTPExchange, NativeSocketExchange, type NativeExchangeTransport } from "./preview-exchanges";
 import { PreviewAliasLimitError, PreviewPortSockets, type SocketAliasOwner } from "./preview-port-sockets";
 import { LoopbackPreviewOrigins, type PreviewOriginBinding } from "../preview-origin-host";

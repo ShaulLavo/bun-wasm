@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { SpawnRequest } from "waffle/proc/types";
+import type { SpawnRequest } from "waffle/adapter/host";
 import { attachTerminalOutput, createTerminalOutput, TerminalOutputBudget } from "../node_modules/waffle/browser/terminal-output";
 import { runtimeProcFixture, runtimeProcJobWaitFixture } from "./runtime-proc-fixtures";
 
