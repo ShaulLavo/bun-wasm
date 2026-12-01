@@ -33,6 +33,7 @@ const RIGHT_ADVISE: u64 = 1 << 7;
 const RIGHT_ALLOCATE: u64 = 1 << 8;
 const RIGHT_READDIR: u64 = 1 << 14;
 const RIGHT_FILESTAT_GET: u64 = 1 << 21;
+const RAW_DIR_SUPPORTED_RIGHTS: u64 = RIGHT_READDIR | RIGHT_FILESTAT_GET | RIGHT_ADVISE;
 const RIGHT_SET_SIZE: u64 = 1 << 22;
 const RIGHT_SET_TIMES: u64 = 1 << 23;
 const RIGHT_POLL: u64 = 1 << 27;
@@ -473,17 +474,54 @@ impl Endpoint {
         })
     }
 
-    pub fn dir(file: std::fs::File, rights_base: u64, rights_inheriting: u64) -> Arc<Self> {
+    pub fn dir(file: std::fs::File, rights_base: u64, _rights_inheriting: u64) -> Arc<Self> {
         Arc::new(Self {
             stream: Stream::Dir(Arc::new(SharedDir {
                 file: Mutex::new(file),
             })),
             pipe: None,
             rights: Mutex::new(FileRights {
-                base: rights_base & (ALL_FILE_RIGHTS | RIGHTS_SET_MODE),
-                inheriting: rights_inheriting & (ALL_FILE_RIGHTS | RIGHTS_SET_MODE),
+                base: rights_base & RAW_DIR_SUPPORTED_RIGHTS,
+                inheriting: 0,
             }),
         })
+    }
+
+    fn open_raw_directory(
+        parent_fd: std::os::fd::BorrowedFd<'_>,
+        cname: &std::ffi::CStr,
+        oflags: i32,
+        trailing_dir: bool,
+        rights_base: u64,
+        rights_inheriting: u64,
+    ) -> Result<Arc<Self>, i32> {
+        use std::os::fd::AsRawFd;
+        if oflags & 1 != 0 {
+            let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: `parent_fd` is live, `cname` is NUL-terminated, and `st` is valid storage.
+            let exists = unsafe {
+                libc::fstatat(
+                    parent_fd.as_raw_fd(),
+                    cname.as_ptr(),
+                    st.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ) == 0
+            };
+            if exists && oflags & 4 != 0 {
+                return Err(-20);
+            }
+            if !exists {
+                return Err(if trailing_dir { -44 } else { INVAL });
+            }
+        }
+        if oflags & O_TRUNC != 0 {
+            return Err(-31);
+        }
+        if (rights_base & RIGHT_WRITE) != 0 {
+            return Err(EACCES);
+        }
+        let file = open_dir_leaf(parent_fd, cname, (rights_base & RIGHT_READDIR) != 0)?;
+        Ok(Self::dir(file, rights_base, rights_inheriting))
     }
 
     /// Open a pre-resolved, symlink-free relative path anchored at the live preopen `root_fd`,
@@ -512,18 +550,18 @@ impl Endpoint {
         }
         let parent_fd = owned_dir.as_ref().map_or(root_fd, |fd| fd.as_fd());
         let cname = std::ffi::CString::new(*leaf).map_err(|_| INVAL)?;
+        if oflags & O_DIRECTORY != 0 || trailing_dir {
+            return Self::open_raw_directory(
+                parent_fd,
+                &cname,
+                oflags,
+                trailing_dir,
+                rights_base,
+                rights_inheriting,
+            );
+        }
         let want_read = (rights_base & RIGHT_READ) != 0;
         let want_write = (rights_base & RIGHT_WRITE) != 0;
-        if oflags & O_DIRECTORY != 0 || trailing_dir {
-            if oflags & O_TRUNC != 0 {
-                return Err(-31);
-            }
-            if want_write {
-                return Err(EACCES);
-            }
-            let file = open_dir_leaf(parent_fd, &cname, (rights_base & RIGHT_READDIR) != 0)?;
-            return Ok(Self::dir(file, rights_base, rights_inheriting));
-        }
         let mut flags = match (want_read, want_write) {
             (true, true) => libc::O_RDWR,
             (false, true) => libc::O_WRONLY,

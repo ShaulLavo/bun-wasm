@@ -23,7 +23,22 @@ const RIGHT_PATH_CREATE_FILE: u64 = 1 << 10;
 const RIGHT_PATH_OPEN: u64 = 1 << 13;
 const RIGHT_READDIR: u64 = 1 << 14;
 const RIGHT_PATH_FILESTAT_SET_SIZE: u64 = 1 << 19;
+const RIGHT_FILESTAT_GET: u64 = 1 << 21;
 const RIGHT_SET_SIZE: u64 = 1 << 22;
+
+fn required_dir_fd_right(name: &str) -> u64 {
+    match name {
+        "fd_datasync" => 1 << 0,
+        "fd_fdstat_set_flags" => 1 << 3,
+        "fd_sync" => 1 << 4,
+        "fd_advise" => 1 << 7,
+        "fd_allocate" => 1 << 8,
+        "fd_readdir" => RIGHT_READDIR,
+        "fd_filestat_set_size" => RIGHT_SET_SIZE,
+        "fd_filestat_set_times" => RIGHT_SET_TIMES,
+        _ => 0,
+    }
+}
 const RIGHT_SET_TIMES: u64 = 1 << 23;
 
 fn file_descriptor_ptrs(caller: &mut Caller<'_, Host>) -> Vec<usize> {
@@ -435,6 +450,32 @@ fn pio(
     Ok(0)
 }
 
+fn promoted_readdir(caller: &mut Caller<'_, Host>, fd: i32, args: &[Val]) -> Result<i32> {
+    let memory = memory(caller)?;
+    let size = memory.len(&*caller);
+    let Some(buf_at) = span(
+        size,
+        args[1].unwrap_i32(),
+        args[2].unwrap_i32() as u32 as usize,
+    ) else {
+        return Ok(-FAULT);
+    };
+    let Some(out_at) = span(size, args[4].unwrap_i32(), 4) else {
+        return Ok(-FAULT);
+    };
+    let cookie = args[3].unwrap_i64() as u64;
+    let mut scratch = vec![0u8; buf_at.len()];
+    let written = match caller.data().processes.readdir(fd, &mut scratch, cookie) {
+        Ok(written) => written,
+        Err(error) => return Ok(-error),
+    };
+    memory
+        .write(&mut *caller, buf_at.start, &scratch[..written])
+        .context("validated readdir buffer")?;
+    store_word(&memory, caller, out_at.start, written as u32)?;
+    Ok(0)
+}
+
 /// Dispatch preview1 file-only descriptor calls for promoted/inherited regular files.
 fn promoted_file_call(caller: &mut Caller<'_, Host>, name: &str, args: &[Val]) -> Result<i32> {
     let fd = args[0].unwrap_i32();
@@ -499,32 +540,7 @@ fn promoted_file_call(caller: &mut Caller<'_, Host>, name: &str, args: &[Val]) -
             args[2].unwrap_i64() as u64,
             args[3].unwrap_i32() as u32,
         )),
-        "fd_readdir" => {
-            let memory = memory(caller)?;
-            let size = memory.len(&*caller);
-            let Some(buf_at) = span(
-                size,
-                args[1].unwrap_i32(),
-                args[2].unwrap_i32() as u32 as usize,
-            ) else {
-                return Ok(-FAULT);
-            };
-            let Some(out_at) = span(size, args[4].unwrap_i32(), 4) else {
-                return Ok(-FAULT);
-            };
-            let cookie = args[3].unwrap_i64() as u64;
-            let mut scratch = vec![0u8; buf_at.len()];
-            match caller.data().processes.readdir(fd, &mut scratch, cookie) {
-                Ok(written) => {
-                    memory
-                        .write(&mut *caller, buf_at.start, &scratch[..written])
-                        .context("validated readdir buffer")?;
-                    store_word(&memory, caller, out_at.start, written as u32)?;
-                    Ok(0)
-                }
-                Err(error) => Ok(-error),
-            }
-        }
+        "fd_readdir" => promoted_readdir(caller, fd, args),
         "fd_sync" | "fd_datasync" => Ok(-caller.data().processes.sync(fd, name == "fd_datasync")),
         "fd_filestat_set_size" => Ok(-caller
             .data()
@@ -1060,7 +1076,8 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                     results[0] = Val::I32(-BADF);
                     return Ok(());
                 };
-                if name == "fd_readdir" && state.dir_base_rights(fd) & RIGHT_READDIR == 0 {
+                let required = required_dir_fd_right(name);
+                if required != 0 && state.dir_base_rights(fd) & required == 0 {
                     results[0] = Val::I32(-super::NOTCAPABLE);
                     return Ok(());
                 }
@@ -1289,11 +1306,12 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                 };
                 let result = call(&fdstat, &mut caller, &[actual, out])?;
                 if result == 0 {
-                    let dir_base = state.dir_base.get(&fd).copied();
-                    let dir_inheriting = state.dir_inheriting.get(&fd).copied();
-                    if dir_base.is_some() || dir_inheriting.is_some() {
-                        patch_dir_rights(&mut caller, out, dir_base, dir_inheriting)?;
-                    }
+                    patch_dir_rights(
+                        &mut caller,
+                        out,
+                        Some(state.dir_base_rights(fd) & ALL_FILE_RIGHTS),
+                        Some(state.dir_inheriting_rights(fd) & ALL_FILE_RIGHTS),
+                    )?;
                 }
                 return Ok(result);
             };
@@ -1320,10 +1338,13 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
             let Some(result) = caller.data().processes.filestat(fd) else {
-                return match state.files.get(&fd) {
-                    Some(&actual) => call(&filestat, &mut caller, &[actual, out]),
-                    None => Ok(-BADF),
+                let Some(&actual) = state.files.get(&fd) else {
+                    return Ok(-BADF);
                 };
+                if state.dir_base_rights(fd) & RIGHT_FILESTAT_GET == 0 {
+                    return Ok(-super::NOTCAPABLE);
+                }
+                return call(&filestat, &mut caller, &[actual, out]);
             };
             let output = match result {
                 Ok(output) => output,
@@ -1370,11 +1391,22 @@ fn perform_path_open(
     output: std::ops::Range<usize>,
 ) -> Result<i32> {
     let Some(&actual) = state.files.get(&req.fd) else {
-        return Ok(-BADF);
+        return Ok(if caller.data().processes.is_dir(req.fd) {
+            -super::NOTCAPABLE
+        } else {
+            -BADF
+        });
     };
-    if state.dir_base_rights(req.fd) & RIGHT_PATH_OPEN == 0 {
+    let dir_base = state.dir_base_rights(req.fd);
+    if dir_base & RIGHT_PATH_OPEN == 0
+        || (req.flags & 1 != 0 && dir_base & RIGHT_PATH_CREATE_FILE == 0)
+        || (req.flags & 8 != 0 && dir_base & RIGHT_PATH_FILESTAT_SET_SIZE == 0)
+    {
         return Ok(-super::NOTCAPABLE);
     }
+    let parent_inheriting = state.dir_inheriting_rights(req.fd);
+    let child_base = (req.rights as u64) & parent_inheriting;
+    let child_inheriting = (req.inheriting as u64) & parent_inheriting;
     let Some(external) = state.available(caller.data()) else {
         return Ok(-super::AGAIN);
     };
@@ -1384,8 +1416,8 @@ fn perform_path_open(
         Val::I32(req.path),
         Val::I32(req.length),
         Val::I32(req.flags),
-        Val::I64(req.rights),
-        Val::I64(req.inheriting),
+        Val::I64((child_base & ALL_FILE_RIGHTS) as i64),
+        Val::I64((child_inheriting & ALL_FILE_RIGHTS) as i64),
         Val::I32(req.fdflags),
         Val::I32(req.out),
     ];
@@ -1417,8 +1449,8 @@ fn perform_path_open(
             &state.closing,
             opened,
             &existing,
-            req.rights as u64,
-            req.inheriting as u64,
+            child_base,
+            child_inheriting,
             req.fdflags,
         )?
     {
@@ -1436,13 +1468,8 @@ fn perform_path_open(
     if let Some(guest) = guest {
         state.paths.insert(external, guest);
     }
-    let parent_inheriting = state.dir_inheriting_rights(req.fd);
-    state
-        .dir_base
-        .insert(external, (req.rights as u64) & parent_inheriting);
-    state
-        .dir_inheriting
-        .insert(external, (req.inheriting as u64) & parent_inheriting);
+    state.dir_base.insert(external, child_base);
+    state.dir_inheriting.insert(external, child_inheriting);
     state.files.insert(external, opened);
     caller.data_mut().processes.reserve_file(external);
     store_word(memory, caller, output.start, external as u32)?;
@@ -1496,8 +1523,8 @@ fn call_open_in_scratch(
         Val::I32(0),
         Val::I32(args.path.len() as i32),
         Val::I32(args.oflags),
-        Val::I64(args.rights_base),
-        Val::I64(args.rights_inheriting),
+        Val::I64(((args.rights_base as u64) & ALL_FILE_RIGHTS) as i64),
+        Val::I64(((args.rights_inheriting as u64) & ALL_FILE_RIGHTS) as i64),
         Val::I32(args.fdflags),
         Val::I32(links::OUTPUT_OFFSET as i32),
     ];

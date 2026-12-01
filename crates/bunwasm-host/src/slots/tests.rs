@@ -2642,7 +2642,63 @@ fn runtime_fs_cooperative_walk_rights_flags_and_raw_bytes_match_waffle_v4() {
         ),
         76
     );
-    // Direct fd_fdstat_set_rights narrows a directory descriptor and blocks re-escalation.
+    // Direct fd_fdstat_set_rights narrows a directory descriptor across fd_filestat_get,
+    // path_unlink_file, fd_readdir, and child regular-file inheriting masks.
+    std::fs::write(root.join("sub/child.txt"), "data").unwrap();
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_fdstat_set_rights",
+            (sub_fd, (1i64 << 13) | stat_right, read_right)
+        ),
+        0
+    );
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_filestat_get", (sub_fd, 256)),
+        76
+    );
+    f.write(1024, b"child.txt");
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "path_unlink_file",
+            (sub_fd, 1024, 9)
+        ),
+        76
+    );
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "path_open",
+            (
+                sub_fd,
+                1,
+                1024,
+                9,
+                0,
+                read_right | write_right,
+                0i64,
+                0,
+                128
+            )
+        ),
+        0
+    );
+    let clamped_child = f.word(128) as i32;
+    f.write(2048, b"z");
+    f.iovec(2048, 1);
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            (clamped_child, 32, 1, 48)
+        ),
+        76
+    );
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_close", clamped_child),
+        0
+    );
     assert_eq!(
         f.call(
             "wasi_snapshot_preview1",
@@ -2690,16 +2746,43 @@ fn runtime_fs_cooperative_walk_rights_flags_and_raw_bytes_match_waffle_v4() {
     );
     assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", sub_fd), 0);
 
-    // Non-UTF-8 directory open (O_DIRECTORY) + readdir, plus search-only (0o111) ancestor traversal.
+    // Non-UTF-8 directory open (O_DIRECTORY) + readdir, capability clamping, and O_CREAT|O_EXCL -> EEXIST.
     let raw_dir_name = b"raw-\xff-dir";
     let raw_dir_path = root.join(OsStr::from_bytes(raw_dir_name));
     std::fs::create_dir(&raw_dir_path).unwrap();
     std::fs::write(raw_dir_path.join("entry.txt"), "hi").unwrap();
     assert_eq!(
-        call_coop(&mut f, raw_dir_name, 2, readdir_right, 0, -1, 128),
+        call_coop(&mut f, raw_dir_name, 1 | 4 | 2, readdir_right, 0, -1, 128),
+        20
+    );
+    assert_eq!(
+        call_coop(
+            &mut f,
+            raw_dir_name,
+            2,
+            readdir_right | (1i64 << 13),
+            0,
+            -1,
+            128
+        ),
         0
     );
     let raw_dir_fd = f.word(132) as i32;
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_fdstat_get", (raw_dir_fd, 256)),
+        0
+    );
+    let raw_dir_rights = u64::from_le_bytes(f.bytes(264, 8).try_into().unwrap());
+    assert_eq!(raw_dir_rights & (1u64 << 13), 0);
+    f.write(1024, b"entry.txt");
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "path_open",
+            (raw_dir_fd, 1, 1024, 9, 0, read_right, 0i64, 0, 128)
+        ),
+        76
+    );
     assert_eq!(
         f.call(
             "wasi_snapshot_preview1",
@@ -2734,4 +2817,25 @@ fn runtime_fs_cooperative_walk_rights_flags_and_raw_bytes_match_waffle_v4() {
     std::os::unix::fs::symlink("/dev/null", root.join("dev/fd")).unwrap();
     // `dev/fd/0` traverses through `/dev/null` which is shadowed as the virtual null device -> ENOTDIR (54).
     assert_eq!(call_coop(&mut f, b"dev/fd/0", 0, read_right, 0, 0, 128), 54);
+    // Overflowing decimal alias (> u32::MAX) is recognized as a shadowed endpoint (ENOENT / ENOTDIR).
+    std::fs::remove_file(root.join("dev/fd")).unwrap();
+    std::fs::create_dir(root.join("dev/fd")).unwrap();
+    std::fs::create_dir(root.join("dev/fd/99999999999")).unwrap();
+    std::fs::write(root.join("dev/fd/99999999999/child"), "x").unwrap();
+    assert_eq!(
+        call_coop(&mut f, b"dev/fd/99999999999", 0, read_right, 0, -1, 128),
+        44
+    );
+    assert_eq!(
+        call_coop(
+            &mut f,
+            b"dev/fd/99999999999/child",
+            0,
+            read_right,
+            0,
+            -1,
+            128
+        ),
+        54
+    );
 }

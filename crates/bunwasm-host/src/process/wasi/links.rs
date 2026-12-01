@@ -35,7 +35,18 @@ const NAMETOOLONG: i32 = 37;
 const NOENT: i32 = 44;
 const NOTDIR: i32 = 54;
 const NOTCAPABLE: i32 = 76;
+const RIGHT_PATH_CREATE_DIRECTORY: u64 = 1 << 9;
+const RIGHT_PATH_LINK_SOURCE: u64 = 1 << 11;
+const RIGHT_PATH_LINK_TARGET: u64 = 1 << 12;
+const RIGHT_PATH_OPEN: u64 = 1 << 13;
+const RIGHT_PATH_READLINK: u64 = 1 << 15;
+const RIGHT_PATH_RENAME_SOURCE: u64 = 1 << 16;
+const RIGHT_PATH_RENAME_TARGET: u64 = 1 << 17;
 const RIGHT_PATH_FILESTAT_GET: u64 = 1 << 18;
+const RIGHT_PATH_FILESTAT_SET_TIMES: u64 = 1 << 20;
+const RIGHT_PATH_SYMLINK: u64 = 1 << 24;
+const RIGHT_PATH_REMOVE_DIRECTORY: u64 = 1 << 25;
+const RIGHT_PATH_UNLINK_FILE: u64 = 1 << 26;
 
 /// Linux's limit on symlinks followed in one lookup (MAXSYMLINKS).
 const MAX_LINKS: usize = 40;
@@ -44,13 +55,14 @@ const MAX_LINKS: usize = 40;
 const SLOT: usize = 28 << 10;
 const OUTPUT: usize = 2 * SLOT;
 
-/// A path argument of a preview1 call: positions of its descriptor, pointer and length, and of
-/// the lookup flags whose bit 0 follows a final symlink.
+/// A path argument of a preview1 call: positions of its descriptor, pointer and length, of
+/// the lookup flags whose bit 0 follows a final symlink, and the required directory right.
 struct PathArg {
     fd: usize,
     ptr: usize,
     len: usize,
     flags: Option<usize>,
+    right: u64,
 }
 
 /// A preview1 path call: its path arguments and its output (position and size), if any.
@@ -60,48 +72,55 @@ pub(super) struct Op {
     output: Option<(usize, usize)>,
 }
 
-const fn path(fd: usize, ptr: usize, len: usize, flags: Option<usize>) -> PathArg {
+const fn path(fd: usize, ptr: usize, len: usize, flags: Option<usize>, right: u64) -> PathArg {
     PathArg {
         fd,
         ptr,
         len,
         flags,
+        right,
     }
 }
 
 const RENAME: &str = "path_rename";
-const RENAME_PATHS: &[PathArg] = &[path(0, 1, 2, None), path(3, 4, 5, None)];
+const RENAME_PATHS: &[PathArg] = &[
+    path(0, 1, 2, None, RIGHT_PATH_RENAME_SOURCE),
+    path(3, 4, 5, None, RIGHT_PATH_RENAME_TARGET),
+];
 
 pub(super) static OPEN: Op = Op {
     name: "path_open",
-    paths: &[path(0, 2, 3, Some(1))],
+    paths: &[path(0, 2, 3, Some(1), RIGHT_PATH_OPEN)],
     output: Some((8, 4)),
 };
 
 static OPS: [Op; 7] = [
     Op {
         name: "path_create_directory",
-        paths: &[path(0, 1, 2, None)],
+        paths: &[path(0, 1, 2, None, RIGHT_PATH_CREATE_DIRECTORY)],
         output: None,
     },
     Op {
         name: "path_filestat_get",
-        paths: &[path(0, 2, 3, Some(1))],
+        paths: &[path(0, 2, 3, Some(1), RIGHT_PATH_FILESTAT_GET)],
         output: Some((4, 64)),
     },
     Op {
         name: "path_filestat_set_times",
-        paths: &[path(0, 2, 3, Some(1))],
+        paths: &[path(0, 2, 3, Some(1), RIGHT_PATH_FILESTAT_SET_TIMES)],
         output: None,
     },
     Op {
         name: "path_link",
-        paths: &[path(0, 2, 3, Some(1)), path(4, 5, 6, None)],
+        paths: &[
+            path(0, 2, 3, Some(1), RIGHT_PATH_LINK_SOURCE),
+            path(4, 5, 6, None, RIGHT_PATH_LINK_TARGET),
+        ],
         output: None,
     },
     Op {
         name: "path_remove_directory",
-        paths: &[path(0, 1, 2, None)],
+        paths: &[path(0, 1, 2, None, RIGHT_PATH_REMOVE_DIRECTORY)],
         output: None,
     },
     Op {
@@ -111,7 +130,7 @@ static OPS: [Op; 7] = [
     },
     Op {
         name: "path_unlink_file",
-        paths: &[path(0, 1, 2, None)],
+        paths: &[path(0, 1, 2, None, RIGHT_PATH_UNLINK_FILE)],
         output: None,
     },
 ];
@@ -728,6 +747,19 @@ fn path_call(
 ) -> Result<i32> {
     let mut args = args.to_vec();
     follow_trailing_slash(caller, op, &mut args)?;
+    for arg in op.paths {
+        let fd = args[arg.fd].unwrap_i32();
+        if !namespace.files.contains_key(&fd) {
+            return Ok(if caller.data().processes.is_dir(fd) {
+                NOTCAPABLE
+            } else {
+                BADF
+            });
+        }
+        if namespace.dir_base_rights(fd) & arg.right == 0 {
+            return Ok(NOTCAPABLE);
+        }
+    }
     let call = match translate(namespace, &args, positions) {
         Ok(call) => call,
         Err(errno) => return Ok(errno),
@@ -1067,7 +1099,7 @@ pub(super) fn read_path_bytes(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CooperativeEndpoint {
-    Alias(u32),
+    Alias(Option<u32>),
     Null,
 }
 
@@ -1140,19 +1172,19 @@ fn match_cooperative_endpoint_bytes(
     parent_id: Option<(u64, u64)>,
     reserved: &ReservedParents,
     name: &[u8],
-) -> Result<Option<CooperativeEndpoint>, i32> {
+) -> Option<CooperativeEndpoint> {
     let in_dev = (prefix.len() == 1 && prefix[0] == b"dev")
         || (parent_id.is_some() && parent_id == reserved.dev);
     if in_dev {
         let matched = match name {
             b"null" => Some(CooperativeEndpoint::Null),
-            b"stdin" => Some(CooperativeEndpoint::Alias(0)),
-            b"stdout" => Some(CooperativeEndpoint::Alias(1)),
-            b"stderr" => Some(CooperativeEndpoint::Alias(2)),
+            b"stdin" => Some(CooperativeEndpoint::Alias(Some(0))),
+            b"stdout" => Some(CooperativeEndpoint::Alias(Some(1))),
+            b"stderr" => Some(CooperativeEndpoint::Alias(Some(2))),
             _ => None,
         };
         if matched.is_some() {
-            return Ok(matched);
+            return matched;
         }
     }
     let in_fd = (prefix.len() == 2 && prefix[0] == b"dev" && prefix[1] == b"fd")
@@ -1162,11 +1194,12 @@ fn match_cooperative_endpoint_bytes(
             && prefix[2] == b"fd")
         || (parent_id.is_some() && (parent_id == reserved.dev_fd || parent_id == reserved.proc_fd));
     if !in_fd || name.is_empty() || !name.iter().all(u8::is_ascii_digit) {
-        return Ok(None);
+        return None;
     }
-    let text = std::str::from_utf8(name).map_err(|_| NOENT)?;
-    let logical = text.parse::<u32>().map_err(|_| NOENT)?;
-    Ok(Some(CooperativeEndpoint::Alias(logical)))
+    let logical = std::str::from_utf8(name)
+        .ok()
+        .and_then(|text| text.parse::<u32>().ok());
+    Some(CooperativeEndpoint::Alias(logical))
 }
 
 fn push_byte_parts(pending: &mut VecDeque<Vec<u8>>, bytes: &[u8]) {
@@ -1295,6 +1328,26 @@ impl Roots {
         }
     }
 
+    fn follow_reserved_link(
+        &mut self,
+        state: &mut CoopState,
+        pending: &mut VecDeque<Vec<u8>>,
+        target: &[u8],
+        scope: &ProbeScope<'_>,
+        virtual_root: Option<usize>,
+    ) -> bool {
+        state.links_followed += 1;
+        if state.links_followed > MAX_LINKS {
+            return false;
+        }
+        if target.starts_with(b"/") {
+            state.prefix.clear();
+        }
+        push_byte_parts(pending, target);
+        self.refresh_parent(state, scope, virtual_root);
+        true
+    }
+
     fn step_reserved_entry(
         &mut self,
         state: &mut CoopState,
@@ -1309,10 +1362,9 @@ impl Roots {
             self.refresh_parent(state, scope, virtual_root);
             return true;
         }
-        if matches!(
-            match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, candidates, &part),
-            Ok(Some(_))
-        ) {
+        if match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, candidates, &part)
+            .is_some()
+        {
             return false;
         }
         let entry = if state.parent_synthetic {
@@ -1329,16 +1381,7 @@ impl Roots {
                 true
             }
             EntryInfo::Link(target) => {
-                state.links_followed += 1;
-                if state.links_followed > MAX_LINKS {
-                    return false;
-                }
-                if target.starts_with(b"/") {
-                    state.prefix.clear();
-                }
-                push_byte_parts(pending, &target);
-                self.refresh_parent(state, scope, virtual_root);
-                true
+                self.follow_reserved_link(state, pending, &target, scope, virtual_root)
             }
             EntryInfo::Missing
                 if !pending.is_empty() && is_virtual_dir_bytes(&state.prefix, &part) =>
@@ -1520,12 +1563,13 @@ impl Roots {
         if trailing_dir || has_more {
             return Err(NOTDIR);
         }
-        Ok(match endpoint {
-            CooperativeEndpoint::Alias(logical) => {
-                CooperativeResolution::Alias { logical, indirect }
+        match endpoint {
+            CooperativeEndpoint::Alias(Some(logical)) => {
+                Ok(CooperativeResolution::Alias { logical, indirect })
             }
-            CooperativeEndpoint::Null => CooperativeResolution::Null,
-        })
+            CooperativeEndpoint::Alias(None) => Err(NOENT),
+            CooperativeEndpoint::Null => Ok(CooperativeResolution::Null),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1551,7 +1595,7 @@ impl Roots {
             return Ok(None);
         }
         if let Some(endpoint) =
-            match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, reserved, &part)?
+            match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, reserved, &part)
         {
             return Self::finish_cooperative_endpoint(
                 endpoint,
@@ -1562,7 +1606,7 @@ impl Roots {
             .map(Some);
         }
         if let Some(amb) = ambiguous
-            && match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, amb, &part)?
+            && match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, amb, &part)
                 .is_some()
         {
             return Err(ENOTCAPABLE);
@@ -1784,6 +1828,9 @@ fn install_permissions(
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
             if !state.files.contains_key(&fd) {
+                if caller.data().processes.is_dir(fd) {
+                    return Ok(NOTCAPABLE);
+                }
                 return Ok(if caller.data().processes.owns(fd) {
                     NOTDIR
                 } else {
@@ -1860,8 +1907,15 @@ fn install_readlink(
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
             let Some(&actual) = state.files.get(&fd) else {
-                return Ok(BADF);
+                return Ok(if caller.data().processes.is_dir(fd) {
+                    NOTCAPABLE
+                } else {
+                    BADF
+                });
             };
+            if state.dir_base_rights(fd) & RIGHT_PATH_READLINK == 0 {
+                return Ok(NOTCAPABLE);
+            }
             let args = [actual, path, length, buf, capacity, out].map(Val::I32);
             let result = call_values(&delegate, &mut caller, &args)?;
             if result != PERM && !(result != 0 && state.is_virtual_root(fd)) {
@@ -1919,8 +1973,15 @@ fn install_symlink(
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
             let Some(&actual) = state.files.get(&fd) else {
-                return Ok(BADF);
+                return Ok(if caller.data().processes.is_dir(fd) {
+                    NOTCAPABLE
+                } else {
+                    BADF
+                });
             };
+            if state.dir_base_rights(fd) & RIGHT_PATH_SYMLINK == 0 {
+                return Ok(NOTCAPABLE);
+            }
             let args = [target, target_length, actual, path, length].map(Val::I32);
             let result = call_values(&delegate, &mut caller, &args)?;
             if result != PERM && !(result != 0 && state.is_virtual_root(fd)) {
