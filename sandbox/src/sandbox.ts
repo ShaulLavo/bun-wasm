@@ -1071,10 +1071,9 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
         const previousCallbacks = Array.from(this.watchCallbacks);
         this.rotateWatchEpoch();
         if (this.watch) {
-          const rebinding = this.watch.rebind(opts);
           const drain = Promise.allSettled(previousCallbacks);
           try {
-            await rebinding;
+            await this.watch.rebind(opts);
           } finally {
             await drain;
           }
