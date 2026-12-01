@@ -30,21 +30,24 @@ function representation({ controls, initialize }: { controls: string; initialize
 async function browserDictionaryControl(engine: typeof webkit | typeof chromium) {
   const browser = await engine.launch({ headless: true });
   try {
-    let page = await browser.newPage();
     const errors: string[] = [];
-    page.on("pageerror", error => errors.push(error.message));
-    const native = await page.evaluate(conversions, { controls, initialize: "" });
-    await page.close();
-    page = await browser.newPage();
-    page.on("pageerror", error => errors.push(error.message));
-    expect(await page.evaluate(conversions, { controls, initialize })).toEqual(native);
-    await page.close();
-    page = await browser.newPage();
-    page.on("pageerror", error => errors.push(error.message));
-    await page.evaluate(representation, { controls, initialize });
+    const runInFreshPage = async <T>(fn: (arg: { controls: string; initialize: string }) => T, arg: { controls: string; initialize: string }): Promise<T> => {
+      const context = await browser.newContext();
+      try {
+        const page = await context.newPage();
+        page.on("pageerror", error => errors.push(error.message));
+        return await page.evaluate(fn, arg);
+      } finally { await context.close(); }
+    };
+    const [native, patched] = await Promise.all([
+      runInFreshPage(conversions, { controls, initialize: "" }),
+      runInFreshPage(conversions, { controls, initialize }),
+      runInFreshPage(representation, { controls, initialize }),
+    ]);
+    expect(patched).toEqual(native);
     expect(errors).toEqual([]);
   } finally { await browser.close(); }
 }
 for (const engine of [webkit, chromium]) {
-  test(`${engine.name()} dictionary shape and native conversion parity`, () => browserDictionaryControl(engine), 30000);
+  test(`${engine.name()} dictionary shape and native conversion parity`, () => browserDictionaryControl(engine));
 }

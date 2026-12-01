@@ -30,10 +30,42 @@ const RIGHT_FD_TELL = 1n << 5n;
 const RIGHT_FD_WRITE = 1n << 6n;
 const RIGHT_FD_ADVISE = 1n << 7n;
 const RIGHT_FD_ALLOCATE = 1n << 8n;
+const RIGHT_PATH_CREATE_FILE = 1n << 10n;
+const RIGHT_PATH_OPEN = 1n << 13n;
+const RIGHT_PATH_FILESTAT_GET = 1n << 18n;
+const RIGHT_PATH_FILESTAT_SET_SIZE = 1n << 19n;
 const RIGHT_FD_FILESTAT_GET = 1n << 21n;
 const RIGHT_FD_FILESTAT_SET_SIZE = 1n << 22n;
 const RIGHT_FD_FILESTAT_SET_TIMES = 1n << 23n;
 const READ = RIGHT_FD_READ, WRITE = RIGHT_FD_WRITE, POLL = 1n << 27n;
+const O_CREAT = 1, O_DIRECTORY = 2, O_EXCL = 4, O_TRUNC = 8;
+const FDFLAG_APPEND = 1, FDFLAG_NONBLOCK = 4, FDFLAG_SYNC_BITS = 2 | 8 | 16;
+const FDFLAGS_MASK = FDFLAG_APPEND | FDFLAG_NONBLOCK | FDFLAG_SYNC_BITS;
+
+function descriptorFlagError(flags: number, current = 0): number {
+  if ((flags & ~FDFLAGS_MASK) !== 0) return 28;
+  if (((flags ^ current) & FDFLAG_SYNC_BITS) !== 0) return 58;
+  return 0;
+}
+
+function discardChunks(chunks: readonly Uint8Array[]): number {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.length;
+  return total;
+}
+
+function createNodeNullDevice(fdflags = 0): Stream {
+  return {
+    kind: "device",
+    device: "null",
+    fdflags,
+    read: () => 0,
+    tryRead: () => 0,
+    write: discardChunks,
+    tryWrite: discardChunks,
+    readiness: () => ({ readable: true, writable: true, hangup: false }),
+  };
+}
 interface NativeStdio extends Stream { nativeFd: number }
 
 function nativeStdio(fd: number): NativeStdio {
@@ -69,6 +101,9 @@ export interface NodeFileToken {
   readable: boolean;
   writable: boolean;
   append: boolean;
+  host?: string;
+  dev?: bigint;
+  ino?: bigint;
 }
 export interface NodeFileHoldMessage {
   type: "node-file-hold";
@@ -125,8 +160,7 @@ export function isNodeFileToken(value: unknown): value is NodeFileToken {
     && token.state.byteLength >= 32
     && typeof token.readable === "boolean"
     && typeof token.writable === "boolean"
-    && typeof token.append === "boolean"
-    && (token.readable || token.writable);
+    && typeof token.append === "boolean";
 }
 
 function nodeFileFlags(file: Pick<NodeOpenedFile, "readable" | "writable" | "append"> & { fdflags?: number }): number {
@@ -230,7 +264,12 @@ function resolveFileTime(value: bigint, setBit: number, nowBit: number, fstFlags
 const NODE_FS_ERRNOS: Record<string, number> = {
   EACCES: 2,
   EBADF: 8,
+  EEXIST: 20,
   EINVAL: 28,
+  EISDIR: 31,
+  ELOOP: 32,
+  ENOENT: 44,
+  ENOTDIR: 54,
   EPERM: 63,
   EROFS: 69,
 };
@@ -238,6 +277,49 @@ const NODE_FS_ERRNOS: Record<string, number> = {
 function nodeFsErrno(error: unknown): number {
   const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
   return NODE_FS_ERRNOS[code] ?? 29;
+}
+
+function reopenVerifiedHostPath(token: NodeFileToken, openFlags: number): number | { errno: number } {
+  if (token.host === undefined || token.dev === undefined || token.ino === undefined) return { errno: 44 };
+  let reopened: number;
+  try { reopened = openSync(token.host, openFlags | (constants.O_NOFOLLOW ?? 0)); }
+  catch (error) { return { errno: nodeFsErrno(error) }; }
+  try {
+    const stat = fstatSync(reopened, { bigint: true });
+    if (stat.isFile() && stat.dev === token.dev && stat.ino === token.ino) return reopened;
+  } catch {}
+  try { closeSync(reopened); } catch {}
+  return { errno: 44 };
+}
+
+function reopenNativeFileFd(
+  token: NodeFileToken,
+  wantRead: boolean,
+  wantWrite: boolean,
+  oflags: number,
+  fdflags: number,
+): number | { errno: number } {
+  const needWrite = wantWrite || (oflags & O_TRUNC) !== 0;
+  const openFlags = nodeFileFlags({ readable: wantRead, writable: needWrite, append: wantWrite && (fdflags & FDFLAG_APPEND) !== 0, fdflags })
+    | ((fdflags & FDFLAG_NONBLOCK) !== 0 ? (constants.O_NONBLOCK ?? 0) : 0);
+  let reopened: number;
+  try {
+    reopened = openSync(`/proc/self/fd/${token.osFd}`, openFlags);
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    if (code !== "ENOENT") return { errno: nodeFsErrno(error) };
+    const fallback = reopenVerifiedHostPath(token, openFlags);
+    if (typeof fallback !== "number") return fallback;
+    reopened = fallback;
+  }
+  if ((oflags & O_TRUNC) !== 0) {
+    try { ftruncateSync(reopened, 0); }
+    catch (error) {
+      try { closeSync(reopened); } catch {}
+      return { errno: nodeFsErrno(error) };
+    }
+  }
+  return reopened;
 }
 
 function ensureAltFd(token: NodeFileToken, ctrl: Int32Array, wantAppend: boolean): number | undefined {
@@ -410,7 +492,8 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
     fdFlags: () => Atomics.load(ctrl, 3),
     setFlags(flags) {
       if (closed()) return 8;
-      if ((flags & ~5) !== 0) return 28;
+      const flagErr = descriptorFlagError(flags, Atomics.load(ctrl, 3));
+      if (flagErr !== 0) return flagErr;
       const wantAppend = (flags & 1) !== 0;
       return withFileLock(ctrl, () => {
         if (closed()) return 8;
@@ -438,7 +521,7 @@ function nativeFileResource(resource: OpenDescription["resource"] | undefined): 
   return isNodeFileToken(resource.nodeFile) ? (resource as NativeFile) : undefined;
 }
 
-/** Explicit native stdio and shared regular-file capabilities cross workers; pipes use Waffle's shared codec. */
+/** Explicit native stdio, /dev/null and shared regular-file capabilities cross workers; pipes use Waffle's shared codec. */
 export const nodeStdioCodec: WorkerDescriptorCodec = {
   export(descriptor) {
     const file = nativeFileResource(descriptor.resource);
@@ -447,6 +530,9 @@ export const nodeStdioCodec: WorkerDescriptorCodec = {
       return { ...file.nodeFile };
     }
     const resource = descriptor.resource;
+    if (resource.kind === "device" && resource.device === "null") {
+      return { kind: "node-null", fdflags: resource.fdflags ?? 0 };
+    }
     if (resource.kind !== "terminal" || !("nativeFd" in resource) || !Number.isInteger(resource.nativeFd) ||
       (resource.nativeFd as number) < 0 || (resource.nativeFd as number) > 2) throw new ProcessError(ProcessErrno.BADF, "unsupported Node process descriptor");
     return { kind: "node-stdio", fd: resource.nativeFd };
@@ -456,7 +542,10 @@ export const nodeStdioCodec: WorkerDescriptorCodec = {
       settledFileTokens.add(value);
       return sharedNodeFile(value);
     }
-    const token = value as { kind?: string; fd?: number };
+    const token = value as { kind?: string; fd?: number; fdflags?: number };
+    if (token?.kind === "node-null") {
+      return new OpenDescription(createNodeNullDevice(typeof token.fdflags === "number" ? token.fdflags : 0));
+    }
     if (token?.kind !== "node-stdio" || !Number.isInteger(token.fd) || token.fd! < 0 || token.fd! > 2) throw new TypeError("invalid Node stdio token");
     return new OpenDescription(nativeStdio(token.fd!));
   },
@@ -515,6 +604,36 @@ export function createNodeProcess(options: NodeProcessOptions) {
   const pendingFds = transportData?.nodeFilePending ? new Int32Array(transportData.nodeFilePending) : undefined;
   const inheritedFds = transportData?.nodeFileInherited ? new Int32Array(transportData.nodeFileInherited) : undefined;
   const descriptors = new DescriptorTable();
+  const createTrackedNativeFile = (
+    osFd: number,
+    meta: { readable: boolean; writable: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
+  ): OpenDescription => {
+    const slot = claimPendingFdSlot(pendingFds, osFd);
+    const state = new SharedArrayBuffer(32);
+    const ctrl = new Int32Array(state, 0, 8);
+    ctrl.set([1, 0, 0, meta.fdflags & 0b11111]);
+    ctrl[6] = -1;
+    new BigInt64Array(state, 16, 1)[0] = 0n;
+    const token: NodeFileToken = {
+      kind: "node-file",
+      osFd,
+      state,
+      readable: meta.readable,
+      writable: meta.writable,
+      append: meta.append,
+      host: meta.host,
+      dev: meta.dev,
+      ino: meta.ino,
+    };
+    const heldBuf = new SharedArrayBuffer(4);
+    const held = new Int32Array(heldBuf, 0, 1);
+    Atomics.store(held, 0, 1);
+    if (pendingFds) options.postFileHold?.({ type: "node-file-hold", slot, token, held: heldBuf });
+    return sharedNodeFile(token, () => {
+      if (pendingFds && slot >= 0) Atomics.compareExchange(pendingFds, slot, token.osFd, 0);
+      if (Atomics.compareExchange(held, 0, 1, 0) === 1) releaseNodeFile(token);
+    });
+  };
   const adoptNativeFile = (links: NodeLinks | undefined, guestFd: number): void => {
     const entry = descriptors.get(guestFd);
     const nodeFd = nodeWasiDescriptor(entry);
@@ -523,28 +642,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
     if (!file) return;
     const osFd = openVerifiedNodeFile(file);
     if (osFd === undefined) return;
-    const slot = claimPendingFdSlot(pendingFds, osFd);
-    const state = new SharedArrayBuffer(32);
-    const ctrl = new Int32Array(state, 0, 8);
-    ctrl.set([1, 0, 0, file.fdflags & 0b11111]);
-    ctrl[6] = -1;
-    new BigInt64Array(state, 16, 1)[0] = 0n;
-    const token: NodeFileToken = {
-      kind: "node-file",
-      osFd,
-      state,
-      readable: file.readable,
-      writable: file.writable,
-      append: file.append,
-    };
-    const heldBuf = new SharedArrayBuffer(4);
-    const held = new Int32Array(heldBuf, 0, 1);
-    Atomics.store(held, 0, 1);
-    if (pendingFds) options.postFileHold?.({ type: "node-file-hold", slot, token, held: heldBuf });
-    const promoted = sharedNodeFile(token, () => {
-      if (pendingFds && slot >= 0) Atomics.compareExchange(pendingFds, slot, token.osFd, 0);
-      if (Atomics.compareExchange(held, 0, 1, 0) === 1) releaseNodeFile(token);
-    });
+    const promoted = createTrackedNativeFile(osFd, file);
     descriptors.inherit(guestFd, {
       description: promoted,
       resource: promoted.resource,
@@ -597,7 +695,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
   }
   const inherited = descriptors.inheritable();
   let abi: ProcessABI;
-  const guard = <T extends (...args: number[]) => number>(fn: T) => (...args: number[]) => {
+  const guard = <Args extends readonly (number | bigint)[]>(fn: (...args: Args) => number) => (...args: Args): number => {
     try {
       if (readOutcome(client.signals.outcome) !== null) {
         // ProcessABI checks typed default outcomes at signal checkpoints. Never allow guest
@@ -632,7 +730,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
       imports.runtime_fs = watchImports(memory, descriptors, guard);
       imports.runtime_fs.path_probe = guard(nodePathProbe(memory, () => imports.wasi_snapshot_preview1.path_filestat_get as never));
       imports.shell_terminal = {
-        inherited_fd: guard(index => index >= 0 && index < 3 ? index : -1),
+        inherited_fd: guard((index: number) => index >= 0 && index < 3 ? index : -1),
         columns: guard(() => 80), rows: guard(() => 24), phase: guard(() => 0),
         prompt_names: guard(() => -1), prompt: guard(() => -1), prompt_update: guard(() => -1),
         output_position: guard(() => 0),
@@ -642,10 +740,23 @@ export function createNodeProcess(options: NodeProcessOptions) {
       const wasi = imports.wasi_snapshot_preview1;
       // Below Waffle's descriptor layer, on Node WASI's own descriptors.
       const links = options.preopens ? installNodeLinks(wasi, memory, options.preopens) : undefined;
+      const rawClose = allowUnstartedWasiClose(wasi.fd_close!);
+      wasi.fd_close = rawClose;
       imports.runtime_fs.path_permissions_get = guard(permissionsImport(memory, descriptors, links?.permissions));
       imports.runtime_fs.path_realpath = guard(realpathImport(memory, descriptors, links?.realpath));
-      wasi.fd_close = allowUnstartedWasiClose(wasi.fd_close!);
+      imports.runtime_fs.path_open_cooperative = guard(
+        pathOpenCooperativeImport(memory, descriptors, links, rawClose, guestFd => adoptNativeFile(links, guestFd)),
+      );
+      imports.runtime_fs.fd_reopen_alias = guard(reopenAliasImport(memory, descriptors, createTrackedNativeFile));
       installNodeWasiDescriptors(imports, memory, descriptors, preopenCount, client, isSignalPending, guard);
+      if (links) {
+        descriptors.forEach(entry => {
+          const nodeFd = nodeWasiDescriptor(entry);
+          if (nodeFd === undefined) return;
+          const preopen = links.preopenPath(nodeFd);
+          if (preopen !== undefined) entry.preopen = preopen;
+        });
+      }
       installSharedFileWasi(imports.wasi_snapshot_preview1, memory, descriptors, guard, guestFd => adoptNativeFile(links, guestFd));
       const original = imports.wasi_snapshot_preview1.sock_send!;
       let dispatch: ReturnType<typeof installHostSlotsViaImport> = null;
@@ -693,12 +804,42 @@ export function createNodeProcess(options: NodeProcessOptions) {
   };
 }
 
-/** Preview1 regular-file adoption and operations for shared regular files across workers. */
+function pollDeviceSubscriptions(
+  views: ReturnType<typeof memoryViews>,
+  descriptors: DescriptorTable,
+  input: number,
+  output: number,
+  count: number,
+): number {
+  views.range(input, count * 48);
+  views.range(output, count * 32);
+  const view = views.view();
+  let emitted = 0;
+  for (let i = 0; i < count; i++) {
+    const ptr = input + i * 48;
+    const type = view.getUint8(ptr + 8);
+    if (type > 2) return -28;
+    if (type === 0) continue;
+    const fd = view.getUint32(ptr + 16, true);
+    const entry = descriptors.get(fd);
+    if (!entry || entry.resource.kind !== "device") continue;
+    const outAt = output + emitted * 32;
+    views.range(outAt, 32).fill(0);
+    const outView = views.view();
+    outView.setBigUint64(outAt, view.getBigUint64(ptr, true), true);
+    outView.setUint16(outAt + 8, (entry.rightsBase & POLL) === 0n ? 76 : 0, true);
+    outView.setUint8(outAt + 10, type);
+    emitted++;
+  }
+  return emitted;
+}
+
+/** Preview1 regular-file adoption and operations for shared regular files and virtual devices across workers. */
 function installSharedFileWasi(
   wasi: NodeWasiImports["wasi_snapshot_preview1"],
   memory: () => WebAssembly.Memory,
   descriptors: DescriptorTable,
-  guard: <T extends (...args: number[]) => number>(fn: T) => (...args: number[]) => number,
+  guard: <Args extends readonly (number | bigint)[]>(fn: (...args: Args) => number) => (...args: Args) => number,
   adoptFile: (guestFd: number) => void,
 ): void {
   const views = () => memoryViews(memory());
@@ -715,6 +856,23 @@ function installSharedFileWasi(
       const errno = origOpen(...args);
       if (errno === 0) adoptFile(views().view().getUint32(args[8]! >>> 0, true));
       return errno;
+    });
+  }
+  for (const name of ["fd_read", "fd_write"] as const) {
+    const orig = wasi[name];
+    const isWrite = name === "fd_write";
+    const right = isWrite ? RIGHT_FD_WRITE : RIGHT_FD_READ;
+    wasi[name] = guard((fd, ptr, count, out) => {
+      const entry = descriptors.get(fd! >>> 0);
+      if (!entry || entry.resource.kind !== "device") return orig ? orig(fd!, ptr!, count!, out!) : 8;
+      if ((entry.rightsBase & right) !== right) return 76;
+      const view = views().view();
+      const chunks = Array.from({ length: count! >>> 0 }, (_, index) =>
+        views().range(view.getUint32((ptr! >>> 0) + index * 8, true), view.getUint32((ptr! >>> 0) + index * 8 + 4, true)));
+      const bytes = isWrite ? entry.resource.write(chunks) : entry.resource.read(chunks);
+      if (bytes < 0) return -bytes;
+      views().view().setUint32(out! >>> 0, bytes, true);
+      return 0;
     });
   }
   const origSeek = wasi.fd_seek;
@@ -755,6 +913,16 @@ function installSharedFileWasi(
   const origFdstat = wasi.fd_fdstat_get;
   wasi.fd_fdstat_get = guard((fd, ptr) => {
     const entry = descriptors.get(fd! >>> 0);
+    if (entry?.resource.kind === "device") {
+      const at = ptr! >>> 0;
+      views().range(at, 24).fill(0);
+      const view = views().view();
+      view.setUint8(at, 2);
+      view.setUint16(at + 2, entry.resource.fdflags ?? 0, true);
+      view.setBigUint64(at + 8, entry.rightsBase, true);
+      view.setBigUint64(at + 16, entry.rightsInheriting, true);
+      return 0;
+    }
     const file = nativeFileResource(entry?.resource);
     if (!entry || !file) return origFdstat ? origFdstat(fd!, ptr!) : 8;
     const at = ptr! >>> 0;
@@ -768,6 +936,14 @@ function installSharedFileWasi(
   });
   const origSetFlags = wasi.fd_fdstat_set_flags;
   wasi.fd_fdstat_set_flags = guard((fd, flags) => {
+    const entry = descriptors.get(fd! >>> 0);
+    if (entry?.resource.kind === "device") {
+      if ((entry.rightsBase & RIGHT_FD_FDSTAT_SET_FLAGS) === 0n) return 76;
+      const err = descriptorFlagError(flags! >>> 0, entry.resource.fdflags ?? 0);
+      if (err !== 0) return err;
+      entry.resource.fdflags = flags! >>> 0;
+      return 0;
+    }
     const file = fileWithRight(fd!, RIGHT_FD_FDSTAT_SET_FLAGS);
     if (file === undefined) return origSetFlags ? origSetFlags(fd!, flags!) : 8;
     if (typeof file === "number") return file;
@@ -775,6 +951,8 @@ function installSharedFileWasi(
   });
   const origFilestat = wasi.fd_filestat_get;
   wasi.fd_filestat_get = guard((fd, ptr) => {
+    const entry = descriptors.get(fd! >>> 0);
+    if (entry?.resource.kind === "device" && (entry.rightsBase & RIGHT_FD_FILESTAT_GET) === 0n) return 76;
     const file = fileWithRight(fd!, RIGHT_FD_FILESTAT_GET);
     if (file === undefined) return origFilestat ? origFilestat(fd!, ptr!) : 8;
     if (typeof file === "number") return file;
@@ -805,6 +983,8 @@ function installSharedFileWasi(
   });
   const origAdvise = wasi.fd_advise;
   wasi.fd_advise = guard((fd, offset, len, advice) => {
+    const entry = descriptors.get(fd! >>> 0);
+    if (entry?.resource.kind === "device") return (entry.rightsBase & RIGHT_FD_ADVISE) === 0n ? 76 : 0;
     const file = fileWithRight(fd!, RIGHT_FD_ADVISE);
     if (file === undefined) return origAdvise ? origAdvise(fd!, offset!, len!, advice!) : 8;
     if (typeof file === "number") return file;
@@ -815,36 +995,212 @@ function installSharedFileWasi(
     const dataOnly = name === "fd_datasync";
     const right = dataOnly ? RIGHT_FD_DATASYNC : RIGHT_FD_SYNC;
     wasi[name] = guard(fd => {
+      const entry = descriptors.get(fd! >>> 0);
+      if (entry?.resource.kind === "device") return (entry.rightsBase & right) === 0n ? 76 : 0;
       const file = fileWithRight(fd!, right);
       if (file === undefined) return orig ? orig(fd!) : 8;
       if (typeof file === "number") return file;
       return file.nodeFileOps.sync(dataOnly);
     });
   }
+  const origPoll = wasi.poll_oneoff;
+  if (origPoll) {
+    wasi.poll_oneoff = guard((input, output, count, result) => {
+      if (!count) return 28;
+      const emitted = pollDeviceSubscriptions(views(), descriptors, input! >>> 0, output! >>> 0, count! >>> 0);
+      if (emitted === 0) return origPoll(input!, output!, count!, result!);
+      if (emitted < 0) return -emitted;
+      views().view().setUint32(result! >>> 0, emitted, true);
+      return 0;
+    });
+  }
 }
 
 /** `runtime_fs.path_permissions_get` (Waffle docs/host-abi.md, "Inode permission query") over Node WASI. */
 function permissionsImport(memory: () => WebAssembly.Memory, descriptors: DescriptorTable, permissions: NodePermissions | undefined) {
-  const EBADF = 8, EFAULT = 21, EINVAL = 28, ENOTSUP = 58;
+  const EBADF = 8, EFAULT = 21, EINVAL = 28, ENOTDIR = 54, ENOTSUP = 58, ENOTCAPABLE = 76;
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   return (fd: number, pathPtr: number, pathLen: number, flags: number, outPtr: number): number => {
     if (!permissions) return ENOTSUP;
+    if (((flags >>> 0) & ~1) !== 0) return ENOTSUP;
     const ptr = pathPtr >>> 0, len = pathLen >>> 0, out = outPtr >>> 0;
     const size = memory().buffer.byteLength;
     if (ptr + len > size || out + 16 > size) return EFAULT;
-    if ((flags >>> 0) !== 0) return ENOTSUP;
     let path: string;
     try { path = decoder.decode(new Uint8Array(memory().buffer, ptr, len)); } catch { return EINVAL; }
     if (!path || path.includes("\0")) return EINVAL;
-    const nodeFd = nodeWasiDescriptor(descriptors.get(fd >>> 0));
+    const entry = descriptors.get(fd >>> 0);
+    if (!entry) return EBADF;
+    if (entry.resource.kind !== "directory") return ENOTDIR;
+    if ((entry.rightsBase & RIGHT_PATH_FILESTAT_GET) === 0n) return ENOTCAPABLE;
+    const nodeFd = nodeWasiDescriptor(entry);
     if (nodeFd === undefined) return EBADF;
-    const result = permissions(nodeFd, path);
+    const result = permissions(nodeFd, path, ((flags >>> 0) & 1) !== 0);
     if (typeof result === "number") return result;
     const view = new DataView(memory().buffer);
     view.setUint32(out, result[0], true);
     view.setUint32(out + 4, result[1], true);
     view.setUint32(out + 8, result[2], true);
     view.setUint32(out + 12, result[3], true);
+    return 0;
+  };
+}
+
+/** `runtime_fs.path_open_cooperative` (Waffle host interface 4) over Node WASI. */
+function pathOpenCooperativeImport(
+  memory: () => WebAssembly.Memory,
+  descriptors: DescriptorTable,
+  links: NodeLinks | undefined,
+  rawClose: (fd: number) => number,
+  adoptFile: (guestFd: number) => void,
+) {
+  const EBADF = 8, EEXIST = 20, EFAULT = 21, EINVAL = 28, ENOENT = 44, ENOTDIR = 54, ENOTSUP = 58, ENOTCAPABLE = 76;
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  return (
+    fd: number,
+    dirflags: number,
+    pathPtr: number,
+    pathLen: number,
+    oflags: number,
+    rightsBase: bigint,
+    rightsInheriting: bigint,
+    fdflags: number,
+    expectedAlias: bigint,
+    outPtr: number,
+  ): number => {
+    const df = dirflags >>> 0, of = oflags >>> 0, ff = fdflags >>> 0;
+    if (expectedAlias < -1n || expectedAlias > 0xffff_ffffn || (df & ~1) !== 0 || (of & ~15) !== 0) return EINVAL;
+    if (expectedAlias !== -1n && (of & (O_CREAT | O_EXCL)) !== 0) return EINVAL;
+    const dir = descriptors.get(fd >>> 0);
+    if (!dir) return EBADF;
+    if (dir.resource.kind !== "directory") return ENOTDIR;
+    if ((dir.rightsBase & RIGHT_PATH_OPEN) === 0n) return ENOTCAPABLE;
+    const base = BigInt.asUintN(64, rightsBase);
+    const inheriting = BigInt.asUintN(64, rightsInheriting);
+    if ((base & dir.rightsInheriting) !== base || (inheriting & dir.rightsInheriting) !== inheriting) return ENOTCAPABLE;
+    if ((of & O_CREAT) !== 0 && (dir.rightsBase & RIGHT_PATH_CREATE_FILE) === 0n) return ENOTCAPABLE;
+    if ((of & O_TRUNC) !== 0 && (dir.rightsBase & RIGHT_PATH_FILESTAT_SET_SIZE) === 0n) return ENOTCAPABLE;
+    const flagErr = descriptorFlagError(ff);
+    if (flagErr !== 0) return flagErr;
+    const ptr = pathPtr >>> 0, len = pathLen >>> 0, out = outPtr >>> 0;
+    const bytes = new Uint8Array(memory().buffer);
+    if (ptr + len > bytes.length || out + 8 > bytes.length) return EFAULT;
+    let path: string;
+    try { path = decoder.decode(bytes.subarray(ptr, ptr + len)); } catch { return EINVAL; }
+    if (path.includes("\0")) return EINVAL;
+    if (!links) return ENOTSUP;
+    if (dir !== descriptors.rootPreopen()) return ENOTCAPABLE;
+    if (!path) return ENOENT;
+    const exclusive = (of & (O_CREAT | O_EXCL)) === (O_CREAT | O_EXCL);
+    const follow = !exclusive && ((df & 1) !== 0 || path.endsWith("/"));
+    const resolved = links.resolveCooperative(path, follow, expectedAlias === -1n ? null : Number(expectedAlias));
+    if (typeof resolved === "number") return resolved;
+    const view = () => new DataView(memory().buffer);
+    if (resolved.kind === "alias") {
+      view().setUint32(out + 4, resolved.logical, true);
+      view().setUint32(out, 1, true);
+      return 0;
+    }
+    if (resolved.kind === "null") {
+      if ((of & O_DIRECTORY) !== 0) return ENOTDIR;
+      if (exclusive) return EEXIST;
+      const guestFd = descriptors.open(createNodeNullDevice(ff), base, inheriting);
+      view().setUint32(out + 4, guestFd, true);
+      view().setUint32(out, 0, true);
+      return 0;
+    }
+    const opened = links.openResolved(resolved.resolved, resolved.trailingSlash, df, of, base, inheriting, ff);
+    if (typeof opened === "number") return opened;
+    const resource = opened.isDirectory
+      ? { kind: "directory" as const, handle: opened.nodeFd, nodeWasiFd: opened.nodeFd, fdflags: ff }
+      : { kind: "file" as const, handle: opened.nodeFd, nodeWasiFd: opened.nodeFd, offset: 0, append: (ff & FDFLAG_APPEND) !== 0, fdflags: ff };
+    const description = new OpenDescription(resource, () => { rawClose(opened.nodeFd); });
+    let guestFd: number;
+    try {
+      guestFd = descriptors.add(description, { rightsBase: base, rightsInheriting: inheriting });
+    } catch (error) {
+      if (!description.references) rawClose(opened.nodeFd);
+      throw error;
+    }
+    if (!opened.isDirectory) adoptFile(guestFd);
+    view().setUint32(out + 4, guestFd, true);
+    view().setUint32(out, 0, true);
+    return 0;
+  };
+}
+
+function reopenNativeFileDescriptor(
+  descriptors: DescriptorTable,
+  file: NativeFile,
+  oflags: number,
+  fdflags: number,
+  base: bigint,
+  createTrackedNativeFile: (
+    osFd: number,
+    meta: { readable: boolean; writable: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
+  ) => OpenDescription,
+): { fd: number } | { errno: number } {
+  if ((oflags & O_DIRECTORY) !== 0) return { errno: 54 };
+  const wantRead = (base & RIGHT_FD_READ) !== 0n;
+  const wantWrite = (base & RIGHT_FD_WRITE) !== 0n;
+  const reopened = reopenNativeFileFd(file.nodeFile, wantRead, wantWrite, oflags, fdflags);
+  if (typeof reopened !== "number") return reopened;
+  const description = createTrackedNativeFile(reopened, {
+    readable: wantRead,
+    writable: wantWrite,
+    append: wantWrite && (fdflags & FDFLAG_APPEND) !== 0,
+    fdflags,
+    host: file.nodeFile.host,
+    dev: file.nodeFile.dev,
+    ino: file.nodeFile.ino,
+  });
+  try {
+    return { fd: descriptors.add(description, { rightsBase: base, rightsInheriting: 0n }) };
+  } catch (error) {
+    if (!description.references) { description.retain(); description.drop(); }
+    throw error;
+  }
+}
+
+/** `runtime_fs.fd_reopen_alias` (Waffle host interface 4) over Node WASI. */
+function reopenAliasImport(
+  memory: () => WebAssembly.Memory,
+  descriptors: DescriptorTable,
+  createTrackedNativeFile: (
+    osFd: number,
+    meta: { readable: boolean; writable: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
+  ) => OpenDescription,
+) {
+  const EACCES = 2, EBADF = 8, EFAULT = 21, EINVAL = 28, EISDIR = 31, ENOTDIR = 54, ENOTCAPABLE = 76;
+  return (fd: number, oflags: number, fdflags: number, rightsBase: bigint, outPtr: number): number => {
+    const root = descriptors.rootPreopen();
+    if (!root || (root.rightsBase & RIGHT_PATH_OPEN) === 0n) return ENOTCAPABLE;
+    const of = oflags >>> 0, ff = fdflags >>> 0;
+    if ((of & (O_CREAT | O_EXCL)) !== 0) return EINVAL;
+    const base = BigInt.asUintN(64, rightsBase);
+    if ((base & root.rightsInheriting) !== base) return ENOTCAPABLE;
+    if ((of & O_TRUNC) !== 0 && (root.rightsBase & RIGHT_PATH_FILESTAT_SET_SIZE) === 0n) return ENOTCAPABLE;
+    const out = outPtr >>> 0;
+    if (out + 4 > memory().buffer.byteLength) return EFAULT;
+    const source = descriptors.get(fd >>> 0);
+    if (!source) return EBADF;
+    if ((of & ~15) !== 0) return EINVAL;
+    const flagErr = descriptorFlagError(ff);
+    if (flagErr !== 0) return flagErr;
+    const file = nativeFileResource(source.resource);
+    if (file) {
+      const reopened = reopenNativeFileDescriptor(descriptors, file, of, ff, base, createTrackedNativeFile);
+      if ("errno" in reopened) return reopened.errno;
+      new DataView(memory().buffer).setUint32(out, reopened.fd, true);
+      return 0;
+    }
+    const isDir = source.resource.kind === "directory";
+    if ((of & O_DIRECTORY) !== 0 && !isDir) return ENOTDIR;
+    if ((of & O_TRUNC) !== 0 && isDir) return EISDIR;
+    const access = isDir ? RIGHT_FD_WRITE : RIGHT_FD_READ | RIGHT_FD_WRITE;
+    if ((base & access & ~source.rightsBase) !== 0n) return EACCES;
+    const guestFd = descriptors.add(source.description, { rightsBase: base & source.rightsBase, rightsInheriting: 0n });
+    new DataView(memory().buffer).setUint32(out, guestFd, true);
     return 0;
   };
 }

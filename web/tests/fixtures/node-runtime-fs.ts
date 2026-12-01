@@ -49,7 +49,18 @@ try {
   let instance: WebAssembly.Instance | undefined;
   const { proc } = created.install(imports, () => instance!);
   instance = new WebAssembly.Instance(guest, imports);
-  assert.deepEqual(Object.keys(imports.runtime_fs!).toSorted(), ["path_permissions_get", "path_probe", "path_realpath", "watch_close", "watch_next", "watch_open", "watch_read", "watch_ready"]);
+  assert.deepEqual(Object.keys(imports.runtime_fs!).toSorted(), [
+    "fd_reopen_alias",
+    "path_open_cooperative",
+    "path_permissions_get",
+    "path_probe",
+    "path_realpath",
+    "watch_close",
+    "watch_next",
+    "watch_open",
+    "watch_read",
+    "watch_ready",
+  ]);
   const permissions = imports.runtime_fs!.path_permissions_get;
   if (typeof permissions !== "function") throw new Error("missing path_permissions_get import");
   assert.equal(permissions(-1, -1, -1, -1, -1), ENOTSUP);
@@ -144,6 +155,81 @@ try {
   assert.deepEqual(probe(["\uFEFFmodule.js"], 1), [0, 0]);
   // More than 64 pathnames is rejected with EINVAL.
   assert.deepEqual(probe(Array.from({ length: 65 }, () => "missing"), 1), [EINVAL, UNTOUCHED]);
+
+  // path_permissions_get (Waffle v4): flag bit 0 follows a final symlink; flag 0 inspects the link itself.
+  const perms = (path: string, flags: number, fd = 3) => {
+    const input = new TextEncoder().encode(path);
+    new Uint8Array(namedMemory.buffer).set(input, 256);
+    const errno = (named.imports.runtime_fs!.path_permissions_get as (...args: number[]) => number)(fd, 256, input.length, flags, 128);
+    const v = new DataView(namedMemory.buffer);
+    return [errno, v.getUint32(128, true), v.getUint32(132, true), v.getUint32(136, true), v.getUint32(140, true)];
+  };
+  assert.equal(perms("link", 0)[0], 0);
+  assert.equal(perms("link", 0)[4], 0, "nofollow symlink reports accessSupported=0");
+  assert.equal(perms("link", 1)[0], 0);
+  assert.equal(perms("link", 1)[4], 7, "followed directory symlink reports directory accessSupported=7");
+  assert.equal(perms("link", 2)[0], ENOTSUP);
+
+  // path_open_cooperative & fd_reopen_alias (Waffle v4): ordinary files, /dev/null, direct aliases, and rejections.
+  const coop = named.imports.runtime_fs!.path_open_cooperative as (
+    fd: number, dirflags: number, ptr: number, len: number, oflags: number,
+    base: bigint, inheriting: bigint, fdflags: number, expected: bigint, out: number,
+  ) => number;
+  const reopen = named.imports.runtime_fs!.fd_reopen_alias as (
+    fd: number, oflags: number, fdflags: number, base: bigint, out: number,
+  ) => number;
+  const openCoop = (path: string, expected: bigint, opts?: { fd?: number; dirflags?: number; oflags?: number; base?: bigint; fdflags?: number }) => {
+    const input = new TextEncoder().encode(path);
+    new Uint8Array(namedMemory.buffer).set(input, 256);
+    const errno = coop(opts?.fd ?? 3, opts?.dirflags ?? 1, 256, input.length, opts?.oflags ?? 0, opts?.base ?? 0x3fff_ffffn, 0n, opts?.fdflags ?? 0, expected, 128);
+    const v = new DataView(namedMemory.buffer);
+    return [errno, v.getUint32(128, true), v.getUint32(132, true)];
+  };
+  const [fileErrno, fileKind, openedFileFd] = openCoop("real/dir/file.txt", -1n);
+  assert.equal(fileErrno, 0);
+  assert.equal(fileKind, 0);
+  // Seek source file forward, reopen alias, and verify independent offset starting at 0.
+  const namedWasi = named.imports.wasi_snapshot_preview1 as Record<string, (...args: (number | bigint)[]) => number>;
+  assert.equal(namedWasi.fd_seek!(openedFileFd!, 1n, 0, 144), 0);
+  assert.equal(reopen(openedFileFd!, 0, 0, 0x3fff_ffffn, 152), 0);
+  const reopenedFileFd = new DataView(namedMemory.buffer).getUint32(152, true);
+  assert.equal(namedWasi.fd_tell!(reopenedFileFd, 160), 0);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(160, true), 0n);
+  assert.equal(namedWasi.fd_tell!(openedFileFd!, 160), 0);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(160, true), 1n);
+  assert.equal(reopen(openedFileFd!, 1, 0, 2n, 152), EINVAL);
+  assert.equal(reopen(openedFileFd!, 2, 0, 2n, 152), 54);
+  assert.equal(reopen(3, 8, 0, 2n, 152), 31);
+  // /dev/null virtual device: writes discard, reads return 0, seek returns ESPIPE, reopen intersects rights.
+  const [nullErrno, nullKind, nullFd] = openCoop("/dev/null", -1n, { base: 0x20004an });
+  assert.deepEqual([nullErrno, nullKind], [0, 0]);
+  const nv = new DataView(namedMemory.buffer);
+  new Uint8Array(namedMemory.buffer).set(new TextEncoder().encode("drop"), 320);
+  nv.setUint32(300, 320, true);
+  nv.setUint32(304, 4, true);
+  assert.equal(namedWasi.fd_write!(nullFd!, 300, 1, 312), 0);
+  assert.equal(nv.getUint32(312, true), 4);
+  assert.equal(namedWasi.fd_read!(nullFd!, 300, 1, 312), 0);
+  assert.equal(nv.getUint32(312, true), 0);
+  assert.equal(namedWasi.fd_seek!(nullFd!, 0n, 1, 312), 70);
+  assert.equal(reopen(nullFd!, 0, 0, 2n, 152), 0);
+  assert.equal(openCoop("/dev/null", -1n, { oflags: 5 })[0], 20);
+  assert.equal(openCoop("/dev/null", -1n, { oflags: 2 })[0], 54);
+  // Direct aliases succeed only when matching expectedAlias and not reached indirectly.
+  assert.deepEqual(openCoop("/dev/stdin", 0n), [0, 1, 0]);
+  assert.deepEqual(openCoop("/dev/fd/1", 1n), [0, 1, 1]);
+  assert.deepEqual(openCoop("/proc/self/fd/2", 2n), [0, 1, 2]);
+  assert.equal(openCoop("/dev/stdin", 1n)[0], 76);
+  assert.equal(openCoop("/dev/stdin", -1n)[0], 76);
+  assert.equal(openCoop("real/../dev/stdin", 0n)[0], 76);
+  symlinkSync("/dev/stdin", join(scratch, "stdin-link"));
+  assert.equal(openCoop("stdin-link", 0n)[0], 76);
+  assert.equal(openCoop("stdin-link", -1n)[0], 76);
+  assert.equal(openCoop("/dev/fd/9999999999999", -1n)[0], 44);
+  assert.equal(openCoop("/dev/stdin/", 0n)[0], 54);
+  assert.equal(openCoop("/dev/stdin", 0n, { oflags: 1 })[0], EINVAL);
+  assert.equal(openCoop("real/dir/file.txt", -1n, { fdflags: 16 })[0], ENOTSUP);
+  assert.equal(openCoop("real/dir/file.txt", -1n, { fdflags: 32 })[0], EINVAL);
 
   // A guest that fails before wasi.start() still releases its process host; the unstarted Node
   // WASI keeps its preopen, so release must not surface ERR_WASI_NOT_STARTED.

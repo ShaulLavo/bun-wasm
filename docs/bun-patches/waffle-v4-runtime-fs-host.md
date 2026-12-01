@@ -1,10 +1,11 @@
-# Native Waffle v4 `runtime_fs` Cooperative Open, Reopen, and Permissions Adapter
+# Waffle v4 `runtime_fs` Cooperative Open, Reopen, and Permissions Adapters
 
-Class **Host feature**, **original adapter** in `crates/bunwasm-host/src/process/{wasi.rs,wasi/links.rs,descriptors.rs,mod.rs}` implementing Waffle host interface 4's `runtime_fs` imports for the native Wasmtime host.
+Class **Host feature**, **original adapters** in `crates/bunwasm-host/src/process/{wasi.rs,wasi/links.rs,descriptors.rs,mod.rs}` (native Wasmtime host) and `web/scripts/{node-process.ts,node-links.ts}` (headless Node WASI host) implementing Waffle host interface 4's `runtime_fs` imports.
 
 | Area | Class | Summary |
 | --- | --- | --- |
-| [`crates/bunwasm-host/src/process/{wasi.rs,wasi/links.rs,descriptors.rs,mod.rs}`](#native-waffle-v4-runtime_fs-cooperative-open-reopen-and-permissions-adapter) | Host feature | Original Wasmtime host adapter for `runtime_fs.path_open_cooperative`, `runtime_fs.fd_reopen_alias`, and `runtime_fs.path_permissions_get` (`LOOKUPFLAGS_SYMLINK_FOLLOW`) matching Waffle `@waffle-os/runtime@0.0.166`. |
+| [`crates/bunwasm-host/src/process/{wasi.rs,wasi/links.rs,descriptors.rs,mod.rs}`](#waffle-v4-runtime_fs-cooperative-open-reopen-and-permissions-adapters) | Host feature | Original Wasmtime host adapter for `runtime_fs.path_open_cooperative`, `runtime_fs.fd_reopen_alias`, and `runtime_fs.path_permissions_get` (`LOOKUPFLAGS_SYMLINK_FOLLOW`) matching Waffle `@waffle-os/runtime@0.0.166`. |
+| [`web/scripts/{node-process.ts,node-links.ts}`](#waffle-v4-runtime_fs-cooperative-open-reopen-and-permissions-adapters) | Host feature | Original Node WASI host adapter for `runtime_fs.path_open_cooperative`, `runtime_fs.fd_reopen_alias`, `/dev/null` cross-worker device transfer, and `runtime_fs.path_permissions_get` (`LOOKUPFLAGS_SYMLINK_FOLLOW`) matching Waffle `@waffle-os/runtime@0.0.166`. |
 
 ## Upstream contract reference
 
