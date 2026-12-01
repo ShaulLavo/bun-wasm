@@ -733,6 +733,28 @@ fn record_rename(
     Ok(())
 }
 
+fn check_path_rights(
+    namespace: &Namespace,
+    caller: &Caller<'_, Host>,
+    op: &Op,
+    args: &[Val],
+) -> Result<(), i32> {
+    for arg in op.paths {
+        let fd = args[arg.fd].unwrap_i32();
+        if namespace.files.contains_key(&fd) {
+            if namespace.dir_base_rights(fd) & arg.right == 0 {
+                return Err(NOTCAPABLE);
+            }
+            continue;
+        }
+        if caller.data().processes.is_dir(fd) {
+            return Err(NOTCAPABLE);
+        }
+        return Err(BADF);
+    }
+    Ok(())
+}
+
 /// One wrapped path call: Wasmtime first, then a guest-namespace retry of its EPERM.
 #[allow(clippy::too_many_arguments)]
 fn path_call(
@@ -747,18 +769,8 @@ fn path_call(
 ) -> Result<i32> {
     let mut args = args.to_vec();
     follow_trailing_slash(caller, op, &mut args)?;
-    for arg in op.paths {
-        let fd = args[arg.fd].unwrap_i32();
-        if !namespace.files.contains_key(&fd) {
-            return Ok(if caller.data().processes.is_dir(fd) {
-                NOTCAPABLE
-            } else {
-                BADF
-            });
-        }
-        if namespace.dir_base_rights(fd) & arg.right == 0 {
-            return Ok(NOTCAPABLE);
-        }
+    if let Err(errno) = check_path_rights(namespace, caller, op, &args) {
+        return Ok(errno);
     }
     let call = match translate(namespace, &args, positions) {
         Ok(call) => call,

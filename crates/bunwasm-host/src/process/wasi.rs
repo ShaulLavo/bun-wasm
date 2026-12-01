@@ -17,6 +17,8 @@ const ALL_FILE_RIGHTS: u64 = (1u64 << 29) - 1;
 const RIGHTS_SET_MODE: u64 = (1u64 << 32) | (1u64 << 33);
 const ALL_DIR_RIGHTS: u64 = ALL_FILE_RIGHTS | RIGHTS_SET_MODE;
 const RIGHT_READ: u64 = 1 << 1;
+const RIGHT_SEEK: u64 = 1 << 2;
+const RIGHT_TELL: u64 = 1 << 5;
 const RIGHT_WRITE: u64 = 1 << 6;
 const RIGHT_ALLOCATE: u64 = 1 << 8;
 const RIGHT_PATH_CREATE_FILE: u64 = 1 << 10;
@@ -29,10 +31,14 @@ const RIGHT_SET_SIZE: u64 = 1 << 22;
 fn required_dir_fd_right(name: &str) -> u64 {
     match name {
         "fd_datasync" => 1 << 0,
+        "fd_seek" => RIGHT_SEEK,
         "fd_fdstat_set_flags" => 1 << 3,
         "fd_sync" => 1 << 4,
+        "fd_tell" => RIGHT_TELL,
         "fd_advise" => 1 << 7,
-        "fd_allocate" => 1 << 8,
+        "fd_allocate" => RIGHT_ALLOCATE,
+        "fd_pread" => RIGHT_READ | RIGHT_SEEK,
+        "fd_pwrite" => RIGHT_WRITE | RIGHT_SEEK,
         "fd_readdir" => RIGHT_READDIR,
         "fd_filestat_set_size" => RIGHT_SET_SIZE,
         "fd_filestat_set_times" => RIGHT_SET_TIMES,
@@ -1077,7 +1083,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                     return Ok(());
                 };
                 let required = required_dir_fd_right(name);
-                if required != 0 && state.dir_base_rights(fd) & required == 0 {
+                if required != 0 && (state.dir_base_rights(fd) & required) != required {
                     results[0] = Val::I32(-super::NOTCAPABLE);
                     return Ok(());
                 }
@@ -1128,12 +1134,15 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             state.initialize(&mut caller)?;
             if caller.data().processes.owns(fd) {
                 drop(state);
-                io(&mut caller, false, fd, ptr, count, out)
-            } else if let Some(&actual) = state.files.get(&fd) {
-                call(&read, &mut caller, &[actual, ptr, count, out])
-            } else {
-                Ok(-BADF)
+                return io(&mut caller, false, fd, ptr, count, out);
             }
+            let Some(&actual) = state.files.get(&fd) else {
+                return Ok(-BADF);
+            };
+            if state.dir_base_rights(fd) & RIGHT_READ == 0 {
+                return Ok(-super::NOTCAPABLE);
+            }
+            call(&read, &mut caller, &[actual, ptr, count, out])
         },
     )?;
     let state = namespace.clone();
@@ -1150,12 +1159,15 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             state.initialize(&mut caller)?;
             if caller.data().processes.owns(fd) {
                 drop(state);
-                io(&mut caller, true, fd, ptr, count, out)
-            } else if let Some(&actual) = state.files.get(&fd) {
-                call(&write, &mut caller, &[actual, ptr, count, out])
-            } else {
-                Ok(-BADF)
+                return io(&mut caller, true, fd, ptr, count, out);
             }
+            let Some(&actual) = state.files.get(&fd) else {
+                return Ok(-BADF);
+            };
+            if state.dir_base_rights(fd) & RIGHT_WRITE == 0 {
+                return Ok(-super::NOTCAPABLE);
+            }
+            call(&write, &mut caller, &[actual, ptr, count, out])
         },
     )?;
     let state = namespace.clone();

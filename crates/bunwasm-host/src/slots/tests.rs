@@ -2657,6 +2657,23 @@ fn runtime_fs_cooperative_walk_rights_flags_and_raw_bytes_match_waffle_v4() {
         f.call("wasi_snapshot_preview1", "fd_filestat_get", (sub_fd, 256)),
         76
     );
+    f.iovec(2048, 4);
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_pread",
+            (sub_fd, 32, 1, 0i64, 48)
+        ),
+        76
+    );
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_seek", (sub_fd, 0i64, 0, 48)),
+        76
+    );
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_tell", (sub_fd, 48)),
+        76
+    );
     f.write(1024, b"child.txt");
     assert_eq!(
         f.call(
@@ -2792,6 +2809,14 @@ fn runtime_fs_cooperative_walk_rights_flags_and_raw_bytes_match_waffle_v4() {
         0
     );
     assert!(f.word(128) > 0);
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_advise",
+            (raw_dir_fd, 0i64, 0i64, 0)
+        ),
+        76
+    );
     assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", raw_dir_fd), 0);
 
     let xonly_dir = root.join("xonly");

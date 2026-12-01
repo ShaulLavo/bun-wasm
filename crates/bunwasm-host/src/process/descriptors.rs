@@ -487,6 +487,38 @@ impl Endpoint {
         })
     }
 
+    fn check_raw_dir_create(
+        parent_fd: std::os::fd::BorrowedFd<'_>,
+        cname: &std::ffi::CStr,
+        oflags: i32,
+        trailing_dir: bool,
+    ) -> Result<(), i32> {
+        use std::os::fd::AsRawFd;
+        if oflags & 1 == 0 {
+            return Ok(());
+        }
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `parent_fd` is live, `cname` is NUL-terminated, and `st` is valid storage.
+        let exists = unsafe {
+            libc::fstatat(
+                parent_fd.as_raw_fd(),
+                cname.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            ) == 0
+        };
+        if exists && oflags & 4 != 0 {
+            return Err(-20);
+        }
+        if !exists && trailing_dir {
+            return Err(-44);
+        }
+        if !exists {
+            return Err(INVAL);
+        }
+        Ok(())
+    }
+
     fn open_raw_directory(
         parent_fd: std::os::fd::BorrowedFd<'_>,
         cname: &std::ffi::CStr,
@@ -495,25 +527,7 @@ impl Endpoint {
         rights_base: u64,
         rights_inheriting: u64,
     ) -> Result<Arc<Self>, i32> {
-        use std::os::fd::AsRawFd;
-        if oflags & 1 != 0 {
-            let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-            // SAFETY: `parent_fd` is live, `cname` is NUL-terminated, and `st` is valid storage.
-            let exists = unsafe {
-                libc::fstatat(
-                    parent_fd.as_raw_fd(),
-                    cname.as_ptr(),
-                    st.as_mut_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                ) == 0
-            };
-            if exists && oflags & 4 != 0 {
-                return Err(-20);
-            }
-            if !exists {
-                return Err(if trailing_dir { -44 } else { INVAL });
-            }
-        }
+        Self::check_raw_dir_create(parent_fd, cname, oflags, trailing_dir)?;
         if oflags & O_TRUNC != 0 {
             return Err(-31);
         }
@@ -953,9 +967,6 @@ impl Endpoint {
     }
 
     pub fn advise(&self) -> i32 {
-        if !matches!(self.stream, Stream::File(_)) {
-            return 0;
-        }
         if self.rights.lock().unwrap().base & RIGHT_ADVISE == 0 {
             return NOTCAPABLE;
         }
