@@ -42,6 +42,8 @@
     "web/src/early-instance.ts",
     "web/src/bun-terminal.ts",
     "web/src/launch-failure.ts",
+    "web/src/lazy-preview1-network.ts",
+    "web/src/lazy-worker-process.ts",
     "web/src/compile-observer.ts",
     "web/src/copy-button.tsx",
     "web/src/engine-loader.ts",

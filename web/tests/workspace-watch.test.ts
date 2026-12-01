@@ -1,5 +1,11 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createRuntime, type FilesystemWatchEvent, type WatchResyncReason } from "waffle";
+import { deferred, filesystem, filesystemFixture, models } from "./ui-model-helpers";
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const fn of cleanups.splice(0)) await fn();
+});
 
 const fsWorkerUrl = new URL(import.meta.resolve("waffle/workers/fs"));
 
@@ -114,5 +120,96 @@ test("rebind({ reconcile: false }) suppresses synthetic resync and preserves liv
     expect(resyncs).toEqual(["reconnected"]);
 
     await watch.dispose();
+  });
+});
+
+test("aborting a watch epoch prevents a held consumer read from publishing across rebind or teardown", async () => {
+  const fixture = filesystemFixture();
+  fixture.files.set("/home/user/index.ts", "initial");
+  fixture.directories.add("/home/user");
+
+  const page = await models(fixture);
+  cleanups.push(page.cleanup);
+
+  let readGate: ReturnType<typeof deferred<void>> | null = null;
+  let readStarted: ReturnType<typeof deferred<void>> | null = null;
+  const baseFs = filesystem(fixture);
+  const gatedFs = {
+    ...baseFs,
+    async readFile(path: string) {
+      const gate = readGate;
+      if (gate && path === "/home/user/index.ts") {
+        readGate = null;
+        readStarted?.resolve();
+        await gate.promise;
+      }
+      return baseFs.readFile(path);
+    },
+  };
+
+  let changes = 0;
+  const editor = new page.PlaygroundEditor(gatedFs, {
+    run: async () => {},
+    report(err) { throw err; },
+    changed() { changes++; },
+  });
+  await editor.open("/home/user/index.ts");
+  expect(editor.view.state.doc.toString()).toBe("initial");
+
+  // Hold a watch sync read across rebind: aborting the old controller fences the stale buffer/file publication.
+  await withRuntime(async (runtime) => {
+    await runtime.filesystem.mkdirp("/home/user");
+    let controller = new AbortController();
+    const callbacks = new Set<Promise<void>>();
+    const watch = runtime.filesystem.watch("/home/user", {
+      recursive: true,
+      onEvents: (events) => {
+        const signal = controller.signal;
+        const paths = events.map((event) => event.name).filter(Boolean);
+        if (!paths.length) return;
+        const work = editor.syncPaths(paths, signal).finally(() => callbacks.delete(work));
+        callbacks.add(work);
+      },
+      onResync: () => {},
+    });
+    await watch.ready;
+
+    const rebindGate = deferred<void>();
+    readGate = rebindGate;
+    readStarted = deferred<void>();
+    fixture.files.set("/home/user/index.ts", "stale-before-rebind");
+    await runtime.filesystem.writeFile("/home/user/index.ts", "stale-before-rebind");
+    await readStarted.promise;
+
+    const changesBeforeRebind = changes;
+    controller.abort();
+    controller = new AbortController();
+    const rebind = watch.rebind({ reconcile: false });
+    rebindGate.resolve();
+    await Promise.allSettled([rebind, ...callbacks]);
+    expect(editor.view.state.doc.toString()).toBe("initial");
+    expect(changes).toBe(changesBeforeRebind);
+
+    // Hold another read across dispose: teardown aborts, joins the held callback, and blocks stale writes.
+    const disposeGate = deferred<void>();
+    readGate = disposeGate;
+    readStarted = deferred<void>();
+    fixture.files.set("/home/user/index.ts", "stale-before-dispose");
+    await runtime.filesystem.writeFile("/home/user/index.ts", "stale-before-dispose");
+    await readStarted.promise;
+
+    let teardownFinished = false;
+    controller.abort();
+    const teardown = Promise.allSettled([watch.dispose(), ...callbacks]).then(() => {
+      teardownFinished = true;
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    expect(teardownFinished).toBe(false);
+
+    disposeGate.resolve();
+    await teardown;
+    expect(teardownFinished).toBe(true);
+    expect(editor.view.state.doc.toString()).toBe("initial");
+    expect(changes).toBe(changesBeforeRebind);
   });
 });

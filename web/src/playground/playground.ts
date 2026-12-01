@@ -175,6 +175,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   private previews?: Previews;
   private bunRegistration?: { dispose(): void };
   private watch?: FilesystemWatchHandle;
+  private watchController?: AbortController;
+  private readonly watchCallbacks = new Set<Promise<void>>();
   private workspaceEpoch = 0;
   private identityObserver?: WorkerIdentityObserver;
   private shell?: BrowserSession;
@@ -696,9 +698,13 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     this.disposePreviewRecovery = undefined;
     this.bootAbortController?.abort();
     this.workspaceEpoch++;
+    this.watchController?.abort();
+    this.watchController = undefined;
     const watch = this.watch;
     this.watch = undefined;
-    const watchDisposal = watch?.dispose().catch(() => {});
+    const pendingWatchWork: Promise<unknown>[] = Array.from(this.watchCallbacks);
+    if (watch) pendingWatchWork.push(watch.dispose().catch(() => {}));
+    const watchDisposal = pendingWatchWork.length > 0 ? Promise.allSettled(pendingWatchWork) : undefined;
     for (const prov of this.uncommittedProvisions) prov.controller.abort();
 
     const initialFs = this.fs ?? null;
@@ -1136,17 +1142,26 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
 
     if (this.attachEnabled) {
       const watchEpoch = ++this.workspaceEpoch;
+      this.watchController?.abort();
+      const watchController = new AbortController();
+      this.watchController = watchController;
+      const trackWatchCallback = (work: Promise<void>): Promise<void> => {
+        this.watchCallbacks.add(work);
+        return work.finally(() => {
+          this.watchCallbacks.delete(work);
+        });
+      };
       const watch = fs.watch(HOME, {
         recursive: true,
-        onEvents: async (events) => {
+        onEvents: (events) => {
           if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
           const paths = Array.from(new Set(events.map((event) => event.name)));
           if (paths.length === 0) return;
-          await editor.syncPaths(paths);
+          return trackWatchCallback(editor.syncPaths(paths, watchController.signal));
         },
-        onResync: async () => {
+        onResync: () => {
           if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
-          await editor.syncFromFs();
+          return trackWatchCallback(editor.syncFromFs(watchController.signal));
         },
         onError: (error) => {
           if (!this.disposed && !fs.ownershipLost) this.report(error);

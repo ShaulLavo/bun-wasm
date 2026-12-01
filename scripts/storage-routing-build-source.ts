@@ -188,11 +188,11 @@ export function instrumentHelper(source: string): string {
   verifySource("browser/net/helper.ts", source);
   return applyEdits(source, [
     [
-      "    if (!signal) return this.requestConnection(port, req, sink) !== null;",
+      "    if (!signal) return this.requestConnection(port, req, sink, undefined, expected) !== null;",
       `    if (!signal) {
       __trace("helper-request", { helper: __id(this), request: __id(req), port, target: req.target });
       try {
-        const connection = this.requestConnection(port, req, sink);
+        const connection = this.requestConnection(port, req, sink, undefined, expected);
         __trace("helper-request-return", { helper: __id(this), request: __id(req), port, target: req.target, accepted: connection !== null });
         return connection !== null;
       } catch (error) {
@@ -202,13 +202,18 @@ export function instrumentHelper(source: string): string {
     }`,
     ],
     [
-      "  connect(port: number, sink: ConnectionSink, host?: string): PreviewConnection | null {",
-      `  connect(port: number, sink: ConnectionSink, host?: string): PreviewConnection | null {
+      "  connect(\n    port: number,\n    sink: ConnectionSink,\n    host?: string,\n    expected?: PeerAddr,\n  ): PreviewConnection | null {",
+      `  connect(
+    port: number,
+    sink: ConnectionSink,
+    host?: string,
+    expected?: PeerAddr,
+  ): PreviewConnection | null {
     const __routingReq = Reflect.get(sink, "__routingRequest") as { target?: string } | undefined;
-    if (!__routingReq) return this.__rawConnect(port, sink, host);
+    if (!__routingReq) return this.__rawConnect(port, sink, host, expected);
     __trace("helper-request", { helper: __id(this), request: __id(__routingReq), port, target: __routingReq.target ?? null });
     try {
-      const __conn = this.__rawConnect(port, sink, host);
+      const __conn = this.__rawConnect(port, sink, host, expected);
       __trace("helper-request-return", { helper: __id(this), request: __id(__routingReq), port, target: __routingReq.target ?? null, accepted: __conn !== null });
       return __conn;
     } catch (error) {
@@ -216,14 +221,19 @@ export function instrumentHelper(source: string): string {
       throw error;
     }
   }
-  private __rawConnect(port: number, sink: ConnectionSink, host?: string): PreviewConnection | null {`,
+  private __rawConnect(
+    port: number,
+    sink: ConnectionSink,
+    host?: string,
+    expected?: PeerAddr,
+  ): PreviewConnection | null {`,
     ],
   ]);
 }
 export function instrumentProjection(source: string): string {
   verifySource("browser/net/runtime.ts", source);
-  return prelude + insert(source, "      helpers.set(helper, capability);", `      __trace("helper-projection", { helper: __id(helper), capability: __id(capability), namespace: __id(namespace) });
-      helpers.set(helper, capability);`);
+  return prelude + insert(source, "      helpers.set(helper, { identity: owner?.identity ?? manual, capability });", `      __trace("helper-projection", { helper: __id(helper), capability: __id(capability), namespace: __id(namespace) });
+      helpers.set(helper, { identity: owner?.identity ?? manual, capability });`);
 }
 
 function applyEdits(source: string, edits: [string, string][]): string {

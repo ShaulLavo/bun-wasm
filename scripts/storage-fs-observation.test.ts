@@ -62,6 +62,31 @@ test("default build has no observation plugin and helper-only edits select the s
   }
 });
 
+test("diagnostic web build instruments isolated @waffle-os/runtime service-worker and main bundles", async () => {
+  const previous = process.env.BUN_WASM_STORAGE_DIAGNOSTICS;
+  process.env.BUN_WASM_STORAGE_DIAGNOSTICS = "1";
+  try {
+    const mainEntry = resolve(import.meta.dir, "../web/src/main.ts");
+    const swEntry = resolve(import.meta.dir, "../web/src/sw.ts");
+    const { plugins } = browserBuildConfig([mainEntry], "/work/tmp/unused");
+    const sw = await Bun.build({
+      entrypoints: [swEntry], target: "browser", format: "iife", minify: false, plugins,
+      define: { __PREVIEW_SOCKET_SCRIPT__: JSON.stringify("") },
+    });
+    expect(sw.success).toBe(true);
+    expect(await sw.outputs[0]!.text()).toContain("claim-open");
+    const { outdir: _outdir, ...mainConfig } = browserBuildConfig([mainEntry], "/work/tmp/unused", { splitting: false });
+    const main = await Bun.build({ ...mainConfig, minify: false });
+    expect(main.success).toBe(true);
+    const mainCode = await main.outputs[0]!.text();
+    expect(mainCode).toContain("bindRuntime");
+    expect(mainCode).toContain("observeEndpoint");
+  } finally {
+    if (previous === undefined) delete process.env.BUN_WASM_STORAGE_DIAGNOSTICS;
+    else process.env.BUN_WASM_STORAGE_DIAGNOSTICS = previous;
+  }
+});
+
 test("native post result, receiver, exact tuple and thrown identity survive metadata observation", async () => {
   const { createFilesystemConnection } = await import("../web/node_modules/waffle/fs/protocol");
   const { observeFilesystemEndpoint } = await import("./storage-fs-endpoint");

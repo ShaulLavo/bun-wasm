@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { startFresh, unreadableWorkspace } from "../src/start-fresh";
+import { settleQueuedDeletion, startFresh, unreadableWorkspace } from "../src/start-fresh";
 
 const vfsError = (code: string) => Object.assign(new Error(code), { name: "VfsError", code, vfs: "indexeddb" });
 
@@ -79,4 +79,31 @@ test("Start fresh handles v4 unreadable status and queued deletion", async () =>
   };
   expect(await startFresh(undefined, "bun-wasm-workspace", waffle)).toBe("deleted");
   expect(calls).toEqual(["open fast bun-wasm-workspace", "delete fast bun-wasm-workspace"]);
+});
+
+test("Start fresh reports busy without stalling when IndexedDB deletion stays queued", async () => {
+  const calls: string[] = [];
+  const pending = new Promise<"deleted">(() => {});
+  const waffle = {
+    open: async (selection: { mode: "fast"; name: string }) => {
+      calls.push(`open ${selection.mode} ${selection.name}`);
+      return { status: "unreadable" as const, error: vfsError("INVALID_VFS_FORMAT") } as never;
+    },
+    remove: async (selection: { mode: "fast"; name: string }) => {
+      calls.push(`delete ${selection.mode} ${selection.name}`);
+      return { status: "queued" as const, settled: pending };
+    },
+  };
+  expect(await startFresh(undefined, "bun-wasm-workspace", waffle, { queuedDeletionTimeoutMs: 25 })).toBe("busy");
+  expect(calls).toEqual(["open fast bun-wasm-workspace", "delete fast bun-wasm-workspace"]);
+});
+
+test("settleQueuedDeletion aborts immediately on AbortSignal and suppresses late rejections after timeout", async () => {
+  const controller = new AbortController();
+  const pending = Promise.withResolvers<"deleted">();
+  const wait = settleQueuedDeletion(pending.promise, 5_000, controller.signal);
+  controller.abort(new Error("cancelled"));
+  await expect(wait).rejects.toThrow("cancelled");
+  pending.reject(new Error("late failure after detach"));
+  await new Promise<void>((resolve) => setTimeout(resolve, 10));
 });

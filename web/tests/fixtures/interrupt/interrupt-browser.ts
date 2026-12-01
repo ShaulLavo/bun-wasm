@@ -1,7 +1,7 @@
 import { controlLoad } from "waffle/adapter/host";
 import { rewriteInterrupts } from "waffle/testing/interrupt";
 import { ExecutableRegistry } from "waffle/adapter/host";
-import { ProcessSupervisor } from "waffle/adapter/node";
+import { ProcessSupervisor } from "../../../node_modules/waffle/proc/supervisor";
 import { outcomeWord, readOutcome } from "waffle/adapter/host";
 import {
   interruptFixtureMemory,

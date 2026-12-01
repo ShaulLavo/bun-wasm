@@ -259,7 +259,7 @@ test("real helper adapter preserves receiver, arguments, result and error identi
   const thrown = { toString() { throw Error("toString failed"); } };
   let fail = false;
   const receiver = { requestConnection(...args: unknown[]) {
-    expect(this).toBe(receiver); expect(args).toEqual([5173, request, sink]);
+    expect(this).toBe(receiver); expect(args).toEqual([5173, request, sink, undefined, undefined]);
     if (fail) throw thrown;
     return connection;
   } };

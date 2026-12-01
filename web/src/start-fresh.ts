@@ -51,11 +51,50 @@ function codes(error: unknown): string[] {
 
 const waffle = { open: openIdleWorkspace, remove: deleteWorkspace };
 
+export const DEFAULT_QUEUED_DELETION_TIMEOUT_MS = 1_500;
+
 export interface StartFreshOptions {
   /** Optional custom Web Locks manager for deterministic tests. */
   locks?: Pick<LockManager, "request">;
   /** Set false to bypass presenceLock (only for non-WebLocks legacy tests). Default true when navigator.locks exists. */
   usePresenceLock?: boolean;
+  /** Maximum time to wait for a browser-blocked IndexedDB deletion before reporting busy. */
+  queuedDeletionTimeoutMs?: number;
+}
+
+export async function settleQueuedDeletion<T extends "deleted" | "missing">(
+  settled: Promise<T>,
+  timeoutMs = DEFAULT_QUEUED_DELETION_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<T | "busy"> {
+  if (signal?.aborted) {
+    void settled.catch(() => {});
+    throw signal.reason;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let detached = false;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      settled,
+      new Promise<"busy">((resolve, reject) => {
+        timer = setTimeout(() => {
+          detached = true;
+          resolve("busy");
+        }, timeoutMs);
+        if (!signal) return;
+        onAbort = () => {
+          detached = true;
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    if (detached) void settled.catch(() => {});
+  }
 }
 
 /**
@@ -87,9 +126,10 @@ export async function startFresh(
 
   try {
     const selection = { mode: "fast", name } as const;
+    const queuedTimeoutMs = options.queuedDeletionTimeoutMs ?? DEFAULT_QUEUED_DELETION_TIMEOUT_MS;
     const removeUnreadable = async (): Promise<"deleted" | "missing" | "busy"> => {
       const removed = await storage.remove(selection);
-      if (typeof removed === "object") return await removed.settled;
+      if (typeof removed === "object") return await settleQueuedDeletion(removed.settled, queuedTimeoutMs);
       return removed;
     };
     let opened: Awaited<ReturnType<typeof openIdleWorkspace>>;

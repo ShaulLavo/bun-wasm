@@ -26,7 +26,7 @@ import { RootPreviews } from "../../web/src/preview-origin/root-previews";
 import { createPreviewIdentity, readPreviewIdentity } from "../../web/src/preview-origin/workspace-identity";
 import type { Run, RunHooks, RunOptions, RunResult } from "../../web/src/runner";
 import { getVfsDescriptor, UNSAVED_CHANGES_LOST, WORKSPACE_TAKEN_OVER } from "../../web/src/shared-fs";
-import { START_FRESH_BUSY, startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
+import { DEFAULT_QUEUED_DELETION_TIMEOUT_MS, START_FRESH_BUSY, settleQueuedDeletion, startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
 import { errorText, measureStartup } from "../../web/src/startup";
 import { entryAssetName, entryAssetUrl } from "../../web/src/entry-assets";
 import { openTerminal } from "../../web/src/terminal-mount";
@@ -171,6 +171,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private stopFrameReports?: () => void;
   private coordinator: DevServerCoordinator | null = null;
   private watch: FilesystemWatchHandle | null = null;
+  private watchController: AbortController | null = null;
+  private readonly watchCallbacks = new Set<Promise<void>>();
   private workspaceEpoch = 0;
   private readonly watchDisposals = new Set<Promise<void>>();
   private disposePreviewRecovery?: () => void;
@@ -708,12 +710,32 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.refreshFilesThrottleTimer = null;
   }
 
+  private rotateWatchEpoch(): AbortSignal {
+    this.workspaceEpoch++;
+    this.clearRefreshFilesThrottle();
+    this.watchController?.abort();
+    const controller = new AbortController();
+    this.watchController = controller;
+    return controller.signal;
+  }
+
+  private trackWatchCallback(work: Promise<void>): Promise<void> {
+    this.watchCallbacks.add(work);
+    return work.finally(() => {
+      this.watchCallbacks.delete(work);
+    });
+  }
+
   private stopWatch(watch: FilesystemWatchHandle | null): Promise<void> {
     this.workspaceEpoch++;
     this.clearRefreshFilesThrottle();
+    this.watchController?.abort();
+    this.watchController = null;
     if (watch && this.watch === watch) this.watch = null;
-    if (!watch) return Promise.resolve();
-    const disposal = watch.dispose().catch(() => {});
+    const pending: Promise<unknown>[] = Array.from(this.watchCallbacks);
+    if (watch) pending.push(watch.dispose().catch(() => {}));
+    if (pending.length === 0) return Promise.resolve();
+    const disposal = Promise.allSettled(pending).then(() => {});
     this.watchDisposals.add(disposal);
     void disposal.finally(() => {
       this.watchDisposals.delete(disposal);
@@ -723,20 +745,29 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
 
   private startWorkspaceWatcher(ws: WorkspaceRuntime): FilesystemWatchHandle {
     void this.stopWatch(this.watch);
+    const controller = new AbortController();
+    this.watchController = controller;
     const watch = ws.fs.watch(APP, {
       recursive: true,
-      onEvents: async (events) => {
+      onEvents: (events) => {
         if (this.watch !== watch) return;
         const epoch = this.workspaceEpoch;
-        await this.handleWatchedPaths(
-          Array.from(new Set(events.map((event) => event.name))),
-          epoch,
+        const signal = this.watchController?.signal;
+        if (!signal || signal.aborted) return;
+        return this.trackWatchCallback(
+          this.handleWatchedPaths(
+            Array.from(new Set(events.map((event) => event.name))),
+            epoch,
+            signal,
+          ),
         );
       },
-      onResync: async (reason) => {
+      onResync: (reason) => {
         if (this.watch !== watch) return;
         const epoch = this.workspaceEpoch;
-        await this.handleWatchReconcile(reason, epoch);
+        const signal = this.watchController?.signal;
+        if (!signal || signal.aborted) return;
+        return this.trackWatchCallback(this.handleWatchReconcile(reason, epoch, signal));
       },
       onError: (error) => {
         if (!this.disposed && !this.teardownRequested && !ws.fs.ownershipLost) this.report(error);
@@ -749,9 +780,14 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     return watch;
   }
 
-  private async handleWatchedPaths(paths: readonly string[], epoch: number): Promise<void> {
+  private async handleWatchedPaths(
+    paths: readonly string[],
+    epoch: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (
       this.disposed ||
+      signal?.aborted ||
       epoch !== this.workspaceEpoch ||
       this.resetting ||
       this.localResetting ||
@@ -763,13 +799,13 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       (p) => !p.startsWith("node_modules/") && !p.split("/").some((part) => part.startsWith(".")),
     );
     if (meaningful.length === 0) return;
-    await this.editorInstance?.syncPaths(meaningful).catch(() => {});
-    if (this.disposed || epoch !== this.workspaceEpoch) return;
+    await this.editorInstance?.syncPaths(meaningful, undefined, signal).catch(() => {});
+    if (this.disposed || signal?.aborted || epoch !== this.workspaceEpoch) return;
     if (this.refreshFilesThrottleTimer !== null) return;
     this.refreshFilesThrottleTimer = setTimeout(() => {
       this.refreshFilesThrottleTimer = null;
-      if (this.disposed || epoch !== this.workspaceEpoch) return;
-      void this.refreshFiles().catch(() => {});
+      if (this.disposed || signal?.aborted || epoch !== this.workspaceEpoch) return;
+      void this.refreshFiles(signal).catch(() => {});
     }, 200);
   }
 
@@ -838,9 +874,11 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private async handleWatchReconcile(
     reason: WatchResyncReason | "ui-reconcile",
     epoch = this.workspaceEpoch,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (
       this.disposed ||
+      signal?.aborted ||
       epoch !== this.workspaceEpoch ||
       this.resetting ||
       this.localResetting ||
@@ -850,11 +888,11 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     }
     // Captured before any await: only this serving run may be restarted, never a later one.
     const target = reason === "ui-reconcile" ? null : this.restartableRun();
-    if (reason === "ui-reconcile") await this.performRefreshFiles().catch(() => {});
-    else await this.refreshFiles().catch(() => {});
-    if (this.disposed || epoch !== this.workspaceEpoch) return;
-    await this.editorInstance?.syncFromFs().catch(() => {});
-    if (this.disposed || epoch !== this.workspaceEpoch) return;
+    if (reason === "ui-reconcile") await this.performRefreshFiles(undefined, signal).catch(() => {});
+    else await this.refreshFiles(signal).catch(() => {});
+    if (this.disposed || signal?.aborted || epoch !== this.workspaceEpoch) return;
+    await this.editorInstance?.syncFromFs(undefined, signal).catch(() => {});
+    if (this.disposed || signal?.aborted || epoch !== this.workspaceEpoch) return;
     if (reason === "ui-reconcile") {
       if (this.serverState.state === "starting" && !this.run) {
         this.setServerState("down", "dev server stopped · press Restart");
@@ -1030,8 +1068,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       ensureTmpDir: (ws, lease, sig) => this.ensureTmpDir(ws as WorkspaceRuntime, lease, sig),
       onWatchRebind: async (opts) => {
         if (this.disposed || this.teardownRequested) return;
-        this.workspaceEpoch++;
-        this.clearRefreshFilesThrottle();
+        this.rotateWatchEpoch();
         if (this.watch) {
           await this.watch.rebind(opts);
           return;
@@ -1087,13 +1124,25 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
         if (opened === "busy" || opened === "missing") return opened;
         if (opened === "exists") throw new Error(`Unexpected exists status opening idle workspace ${name}`);
         if (opened.status === "unreadable") throw opened.error;
+        let evictionQueued = false;
         return {
           walk: (path, options) => opened.walk(path, options),
           readFile: (path, options) => opened.readFile(path, options),
-          close: () => opened.close(),
+          close: () => (evictionQueued ? Promise.resolve() : opened.close()),
           async delete() {
             const removed = await opened.evict();
-            if (typeof removed === "object") await removed.settled;
+            if (typeof removed !== "object") return;
+            evictionQueued = true;
+            const outcome = await settleQueuedDeletion(
+              removed.settled,
+              DEFAULT_QUEUED_DELETION_TIMEOUT_MS,
+              sig,
+            );
+            if (outcome !== "busy") {
+              evictionQueued = false;
+              return;
+            }
+            throw new Error("Workspace deletion is queued while another connection holds it open");
           },
         };
       },
@@ -1143,13 +1192,13 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   }
 
   /** Lists the project again for the file tree and file menu. Dotfiles stay hidden. */
-  async refreshFiles(): Promise<void> {
-    if (!this.workspace || this.disposed) return;
+  async refreshFiles(signal?: AbortSignal): Promise<void> {
+    if (!this.workspace || this.disposed || signal?.aborted) return;
     if (this.deferListing()) return;
     try {
-      await this.performRefreshFiles();
+      await this.performRefreshFiles(undefined, signal);
     } catch (error) {
-      if (!this.disposed && (this.listingBlocked() || error instanceof ResetInProgressError)) {
+      if (!this.disposed && !signal?.aborted && (this.listingBlocked() || error instanceof ResetInProgressError)) {
         this.listingDeferred = true;
         if (!this.listingBlocked()) this.runDeferredListing(true);
         return;
