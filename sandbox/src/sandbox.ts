@@ -1068,11 +1068,13 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       ensureTmpDir: (ws, lease, sig) => this.ensureTmpDir(ws as WorkspaceRuntime, lease, sig),
       onWatchRebind: async (opts) => {
         if (this.disposed || this.teardownRequested) return;
+        const previousCallbacks = Array.from(this.watchCallbacks);
         this.rotateWatchEpoch();
         if (this.watch) {
-          await this.watch.rebind(opts);
+          await Promise.allSettled([this.watch.rebind(opts), ...previousCallbacks]);
           return;
         }
+        if (previousCallbacks.length > 0) await Promise.allSettled(previousCallbacks);
         const ws = this.workspace;
         if (!ws || ws.runtime.disposed || ws.fs.ownershipLost) return;
         const fresh = this.startWorkspaceWatcher(ws);
@@ -1114,38 +1116,36 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     return coordinator;
   }
 
+  private async openIdleForStorage(name: string, signal?: AbortSignal) {
+    const opened = await openIdleWorkspace({ mode: "fast", name }, { signal });
+    if (opened === "busy" || opened === "missing") return opened;
+    if (opened === "exists") throw new Error(`Unexpected exists status opening idle workspace ${name}`);
+    if (opened.status === "unreadable") throw opened.error;
+    let evictionQueued = false;
+    const evict = async () => {
+      const removed = await opened.evict();
+      if (typeof removed !== "object") return;
+      evictionQueued = true;
+      const outcome = await settleQueuedDeletion(removed.settled, DEFAULT_QUEUED_DELETION_TIMEOUT_MS, signal);
+      if (outcome === "busy") {
+        throw new Error("Workspace deletion is queued while another connection holds it open");
+      }
+      evictionQueued = false;
+    };
+    return {
+      walk: (path: string, options?: Parameters<typeof opened.walk>[1]) => opened.walk(path, options),
+      readFile: (path: string, options?: Parameters<typeof opened.readFile>[1]) => opened.readFile(path, options),
+      close: () => (evictionQueued ? Promise.resolve() : opened.close()),
+      delete: evict,
+    };
+  }
+
   private async startPersistent(signal: AbortSignal): Promise<void> {
     const engine = this.wasm ? Promise.resolve() : this.loadEngine();
     this.setStatus("checking stored projects…");
     this.storage ??= await WorkspaceStorage.open({
       stored: () => storedWorkspaces("fast"),
-      openIdle: async (name, sig) => {
-        const opened = await openIdleWorkspace({ mode: "fast", name }, { signal: sig });
-        if (opened === "busy" || opened === "missing") return opened;
-        if (opened === "exists") throw new Error(`Unexpected exists status opening idle workspace ${name}`);
-        if (opened.status === "unreadable") throw opened.error;
-        let evictionQueued = false;
-        return {
-          walk: (path, options) => opened.walk(path, options),
-          readFile: (path, options) => opened.readFile(path, options),
-          close: () => (evictionQueued ? Promise.resolve() : opened.close()),
-          async delete() {
-            const removed = await opened.evict();
-            if (typeof removed !== "object") return;
-            evictionQueued = true;
-            const outcome = await settleQueuedDeletion(
-              removed.settled,
-              DEFAULT_QUEUED_DELETION_TIMEOUT_MS,
-              sig,
-            );
-            if (outcome !== "busy") {
-              evictionQueued = false;
-              return;
-            }
-            throw new Error("Workspace deletion is queued while another connection holds it open");
-          },
-        };
-      },
+      openIdle: (name, sig) => this.openIdleForStorage(name, sig),
     }, this.template, report => this.storageResult(report));
     stage("storage-open");
     await this.storage.prepare();

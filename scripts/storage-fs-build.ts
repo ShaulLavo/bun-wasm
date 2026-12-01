@@ -29,8 +29,9 @@ export function storageObservationSource(path: string, source: string, runtimeRo
     output = replace(source, method, method + "\n    associateFilesystem(this.client.connection.shared, identity.shared);");
   } else if (waffleRel === "fs/client.ts") {
     output = replace(source, "    const allocator = new FilesystemRequestAllocator(connection.requests);", '    observeEndpoint(connection, "client");\n    const allocator = new FilesystemRequestAllocator(connection.requests);');
-    output = replace(output, "    this.requests.start((index, buffer) => this.attachSegment(index, buffer));", "    qualifyEndpoint(connection);\n    this.requests.start((index, buffer) => this.attachSegment(index, buffer));");
     output = replace(output, "  transportError() {", "  transportError() {\n    checkEndpoint(this.connection);");
+  } else if (waffleRel === "fs/client/requests.ts") {
+    output = replace(source, "    connection.port.start();", "    qualifyEndpoint(connection);\n    connection.port.start();");
   } else if (waffleRel === "fs/service.ts") {
     output = replace(source, "  connect(connection: FilesystemConnection): void {", '  connect(connection: FilesystemConnection): void {\n    observeEndpoint(connection, "service");');
     output = replace(output, "    connection.port.start();", "    qualifyEndpoint(connection);\n    connection.port.start();");
@@ -46,7 +47,7 @@ export function storageObservationPlugin(runtimePath: () => string): Bun.BunPlug
     // The helper is private consumer code. Resolve its private type/implementation imports
     // through this app's exact installation, including Sandbox and shell builds.
     build.onResolve({ filter: /node_modules\/waffle\// }, ({ path }) => ({ path: Bun.resolveSync("./" + path.split("node_modules/waffle/")[1]!, installed) }));
-    build.onLoad({ filter: /(?:\/(?:web|sandbox)\/src\/(?:main|sandbox|sw|sw-routing|preview|worker-main|preview1-worker|fs-worker)|\/bash-web\/src\/runtime\/worker|\/(?:waffle|@waffle-os\/runtime)\/(?:runtime|browser\/(?:shared-fs|preview|service-worker|net\/(?:helper|runtime))|fs\/(?:client|service)))\.ts$/ }, ({ path }) => {
+    build.onLoad({ filter: /(?:\/(?:web|sandbox)\/src\/(?:main|sandbox|sw|sw-routing|preview|worker-main|preview1-worker|fs-worker)|\/bash-web\/src\/runtime\/worker|\/(?:waffle|@waffle-os\/runtime)\/(?:runtime|browser\/(?:shared-fs|preview|service-worker|net\/(?:helper|runtime))|fs\/(?:client(?:\/requests)?|service)))\.ts$/ }, ({ path }) => {
       const contents = storageObservationSource(path, readFileSync(path, "utf8"), runtimeRoots);
       return contents === undefined ? undefined : { contents, loader: "ts" };
     });

@@ -690,6 +690,41 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     return this.teardownPromise;
   }
 
+  private trackWatchCallback(work: Promise<void>): Promise<void> {
+    this.watchCallbacks.add(work);
+    const cleanup = () => {
+      this.watchCallbacks.delete(work);
+    };
+    return work.finally(cleanup);
+  }
+
+  private startWorkspaceWatch(fs: Filesystem, editor: Editor): FilesystemWatchHandle {
+    const watchEpoch = ++this.workspaceEpoch;
+    this.watchController?.abort();
+    const watchController = new AbortController();
+    this.watchController = watchController;
+    const onWatchError = (error: unknown) => {
+      if (!this.disposed && !fs.ownershipLost) this.report(error);
+    };
+    const watch = fs.watch(HOME, {
+      recursive: true,
+      onEvents: (events) => {
+        if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
+        const paths = Array.from(new Set(events.map((event) => event.name)));
+        if (paths.length === 0) return;
+        return this.trackWatchCallback(editor.syncPaths(paths, watchController.signal));
+      },
+      onResync: () => {
+        if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
+        return this.trackWatchCallback(editor.syncFromFs(watchController.signal));
+      },
+      onError: onWatchError,
+      onTerminal: onWatchError,
+    });
+    this.watch = watch;
+    return watch;
+  }
+
   private async runTeardown(): Promise<void> {
     const deadline = performance.now() + STOP_WAIT_MS;
     this.disposed = true;
@@ -1141,36 +1176,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     await editor.open(this.template ? `${HOME}/${this.template.editorFile}` : editor.path);
 
     if (this.attachEnabled) {
-      const watchEpoch = ++this.workspaceEpoch;
-      this.watchController?.abort();
-      const watchController = new AbortController();
-      this.watchController = watchController;
-      const trackWatchCallback = (work: Promise<void>): Promise<void> => {
-        this.watchCallbacks.add(work);
-        return work.finally(() => {
-          this.watchCallbacks.delete(work);
-        });
-      };
-      const watch = fs.watch(HOME, {
-        recursive: true,
-        onEvents: (events) => {
-          if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
-          const paths = Array.from(new Set(events.map((event) => event.name)));
-          if (paths.length === 0) return;
-          return trackWatchCallback(editor.syncPaths(paths, watchController.signal));
-        },
-        onResync: () => {
-          if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
-          return trackWatchCallback(editor.syncFromFs(watchController.signal));
-        },
-        onError: (error) => {
-          if (!this.disposed && !fs.ownershipLost) this.report(error);
-        },
-        onTerminal: (error) => {
-          if (!this.disposed && !fs.ownershipLost) this.report(error);
-        },
-      });
-      this.watch = watch;
+      const watch = this.startWorkspaceWatch(fs, editor);
       await raceAbort(watch.ready, bootSignal);
     }
 

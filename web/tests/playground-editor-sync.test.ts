@@ -83,3 +83,54 @@ test("Playground Editor tracks monotonic revisions, overlapping saves, deferredS
   expect(editor.path).toBe("");
   expect(editor.view.state.doc.toString()).toBe("");
 });
+
+test("opening a cached Playground file reads latest state after a concurrent watch sync", async () => {
+  const fixture = filesystemFixture();
+  fixture.files.set("/home/user/a.ts", "file A");
+  fixture.files.set("/home/user/b.ts", "old B");
+  fixture.directories.add("/home/user");
+
+  const page = await models(fixture);
+  cleanups.push(page.cleanup);
+
+  let readGate: ReturnType<typeof deferred<void>> | null = null;
+  let readStarted: ReturnType<typeof deferred<void>> | null = null;
+  const baseFs = filesystem(fixture);
+  const gatedFs = {
+    ...baseFs,
+    async readFile(path: string) {
+      const gate = readGate;
+      if (gate && path === "/home/user/b.ts") {
+        readGate = null;
+        readStarted?.resolve();
+        await gate.promise;
+      }
+      return baseFs.readFile(path);
+    },
+  };
+
+  const editor = new page.PlaygroundEditor(gatedFs, {
+    run: async () => {},
+    report(err) { throw err; },
+    changed() {},
+  });
+  await editor.open("/home/user/a.ts");
+  await editor.open("/home/user/b.ts");
+  await editor.open("/home/user/a.ts");
+
+  // Hold a watch sync on cached b.ts, then release it so it updates states while open(b.ts) awaits stateFor.
+  const gate = deferred<void>();
+  readGate = gate;
+  readStarted = deferred<void>();
+  fixture.files.set("/home/user/b.ts", "new B");
+  const sync = editor.syncPaths(["b.ts"]);
+  await readStarted.promise;
+
+  gate.resolve();
+  const opening = editor.open("/home/user/b.ts");
+  await Promise.all([sync, opening]);
+
+  expect(editor.path).toBe("/home/user/b.ts");
+  expect(editor.view.state.doc.toString()).toBe("new B");
+  expect(editor.dirty("/home/user/b.ts")).toBe(false);
+});

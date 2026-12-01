@@ -213,3 +213,70 @@ test("aborting a watch epoch prevents a held consumer read from publishing acros
     expect(changes).toBe(changesBeforeRebind);
   });
 });
+
+test("Sandbox onWatchRebind aborts the previous epoch and waits for held watch callbacks before resolving", async () => {
+  const fixture = filesystemFixture();
+  const page = await models(fixture);
+  cleanups.push(page.cleanup);
+
+  const sandbox = new page.Sandbox("?mode=fast");
+  const holdGate = deferred<void>();
+  const callbackEntered = deferred<void>();
+  let capturedSignal: AbortSignal | undefined;
+  let capturedOnEvents: ((events: readonly FilesystemWatchEvent[]) => void | Promise<void>) | undefined;
+  let rebindCalls = 0;
+
+  const fakeWatch = {
+    ready: Promise.resolve(),
+    rebind: async () => { rebindCalls++; },
+    dispose: async () => {},
+  };
+  const fakeWs = {
+    fs: {
+      ownershipLost: false,
+      watch: (_path: string, options: { onEvents: (events: readonly FilesystemWatchEvent[]) => void | Promise<void> }) => {
+        capturedOnEvents = options.onEvents;
+        return fakeWatch;
+      },
+    },
+    runtime: { disposed: false },
+  };
+  const fakeEditor = {
+    syncPaths: async (_paths: readonly string[], _lease?: unknown, signal?: AbortSignal) => {
+      capturedSignal = signal;
+      callbackEntered.resolve();
+      await holdGate.promise;
+    },
+  };
+
+  type SandboxInternals = {
+    workspace: unknown;
+    editorInstance: unknown;
+    watch: unknown;
+    startWorkspaceWatcher(ws: unknown): unknown;
+    initCoordinator(): { host: { onWatchRebind(opts?: { reconcile?: boolean }): Promise<void> } };
+  };
+  const internals = sandbox as unknown as SandboxInternals;
+  internals.workspace = fakeWs;
+  internals.editorInstance = fakeEditor;
+  internals.watch = internals.startWorkspaceWatcher(fakeWs);
+
+  const coordinator = internals.initCoordinator();
+  expect(capturedOnEvents).toBeDefined();
+  const inFlight = capturedOnEvents?.([{ name: "src/main.ts", type: "change", id: 1n }]);
+  await callbackEntered.promise;
+  expect(capturedSignal?.aborted).toBe(false);
+
+  let rebindFinished = false;
+  const rebind = coordinator.host.onWatchRebind({ reconcile: false }).then(() => {
+    rebindFinished = true;
+  });
+  await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  expect(rebindCalls).toBe(1);
+  expect(capturedSignal?.aborted).toBe(true);
+  expect(rebindFinished).toBe(false);
+
+  holdGate.resolve();
+  await Promise.all([inFlight, rebind]);
+  expect(rebindFinished).toBe(true);
+});

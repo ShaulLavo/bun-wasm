@@ -62,6 +62,32 @@ export interface StartFreshOptions {
   queuedDeletionTimeoutMs?: number;
 }
 
+function raceQueuedTimeout(
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  onDetach: () => void,
+): { promise: Promise<"busy">; cancel(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const promise = new Promise<"busy">((resolve, reject) => {
+    timer = setTimeout(() => {
+      onDetach();
+      resolve("busy");
+    }, timeoutMs);
+    if (!signal) return;
+    onAbort = () => {
+      onDetach();
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const cancel = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  };
+  return { promise, cancel };
+}
+
 export async function settleQueuedDeletion<T extends "deleted" | "missing">(
   settled: Promise<T>,
   timeoutMs = DEFAULT_QUEUED_DELETION_TIMEOUT_MS,
@@ -71,28 +97,14 @@ export async function settleQueuedDeletion<T extends "deleted" | "missing">(
     void settled.catch(() => {});
     throw signal.reason;
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let detached = false;
-  let onAbort: (() => void) | undefined;
+  const waiter = raceQueuedTimeout(timeoutMs, signal, () => {
+    detached = true;
+  });
   try {
-    return await Promise.race([
-      settled,
-      new Promise<"busy">((resolve, reject) => {
-        timer = setTimeout(() => {
-          detached = true;
-          resolve("busy");
-        }, timeoutMs);
-        if (!signal) return;
-        onAbort = () => {
-          detached = true;
-          reject(signal.reason);
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-      }),
-    ]);
+    return await Promise.race([settled, waiter.promise]);
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    waiter.cancel();
     if (detached) void settled.catch(() => {});
   }
 }
