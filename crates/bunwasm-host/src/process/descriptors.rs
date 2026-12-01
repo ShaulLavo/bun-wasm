@@ -14,10 +14,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use wasmtime_wasi::cli::{IsTerminal, StdinStream, StdoutStream};
 
-use super::{AGAIN, BADF, INVAL, IO, NOTCAPABLE, NOTSUP, PIPE, pipe::Pipe, stdin::SharedInput};
+use super::{
+    AGAIN, BADF, INVAL, IO, NOTCAPABLE, NOTDIR, NOTSUP, PIPE, pipe::Pipe, stdin::SharedInput,
+};
 use crate::net::Notify;
 
+const EACCES: i32 = -2;
 const ESPIPE: i32 = -70;
+const ALL_FILE_RIGHTS: u64 = (1u64 << 29) - 1;
 const RIGHT_DATASYNC: u64 = 1 << 0;
 const RIGHT_READ: u64 = 1 << 1;
 const RIGHT_SEEK: u64 = 1 << 2;
@@ -30,9 +34,13 @@ const RIGHT_ALLOCATE: u64 = 1 << 8;
 const RIGHT_FILESTAT_GET: u64 = 1 << 21;
 const RIGHT_SET_SIZE: u64 = 1 << 22;
 const RIGHT_SET_TIMES: u64 = 1 << 23;
+const RIGHTS_SET_MODE: u64 = (1u64 << 32) | (1u64 << 33);
 const FDFLAG_APPEND: u16 = 1 << 0;
 const FDFLAG_NONBLOCK: u16 = 1 << 2;
 const MUTABLE_FDFLAGS: u16 = FDFLAG_APPEND | FDFLAG_NONBLOCK;
+const VALID_FDFLAGS: u16 = 0b11111;
+const O_DIRECTORY: i32 = 2;
+const O_TRUNC: i32 = 8;
 
 struct SharedFile {
     file: Mutex<std::fs::File>,
@@ -62,6 +70,54 @@ fn set_fd_status_flags(file: &std::fs::File, append: bool, nonblock: bool) -> bo
     }
     // SAFETY: `raw` is a live owned file descriptor held by `file`.
     unsafe { libc::fcntl(raw, libc::F_SETFL, next) >= 0 }
+}
+
+fn map_reopen_error(error: &io::Error) -> i32 {
+    match error.raw_os_error() {
+        Some(libc::EACCES | libc::EPERM | libc::EROFS) => EACCES,
+        Some(libc::ENOTDIR) => NOTDIR,
+        Some(libc::EINVAL) => INVAL,
+        _ => IO,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn reopen_inode_file(
+    file: &std::fs::File,
+    want_read: bool,
+    want_write: bool,
+    truncate: bool,
+) -> Result<std::fs::File, i32> {
+    let path = format!("/proc/self/fd/{}", file.as_raw_fd());
+    std::fs::OpenOptions::new()
+        .read(want_read || (!want_write && !truncate))
+        .write(want_write || truncate)
+        .truncate(truncate)
+        .open(&path)
+        .map_err(|error| map_reopen_error(&error))
+}
+
+#[cfg(target_os = "macos")]
+fn reopen_inode_file(
+    file: &std::fs::File,
+    want_read: bool,
+    want_write: bool,
+    truncate: bool,
+) -> Result<std::fs::File, i32> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: `file` holds a live fd and `buf` has length `PATH_MAX` as required by `F_GETPATH`.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } < 0 {
+        return Err(IO);
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let path = std::ffi::OsStr::from_bytes(&buf[..len]);
+    std::fs::OpenOptions::new()
+        .read(want_read || (!want_write && !truncate))
+        .write(want_write || truncate)
+        .truncate(truncate)
+        .open(path)
+        .map_err(|error| map_reopen_error(&error))
 }
 
 fn file_at_eof(file: &mut std::fs::File) -> Result<bool, i32> {
@@ -190,6 +246,48 @@ impl Endpoint {
             },
             pipe: None,
         })
+    }
+
+    /// Reopens a retained descriptor for Waffle's `runtime_fs.fd_reopen_alias`:
+    /// streams share their open description with capability checks, while regular
+    /// files open a fresh independent description of the same inode at offset 0.
+    pub fn reopen_alias(
+        self: &Arc<Self>,
+        oflags: i32,
+        fdflags: u16,
+        rights_base: u64,
+    ) -> Result<Arc<Self>, i32> {
+        if oflags & O_DIRECTORY != 0 {
+            return Err(NOTDIR);
+        }
+        let Stream::File { open, rights } = &self.stream else {
+            let source_rights = self.fdstat().2;
+            if (rights_base & (RIGHT_READ | RIGHT_WRITE) & !source_rights) != 0 {
+                return Err(EACCES);
+            }
+            return Ok(Arc::clone(self));
+        };
+        let want_read = (rights_base & RIGHT_READ) != 0;
+        let want_write = (rights_base & RIGHT_WRITE) != 0;
+        let truncate = (oflags & O_TRUNC) != 0;
+        let reopened =
+            reopen_inode_file(&open.file.lock().unwrap(), want_read, want_write, truncate)?;
+        let source_base = rights.lock().unwrap().base;
+        let unavailable_mode = rights_base & RIGHTS_SET_MODE & !source_base;
+        let mut effective = (rights_base & (ALL_FILE_RIGHTS | RIGHTS_SET_MODE)) & !unavailable_mode;
+        if !want_read {
+            effective &= !RIGHT_READ;
+        }
+        if !want_write {
+            effective &= !(RIGHT_WRITE | RIGHT_SET_SIZE | RIGHT_SET_TIMES | RIGHT_ALLOCATE);
+        }
+        Ok(Self::file(
+            reopened,
+            effective,
+            0,
+            fdflags & VALID_FDFLAGS,
+            want_write,
+        ))
     }
 
     pub fn pair(notify: Arc<Notify>) -> [Arc<Self>; 2] {

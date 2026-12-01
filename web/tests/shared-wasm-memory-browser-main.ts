@@ -37,6 +37,17 @@ interface MemberWatch { sample(): void; settled(): Promise<void>; ended(): reado
 /** Every production worker's lock name, and the fixture tag once the page has matched it to a member. */
 const hostStacks: unknown[] = [];
 const agents = new WeakMap<Worker, { readonly id: string; tag?: string }>();
+const workersByPid = new Map<number, Worker>();
+
+function launchedPid(data: unknown): number | undefined {
+  const payload = Array.isArray(data) ? data[0] : data;
+  if (!payload || typeof payload !== "object") return undefined;
+  const observation =
+    ("observation" in payload && payload.observation)
+    || ("runtimeProcess" in payload && payload.runtimeProcess);
+  if (!observation || typeof observation !== "object" || !("pid" in observation)) return undefined;
+  return typeof observation.pid === "number" ? observation.pid : undefined;
+}
 
 /** Names each worker for its agent lock, and can refuse one member's native stop. */
 function installAgentWorkers(): void {
@@ -55,6 +66,8 @@ function installAgentWorkers(): void {
       });
     }
     override postMessage(data: unknown, options: Transferable[] | StructuredSerializeOptions = []): void {
+      const pid = launchedPid(data);
+      if (pid !== undefined) workersByPid.set(pid, this);
       const captured = captureLaunch(this, agents.get(this)!.id, data);
       if (Array.isArray(options)) super.postMessage(captured, options);
       else super.postMessage(captured, options);
@@ -120,9 +133,19 @@ function watchMembers(runtime: ReturnType<typeof createRuntime>, processes: Awai
   const delays: Record<string, number> = {};
   let querying = false;
   const encoder = new TextEncoder();
-  // The broker creates its group table at the first admission.
-  const groups = () => Reflect.get(broker() ?? {}, "groups") as GroupOwners | undefined;
-  const children = () => Reflect.get(broker() ?? {}, "children") as Map<number, BrokerChild> | undefined;
+  // The broker creates its group table at the first admission (on `membership` in Waffle v4).
+  const groups = () => {
+    const current = broker();
+    if (!current) return undefined;
+    const membership = Reflect.get(current, "membership") as object | undefined;
+    return Reflect.get(membership ?? current, "groups") as GroupOwners | undefined;
+  };
+  const children = () => {
+    const current = broker();
+    if (!current) return undefined;
+    const images = Reflect.get(current, "images") as object | undefined;
+    return Reflect.get(images ?? current, "children") as Map<number, BrokerChild> | undefined;
+  };
   const tagOf = (pid: number) => children()?.get(pid)?.context?.request?.argv?.find(value => value.startsWith(MEMBER_TAG))?.slice(MEMBER_TAG.length);
   let writes = Promise.resolve();
   const publish = (path: string, text: string) => {
@@ -139,7 +162,8 @@ function watchMembers(runtime: ReturnType<typeof createRuntime>, processes: Awai
   };
   const bindAgent = (pid: number, tag: string) => {
     if (tag.startsWith(UNARMED) || !navigator.locks) return refuseObserver(tag);
-    const agent = agents.get(children()?.get(pid)?.worker as Worker);
+    const worker = workersByPid.get(pid) ?? children()?.get(pid)?.worker;
+    const agent = worker ? agents.get(worker) : undefined;
     if (!agent || agentOf.has(tag)) return;
     agent.tag = tag;
     agentOf.set(tag, agent.id);

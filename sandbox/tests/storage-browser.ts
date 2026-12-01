@@ -339,7 +339,9 @@ async function seedUnreadable(page: Page, names: readonly string[]): Promise<voi
       request.onsuccess = () => {
         const database = request.result;
         const transaction = database.transaction("metadata", "readwrite");
-        transaction.objectStore("metadata").put("waffle-indexeddb-v0", "format");
+        const metadata = transaction.objectStore("metadata");
+        metadata.put("waffle-fast-workspace", "waffle:owner");
+        metadata.put("waffle-indexeddb-v0", "format");
         transaction.oncomplete = () => { database.close(); resolve(); };
         transaction.onabort = () => { database.close(); reject(transaction.error); };
       };

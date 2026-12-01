@@ -615,6 +615,10 @@ impl Processes {
         self.fds.contains_key(&fd)
     }
 
+    pub(crate) fn endpoint(&self, fd: i32) -> Option<Arc<Endpoint>> {
+        self.fds.get(&fd).cloned()
+    }
+
     pub fn close(&mut self, fd: i32) -> i32 {
         if self.fds.remove(&fd).is_some() {
             0

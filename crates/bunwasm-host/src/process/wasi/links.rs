@@ -27,7 +27,7 @@ use crate::Host;
 pub(super) const PERM: i32 = 63;
 const BADF: i32 = 8;
 const FAULT: i32 = 21;
-const ILSEQ: i32 = 25;
+pub(super) const ILSEQ: i32 = 25;
 const LOOP: i32 = 32;
 const NAMETOOLONG: i32 = 37;
 const NOENT: i32 = 44;
@@ -127,7 +127,7 @@ pub(super) struct Resolved {
     opaque_link: bool,
 }
 
-enum Kind {
+pub(super) enum Kind {
     Missing,
     Directory,
     Other,
@@ -217,7 +217,7 @@ impl Roots {
             .map(|(_, index, rest)| (index, rest))
     }
 
-    fn kind(&mut self, path: &str) -> Kind {
+    pub(super) fn kind(&mut self, path: &str) -> Kind {
         self.kind_in(path, None)
     }
 
@@ -1032,6 +1032,10 @@ fn query_dir_permissions(dir: &Dir, relative: &str) -> Result<[u32; 4], i32> {
         .symlink_metadata(relative)
         .map_err(|error| wasi_errno(&error))?;
     let mode = metadata.mode() & 0o7777;
+    if metadata.file_type().is_symlink() {
+        let access = (mode >> 6) & 6;
+        return Ok([mode, 0o7777, access, 6]);
+    }
     let is_dir = metadata.is_dir();
     let c_rel = CString::new(relative).map_err(|_| 28)?;
     let raw_fd = dir.as_raw_fd();
@@ -1081,16 +1085,17 @@ fn install_permissions(
                 Ok(_) | Err(ILSEQ) => return Ok(INVAL),
                 Err(errno) => return Ok(errno),
             };
-            if flags != 0 {
+            if (flags as u32) & !1 != 0 {
                 return Ok(NOTSUP);
             }
+            let follow = (flags & 1) != 0 || path.ends_with('/');
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
             let start = state.paths.get(&fd).cloned();
             let Some(start) = start.filter(|_| state.files.contains_key(&fd)) else {
                 return Ok(BADF);
             };
-            let resolved = match state.roots.resolve(&start, &path, true) {
+            let resolved = match state.roots.resolve(&start, &path, follow) {
                 Ok(resolved) => resolved,
                 Err(errno) => return Ok(errno),
             };
