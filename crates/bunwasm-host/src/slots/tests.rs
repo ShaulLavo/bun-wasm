@@ -1216,13 +1216,22 @@ fn moved_directory_translates_all_path_handle_positions_without_stream_aliases()
         f.call("wasi_snapshot_preview1", "fd_fdstat_set_flags", (7, 0)),
         -process::BADF
     );
+    // Live pipe supports monotonic fd_fdstat_set_rights reduction without escalating.
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_fdstat_set_rights",
+            (7, 1i64 << 6, 0i64)
+        ),
+        76
+    );
     assert_eq!(
         f.call(
             "wasi_snapshot_preview1",
             "fd_fdstat_set_rights",
             (7, 0i64, 0i64)
         ),
-        -process::BADF
+        0
     );
 }
 
@@ -2034,13 +2043,17 @@ fn adopted_regular_file_preserves_requested_rights_and_nonblock_flag() {
     let sub_inheriting = u64::from_le_bytes(f.bytes(272, 8).try_into().unwrap());
     assert_ne!(sub_inheriting & (1u64 << 6), 0); // FD_WRITE preserved
 
-    // A rejected fd_fdstat_set_rights call on a directory must not mutate reported inheriting rights.
+    // A rejected fd_fdstat_set_rights call (escalation) on a directory must not mutate rights.
     let set_rights_rc = f.call(
         "wasi_snapshot_preview1",
         "fd_fdstat_set_rights",
-        (sub_fd, dir_base as i64, (1i64 << 1)),
+        (
+            sub_fd,
+            dir_base as i64,
+            (sub_inheriting | (1u64 << 63)) as i64,
+        ),
     );
-    assert_ne!(set_rights_rc, 0);
+    assert_eq!(set_rights_rc, 76);
     assert_eq!(
         f.call("wasi_snapshot_preview1", "fd_fdstat_get", (sub_fd, 256)),
         0
@@ -2629,6 +2642,44 @@ fn runtime_fs_cooperative_walk_rights_flags_and_raw_bytes_match_waffle_v4() {
         ),
         76
     );
+    // Direct fd_fdstat_set_rights narrows a directory descriptor and blocks re-escalation.
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_fdstat_set_rights",
+            (sub_fd, stat_right, 0i64)
+        ),
+        0
+    );
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_readdir",
+            (sub_fd, 2048, 64, 0i64, 128)
+        ),
+        76
+    );
+    assert_eq!(
+        f.call(
+            "runtime_fs",
+            "fd_reopen_alias",
+            (sub_fd, 2, 0, readdir_right, 128)
+        ),
+        0
+    );
+    let reopened_sub = f.word(128) as i32;
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_readdir",
+            (reopened_sub, 2048, 64, 0i64, 128)
+        ),
+        76
+    );
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_close", reopened_sub),
+        0
+    );
     assert_eq!(
         f.call("wasi_snapshot_preview1", "fd_close", stat_only_dir),
         0
@@ -2638,4 +2689,49 @@ fn runtime_fs_cooperative_walk_rights_flags_and_raw_bytes_match_waffle_v4() {
         0
     );
     assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", sub_fd), 0);
+
+    // Non-UTF-8 directory open (O_DIRECTORY) + readdir, plus search-only (0o111) ancestor traversal.
+    let raw_dir_name = b"raw-\xff-dir";
+    let raw_dir_path = root.join(OsStr::from_bytes(raw_dir_name));
+    std::fs::create_dir(&raw_dir_path).unwrap();
+    std::fs::write(raw_dir_path.join("entry.txt"), "hi").unwrap();
+    assert_eq!(
+        call_coop(&mut f, raw_dir_name, 2, readdir_right, 0, -1, 128),
+        0
+    );
+    let raw_dir_fd = f.word(132) as i32;
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_readdir",
+            (raw_dir_fd, 2048, 256, 0i64, 128)
+        ),
+        0
+    );
+    assert!(f.word(128) > 0);
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", raw_dir_fd), 0);
+
+    let xonly_dir = root.join("xonly");
+    std::fs::create_dir(&xonly_dir).unwrap();
+    let xonly_raw_file = xonly_dir.join(OsStr::from_bytes(b"child-\xff.txt"));
+    std::fs::write(&xonly_raw_file, "xonly-ok").unwrap();
+    std::fs::set_permissions(&xonly_dir, std::fs::Permissions::from_mode(0o111)).unwrap();
+    let open_xonly_rc = call_coop(&mut f, b"xonly/child-\xff.txt", 0, read_right, 0, -1, 128);
+    std::fs::set_permissions(&xonly_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(open_xonly_rc, 0);
+    let xonly_fd = f.word(132) as i32;
+    f.iovec(2048, 16);
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_read", (xonly_fd, 32, 1, 48)),
+        0
+    );
+    assert_eq!(f.bytes(2048, f.word(48) as usize), b"xonly-ok");
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", xonly_fd), 0);
+
+    // Shadowed physical entry under dev (`dev/null` directory) must not be classified as reserved `dev/fd`.
+    std::fs::create_dir(root.join("dev/null")).unwrap();
+    std::fs::write(root.join("dev/null/0"), "shadowed").unwrap();
+    std::os::unix::fs::symlink("/dev/null", root.join("dev/fd")).unwrap();
+    // `dev/fd/0` traverses through `/dev/null` which is shadowed as the virtual null device -> ENOTDIR (54).
+    assert_eq!(call_coop(&mut f, b"dev/fd/0", 0, read_right, 0, 0, 128), 54);
 }

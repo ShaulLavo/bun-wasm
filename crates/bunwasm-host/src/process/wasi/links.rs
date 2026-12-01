@@ -183,15 +183,24 @@ fn within(path: &str, base: &str) -> bool {
 
 impl Roots {
     pub fn new(mounts: Vec<(PathBuf, String)>) -> Self {
-        Self { mounts, dirs: None }
+        let dirs = mounts
+            .iter()
+            .map(|(host, _)| Dir::open_ambient_dir(host, cap_std::ambient_authority()).ok())
+            .collect();
+        Self {
+            mounts,
+            dirs: Some(dirs),
+        }
     }
 
     pub fn len(&self) -> usize {
         self.mounts.len()
     }
 
-    pub fn host_dir(&self, index: usize) -> Option<&Path> {
-        self.mounts.get(index).map(|(host, _)| host.as_path())
+    /// Borrow the live OS directory descriptor for preopen `index` without reopening by pathname.
+    pub fn dir_fd(&mut self, index: usize) -> Option<std::os::fd::BorrowedFd<'_>> {
+        use std::os::fd::AsFd;
+        self.dir(index).map(|dir| dir.as_fd())
     }
 
     fn dir(&mut self, index: usize) -> Option<&Dir> {
@@ -1075,7 +1084,7 @@ pub(super) enum CooperativeResolution {
     },
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 struct ReservedParents {
     dev: Option<(u64, u64)>,
     dev_fd: Option<(u64, u64)>,
@@ -1135,13 +1144,16 @@ fn match_cooperative_endpoint_bytes(
     let in_dev = (prefix.len() == 1 && prefix[0] == b"dev")
         || (parent_id.is_some() && parent_id == reserved.dev);
     if in_dev {
-        return Ok(match name {
+        let matched = match name {
             b"null" => Some(CooperativeEndpoint::Null),
             b"stdin" => Some(CooperativeEndpoint::Alias(0)),
             b"stdout" => Some(CooperativeEndpoint::Alias(1)),
             b"stderr" => Some(CooperativeEndpoint::Alias(2)),
             _ => None,
-        });
+        };
+        if matched.is_some() {
+            return Ok(matched);
+        }
     }
     let in_fd = (prefix.len() == 2 && prefix[0] == b"dev" && prefix[1] == b"fd")
         || (prefix.len() == 3
@@ -1283,54 +1295,132 @@ impl Roots {
         }
     }
 
+    fn step_reserved_entry(
+        &mut self,
+        state: &mut CoopState,
+        pending: &mut VecDeque<Vec<u8>>,
+        part: Vec<u8>,
+        candidates: &ReservedParents,
+        scope: &ProbeScope<'_>,
+        virtual_root: Option<usize>,
+    ) -> bool {
+        if part == b".." {
+            state.prefix.pop();
+            self.refresh_parent(state, scope, virtual_root);
+            return true;
+        }
+        if matches!(
+            match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, candidates, &part),
+            Ok(Some(_))
+        ) {
+            return false;
+        }
+        let entry = if state.parent_synthetic {
+            EntryInfo::Missing
+        } else {
+            let guest = join_guest_bytes(&state.prefix, Some(&part));
+            self.entry_info(&guest, scope, virtual_root)
+        };
+        match entry {
+            EntryInfo::Dir { id, .. } => {
+                state.prefix.push(part);
+                state.parent_id = id;
+                state.parent_synthetic = false;
+                true
+            }
+            EntryInfo::Link(target) => {
+                state.links_followed += 1;
+                if state.links_followed > MAX_LINKS {
+                    return false;
+                }
+                if target.starts_with(b"/") {
+                    state.prefix.clear();
+                }
+                push_byte_parts(pending, &target);
+                self.refresh_parent(state, scope, virtual_root);
+                true
+            }
+            EntryInfo::Missing
+                if !pending.is_empty() && is_virtual_dir_bytes(&state.prefix, &part) =>
+            {
+                state.prefix.push(part);
+                state.parent_id = None;
+                state.parent_synthetic = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn reserved_parent_id(
         &mut self,
         scope: &ProbeScope<'_>,
         virtual_root: Option<usize>,
+        candidates: &ReservedParents,
         path: &[u8],
     ) -> Option<(u64, u64)> {
         let mut pending = VecDeque::new();
         push_byte_parts(&mut pending, path);
-        let mut prefix: Vec<Vec<u8>> = Vec::new();
-        let mut links_followed = 0usize;
+        let mut state = CoopState {
+            prefix: Vec::new(),
+            parent_id: None,
+            parent_synthetic: false,
+            parent_searchable: true,
+            links_followed: 0,
+            indirect: false,
+            trailing_dir: false,
+        };
+        self.refresh_parent(&mut state, scope, virtual_root);
         while let Some(part) = pending.pop_front() {
-            if part == b".." {
-                prefix.pop();
-                continue;
-            }
-            let guest = join_guest_bytes(&prefix, Some(&part));
-            match self.entry_info(&guest, scope, virtual_root) {
-                EntryInfo::Dir { id, .. } => {
-                    prefix.push(part);
-                    if pending.is_empty() {
-                        return id;
-                    }
-                }
-                EntryInfo::Link(target) => {
-                    links_followed += 1;
-                    if links_followed > MAX_LINKS {
-                        return None;
-                    }
-                    if target.starts_with(b"/") {
-                        prefix.clear();
-                    }
-                    push_byte_parts(&mut pending, &target);
-                }
-                _ => return None,
+            if !self.step_reserved_entry(
+                &mut state,
+                &mut pending,
+                part,
+                candidates,
+                scope,
+                virtual_root,
+            ) {
+                return None;
             }
         }
-        None
+        if state.parent_synthetic {
+            return None;
+        }
+        state.parent_id
     }
 
     fn discover_reserved_parents(
         &mut self,
         scope: &ProbeScope<'_>,
         virtual_root: Option<usize>,
+        candidates: &ReservedParents,
     ) -> ReservedParents {
         ReservedParents {
-            dev: self.reserved_parent_id(scope, virtual_root, b"dev"),
-            dev_fd: self.reserved_parent_id(scope, virtual_root, b"dev/fd"),
-            proc_fd: self.reserved_parent_id(scope, virtual_root, b"proc/self/fd"),
+            dev: self.reserved_parent_id(scope, virtual_root, candidates, b"dev"),
+            dev_fd: self.reserved_parent_id(scope, virtual_root, candidates, b"dev/fd"),
+            proc_fd: self.reserved_parent_id(scope, virtual_root, candidates, b"proc/self/fd"),
+        }
+    }
+
+    /// Match Waffle's `CooperativeWalk.classifyParents` fixpoint so shadowed physical entries
+    /// are excluded and synthetic virtual ancestors participate in reserved-parent discovery.
+    fn classify_reserved_parents(
+        &mut self,
+        scope: &ProbeScope<'_>,
+        virtual_root: Option<usize>,
+    ) -> (ReservedParents, Option<ReservedParents>) {
+        let mut possible =
+            self.discover_reserved_parents(scope, virtual_root, &ReservedParents::default());
+        loop {
+            let confirmed = self.discover_reserved_parents(scope, virtual_root, &possible);
+            if confirmed == possible {
+                return (confirmed, None);
+            }
+            let remaining = self.discover_reserved_parents(scope, virtual_root, &confirmed);
+            if remaining == possible {
+                return (confirmed, Some(possible));
+            }
+            possible = remaining;
         }
     }
 
@@ -1421,6 +1511,66 @@ impl Roots {
         }
     }
 
+    fn finish_cooperative_endpoint(
+        endpoint: CooperativeEndpoint,
+        trailing_dir: bool,
+        has_more: bool,
+        indirect: bool,
+    ) -> Result<CooperativeResolution, i32> {
+        if trailing_dir || has_more {
+            return Err(NOTDIR);
+        }
+        Ok(match endpoint {
+            CooperativeEndpoint::Alias(logical) => {
+                CooperativeResolution::Alias { logical, indirect }
+            }
+            CooperativeEndpoint::Null => CooperativeResolution::Null,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_cooperative_part(
+        &mut self,
+        state: &mut CoopState,
+        pending: &mut VecDeque<Vec<u8>>,
+        part: Vec<u8>,
+        follow: bool,
+        reserved: &ReservedParents,
+        ambiguous: Option<&ReservedParents>,
+        scope: &ProbeScope<'_>,
+        virtual_root: Option<usize>,
+    ) -> Result<Option<CooperativeResolution>, i32> {
+        const ENOTCAPABLE: i32 = 76;
+        if !state.parent_searchable {
+            return Err(ACCES);
+        }
+        if part == b".." {
+            state.indirect = true;
+            state.prefix.pop();
+            self.refresh_parent(state, scope, virtual_root);
+            return Ok(None);
+        }
+        if let Some(endpoint) =
+            match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, reserved, &part)?
+        {
+            return Self::finish_cooperative_endpoint(
+                endpoint,
+                state.trailing_dir,
+                !pending.is_empty(),
+                state.indirect,
+            )
+            .map(Some);
+        }
+        if let Some(amb) = ambiguous
+            && match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, amb, &part)?
+                .is_some()
+        {
+            return Err(ENOTCAPABLE);
+        }
+        self.step_cooperative_entry(state, pending, part, follow, scope, virtual_root)?;
+        Ok(None)
+    }
+
     /// Scoped component walk for Waffle's `runtime_fs.path_open_cooperative`.
     pub(super) fn resolve_cooperative(
         &mut self,
@@ -1430,7 +1580,7 @@ impl Roots {
         follow: bool,
     ) -> Result<CooperativeResolution, i32> {
         let scope = ProbeScope::new(self, "/", live_roots);
-        let reserved = self.discover_reserved_parents(&scope, virtual_root);
+        let (reserved, ambiguous) = self.classify_reserved_parents(&scope, virtual_root);
         let mut pending = VecDeque::new();
         push_byte_parts(&mut pending, path);
         let mut state = CoopState {
@@ -1445,37 +1595,18 @@ impl Roots {
         self.refresh_parent(&mut state, &scope, virtual_root);
 
         while let Some(part) = pending.pop_front() {
-            if !state.parent_searchable {
-                return Err(ACCES);
-            }
-            if part == b".." {
-                state.indirect = true;
-                state.prefix.pop();
-                self.refresh_parent(&mut state, &scope, virtual_root);
-                continue;
-            }
-            if let Some(endpoint) =
-                match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, &reserved, &part)?
-            {
-                if state.trailing_dir || !pending.is_empty() {
-                    return Err(NOTDIR);
-                }
-                return Ok(match endpoint {
-                    CooperativeEndpoint::Alias(logical) => CooperativeResolution::Alias {
-                        logical,
-                        indirect: state.indirect,
-                    },
-                    CooperativeEndpoint::Null => CooperativeResolution::Null,
-                });
-            }
-            self.step_cooperative_entry(
+            if let Some(done) = self.step_cooperative_part(
                 &mut state,
                 &mut pending,
                 part,
                 follow,
+                &reserved,
+                ambiguous.as_ref(),
                 &scope,
                 virtual_root,
-            )?;
+            )? {
+                return Ok(done);
+            }
         }
 
         if state.parent_synthetic {

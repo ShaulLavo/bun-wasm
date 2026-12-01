@@ -652,7 +652,11 @@ impl Processes {
     pub fn is_file(&self, fd: i32) -> bool {
         self.fds
             .get(&fd)
-            .is_some_and(|endpoint| endpoint.is_file() || endpoint.is_null())
+            .is_some_and(|endpoint| endpoint.is_file() || endpoint.is_null() || endpoint.is_dir())
+    }
+
+    pub fn readdir(&self, fd: i32, buf: &mut [u8], cookie: u64) -> Result<usize, i32> {
+        descriptors::get(&self.fds, fd)?.readdir(buf, cookie)
     }
 
     pub fn file_inode(&self, fd: i32) -> Option<u64> {

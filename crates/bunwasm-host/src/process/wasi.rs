@@ -499,7 +499,32 @@ fn promoted_file_call(caller: &mut Caller<'_, Host>, name: &str, args: &[Val]) -
             args[2].unwrap_i64() as u64,
             args[3].unwrap_i32() as u32,
         )),
-        "fd_readdir" => Ok(-super::NOTDIR),
+        "fd_readdir" => {
+            let memory = memory(caller)?;
+            let size = memory.len(&*caller);
+            let Some(buf_at) = span(
+                size,
+                args[1].unwrap_i32(),
+                args[2].unwrap_i32() as u32 as usize,
+            ) else {
+                return Ok(-FAULT);
+            };
+            let Some(out_at) = span(size, args[4].unwrap_i32(), 4) else {
+                return Ok(-FAULT);
+            };
+            let cookie = args[3].unwrap_i64() as u64;
+            let mut scratch = vec![0u8; buf_at.len()];
+            match caller.data().processes.readdir(fd, &mut scratch, cookie) {
+                Ok(written) => {
+                    memory
+                        .write(&mut *caller, buf_at.start, &scratch[..written])
+                        .context("validated readdir buffer")?;
+                    store_word(&memory, caller, out_at.start, written as u32)?;
+                    Ok(0)
+                }
+                Err(error) => Ok(-error),
+            }
+        }
         "fd_sync" | "fd_datasync" => Ok(-caller.data().processes.sync(fd, name == "fd_datasync")),
         "fd_filestat_set_size" => Ok(-caller
             .data()
@@ -1016,6 +1041,15 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                 let mut state = state.lock().unwrap();
                 state.initialize(&mut caller)?;
                 let fd = args[0].unwrap_i32();
+                if name == "fd_fdstat_set_rights" && caller.data().processes.owns(fd) {
+                    drop(state);
+                    results[0] = Val::I32(-caller.data().processes.set_rights(
+                        fd,
+                        args[1].unwrap_i64() as u64,
+                        args[2].unwrap_i64() as u64,
+                    ));
+                    return Ok(());
+                }
                 if caller.data().processes.is_file(fd) {
                     drop(state);
                     results[0] = Val::I32(promoted_file_call(&mut caller, name, args)?);
@@ -1039,13 +1073,9 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                         results[0] = Val::I32(-super::NOTCAPABLE);
                         return Ok(());
                     }
-                    args[0] = Val::I32(actual);
-                    let result = call_values(&delegate, &mut caller, &args)?;
-                    if result == 0 {
-                        state.dir_base.insert(fd, next_base);
-                        state.dir_inheriting.insert(fd, next_inh);
-                    }
-                    results[0] = Val::I32(result);
+                    state.dir_base.insert(fd, next_base);
+                    state.dir_inheriting.insert(fd, next_inh);
+                    results[0] = Val::I32(0);
                     return Ok(());
                 }
                 args[0] = Val::I32(actual);
@@ -1408,6 +1438,9 @@ fn perform_path_open(
     }
     let parent_inheriting = state.dir_inheriting_rights(req.fd);
     state
+        .dir_base
+        .insert(external, (req.rights as u64) & parent_inheriting);
+    state
         .dir_inheriting
         .insert(external, (req.inheriting as u64) & parent_inheriting);
     state.files.insert(external, opened);
@@ -1577,11 +1610,11 @@ fn open_resolved_in_scratch(
         if state.virtual_root == Some(actual) {
             return Ok(Err(2));
         }
-        let Some(host_dir) = state.roots.host_dir(resolved.root) else {
+        let Some(root_fd) = state.roots.dir_fd(resolved.root) else {
             return Ok(Err(EPERM));
         };
-        let endpoint = match Endpoint::open_resolved_raw_file(
-            host_dir,
+        let endpoint = match Endpoint::open_resolved_raw_entry(
+            root_fd,
             &resolved.relative,
             req.oflags,
             (req.rights_base as u64) & resolved.root_inheriting,

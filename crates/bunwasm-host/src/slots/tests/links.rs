@@ -73,7 +73,13 @@ fn stat(f: &mut Fixture, fd: i32, follow: bool, path: &str) -> Result<(u8, u64),
 fn open(f: &mut Fixture, fd: i32, follow: bool, path: &str, oflags: i32) -> Result<i32, i32> {
     let (path, length) = put(f, 1024, path);
     // FD_READ | FD_FILESTAT_GET | FD_FILESTAT_SET_TIMES (matches O_RDONLY open rights).
-    let rights = (1i64 << 1) | (1i64 << 21) | (1i64 << 23);
+    let file_rights = (1i64 << 1) | (1i64 << 21) | (1i64 << 23);
+    // Directories opened with O_DIRECTORY also need PATH_OPEN | PATH_FILESTAT_GET to look up children.
+    let (rights, inheriting) = if oflags & 2 != 0 {
+        (file_rights | (1i64 << 13) | (1i64 << 18), file_rights)
+    } else {
+        (file_rights, 0i64)
+    };
     let args = (
         fd,
         follow as i32,
@@ -81,7 +87,7 @@ fn open(f: &mut Fixture, fd: i32, follow: bool, path: &str, oflags: i32) -> Resu
         length,
         oflags,
         rights,
-        0i64,
+        inheriting,
         0,
         128,
     );

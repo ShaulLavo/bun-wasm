@@ -31,6 +31,7 @@ const RIGHT_TELL: u64 = 1 << 5;
 const RIGHT_WRITE: u64 = 1 << 6;
 const RIGHT_ADVISE: u64 = 1 << 7;
 const RIGHT_ALLOCATE: u64 = 1 << 8;
+const RIGHT_READDIR: u64 = 1 << 14;
 const RIGHT_FILESTAT_GET: u64 = 1 << 21;
 const RIGHT_SET_SIZE: u64 = 1 << 22;
 const RIGHT_SET_TIMES: u64 = 1 << 23;
@@ -112,17 +113,24 @@ fn map_open_errno(raw: i32) -> i32 {
     }
 }
 
-fn open_dir_fd(path: &std::path::Path) -> Result<std::os::fd::OwnedFd, i32> {
-    use std::os::fd::FromRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| INVAL)?;
-    // SAFETY: `cpath` is a NUL-terminated path and `O_DIRECTORY | O_CLOEXEC` takes no mode arg.
-    let raw = unsafe {
-        libc::open(
-            cpath.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
+#[cfg(target_os = "linux")]
+const DIR_TRAVERSE_FLAGS: libc::c_int =
+    libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+#[cfg(target_os = "macos")]
+const DIR_TRAVERSE_FLAGS: libc::c_int =
+    libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const DIR_TRAVERSE_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+fn step_open_dir(
+    dir: std::os::fd::BorrowedFd<'_>,
+    name: &[u8],
+) -> Result<std::os::fd::OwnedFd, i32> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let cname = std::ffi::CString::new(name).map_err(|_| INVAL)?;
+    // SAFETY: `dir` is a live borrowed descriptor and `cname` is NUL-terminated.
+    let raw = unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), DIR_TRAVERSE_FLAGS) };
     if raw < 0 {
         let err = io::Error::last_os_error()
             .raw_os_error()
@@ -133,20 +141,82 @@ fn open_dir_fd(path: &std::path::Path) -> Result<std::os::fd::OwnedFd, i32> {
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) })
 }
 
-fn step_open_dir(dir: &std::os::fd::OwnedFd, name: &[u8]) -> Result<std::os::fd::OwnedFd, i32> {
+fn open_dir_leaf(
+    parent: std::os::fd::BorrowedFd<'_>,
+    cname: &std::ffi::CStr,
+    want_readdir: bool,
+) -> Result<std::fs::File, i32> {
     use std::os::fd::{AsRawFd, FromRawFd};
-    let cname = std::ffi::CString::new(name).map_err(|_| INVAL)?;
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: `dir` is live and `cname` is NUL-terminated.
-    let raw = unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags) };
-    if raw < 0 {
+    let rdonly = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `parent` is live and `cname` is NUL-terminated.
+    let raw = unsafe { libc::openat(parent.as_raw_fd(), cname.as_ptr(), rdonly) };
+    if raw >= 0 {
+        // SAFETY: `raw` is a newly opened owned descriptor.
+        return Ok(unsafe { std::fs::File::from_raw_fd(raw) });
+    }
+    let err = io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO);
+    if err == libc::EACCES && !want_readdir {
+        // SAFETY: `parent` is live and `cname` is NUL-terminated.
+        let search_raw =
+            unsafe { libc::openat(parent.as_raw_fd(), cname.as_ptr(), DIR_TRAVERSE_FLAGS) };
+        if search_raw >= 0 {
+            // SAFETY: `search_raw` is a newly opened owned descriptor.
+            return Ok(unsafe { std::fs::File::from_raw_fd(search_raw) });
+        }
+    }
+    Err(map_open_errno(err))
+}
+
+fn wasi_dirent_type(d_type: u8) -> u8 {
+    match d_type {
+        libc::DT_BLK => 1,
+        libc::DT_CHR => 2,
+        libc::DT_DIR => 3,
+        libc::DT_REG => 4,
+        libc::DT_SOCK => 6,
+        libc::DT_LNK => 7,
+        _ => 0,
+    }
+}
+
+fn read_dir_entries(file: &std::fs::File) -> Result<Vec<(u64, u8, Vec<u8>)>, i32> {
+    // SAFETY: `file` holds a live directory descriptor; `F_DUPFD_CLOEXEC` creates an owned dup.
+    let dup = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if dup < 0 {
+        return Err(IO);
+    }
+    // SAFETY: `dup` is a freshly duplicated owned descriptor transferred to `fdopendir`.
+    let dirp = unsafe { libc::fdopendir(dup) };
+    if dirp.is_null() {
         let err = io::Error::last_os_error()
             .raw_os_error()
             .unwrap_or(libc::EIO);
+        // SAFETY: `fdopendir` failed so `dup` is still owned by us.
+        unsafe { libc::close(dup) };
         return Err(map_open_errno(err));
     }
-    // SAFETY: `raw` is a newly opened owned descriptor.
-    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) })
+    // SAFETY: `dirp` is a valid open `DIR*`.
+    unsafe { libc::rewinddir(dirp) };
+    let mut entries = Vec::new();
+    loop {
+        // SAFETY: `dirp` is exclusively owned by this call.
+        let ent = unsafe { libc::readdir(dirp) };
+        if ent.is_null() {
+            break;
+        }
+        // SAFETY: `ent` is non-null and `d_name` is a NUL-terminated C string.
+        let name = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) }
+            .to_bytes()
+            .to_vec();
+        // SAFETY: `ent` is non-null.
+        let (ino, d_type) = unsafe { ((*ent).d_ino, wasi_dirent_type((*ent).d_type)) };
+        entries.push((ino, d_type, name));
+    }
+    // SAFETY: `dirp` is valid and closed once here.
+    unsafe { libc::closedir(dirp) };
+    Ok(entries)
 }
 
 #[cfg(target_os = "linux")]
@@ -288,10 +358,15 @@ struct SharedNull {
     fdflags: Mutex<u16>,
 }
 
+struct SharedDir {
+    file: Mutex<std::fs::File>,
+}
+
 enum Stream {
     Input(SharedInput),
     Output(Arc<SharedOutput>),
     Null(Arc<SharedNull>),
+    Dir(Arc<SharedDir>),
     File(Arc<SharedFile>),
 }
 
@@ -301,6 +376,7 @@ impl Stream {
             Self::Input(input) => Self::Input(input.clone()),
             Self::Output(output) => Self::Output(Arc::clone(output)),
             Self::Null(null) => Self::Null(Arc::clone(null)),
+            Self::Dir(dir) => Self::Dir(Arc::clone(dir)),
             Self::File(file) => Self::File(Arc::clone(file)),
         }
     }
@@ -397,34 +473,57 @@ impl Endpoint {
         })
     }
 
-    /// Open a pre-resolved, symlink-free relative path inside `root_dir`, preserving raw POSIX
-    /// pathname bytes (including non-UTF-8 names rejected by Wasmtime's UTF-8 preview1 `path_open`).
-    pub fn open_resolved_raw_file(
-        root_dir: &std::path::Path,
+    pub fn dir(file: std::fs::File, rights_base: u64, rights_inheriting: u64) -> Arc<Self> {
+        Arc::new(Self {
+            stream: Stream::Dir(Arc::new(SharedDir {
+                file: Mutex::new(file),
+            })),
+            pipe: None,
+            rights: Mutex::new(FileRights {
+                base: rights_base & (ALL_FILE_RIGHTS | RIGHTS_SET_MODE),
+                inheriting: rights_inheriting & (ALL_FILE_RIGHTS | RIGHTS_SET_MODE),
+            }),
+        })
+    }
+
+    /// Open a pre-resolved, symlink-free relative path anchored at the live preopen `root_fd`,
+    /// preserving raw POSIX pathname bytes (including non-UTF-8 files and directories).
+    pub fn open_resolved_raw_entry(
+        root_fd: std::os::fd::BorrowedFd<'_>,
         relative: &[u8],
         oflags: i32,
         rights_base: u64,
         rights_inheriting: u64,
         fdflags: u16,
     ) -> Result<Arc<Self>, i32> {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        if oflags & O_DIRECTORY != 0 {
-            return Err(NOTSUP);
-        }
+        use std::os::fd::{AsFd, AsRawFd, FromRawFd};
+        let trailing_dir = relative.ends_with(b"/");
         let parts: Vec<&[u8]> = relative
             .split(|&b| b == b'/')
-            .filter(|part| !part.is_empty())
+            .filter(|part| !part.is_empty() && *part != b".")
             .collect();
         let Some((leaf, parents)) = parts.split_last() else {
             return Err(-31);
         };
-        let mut dir = open_dir_fd(root_dir)?;
+        let mut owned_dir: Option<std::os::fd::OwnedFd> = None;
         for parent in parents {
-            dir = step_open_dir(&dir, parent)?;
+            let base = owned_dir.as_ref().map_or(root_fd, |fd| fd.as_fd());
+            owned_dir = Some(step_open_dir(base, parent)?);
         }
+        let parent_fd = owned_dir.as_ref().map_or(root_fd, |fd| fd.as_fd());
         let cname = std::ffi::CString::new(*leaf).map_err(|_| INVAL)?;
         let want_read = (rights_base & RIGHT_READ) != 0;
         let want_write = (rights_base & RIGHT_WRITE) != 0;
+        if oflags & O_DIRECTORY != 0 || trailing_dir {
+            if oflags & O_TRUNC != 0 {
+                return Err(-31);
+            }
+            if want_write {
+                return Err(EACCES);
+            }
+            let file = open_dir_leaf(parent_fd, &cname, (rights_base & RIGHT_READDIR) != 0)?;
+            return Ok(Self::dir(file, rights_base, rights_inheriting));
+        }
         let mut flags = match (want_read, want_write) {
             (true, true) => libc::O_RDWR,
             (false, true) => libc::O_WRONLY,
@@ -446,8 +545,8 @@ impl Endpoint {
         if fdflags & FDFLAG_NONBLOCK != 0 {
             flags |= libc::O_NONBLOCK;
         }
-        // SAFETY: `dir` is live and `cname` is NUL-terminated.
-        let raw = unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags, 0o666) };
+        // SAFETY: `parent_fd` is live and `cname` is NUL-terminated.
+        let raw = unsafe { libc::openat(parent_fd.as_raw_fd(), cname.as_ptr(), flags, 0o666) };
         if raw < 0 {
             let err = io::Error::last_os_error()
                 .raw_os_error()
@@ -458,7 +557,10 @@ impl Endpoint {
         let file = unsafe { std::fs::File::from_raw_fd(raw) };
         let meta = file.metadata().map_err(|error| map_reopen_error(&error))?;
         if meta.is_dir() {
-            return Err(-31);
+            if want_write || oflags & O_TRUNC != 0 {
+                return Err(-31);
+            }
+            return Ok(Self::dir(file, rights_base, rights_inheriting));
         }
         let mut effective = rights_base & (ALL_FILE_RIGHTS | RIGHTS_SET_MODE);
         if !want_read {
@@ -477,7 +579,7 @@ impl Endpoint {
     }
 
     /// Reopens a retained descriptor for Waffle's `runtime_fs.fd_reopen_alias`:
-    /// streams and `/dev/null` share their open description with intersected rights,
+    /// streams, directories, and `/dev/null` share their open description with intersected rights,
     /// while regular files open an independent description of the same inode at offset 0.
     pub fn reopen_alias(
         self: &Arc<Self>,
@@ -485,8 +587,12 @@ impl Endpoint {
         fdflags: u16,
         rights_base: u64,
     ) -> Result<Arc<Self>, i32> {
-        if oflags & O_DIRECTORY != 0 {
+        let is_dir = matches!(self.stream, Stream::Dir(_));
+        if oflags & O_DIRECTORY != 0 && !is_dir {
             return Err(NOTDIR);
+        }
+        if oflags & O_TRUNC != 0 && is_dir {
+            return Err(-31);
         }
         let flag_err = descriptor_flag_error(fdflags, 0);
         if flag_err != 0 {
@@ -494,7 +600,14 @@ impl Endpoint {
         }
         let source_base = self.rights.lock().unwrap().base;
         let Stream::File(open) = &self.stream else {
-            if (rights_base & (RIGHT_READ | RIGHT_WRITE) & !source_base) != 0 {
+            let access = if is_dir {
+                RIGHT_WRITE
+            } else {
+                RIGHT_READ | RIGHT_WRITE
+            };
+            if (rights_base & access & !source_base) != 0
+                || (is_dir && rights_base & RIGHT_WRITE != 0)
+            {
                 return Err(EACCES);
             }
             return Ok(Arc::new(Self {
@@ -571,7 +684,7 @@ impl Endpoint {
                     Err(_) => IO,
                 }
             }
-            Stream::Output(_) => NOTCAPABLE,
+            Stream::Output(_) | Stream::Dir(_) => NOTCAPABLE,
         }
     }
 
@@ -607,7 +720,7 @@ impl Endpoint {
                     Err(_) => IO,
                 }
             }
-            Stream::Input(_) => NOTCAPABLE,
+            Stream::Input(_) | Stream::Dir(_) => NOTCAPABLE,
         }
     }
 
@@ -671,7 +784,7 @@ impl Endpoint {
         let fdflags = match &self.stream {
             Stream::File(open) => *open.fdflags.lock().unwrap(),
             Stream::Null(open) => *open.fdflags.lock().unwrap(),
-            Stream::Input(_) | Stream::Output(_) => 0,
+            Stream::Input(_) | Stream::Output(_) | Stream::Dir(_) => 0,
         };
         (self.filetype(), fdflags, rights.base, rights.inheriting)
     }
@@ -682,6 +795,39 @@ impl Endpoint {
 
     pub fn is_null(&self) -> bool {
         matches!(self.stream, Stream::Null(_))
+    }
+
+    pub fn is_dir(&self) -> bool {
+        matches!(self.stream, Stream::Dir(_))
+    }
+
+    pub fn readdir(&self, buf: &mut [u8], cookie: u64) -> Result<usize, i32> {
+        let Stream::Dir(open) = &self.stream else {
+            return Err(NOTDIR);
+        };
+        if self.rights.lock().unwrap().base & RIGHT_READDIR == 0 {
+            return Err(NOTCAPABLE);
+        }
+        let entries = read_dir_entries(&open.file.lock().unwrap())?;
+        let mut offset = 0usize;
+        let start = usize::try_from(cookie).unwrap_or(usize::MAX);
+        for (idx, (ino, d_type, name)) in entries.into_iter().enumerate().skip(start) {
+            let mut header = [0u8; 24];
+            header[0..8].copy_from_slice(&((idx as u64) + 1).to_le_bytes());
+            header[8..16].copy_from_slice(&ino.to_le_bytes());
+            header[16..20].copy_from_slice(&(name.len() as u32).to_le_bytes());
+            header[20] = d_type;
+            let header_len = header.len().min(buf.len().saturating_sub(offset));
+            buf[offset..offset + header_len].copy_from_slice(&header[..header_len]);
+            offset += header_len;
+            let name_len = name.len().min(buf.len().saturating_sub(offset));
+            buf[offset..offset + name_len].copy_from_slice(&name[..name_len]);
+            offset += name_len;
+            if offset == buf.len() {
+                break;
+            }
+        }
+        Ok(offset)
     }
 
     pub fn file_inode(&self) -> Option<u64> {
@@ -913,30 +1059,31 @@ impl Endpoint {
                 output[24..32].copy_from_slice(&1u64.to_le_bytes());
                 Ok(output)
             }
-            Stream::File(open) => {
-                if self.rights.lock().unwrap().base & RIGHT_FILESTAT_GET == 0 {
-                    return Err(NOTCAPABLE);
-                }
-                output[16] = 4;
-                output[24..32].copy_from_slice(&1u64.to_le_bytes());
-                let Ok(meta) = open.file.lock().unwrap().metadata() else {
-                    return Ok(output);
-                };
-                // Match wasmtime-wasi's preview1 `path_filestat_get`/`fd_filestat_get`: dev is always 1
-                // and `ino` hashes `(st_dev, st_ino)` via `node_identity`.
-                output[0..8].copy_from_slice(&1u64.to_le_bytes());
-                output[8..16].copy_from_slice(&crate::fs_watch::node_identity(&meta).to_le_bytes());
-                output[24..32].copy_from_slice(&meta.nlink().to_le_bytes());
-                output[32..40].copy_from_slice(&meta.len().to_le_bytes());
-                output[40..48]
-                    .copy_from_slice(&unix_ns(meta.atime(), meta.atime_nsec()).to_le_bytes());
-                output[48..56]
-                    .copy_from_slice(&unix_ns(meta.mtime(), meta.mtime_nsec()).to_le_bytes());
-                output[56..64]
-                    .copy_from_slice(&unix_ns(meta.ctime(), meta.ctime_nsec()).to_le_bytes());
-                Ok(output)
-            }
+            Stream::File(open) => self.metadata_filestat(4, &open.file.lock().unwrap()),
+            Stream::Dir(open) => self.metadata_filestat(3, &open.file.lock().unwrap()),
         }
+    }
+
+    fn metadata_filestat(&self, filetype: u8, file: &std::fs::File) -> Result<[u8; 64], i32> {
+        if self.rights.lock().unwrap().base & RIGHT_FILESTAT_GET == 0 {
+            return Err(NOTCAPABLE);
+        }
+        let mut output = [0; 64];
+        output[16] = filetype;
+        output[24..32].copy_from_slice(&1u64.to_le_bytes());
+        let Ok(meta) = file.metadata() else {
+            return Ok(output);
+        };
+        // Match wasmtime-wasi's preview1 `path_filestat_get`/`fd_filestat_get`: dev is always 1
+        // and `ino` hashes `(st_dev, st_ino)` via `node_identity`.
+        output[0..8].copy_from_slice(&1u64.to_le_bytes());
+        output[8..16].copy_from_slice(&crate::fs_watch::node_identity(&meta).to_le_bytes());
+        output[24..32].copy_from_slice(&meta.nlink().to_le_bytes());
+        output[32..40].copy_from_slice(&meta.len().to_le_bytes());
+        output[40..48].copy_from_slice(&unix_ns(meta.atime(), meta.atime_nsec()).to_le_bytes());
+        output[48..56].copy_from_slice(&unix_ns(meta.mtime(), meta.mtime_nsec()).to_le_bytes());
+        output[56..64].copy_from_slice(&unix_ns(meta.ctime(), meta.ctime_nsec()).to_le_bytes());
+        Ok(output)
     }
 
     pub fn kind(&self) -> i32 {
@@ -952,6 +1099,7 @@ impl Endpoint {
     fn filetype(&self) -> u8 {
         match &self.stream {
             Stream::File(_) => 4,
+            Stream::Dir(_) => 3,
             Stream::Null(_) => 2,
             _ if self.terminal() => 2,
             _ => 0,
@@ -962,7 +1110,7 @@ impl Endpoint {
         match &self.stream {
             Stream::Input(input) => input.terminal,
             Stream::Output(output) => output.terminal,
-            Stream::Null(_) | Stream::File(_) => false,
+            Stream::Null(_) | Stream::Dir(_) | Stream::File(_) => false,
         }
     }
 }
@@ -1048,7 +1196,9 @@ impl AsyncRead for StdioEndpoint {
                 buf.advance(count);
                 Poll::Ready(Ok(()))
             }
-            Stream::Output(_) => Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF))),
+            Stream::Output(_) | Stream::Dir(_) => {
+                Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)))
+            }
         }
     }
 }
@@ -1070,7 +1220,9 @@ impl AsyncWrite for StdioEndpoint {
             Stream::File(open) => {
                 Poll::Ready(io::Write::write(&mut *open.file.lock().unwrap(), bytes))
             }
-            Stream::Input(_) => Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF))),
+            Stream::Input(_) | Stream::Dir(_) => {
+                Poll::Ready(Err(io::Error::from_raw_os_error(libc::EBADF)))
+            }
         }
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -1083,7 +1235,7 @@ impl AsyncWrite for StdioEndpoint {
         match &endpoint.stream {
             Stream::Output(output) => output.writer.lock().unwrap().flush(cx),
             Stream::File(open) => Poll::Ready(io::Write::flush(&mut *open.file.lock().unwrap())),
-            Stream::Null(_) | Stream::Input(_) => Poll::Ready(Ok(())),
+            Stream::Null(_) | Stream::Input(_) | Stream::Dir(_) => Poll::Ready(Ok(())),
         }
     }
     fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
