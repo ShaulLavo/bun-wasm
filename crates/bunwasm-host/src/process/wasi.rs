@@ -875,6 +875,56 @@ impl Namespace {
     }
 }
 
+fn set_dir_rights(state: &mut Namespace, fd: i32, next_base: u64, next_inh: u64) -> i32 {
+    let current_base = state.dir_base_rights(fd);
+    let current_inh = state.dir_inheriting_rights(fd);
+    if (next_base & !current_base) != 0 || (next_inh & !current_inh) != 0 {
+        return -super::NOTCAPABLE;
+    }
+    state.dir_base.insert(fd, next_base);
+    state.dir_inheriting.insert(fd, next_inh);
+    0
+}
+
+fn dispatch_wrapped_fd_call(
+    namespace: &Arc<Mutex<Namespace>>,
+    delegate: &Delegated,
+    name: &str,
+    caller: &mut Caller<'_, Host>,
+    args: &[Val],
+) -> Result<i32> {
+    let mut state = namespace.lock().unwrap();
+    state.initialize(caller)?;
+    let fd = args[0].unwrap_i32();
+    if name == "fd_fdstat_set_rights" && caller.data().processes.owns(fd) {
+        drop(state);
+        return Ok(-caller.data().processes.set_rights(
+            fd,
+            args[1].unwrap_i64() as u64,
+            args[2].unwrap_i64() as u64,
+        ));
+    }
+    if caller.data().processes.is_file(fd) {
+        drop(state);
+        return promoted_file_call(caller, name, args);
+    }
+    let Some(&actual) = state.files.get(&fd) else {
+        return Ok(-BADF);
+    };
+    let required = required_dir_fd_right(name);
+    if required != 0 && (state.dir_base_rights(fd) & required) != required {
+        return Ok(-super::NOTCAPABLE);
+    }
+    if name == "fd_fdstat_set_rights" {
+        let next_base = args[1].unwrap_i64() as u64;
+        let next_inh = args[2].unwrap_i64() as u64;
+        return Ok(set_dir_rights(&mut state, fd, next_base, next_inh));
+    }
+    let mut delegated = args.to_vec();
+    delegated[0] = Val::I32(actual);
+    call_values(delegate, caller, &delegated)
+}
+
 /// Called after memory exists; imports also initialize lazily for start sections.
 pub fn initialize(linker: &Linker<Host>, store: &mut Store<Host>) -> Result<()> {
     if store.data().memory.is_none() {
@@ -1060,49 +1110,13 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             name,
             ty,
             move |mut caller, args, results| {
-                let mut state = state.lock().unwrap();
-                state.initialize(&mut caller)?;
-                let fd = args[0].unwrap_i32();
-                if name == "fd_fdstat_set_rights" && caller.data().processes.owns(fd) {
-                    drop(state);
-                    results[0] = Val::I32(-caller.data().processes.set_rights(
-                        fd,
-                        args[1].unwrap_i64() as u64,
-                        args[2].unwrap_i64() as u64,
-                    ));
-                    return Ok(());
-                }
-                if caller.data().processes.is_file(fd) {
-                    drop(state);
-                    results[0] = Val::I32(promoted_file_call(&mut caller, name, args)?);
-                    return Ok(());
-                }
-                let mut args = args.to_vec();
-                let Some(&actual) = state.files.get(&fd) else {
-                    results[0] = Val::I32(-BADF);
-                    return Ok(());
-                };
-                let required = required_dir_fd_right(name);
-                if required != 0 && (state.dir_base_rights(fd) & required) != required {
-                    results[0] = Val::I32(-super::NOTCAPABLE);
-                    return Ok(());
-                }
-                if name == "fd_fdstat_set_rights" {
-                    let current_base = state.dir_base_rights(fd);
-                    let current_inh = state.dir_inheriting_rights(fd);
-                    let next_base = args[1].unwrap_i64() as u64;
-                    let next_inh = args[2].unwrap_i64() as u64;
-                    if (next_base & !current_base) != 0 || (next_inh & !current_inh) != 0 {
-                        results[0] = Val::I32(-super::NOTCAPABLE);
-                        return Ok(());
-                    }
-                    state.dir_base.insert(fd, next_base);
-                    state.dir_inheriting.insert(fd, next_inh);
-                    results[0] = Val::I32(0);
-                    return Ok(());
-                }
-                args[0] = Val::I32(actual);
-                results[0] = Val::I32(call_values(&delegate, &mut caller, &args)?);
+                results[0] = Val::I32(dispatch_wrapped_fd_call(
+                    &state,
+                    &delegate,
+                    name,
+                    &mut caller,
+                    args,
+                )?);
                 Ok(())
             },
         )?;

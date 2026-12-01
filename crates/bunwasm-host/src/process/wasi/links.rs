@@ -733,6 +733,24 @@ fn record_rename(
     Ok(())
 }
 
+fn check_one_path_right(
+    namespace: &Namespace,
+    caller: &Caller<'_, Host>,
+    fd: i32,
+    right: u64,
+) -> Result<(), i32> {
+    if !namespace.files.contains_key(&fd) && caller.data().processes.is_dir(fd) {
+        return Err(NOTCAPABLE);
+    }
+    if !namespace.files.contains_key(&fd) {
+        return Err(BADF);
+    }
+    if namespace.dir_base_rights(fd) & right == 0 {
+        return Err(NOTCAPABLE);
+    }
+    Ok(())
+}
+
 fn check_path_rights(
     namespace: &Namespace,
     caller: &Caller<'_, Host>,
@@ -740,17 +758,7 @@ fn check_path_rights(
     args: &[Val],
 ) -> Result<(), i32> {
     for arg in op.paths {
-        let fd = args[arg.fd].unwrap_i32();
-        if namespace.files.contains_key(&fd) {
-            if namespace.dir_base_rights(fd) & arg.right == 0 {
-                return Err(NOTCAPABLE);
-            }
-            continue;
-        }
-        if caller.data().processes.is_dir(fd) {
-            return Err(NOTCAPABLE);
-        }
-        return Err(BADF);
+        check_one_path_right(namespace, caller, args[arg.fd].unwrap_i32(), arg.right)?;
     }
     Ok(())
 }
