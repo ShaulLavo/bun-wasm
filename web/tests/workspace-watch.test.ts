@@ -254,7 +254,10 @@ test("Sandbox onWatchRebind aborts the previous epoch and waits for held watch c
     editorInstance: unknown;
     watch: unknown;
     startWorkspaceWatcher(ws: unknown): unknown;
-    initCoordinator(): { host: { onWatchRebind(opts?: { reconcile?: boolean }): Promise<void> } };
+    initCoordinator(): {
+      stop(): void;
+      host: { onWatchRebind(opts?: { reconcile?: boolean }): Promise<void> };
+    };
   };
   const internals = sandbox as unknown as SandboxInternals;
   internals.workspace = fakeWs;
@@ -262,6 +265,7 @@ test("Sandbox onWatchRebind aborts the previous epoch and waits for held watch c
   internals.watch = internals.startWorkspaceWatcher(fakeWs);
 
   const coordinator = internals.initCoordinator();
+  cleanups.push(async () => { coordinator.stop(); });
   expect(capturedOnEvents).toBeDefined();
   const inFlight = capturedOnEvents?.([{ name: "src/main.ts", type: "change", id: 1n }]);
   await callbackEntered.promise;
@@ -279,4 +283,34 @@ test("Sandbox onWatchRebind aborts the previous epoch and waits for held watch c
   holdGate.resolve();
   await Promise.all([inFlight, rebind]);
   expect(rebindFinished).toBe(true);
+
+  // A failing watch.rebind() must still drain held previous callbacks and then propagate its rejection.
+  let rejectError: Error | null = new Error("watch rebind failed");
+  fakeWatch.rebind = async () => {
+    rebindCalls++;
+    if (rejectError) throw rejectError;
+  };
+  const holdGate2 = deferred<void>();
+  const callbackEntered2 = deferred<void>();
+  fakeEditor.syncPaths = async (_paths: readonly string[], _lease?: unknown, signal?: AbortSignal) => {
+    capturedSignal = signal;
+    callbackEntered2.resolve();
+    await holdGate2.promise;
+  };
+  const inFlight2 = capturedOnEvents?.([{ name: "src/other.ts", type: "change", id: 2n }]);
+  await callbackEntered2.promise;
+
+  let rebindSettled = false;
+  const failingRebind = coordinator.host.onWatchRebind({ reconcile: false }).then(
+    () => { rebindSettled = true; return null; },
+    (error: unknown) => { rebindSettled = true; return error; },
+  );
+  await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  expect(rebindSettled).toBe(false);
+
+  holdGate2.resolve();
+  const [, caught] = await Promise.all([inFlight2, failingRebind]);
+  expect(rebindSettled).toBe(true);
+  expect(caught).toBe(rejectError);
+  rejectError = null;
 });

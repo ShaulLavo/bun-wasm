@@ -105,12 +105,17 @@ export class Editor {
     if (path !== this.path || !this.opened) {
       await this.stateFor(path, signal);
       if (signal?.aborted || revision !== this.openRevision) return;
+      const target = this.states.get(path);
+      if (!target) {
+        await this.ensureActiveFileFallback(signal);
+        await this.refreshFiles(signal);
+        return;
+      }
       // Keep path and view paired until the requested state is ready. Typing and saves
       // during the read still belong to the file currently on screen.
       if (this.opened && this.path && this.states.has(this.path)) this.states.set(this.path, this.view.state);
       this.path = path;
-      const target = this.states.get(path);
-      if (target) this.view.setState(target);
+      this.view.setState(target);
       this.opened = true;
     }
     await this.refreshFiles(signal);
