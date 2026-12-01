@@ -332,7 +332,7 @@ const PLAYGROUND_WORKSPACE = "bun-wasm-workspace";
  */
 async function seedUnreadable(page: Page, names: readonly string[]): Promise<void> {
   await page.evaluate(async names => {
-    for (const name of names) await new Promise<void>((resolve, reject) => {
+    const seedOne = (name: string) => new Promise<void>((resolve, reject) => {
       const request = indexedDB.open(name, 1);
       request.onupgradeneeded = () => { for (const store of ["metadata", "journal", "data"]) request.result.createObjectStore(store); };
       request.onerror = () => reject(request.error);
@@ -346,6 +346,7 @@ async function seedUnreadable(page: Page, names: readonly string[]): Promise<voi
         transaction.onabort = () => { database.close(); reject(transaction.error); };
       };
     });
+    for (const name of names) await seedOne(name);
   }, names);
 }
 

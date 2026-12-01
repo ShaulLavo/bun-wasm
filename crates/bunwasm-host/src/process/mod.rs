@@ -650,7 +650,9 @@ impl Processes {
     }
 
     pub fn is_file(&self, fd: i32) -> bool {
-        self.fds.get(&fd).is_some_and(|endpoint| endpoint.is_file())
+        self.fds
+            .get(&fd)
+            .is_some_and(|endpoint| endpoint.is_file() || endpoint.is_null())
     }
 
     pub fn file_inode(&self, fd: i32) -> Option<u64> {

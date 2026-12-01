@@ -10,11 +10,11 @@
 //! lookup goes through cap-std directories opened on the preopens, so a link never reaches a
 //! host path outside them. Links are stored on the host as the guest wrote them.
 use std::collections::VecDeque;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use cap_std::fs::{Dir, MetadataExt};
@@ -25,13 +25,17 @@ use crate::Host;
 
 /// Positive WASI errnos, the preview1 return convention.
 pub(super) const PERM: i32 = 63;
+const ACCES: i32 = 2;
 const BADF: i32 = 8;
 const FAULT: i32 = 21;
+const INVAL: i32 = 28;
 pub(super) const ILSEQ: i32 = 25;
 const LOOP: i32 = 32;
 const NAMETOOLONG: i32 = 37;
 const NOENT: i32 = 44;
 const NOTDIR: i32 = 54;
+const NOTCAPABLE: i32 = 76;
+const RIGHT_PATH_FILESTAT_GET: u64 = 1 << 18;
 
 /// Linux's limit on symlinks followed in one lookup (MAXSYMLINKS).
 const MAX_LINKS: usize = 40;
@@ -184,6 +188,10 @@ impl Roots {
 
     pub fn len(&self) -> usize {
         self.mounts.len()
+    }
+
+    pub fn host_dir(&self, index: usize) -> Option<&Path> {
+        self.mounts.get(index).map(|(host, _)| host.as_path())
     }
 
     fn dir(&mut self, index: usize) -> Option<&Dir> {
@@ -1026,10 +1034,565 @@ fn install_realpath(
     Ok(())
 }
 
+pub(super) const OUTPUT_OFFSET: usize = OUTPUT;
+pub(super) const PATH_SLOT_BYTES: usize = SLOT;
+
+/// Raw-byte pathname read preserving non-UTF-8 POSIX bytes while rejecting empty or NUL names.
+pub(super) fn read_path_bytes(
+    caller: &mut Caller<'_, Host>,
+    ptr: i32,
+    length: i32,
+) -> Result<Result<Vec<u8>, i32>> {
+    let memory = memory(caller)?;
+    let Some(range) = span(memory.len(&*caller), ptr, length as u32 as usize) else {
+        return Ok(Err(FAULT));
+    };
+    let bytes = memory
+        .read(&*caller, range)
+        .ok_or_else(|| anyhow::anyhow!("validated path span"))?;
+    if bytes.is_empty() || bytes.contains(&0) {
+        return Ok(Err(INVAL));
+    }
+    Ok(Ok(bytes))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CooperativeEndpoint {
+    Alias(u32),
+    Null,
+}
+
+pub(super) enum CooperativeResolution {
+    Alias {
+        logical: u32,
+        indirect: bool,
+    },
+    Null,
+    Path {
+        root: usize,
+        relative: Vec<u8>,
+        guest: String,
+    },
+}
+
+#[derive(Default)]
+struct ReservedParents {
+    dev: Option<(u64, u64)>,
+    dev_fd: Option<(u64, u64)>,
+    proc_fd: Option<(u64, u64)>,
+}
+
+enum EntryInfo {
+    Dir {
+        id: Option<(u64, u64)>,
+        searchable: bool,
+    },
+    Link(Vec<u8>),
+    Other,
+    Missing,
+    Failed(i32),
+}
+
+fn dir_searchable(dir: &Dir, relative: &[u8]) -> bool {
+    let Ok(c_rel) = CString::new(relative) else {
+        return false;
+    };
+    // SAFETY: `dir.as_raw_fd()` is live and `c_rel` is NUL-terminated.
+    unsafe { libc::faccessat(dir.as_raw_fd(), c_rel.as_ptr(), libc::X_OK, 0) == 0 }
+}
+
+fn join_guest_bytes(prefix: &[Vec<u8>], tail: Option<&[u8]>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for segment in prefix {
+        out.push(b'/');
+        out.extend_from_slice(segment);
+    }
+    if let Some(tail) = tail {
+        out.push(b'/');
+        out.extend_from_slice(tail);
+    }
+    if out.is_empty() {
+        out.push(b'/');
+    }
+    out
+}
+
+fn is_virtual_dir_bytes(prefix: &[Vec<u8>], name: &[u8]) -> bool {
+    match prefix.len() {
+        0 => name == b"dev" || name == b"proc",
+        1 => (prefix[0] == b"dev" && name == b"fd") || (prefix[0] == b"proc" && name == b"self"),
+        2 => prefix[0] == b"proc" && prefix[1] == b"self" && name == b"fd",
+        _ => false,
+    }
+}
+
+fn match_cooperative_endpoint_bytes(
+    prefix: &[Vec<u8>],
+    parent_id: Option<(u64, u64)>,
+    reserved: &ReservedParents,
+    name: &[u8],
+) -> Result<Option<CooperativeEndpoint>, i32> {
+    let in_dev = (prefix.len() == 1 && prefix[0] == b"dev")
+        || (parent_id.is_some() && parent_id == reserved.dev);
+    if in_dev {
+        return Ok(match name {
+            b"null" => Some(CooperativeEndpoint::Null),
+            b"stdin" => Some(CooperativeEndpoint::Alias(0)),
+            b"stdout" => Some(CooperativeEndpoint::Alias(1)),
+            b"stderr" => Some(CooperativeEndpoint::Alias(2)),
+            _ => None,
+        });
+    }
+    let in_fd = (prefix.len() == 2 && prefix[0] == b"dev" && prefix[1] == b"fd")
+        || (prefix.len() == 3
+            && prefix[0] == b"proc"
+            && prefix[1] == b"self"
+            && prefix[2] == b"fd")
+        || (parent_id.is_some() && (parent_id == reserved.dev_fd || parent_id == reserved.proc_fd));
+    if !in_fd || name.is_empty() || !name.iter().all(u8::is_ascii_digit) {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(name).map_err(|_| NOENT)?;
+    let logical = text.parse::<u32>().map_err(|_| NOENT)?;
+    Ok(Some(CooperativeEndpoint::Alias(logical)))
+}
+
+fn push_byte_parts(pending: &mut VecDeque<Vec<u8>>, bytes: &[u8]) {
+    for part in bytes
+        .split(|&byte| byte == b'/')
+        .rev()
+        .filter(|part| !part.is_empty() && *part != b".")
+    {
+        pending.push_front(part.to_vec());
+    }
+}
+
+fn path_ends_with_dir(bytes: &[u8]) -> bool {
+    bytes.ends_with(b"/") || bytes.ends_with(b"/.") || bytes == b"."
+}
+
+struct CoopState {
+    prefix: Vec<Vec<u8>>,
+    parent_id: Option<(u64, u64)>,
+    parent_synthetic: bool,
+    parent_searchable: bool,
+    links_followed: usize,
+    indirect: bool,
+    trailing_dir: bool,
+}
+
+impl Roots {
+    fn mount_bytes<'a>(&self, path: &'a [u8]) -> Option<(usize, &'a [u8])> {
+        self.mounts
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, guest))| guest.starts_with('/'))
+            .filter_map(|(index, (_, guest))| {
+                let guest = guest.trim_end_matches('/').as_bytes();
+                let rest = path.strip_prefix(guest)?;
+                let rest = if rest.is_empty() {
+                    rest
+                } else {
+                    rest.strip_prefix(b"/")?
+                };
+                Some((guest.len(), index, rest))
+            })
+            .max_by_key(|(length, ..)| *length)
+            .map(|(_, index, rest)| (index, rest))
+    }
+
+    fn scope_allows_bytes(&self, scope: &ProbeScope<'_>, index: usize, guest: &[u8]) -> bool {
+        if scope.live.get(index).copied().unwrap_or(false) {
+            return true;
+        }
+        let Some(start_mount) = scope.start_mount else {
+            return false;
+        };
+        if start_mount != index {
+            return false;
+        }
+        let base = scope.start.as_bytes();
+        guest == base
+            || (base == b"/" && guest.starts_with(b"/"))
+            || guest
+                .strip_prefix(base)
+                .is_some_and(|rest| rest.starts_with(b"/"))
+    }
+
+    fn has_ancestor_mount(&self, path: &[u8], scope: &ProbeScope<'_>) -> bool {
+        self.mounts.iter().enumerate().any(|(index, (_, guest))| {
+            let bytes = guest.as_bytes();
+            scope.allows_ancestor(index, guest)
+                && bytes.len() > path.len()
+                && bytes.starts_with(path)
+                && bytes[path.len()] == b'/'
+        })
+    }
+
+    fn entry_info(
+        &mut self,
+        path: &[u8],
+        scope: &ProbeScope<'_>,
+        virtual_root: Option<usize>,
+    ) -> EntryInfo {
+        if self.has_ancestor_mount(path, scope) {
+            return EntryInfo::Dir {
+                id: None,
+                searchable: true,
+            };
+        }
+        let Some((index, rest)) = self.mount_bytes(path) else {
+            return EntryInfo::Missing;
+        };
+        if !self.scope_allows_bytes(scope, index, path) {
+            return EntryInfo::Missing;
+        }
+        let rest = rest.to_vec();
+        let Some(dir) = self.dir(index) else {
+            return EntryInfo::Missing;
+        };
+        if rest.is_empty() {
+            let id = dir.dir_metadata().ok().map(|meta| (meta.dev(), meta.ino()));
+            let searchable = virtual_root == Some(index) || dir_searchable(dir, b".");
+            return EntryInfo::Dir { id, searchable };
+        }
+        let metadata = match dir.symlink_metadata(Path::new(OsStr::from_bytes(&rest))) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let errno = wasi_errno(&error);
+                return if errno == NOENT {
+                    EntryInfo::Missing
+                } else {
+                    EntryInfo::Failed(errno)
+                };
+            }
+        };
+        if metadata.is_dir() {
+            let searchable = virtual_root == Some(index) || dir_searchable(dir, &rest);
+            return EntryInfo::Dir {
+                id: Some((metadata.dev(), metadata.ino())),
+                searchable,
+            };
+        }
+        if !metadata.is_symlink() {
+            return EntryInfo::Other;
+        }
+        match dir.read_link_contents(Path::new(OsStr::from_bytes(&rest))) {
+            Ok(target) => EntryInfo::Link(target.into_os_string().into_vec()),
+            Err(error) => EntryInfo::Failed(wasi_errno(&error)),
+        }
+    }
+
+    fn reserved_parent_id(
+        &mut self,
+        scope: &ProbeScope<'_>,
+        virtual_root: Option<usize>,
+        path: &[u8],
+    ) -> Option<(u64, u64)> {
+        let mut pending = VecDeque::new();
+        push_byte_parts(&mut pending, path);
+        let mut prefix: Vec<Vec<u8>> = Vec::new();
+        let mut links_followed = 0usize;
+        while let Some(part) = pending.pop_front() {
+            if part == b".." {
+                prefix.pop();
+                continue;
+            }
+            let guest = join_guest_bytes(&prefix, Some(&part));
+            match self.entry_info(&guest, scope, virtual_root) {
+                EntryInfo::Dir { id, .. } => {
+                    prefix.push(part);
+                    if pending.is_empty() {
+                        return id;
+                    }
+                }
+                EntryInfo::Link(target) => {
+                    links_followed += 1;
+                    if links_followed > MAX_LINKS {
+                        return None;
+                    }
+                    if target.starts_with(b"/") {
+                        prefix.clear();
+                    }
+                    push_byte_parts(&mut pending, &target);
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn discover_reserved_parents(
+        &mut self,
+        scope: &ProbeScope<'_>,
+        virtual_root: Option<usize>,
+    ) -> ReservedParents {
+        ReservedParents {
+            dev: self.reserved_parent_id(scope, virtual_root, b"dev"),
+            dev_fd: self.reserved_parent_id(scope, virtual_root, b"dev/fd"),
+            proc_fd: self.reserved_parent_id(scope, virtual_root, b"proc/self/fd"),
+        }
+    }
+
+    fn refresh_parent(
+        &mut self,
+        state: &mut CoopState,
+        scope: &ProbeScope<'_>,
+        virtual_root: Option<usize>,
+    ) {
+        let guest = join_guest_bytes(&state.prefix, None);
+        match self.entry_info(&guest, scope, virtual_root) {
+            EntryInfo::Dir { id, searchable } => {
+                state.parent_id = id;
+                state.parent_synthetic = false;
+                state.parent_searchable = searchable;
+            }
+            _ => {
+                state.parent_id = None;
+                state.parent_synthetic = true;
+                state.parent_searchable = true;
+            }
+        }
+    }
+
+    fn step_cooperative_entry(
+        &mut self,
+        state: &mut CoopState,
+        pending: &mut VecDeque<Vec<u8>>,
+        part: Vec<u8>,
+        follow: bool,
+        scope: &ProbeScope<'_>,
+        virtual_root: Option<usize>,
+    ) -> Result<(), i32> {
+        let is_last = pending.is_empty();
+        let entry = if state.parent_synthetic {
+            EntryInfo::Missing
+        } else {
+            let guest = join_guest_bytes(&state.prefix, Some(&part));
+            self.entry_info(&guest, scope, virtual_root)
+        };
+        match entry {
+            EntryInfo::Failed(errno) => Err(errno),
+            EntryInfo::Dir { id, searchable } => {
+                state.prefix.push(part);
+                state.parent_id = id;
+                state.parent_synthetic = false;
+                state.parent_searchable = searchable;
+                Ok(())
+            }
+            EntryInfo::Link(target) if !is_last || follow || state.trailing_dir => {
+                state.links_followed += 1;
+                if state.links_followed > MAX_LINKS {
+                    return Err(LOOP);
+                }
+                state.indirect = true;
+                if is_last && path_ends_with_dir(&target) {
+                    state.trailing_dir = true;
+                }
+                if target.starts_with(b"/") {
+                    state.prefix.clear();
+                }
+                push_byte_parts(pending, &target);
+                self.refresh_parent(state, scope, virtual_root);
+                Ok(())
+            }
+            EntryInfo::Other | EntryInfo::Link(_) => {
+                if !is_last || state.trailing_dir {
+                    return Err(NOTDIR);
+                }
+                state.prefix.push(part);
+                state.parent_synthetic = false;
+                Ok(())
+            }
+            EntryInfo::Missing => {
+                if !is_last && is_virtual_dir_bytes(&state.prefix, &part) {
+                    state.prefix.push(part);
+                    state.parent_id = None;
+                    state.parent_synthetic = true;
+                    state.parent_searchable = true;
+                    return Ok(());
+                }
+                if !is_last || state.parent_synthetic {
+                    return Err(NOENT);
+                }
+                state.prefix.push(part);
+                Ok(())
+            }
+        }
+    }
+
+    /// Scoped component walk for Waffle's `runtime_fs.path_open_cooperative`.
+    pub(super) fn resolve_cooperative(
+        &mut self,
+        live_roots: &[bool],
+        virtual_root: Option<usize>,
+        path: &[u8],
+        follow: bool,
+    ) -> Result<CooperativeResolution, i32> {
+        let scope = ProbeScope::new(self, "/", live_roots);
+        let reserved = self.discover_reserved_parents(&scope, virtual_root);
+        let mut pending = VecDeque::new();
+        push_byte_parts(&mut pending, path);
+        let mut state = CoopState {
+            prefix: Vec::new(),
+            parent_id: None,
+            parent_synthetic: false,
+            parent_searchable: true,
+            links_followed: 0,
+            indirect: false,
+            trailing_dir: path_ends_with_dir(path),
+        };
+        self.refresh_parent(&mut state, &scope, virtual_root);
+
+        while let Some(part) = pending.pop_front() {
+            if !state.parent_searchable {
+                return Err(ACCES);
+            }
+            if part == b".." {
+                state.indirect = true;
+                state.prefix.pop();
+                self.refresh_parent(&mut state, &scope, virtual_root);
+                continue;
+            }
+            if let Some(endpoint) =
+                match_cooperative_endpoint_bytes(&state.prefix, state.parent_id, &reserved, &part)?
+            {
+                if state.trailing_dir || !pending.is_empty() {
+                    return Err(NOTDIR);
+                }
+                return Ok(match endpoint {
+                    CooperativeEndpoint::Alias(logical) => CooperativeResolution::Alias {
+                        logical,
+                        indirect: state.indirect,
+                    },
+                    CooperativeEndpoint::Null => CooperativeResolution::Null,
+                });
+            }
+            self.step_cooperative_entry(
+                &mut state,
+                &mut pending,
+                part,
+                follow,
+                &scope,
+                virtual_root,
+            )?;
+        }
+
+        if state.parent_synthetic {
+            return Err(NOENT);
+        }
+        let guest_bytes = join_guest_bytes(&state.prefix, None);
+        let Some((root, rest)) = self.mount_bytes(&guest_bytes) else {
+            return Err(NOENT);
+        };
+        if !self.scope_allows_bytes(&scope, root, &guest_bytes) {
+            return Err(PERM);
+        }
+        let mut relative = if rest.is_empty() {
+            b".".to_vec()
+        } else {
+            rest.to_vec()
+        };
+        if state.trailing_dir && relative != b"." {
+            relative.push(b'/');
+        }
+        Ok(CooperativeResolution::Path {
+            root,
+            relative,
+            guest: String::from_utf8_lossy(&guest_bytes).into_owned(),
+        })
+    }
+
+    /// Raw-byte scoped path resolution for `runtime_fs.path_permissions_get`.
+    fn resolve_bytes_in(
+        &mut self,
+        start: &str,
+        path: &[u8],
+        follow: bool,
+        live_roots: &[bool],
+        virtual_root: Option<usize>,
+    ) -> Result<(usize, Vec<u8>, bool), i32> {
+        let scope = ProbeScope::new(self, start, live_roots);
+        let mut pending = VecDeque::new();
+        let start_bytes = start.as_bytes();
+        let start_segments: Vec<Vec<u8>> = if path.starts_with(b"/") {
+            Vec::new()
+        } else {
+            start_bytes
+                .split(|&b| b == b'/')
+                .filter(|p| !p.is_empty() && *p != b".")
+                .map(|p| p.to_vec())
+                .collect()
+        };
+        let mut prefix = start_segments;
+        push_byte_parts(&mut pending, path);
+        let trailing_dir = path_ends_with_dir(path);
+        let follow_last = follow || trailing_dir;
+        let mut links_followed = 0usize;
+
+        while let Some(part) = pending.pop_front() {
+            if part == b".." {
+                prefix.pop();
+                let current = join_guest_bytes(&prefix, None);
+                let Some((idx, _)) = self.mount_bytes(&current) else {
+                    return Err(NOENT);
+                };
+                if !self.scope_allows_bytes(&scope, idx, &current) {
+                    return Err(PERM);
+                }
+                continue;
+            }
+            let is_last = pending.is_empty();
+            let guest = join_guest_bytes(&prefix, Some(&part));
+            if is_last && !follow_last {
+                prefix.push(part);
+                break;
+            }
+            match self.entry_info(&guest, &scope, virtual_root) {
+                EntryInfo::Link(target) => {
+                    links_followed += 1;
+                    if links_followed > MAX_LINKS {
+                        return Err(LOOP);
+                    }
+                    if target.starts_with(b"/") {
+                        prefix.clear();
+                    }
+                    push_byte_parts(&mut pending, &target);
+                }
+                EntryInfo::Dir {
+                    searchable: false, ..
+                } if !is_last => return Err(ACCES),
+                EntryInfo::Dir { .. } => prefix.push(part),
+                EntryInfo::Other if !is_last || trailing_dir => return Err(NOTDIR),
+                EntryInfo::Other => prefix.push(part),
+                EntryInfo::Missing => return Err(NOENT),
+                EntryInfo::Failed(errno) => return Err(errno),
+            }
+        }
+        let guest_bytes = join_guest_bytes(&prefix, None);
+        let Some((root, rest)) = self.mount_bytes(&guest_bytes) else {
+            return Err(NOENT);
+        };
+        if !self.scope_allows_bytes(&scope, root, &guest_bytes) {
+            return Err(PERM);
+        }
+        let is_dir = matches!(
+            self.entry_info(&guest_bytes, &scope, virtual_root),
+            EntryInfo::Dir { .. }
+        );
+        let relative = if rest.is_empty() {
+            b".".to_vec()
+        } else {
+            rest.to_vec()
+        };
+        Ok((root, relative, is_dir))
+    }
+}
+
 /// Query Unix mode and effective caller access bits within a preopen directory.
-fn query_dir_permissions(dir: &Dir, relative: &str) -> Result<[u32; 4], i32> {
+fn query_dir_permissions(dir: &Dir, relative: &[u8]) -> Result<[u32; 4], i32> {
     let metadata = dir
-        .symlink_metadata(relative)
+        .symlink_metadata(Path::new(OsStr::from_bytes(relative)))
         .map_err(|error| wasi_errno(&error))?;
     let mode = metadata.mode() & 0o7777;
     if metadata.file_type().is_symlink() {
@@ -1037,7 +1600,7 @@ fn query_dir_permissions(dir: &Dir, relative: &str) -> Result<[u32; 4], i32> {
         return Ok([mode, 0o7777, access, 6]);
     }
     let is_dir = metadata.is_dir();
-    let c_rel = CString::new(relative).map_err(|_| 28)?;
+    let c_rel = CString::new(relative).map_err(|_| INVAL)?;
     let raw_fd = dir.as_raw_fd();
     let can = |flag: libc::c_int| -> bool {
         // SAFETY: `raw_fd` is a live directory descriptor and `c_rel` is NUL-terminated.
@@ -1062,7 +1625,6 @@ fn install_permissions(
     linker: &mut Linker<Host>,
     namespace: &std::sync::Arc<std::sync::Mutex<Namespace>>,
 ) -> Result<()> {
-    const INVAL: i32 = 28;
     const NOTSUP: i32 = 58;
     let state = namespace.clone();
     linker.func_wrap(
@@ -1075,43 +1637,59 @@ fn install_permissions(
               flags: i32,
               out: i32|
               -> Result<i32> {
+            if (flags as u32) & !1 != 0 {
+                return Ok(NOTSUP);
+            }
             let memory = memory(&mut caller)?;
             let size = memory.len(&caller);
             let Some(output) = span(size, out, 16) else {
                 return Ok(FAULT);
             };
-            let path = match read_path(&mut caller, path, length)? {
-                Ok(path) if !path.is_empty() && !path.contains('\0') => path,
-                Ok(_) | Err(ILSEQ) => return Ok(INVAL),
+            let path_bytes = match read_path_bytes(&mut caller, path, length)? {
+                Ok(bytes) => bytes,
                 Err(errno) => return Ok(errno),
             };
-            if (flags as u32) & !1 != 0 {
-                return Ok(NOTSUP);
-            }
-            let follow = (flags & 1) != 0 || path.ends_with('/');
+            let follow = (flags & 1) != 0 || path_bytes.ends_with(b"/");
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            let start = state.paths.get(&fd).cloned();
-            let Some(start) = start.filter(|_| state.files.contains_key(&fd)) else {
+            if !state.files.contains_key(&fd) {
+                return Ok(if caller.data().processes.owns(fd) {
+                    NOTDIR
+                } else {
+                    BADF
+                });
+            }
+            if state.dir_base_rights(fd) & RIGHT_PATH_FILESTAT_GET == 0 {
+                return Ok(NOTCAPABLE);
+            }
+            let Some(start) = state.paths.get(&fd).cloned() else {
                 return Ok(BADF);
             };
-            let resolved = match state.roots.resolve(&start, &path, follow) {
+            let live: Vec<bool> = (0..state.roots.len())
+                .map(|index| state.root_fd(index).is_some())
+                .collect();
+            let virtual_index = state.virtual_root.map(|v| (v - 3) as usize);
+            let (root, relative, is_dir) = match state.roots.resolve_bytes_in(
+                &start,
+                &path_bytes,
+                follow,
+                &live,
+                virtual_index,
+            ) {
                 Ok(resolved) => resolved,
                 Err(errno) => return Ok(errno),
             };
-            let words = if state.virtual_root == Some(3 + resolved.root as i32) {
-                if resolved.relative == "."
-                    || matches!(state.roots.kind(&resolved.guest), Kind::Directory)
-                {
+            let words = if state.virtual_root == Some(3 + root as i32) {
+                if relative == b"." || is_dir {
                     [0o555, 0o7777, 5, 7]
                 } else {
                     return Ok(NOENT);
                 }
             } else {
-                let Some(dir) = state.roots.dir(resolved.root) else {
+                let Some(dir) = state.roots.dir(root) else {
                     return Ok(PERM);
                 };
-                match query_dir_permissions(dir, &resolved.relative) {
+                match query_dir_permissions(dir, &relative) {
                     Ok(words) => words,
                     Err(errno) => return Ok(errno),
                 }

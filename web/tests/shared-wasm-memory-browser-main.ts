@@ -36,7 +36,7 @@ interface MemberWatch { sample(): void; settled(): Promise<void>; ended(): reado
 
 /** Every production worker's lock name, and the fixture tag once the page has matched it to a member. */
 const hostStacks: unknown[] = [];
-const agents = new WeakMap<Worker, { readonly id: string; tag?: string }>();
+const agents = new WeakMap<Worker, { readonly id: string; tag?: string; pid?: number }>();
 const workersByPid = new Map<number, Worker>();
 
 function launchedPid(data: unknown): number | undefined {
@@ -67,18 +67,26 @@ function installAgentWorkers(): void {
     }
     override postMessage(data: unknown, options: Transferable[] | StructuredSerializeOptions = []): void {
       const pid = launchedPid(data);
-      if (pid !== undefined) workersByPid.set(pid, this);
-      const captured = captureLaunch(this, agents.get(this)!.id, data);
+      const agent = agents.get(this)!;
+      if (pid !== undefined) {
+        agent.pid = pid;
+        workersByPid.set(pid, this);
+      }
+      const captured = captureLaunch(this, agent.id, data);
       if (Array.isArray(options)) super.postMessage(captured, options);
       else super.postMessage(captured, options);
     }
     override terminate(): void {
       captureStop(this, "native-terminate-entered");
-      if (agents.get(this)?.tag?.startsWith(FAIL_STOP)) {
+      const agent = agents.get(this);
+      if (agent?.tag?.startsWith(FAIL_STOP)) {
         captureStop(this, "injected-native-terminate-failure");
         throw new Error("injected native terminate failure");
       }
       super.terminate();
+      if (agent?.pid !== undefined && workersByPid.get(agent.pid) === this) {
+        workersByPid.delete(agent.pid);
+      }
       captureStop(this, "native-terminate-returned");
     }
   };
@@ -133,18 +141,16 @@ function watchMembers(runtime: ReturnType<typeof createRuntime>, processes: Awai
   const delays: Record<string, number> = {};
   let querying = false;
   const encoder = new TextEncoder();
-  // The broker creates its group table at the first admission (on `membership` in Waffle v4).
+  // The broker creates its group table at the first admission on `membership` (Waffle v4).
   const groups = () => {
     const current = broker();
-    if (!current) return undefined;
-    const membership = Reflect.get(current, "membership") as object | undefined;
-    return Reflect.get(membership ?? current, "groups") as GroupOwners | undefined;
+    const membership = current ? (Reflect.get(current, "membership") as object | undefined) : undefined;
+    return membership ? (Reflect.get(membership, "groups") as GroupOwners | undefined) : undefined;
   };
   const children = () => {
     const current = broker();
-    if (!current) return undefined;
-    const images = Reflect.get(current, "images") as object | undefined;
-    return Reflect.get(images ?? current, "children") as Map<number, BrokerChild> | undefined;
+    const images = current ? (Reflect.get(current, "images") as object | undefined) : undefined;
+    return images ? (Reflect.get(images, "children") as Map<number, BrokerChild> | undefined) : undefined;
   };
   const tagOf = (pid: number) => children()?.get(pid)?.context?.request?.argv?.find(value => value.startsWith(MEMBER_TAG))?.slice(MEMBER_TAG.length);
   let writes = Promise.resolve();
@@ -162,7 +168,7 @@ function watchMembers(runtime: ReturnType<typeof createRuntime>, processes: Awai
   };
   const bindAgent = (pid: number, tag: string) => {
     if (tag.startsWith(UNARMED) || !navigator.locks) return refuseObserver(tag);
-    const worker = workersByPid.get(pid) ?? children()?.get(pid)?.worker;
+    const worker = workersByPid.get(pid);
     const agent = worker ? agents.get(worker) : undefined;
     if (!agent || agentOf.has(tag)) return;
     agent.tag = tag;

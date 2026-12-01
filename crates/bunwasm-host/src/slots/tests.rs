@@ -2372,4 +2372,270 @@ fn runtime_fs_path_permissions_get_respects_symlink_follow_flag() {
         f.call("runtime_fs", "path_permissions_get", (3, 1024, 4, 2, 128)),
         58
     );
+
+    // Process-owned regular file or pipe returns ENOTDIR (54), not EBADF.
+    let file_fd = open_read_only(&mut f, b"target.txt");
+    assert_eq!(
+        f.call(
+            "runtime_fs",
+            "path_permissions_get",
+            (file_fd, 1024, 4, 1, 128)
+        ),
+        54
+    );
+    let [reader, writer] = f.pipe();
+    assert_eq!(
+        f.call(
+            "runtime_fs",
+            "path_permissions_get",
+            (reader, 1024, 4, 1, 128)
+        ),
+        54
+    );
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", file_fd), 0);
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", reader), 0);
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", writer), 0);
+}
+
+#[test]
+fn runtime_fs_cooperative_walk_rights_flags_and_raw_bytes_match_waffle_v4() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("bun-wasm-coop-strict-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("keep.txt"), "intact").unwrap();
+    let raw_name = b"raw\xfffile";
+    std::fs::write(root.join(OsStr::from_bytes(raw_name)), "bytes").unwrap();
+    // Regular file named `dev` blocks `dev/stdin` with ENOTDIR (54).
+    std::fs::write(root.join("dev"), "not-a-dir").unwrap();
+    let _scratch = Scratch(root.clone());
+    let mut f = Fixture::at(&root);
+    let rw_rights = 0x1fff_ffffi64;
+    let read_right = 1i64 << 1;
+    let write_right = 1i64 << 6;
+    let readdir_right = 1i64 << 14;
+    let stat_right = 1i64 << 18;
+
+    let call_coop = |f: &mut Fixture,
+                     path: &[u8],
+                     oflags: i32,
+                     rights: i64,
+                     fdflags: i32,
+                     expected: i64,
+                     out: i32| {
+        f.write(1024, path);
+        f.call(
+            "runtime_fs",
+            "path_open_cooperative",
+            (
+                3,
+                1,
+                1024,
+                path.len() as i32,
+                oflags,
+                rights,
+                0i64,
+                fdflags,
+                expected,
+                out,
+            ),
+        )
+    };
+
+    // File named `dev` rejects `dev/stdin` with ENOTDIR (54).
+    assert_eq!(
+        call_coop(&mut f, b"dev/stdin", 0, read_right, 0, 0, 128),
+        54
+    );
+
+    // Replace `dev` with a non-searchable directory (mode 0o000) -> EACCES (2).
+    std::fs::remove_file(root.join("dev")).unwrap();
+    std::fs::create_dir(root.join("dev")).unwrap();
+    std::fs::set_permissions(root.join("dev"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(call_coop(&mut f, b"dev/stdin", 0, read_right, 0, 0, 128), 2);
+    std::fs::set_permissions(root.join("dev"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Symlink to reserved parent `dev` rejects `alias-dev/stdin` with ENOTCAPABLE (76).
+    std::os::unix::fs::symlink("dev", root.join("alias-dev")).unwrap();
+    assert_eq!(
+        call_coop(&mut f, b"alias-dev/stdin", 0, read_right, 0, 0, 128),
+        76
+    );
+    assert_eq!(
+        call_coop(&mut f, b"alias-dev/stdin", 0, read_right, 0, -1, 128),
+        76
+    );
+
+    // Unaligned guest output pointer & non-UTF-8 POSIX filename succeed via scratch.
+    assert_eq!(call_coop(&mut f, raw_name, 0, read_right, 0, -1, 129), 0);
+    let raw_kind = u32::from_le_bytes(f.bytes(129, 4).try_into().unwrap());
+    let raw_fd = i32::from_le_bytes(f.bytes(133, 4).try_into().unwrap());
+    assert_eq!(raw_kind, 0);
+    f.iovec(2048, 8);
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_read", (raw_fd, 32, 1, 48)),
+        0
+    );
+    assert_eq!(f.bytes(2048, f.word(48) as usize), b"bytes");
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", raw_fd), 0);
+
+    f.write(1024, raw_name);
+    assert_eq!(
+        f.call(
+            "runtime_fs",
+            "path_permissions_get",
+            (3, 1024, raw_name.len() as i32, 1, 128)
+        ),
+        0
+    );
+
+    // Synchronous fdflags (DSYNC=2, RSYNC=8, SYNC=16) fail ENOTSUP (58) before any O_TRUNC side effect.
+    for sync_flag in [2, 8, 16] {
+        assert_eq!(
+            call_coop(&mut f, b"keep.txt", 8, rw_rights, sync_flag, -1, 128),
+            58
+        );
+    }
+    let keep_fd = open_read_only(&mut f, b"keep.txt");
+    for sync_flag in [2, 8, 16] {
+        assert_eq!(
+            f.call(
+                "runtime_fs",
+                "fd_reopen_alias",
+                (keep_fd, 8, sync_flag, rw_rights, 128)
+            ),
+            58
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("keep.txt")).unwrap(),
+        "intact"
+    );
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", keep_fd), 0);
+
+    // Virtual /dev/null is a character device whose reopen intersects source rights.
+    assert_eq!(
+        call_coop(
+            &mut f,
+            b"dev/null",
+            0,
+            read_right | write_right | (1 << 21),
+            0,
+            -1,
+            128
+        ),
+        0
+    );
+    let null_fd = f.word(132) as i32;
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_fdstat_get", (null_fd, 256)),
+        0
+    );
+    assert_eq!(f.bytes(256, 1)[0], 2);
+    assert_eq!(
+        f.call(
+            "runtime_fs",
+            "fd_reopen_alias",
+            (null_fd, 0, 0, read_right, 128)
+        ),
+        0
+    );
+    let null_ro = f.word(128) as i32;
+    f.write(2048, b"x");
+    f.iovec(2048, 1);
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_write", (null_ro, 32, 1, 48)),
+        76
+    );
+    assert_eq!(
+        f.call(
+            "runtime_fs",
+            "fd_reopen_alias",
+            (null_ro, 0, 0, write_right, 128)
+        ),
+        2
+    );
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", null_ro), 0);
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", null_fd), 0);
+
+    // Reopened pipe with 0 rights rejects fd_read with ENOTCAPABLE (76).
+    let [reader, writer] = f.pipe();
+    assert_eq!(
+        f.call("runtime_fs", "fd_reopen_alias", (reader, 0, 0, 0i64, 128)),
+        0
+    );
+    let narrowed_pipe = f.word(128) as i32;
+    f.iovec(2048, 4);
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_read",
+            (narrowed_pipe, 32, 1, 48)
+        ),
+        76
+    );
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_close", narrowed_pipe),
+        0
+    );
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", reader), 0);
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", writer), 0);
+
+    // Reopened directory enforces narrowed base rights across fd_readdir, path_open, path_permissions_get.
+    let sub_fd = open_read_only(&mut f, b"sub");
+    assert_eq!(
+        f.call(
+            "runtime_fs",
+            "fd_reopen_alias",
+            (sub_fd, 2, 0, readdir_right, 128)
+        ),
+        0
+    );
+    let narrowed_dir = f.word(128) as i32;
+    f.write(1024, b".");
+    assert_eq!(
+        f.call(
+            "runtime_fs",
+            "path_permissions_get",
+            (narrowed_dir, 1024, 1, 1, 128)
+        ),
+        76
+    );
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "path_open",
+            (narrowed_dir, 0, 1024, 1, 2, stat_right, 0i64, 0, 128)
+        ),
+        76
+    );
+    assert_eq!(
+        f.call(
+            "runtime_fs",
+            "fd_reopen_alias",
+            (sub_fd, 2, 0, stat_right, 128)
+        ),
+        0
+    );
+    let stat_only_dir = f.word(128) as i32;
+    assert_eq!(
+        f.call(
+            "wasi_snapshot_preview1",
+            "fd_readdir",
+            (stat_only_dir, 2048, 64, 0i64, 128)
+        ),
+        76
+    );
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_close", stat_only_dir),
+        0
+    );
+    assert_eq!(
+        f.call("wasi_snapshot_preview1", "fd_close", narrowed_dir),
+        0
+    );
+    assert_eq!(f.call("wasi_snapshot_preview1", "fd_close", sub_fd), 0);
 }

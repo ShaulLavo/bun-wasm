@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use wasmtime::{Caller, Func, Linker, Store, Val, ValType};
 
-use super::descriptors::Endpoint;
+use super::descriptors::{Endpoint, descriptor_flag_error};
 use super::{AGAIN, BADF, FAULT, INVAL};
 use crate::Host;
 use crate::guest::GuestMemory;
@@ -14,10 +14,15 @@ use wasmtime_wasi::WasiView as _;
 use wasmtime_wasi::filesystem::{Descriptor, FilePerms, OpenMode};
 
 const ALL_FILE_RIGHTS: u64 = (1u64 << 29) - 1;
+const RIGHTS_SET_MODE: u64 = (1u64 << 32) | (1u64 << 33);
+const ALL_DIR_RIGHTS: u64 = ALL_FILE_RIGHTS | RIGHTS_SET_MODE;
 const RIGHT_READ: u64 = 1 << 1;
 const RIGHT_WRITE: u64 = 1 << 6;
 const RIGHT_ALLOCATE: u64 = 1 << 8;
+const RIGHT_PATH_CREATE_FILE: u64 = 1 << 10;
+const RIGHT_PATH_OPEN: u64 = 1 << 13;
 const RIGHT_READDIR: u64 = 1 << 14;
+const RIGHT_PATH_FILESTAT_SET_SIZE: u64 = 1 << 19;
 const RIGHT_SET_SIZE: u64 = 1 << 22;
 const RIGHT_SET_TIMES: u64 = 1 << 23;
 
@@ -354,17 +359,31 @@ fn store_u64(
         .context("validated output u64")
 }
 
-fn patch_dir_inheriting(
+fn patch_dir_rights(
     caller: &mut Caller<'_, Host>,
     out: i32,
-    dir_inheriting: u64,
+    dir_base: Option<u64>,
+    dir_inheriting: Option<u64>,
 ) -> Result<()> {
     let memory = memory(caller)?;
     let Some(at) = span(memory.len(&*caller), out, 24) else {
         return Ok(());
     };
-    if memory.read(&*caller, at.start..at.start + 1).as_deref() == Some(&[3]) {
-        store_u64(&memory, caller, at.start + 16, dir_inheriting)?;
+    if memory.read(&*caller, at.start..at.start + 1).as_deref() != Some(&[3]) {
+        return Ok(());
+    }
+    if let Some(base) = dir_base {
+        let current = u64::from_le_bytes(
+            memory
+                .read(&*caller, at.start + 8..at.start + 16)
+                .context("validated fdstat base")?
+                .try_into()
+                .unwrap(),
+        );
+        store_u64(&memory, caller, at.start + 8, current & base)?;
+    }
+    if let Some(inheriting) = dir_inheriting {
+        store_u64(&memory, caller, at.start + 16, inheriting)?;
     }
     Ok(())
 }
@@ -697,6 +716,9 @@ struct Namespace {
     closing: Arc<Delegated>,
     files: HashMap<i32, i32>,
     preopens: HashSet<i32>,
+    /// Preserved `fs_rights_base` for directories whose rights were narrowed (e.g. via
+    /// `path_open`, `fd_reopen_alias`, or `fd_fdstat_set_rights`).
+    dir_base: HashMap<i32, u64>,
     /// Preserved `fs_rights_inheriting` for non-preopen directories opened via `path_open`.
     /// Wasmtime's preview1 `fd_fdstat_get` copies a subdirectory's stripped `fs_rights_base`
     /// into `fs_rights_inheriting`, dropping `FD_WRITE`/`FD_SEEK`/`FD_FILESTAT_SET_SIZE`.
@@ -719,6 +741,7 @@ impl Namespace {
             closing,
             files: preopens.iter().map(|&fd| (fd, fd)).collect(),
             preopens,
+            dir_base: HashMap::new(),
             dir_inheriting: HashMap::new(),
             paths: (3..)
                 .zip(dirs.iter().map(|(_, guest)| guest.clone()))
@@ -730,6 +753,18 @@ impl Namespace {
     pub(super) fn is_virtual_root(&self, fd: i32) -> bool {
         self.virtual_root
             .is_some_and(|root| self.files.get(&fd) == Some(&root))
+    }
+    pub(super) fn dir_base_rights(&self, fd: i32) -> u64 {
+        self.dir_base.get(&fd).copied().unwrap_or(ALL_DIR_RIGHTS)
+    }
+    fn dir_inheriting_rights(&self, fd: i32) -> u64 {
+        self.dir_inheriting
+            .get(&fd)
+            .copied()
+            .unwrap_or(ALL_DIR_RIGHTS)
+    }
+    fn effective_dir_rights(&self, fd: i32) -> (u64, u64) {
+        (self.dir_base_rights(fd), self.dir_inheriting_rights(fd))
     }
     fn root_preopen_fd(&self) -> Option<i32> {
         self.preopens
@@ -777,6 +812,7 @@ impl Namespace {
     fn remove(&mut self, fd: i32) {
         self.files.remove(&fd);
         self.preopens.remove(&fd);
+        self.dir_base.remove(&fd);
         self.dir_inheriting.remove(&fd);
         self.paths.remove(&fd);
     }
@@ -822,7 +858,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
     let prestat = original(linker, store, "fd_prestat_get")?;
     let open = Arc::new(original(linker, store, "path_open")?);
     let open_again = Arc::new(links::rebind(&open));
-    let reopen_dir_open = original(linker, store, "path_open")?;
+    let coop_open = Arc::new(original(linker, store, "path_open")?);
     let scratch = wasmtime::Memory::new(&mut *store, wasmtime::MemoryType::new(1, None))?;
     let poll = original(linker, store, "poll_oneoff")?;
     let poll_scratch = wasmtime::Memory::new(&mut *store, wasmtime::MemoryType::new(1, None))?;
@@ -990,18 +1026,24 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                     results[0] = Val::I32(-BADF);
                     return Ok(());
                 };
-                if name == "fd_fdstat_set_rights"
-                    && let Some(&current) = state.dir_inheriting.get(&fd)
-                {
-                    let next = args[2].unwrap_i64() as u64;
-                    if (next & !current) != 0 {
+                if name == "fd_readdir" && state.dir_base_rights(fd) & RIGHT_READDIR == 0 {
+                    results[0] = Val::I32(-super::NOTCAPABLE);
+                    return Ok(());
+                }
+                if name == "fd_fdstat_set_rights" {
+                    let current_base = state.dir_base_rights(fd);
+                    let current_inh = state.dir_inheriting_rights(fd);
+                    let next_base = args[1].unwrap_i64() as u64;
+                    let next_inh = args[2].unwrap_i64() as u64;
+                    if (next_base & !current_base) != 0 || (next_inh & !current_inh) != 0 {
                         results[0] = Val::I32(-super::NOTCAPABLE);
                         return Ok(());
                     }
                     args[0] = Val::I32(actual);
                     let result = call_values(&delegate, &mut caller, &args)?;
                     if result == 0 {
-                        state.dir_inheriting.insert(fd, next);
+                        state.dir_base.insert(fd, next_base);
+                        state.dir_inheriting.insert(fd, next_inh);
                     }
                     results[0] = Val::I32(result);
                     return Ok(());
@@ -1099,6 +1141,9 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             }
             let actual = state.files.remove(&from).unwrap();
             let preopen = state.preopens.remove(&from);
+            if let Some(base) = state.dir_base.remove(&from) {
+                state.dir_base.insert(to, base);
+            }
             if let Some(inheriting) = state.dir_inheriting.remove(&from) {
                 state.dir_inheriting.insert(to, inheriting);
             }
@@ -1213,10 +1258,12 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                     return Ok(-BADF);
                 };
                 let result = call(&fdstat, &mut caller, &[actual, out])?;
-                if result == 0
-                    && let Some(&dir_inheriting) = state.dir_inheriting.get(&fd)
-                {
-                    patch_dir_inheriting(&mut caller, out, dir_inheriting)?;
+                if result == 0 {
+                    let dir_base = state.dir_base.get(&fd).copied();
+                    let dir_inheriting = state.dir_inheriting.get(&fd).copied();
+                    if dir_base.is_some() || dir_inheriting.is_some() {
+                        patch_dir_rights(&mut caller, out, dir_base, dir_inheriting)?;
+                    }
                 }
                 return Ok(result);
             };
@@ -1263,14 +1310,7 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         },
     )?;
     links::install(linker, store, &namespace, scratch)?;
-    install_cooperative_fs(
-        linker,
-        &namespace,
-        open,
-        open_again,
-        reopen_dir_open,
-        scratch,
-    )?;
+    install_cooperative_fs(linker, &namespace, coop_open, scratch)?;
     install_watches(linker, &namespace, watch_stat, poll_scratch)?;
     linker.allow_shadowing(false);
     Ok(())
@@ -1302,6 +1342,9 @@ fn perform_path_open(
     let Some(&actual) = state.files.get(&req.fd) else {
         return Ok(-BADF);
     };
+    if state.dir_base_rights(req.fd) & RIGHT_PATH_OPEN == 0 {
+        return Ok(-super::NOTCAPABLE);
+    }
     let Some(external) = state.available(caller.data()) else {
         return Ok(-super::AGAIN);
     };
@@ -1363,11 +1406,7 @@ fn perform_path_open(
     if let Some(guest) = guest {
         state.paths.insert(external, guest);
     }
-    let parent_inheriting = state
-        .dir_inheriting
-        .get(&req.fd)
-        .copied()
-        .unwrap_or(ALL_FILE_RIGHTS);
+    let parent_inheriting = state.dir_inheriting_rights(req.fd);
     state
         .dir_inheriting
         .insert(external, (req.inheriting as u64) & parent_inheriting);
@@ -1377,107 +1416,6 @@ fn perform_path_open(
     Ok(0)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CooperativeTarget {
-    Alias(u32),
-    Null,
-}
-
-fn match_cooperative_endpoint(
-    prefix: &[String],
-    name: &str,
-) -> Result<Option<CooperativeTarget>, i32> {
-    const ENOENT: i32 = 44;
-    if prefix.len() == 1 && prefix[0] == "dev" {
-        return Ok(match name {
-            "null" => Some(CooperativeTarget::Null),
-            "stdin" => Some(CooperativeTarget::Alias(0)),
-            "stdout" => Some(CooperativeTarget::Alias(1)),
-            "stderr" => Some(CooperativeTarget::Alias(2)),
-            _ => None,
-        });
-    }
-    let is_fd_dir = (prefix.len() == 2 && prefix[0] == "dev" && prefix[1] == "fd")
-        || (prefix.len() == 3 && prefix[0] == "proc" && prefix[1] == "self" && prefix[2] == "fd");
-    if is_fd_dir && !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()) {
-        let logical = name.parse::<u32>().map_err(|_| ENOENT)?;
-        return Ok(Some(CooperativeTarget::Alias(logical)));
-    }
-    Ok(None)
-}
-
-fn push_link_parts(pending: &mut std::collections::VecDeque<String>, target: &str) {
-    for part in target
-        .split('/')
-        .rev()
-        .filter(|part| !part.is_empty() && *part != ".")
-    {
-        pending.push_front(part.to_owned());
-    }
-}
-
-/// Walk a relative pathname from `/` with symlink expansion to detect direct or
-/// symlink-reached virtual endpoints (`dev/stdin`, `dev/stdout`, `dev/stderr`,
-/// `dev/fd/N`, `proc/self/fd/N`, `dev/null`). Returns `(target, via_symlink)`.
-fn resolve_cooperative_target(
-    roots: &mut links::Roots,
-    path: &str,
-    follow: bool,
-) -> Result<Option<(CooperativeTarget, bool)>, i32> {
-    const ELOOP: i32 = 32;
-    const ENOTDIR: i32 = 54;
-    const MAX_LINKS: usize = 40;
-
-    let mut trailing_slash = path.ends_with('/') || path.ends_with("/.") || path == ".";
-    let mut pending: std::collections::VecDeque<String> = path
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .map(str::to_owned)
-        .collect();
-    let mut prefix: Vec<String> = Vec::new();
-    let mut links_followed = 0usize;
-    let mut indirect = false;
-
-    while let Some(part) = pending.pop_front() {
-        if part == ".." {
-            indirect = true;
-            prefix.pop();
-            continue;
-        }
-        if let Some(target) = match_cooperative_endpoint(&prefix, &part)? {
-            if trailing_slash || !pending.is_empty() {
-                return Err(ENOTDIR);
-            }
-            return Ok(Some((target, indirect)));
-        }
-        let guest = if prefix.is_empty() {
-            format!("/{part}")
-        } else {
-            format!("/{}/{part}", prefix.join("/"))
-        };
-        let is_last = pending.is_empty();
-        if (!is_last || follow || trailing_slash)
-            && let links::Kind::Link(target) = roots.kind(&guest)
-        {
-            links_followed += 1;
-            if links_followed > MAX_LINKS {
-                return Err(ELOOP);
-            }
-            indirect = true;
-            if is_last && target.ends_with('/') {
-                trailing_slash = true;
-            }
-            if target.starts_with('/') {
-                prefix.clear();
-            }
-            push_link_parts(&mut pending, &target);
-            continue;
-        }
-        prefix.push(part);
-    }
-    Ok(None)
-}
-
 fn open_null_device(
     caller: &mut Caller<'_, Host>,
     external: i32,
@@ -1485,33 +1423,62 @@ fn open_null_device(
     rights_base: u64,
     rights_inheriting: u64,
     fdflags: i32,
-) -> Result<i32> {
+) -> i32 {
     const EEXIST: i32 = 20;
     const ENOTDIR: i32 = 54;
-    const EIO: i32 = 29;
     if oflags & 2 != 0 {
-        return Ok(ENOTDIR);
+        return ENOTDIR;
     }
     if oflags & 1 != 0 && oflags & 4 != 0 {
-        return Ok(EEXIST);
+        return EEXIST;
     }
-    let Ok(file) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/null")
-    else {
-        return Ok(EIO);
-    };
-    let want_write = (rights_base & RIGHT_WRITE) != 0;
-    let endpoint = Endpoint::file(
-        file,
-        rights_base & ALL_FILE_RIGHTS,
-        rights_inheriting & ALL_FILE_RIGHTS,
-        (fdflags as u16) & 0b11111,
-        want_write,
-    );
+    let endpoint = Endpoint::null(rights_base, rights_inheriting, fdflags as u16);
     caller.data_mut().processes.adopt_file(external, endpoint);
-    Ok(0)
+    0
+}
+
+struct CoopHost<'a> {
+    open: &'a Delegated,
+    scratch: wasmtime::Memory,
+}
+
+struct ScratchOpenArgs<'a> {
+    actual: i32,
+    path: &'a [u8],
+    oflags: i32,
+    rights_base: i64,
+    rights_inheriting: i64,
+    fdflags: i32,
+}
+
+fn call_open_in_scratch(
+    caller: &mut Caller<'_, Host>,
+    host: &CoopHost<'_>,
+    args: ScratchOpenArgs<'_>,
+) -> Result<Result<i32, i32>> {
+    host.scratch.data_mut(&mut *caller)[..args.path.len()].copy_from_slice(args.path);
+    let call_args = [
+        Val::I32(args.actual),
+        Val::I32(0),
+        Val::I32(0),
+        Val::I32(args.path.len() as i32),
+        Val::I32(args.oflags),
+        Val::I64(args.rights_base),
+        Val::I64(args.rights_inheriting),
+        Val::I32(args.fdflags),
+        Val::I32(links::OUTPUT_OFFSET as i32),
+    ];
+    let result = call_values_in(host.open, caller, &call_args, Some(host.scratch))?;
+    if result != 0 {
+        return Ok(Err(result));
+    }
+    let out_at = links::OUTPUT_OFFSET;
+    let opened = i32::from_le_bytes(
+        host.scratch.data(&*caller)[out_at..out_at + 4]
+            .try_into()
+            .unwrap(),
+    );
+    Ok(Ok(opened))
 }
 
 struct ReopenAliasArgs {
@@ -1524,8 +1491,7 @@ struct ReopenAliasArgs {
 fn reopen_directory_alias(
     state: &mut Namespace,
     caller: &mut Caller<'_, Host>,
-    reopen_dir_open: &Delegated,
-    scratch: wasmtime::Memory,
+    host: &CoopHost<'_>,
     actual: i32,
     req: ReopenAliasArgs,
 ) -> Result<Result<i32, i32>> {
@@ -1538,56 +1504,180 @@ fn reopen_directory_alias(
     if (req.rights_base as u64) & RIGHT_WRITE != 0 {
         return Ok(Err(EACCES));
     }
+    let (source_base, _) = state.effective_dir_rights(req.fd);
     let Some(external) = state.available(caller.data()) else {
         return Ok(Err(-super::AGAIN));
     };
-    scratch.data_mut(&mut *caller)[0] = b'.';
-    let args = [
-        Val::I32(actual),
-        Val::I32(0),
-        Val::I32(0),
-        Val::I32(1),
-        Val::I32(O_DIRECTORY),
-        Val::I64(req.rights_base),
-        Val::I64(0),
-        Val::I32(req.fdflags),
-        Val::I32(8),
-    ];
-    let result = call_values_in(reopen_dir_open, caller, &args, Some(scratch))?;
-    if result != 0 {
-        return Ok(Err(result));
-    }
-    let opened = i32::from_le_bytes(scratch.data(&*caller)[8..12].try_into().unwrap());
+    let opened = match call_open_in_scratch(
+        caller,
+        host,
+        ScratchOpenArgs {
+            actual,
+            path: b".",
+            oflags: O_DIRECTORY,
+            rights_base: req.rights_base,
+            rights_inheriting: 0,
+            fdflags: req.fdflags,
+        },
+    )? {
+        Ok(opened) => opened,
+        Err(errno) => return Ok(Err(errno)),
+    };
     if let Some(guest) = state.paths.get(&req.fd).cloned() {
         state.paths.insert(external, guest);
     }
+    state
+        .dir_base
+        .insert(external, (req.rights_base as u64) & source_base);
     state.dir_inheriting.insert(external, 0);
     state.files.insert(external, opened);
     caller.data_mut().processes.reserve_file(external);
     Ok(Ok(external))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct CoopOpenRequest {
+    fd: i32,
+    dirflags: i32,
+    path_ptr: i32,
+    path_len: i32,
+    oflags: i32,
+    rights_base: i64,
+    rights_inheriting: i64,
+    fdflags: i32,
+    expected_alias: i64,
+}
+
+struct ResolvedOpen {
+    root: usize,
+    relative: Vec<u8>,
+    guest: String,
+    root_inheriting: u64,
+}
+
+fn open_resolved_in_scratch(
+    state: &mut Namespace,
+    caller: &mut Caller<'_, Host>,
+    host: &CoopHost<'_>,
+    resolved: ResolvedOpen,
+    req: &CoopOpenRequest,
+) -> Result<Result<i32, i32>> {
+    const ENAMETOOLONG: i32 = 37;
+    const EPERM: i32 = 63;
+
+    if resolved.relative.len() > links::PATH_SLOT_BYTES {
+        return Ok(Err(ENAMETOOLONG));
+    }
+    let Some(actual) = state.root_fd(resolved.root) else {
+        return Ok(Err(EPERM));
+    };
+    let Some(external) = state.available(caller.data()) else {
+        return Ok(Err(-super::AGAIN));
+    };
+    if std::str::from_utf8(&resolved.relative).is_err() {
+        if state.virtual_root == Some(actual) {
+            return Ok(Err(2));
+        }
+        let Some(host_dir) = state.roots.host_dir(resolved.root) else {
+            return Ok(Err(EPERM));
+        };
+        let endpoint = match Endpoint::open_resolved_raw_file(
+            host_dir,
+            &resolved.relative,
+            req.oflags,
+            (req.rights_base as u64) & resolved.root_inheriting,
+            (req.rights_inheriting as u64) & resolved.root_inheriting,
+            req.fdflags as u16,
+        ) {
+            Ok(endpoint) => endpoint,
+            Err(errno) => return Ok(Err(-errno)),
+        };
+        caller.data_mut().processes.adopt_file(external, endpoint);
+        return Ok(Ok(external));
+    }
+    let existing = if req.oflags & 2 == 0 {
+        file_descriptor_ptrs(caller)
+    } else {
+        Vec::new()
+    };
+    // Cooperative walk already resolved symlinks; pass dirflags=0 so unfollowed final links fail ELOOP.
+    let opened = match call_open_in_scratch(
+        caller,
+        host,
+        ScratchOpenArgs {
+            actual,
+            path: &resolved.relative,
+            oflags: req.oflags,
+            rights_base: req.rights_base,
+            rights_inheriting: req.rights_inheriting,
+            fdflags: req.fdflags,
+        },
+    )? {
+        Ok(opened) => opened,
+        Err(errno) => return Ok(Err(errno)),
+    };
+    if req.oflags & 2 == 0
+        && let Some(endpoint) = adopt_opened_regular_file(
+            caller,
+            &state.closing,
+            opened,
+            &existing,
+            (req.rights_base as u64) & resolved.root_inheriting,
+            (req.rights_inheriting as u64) & resolved.root_inheriting,
+            req.fdflags,
+        )?
+    {
+        caller.data_mut().processes.adopt_file(external, endpoint);
+        return Ok(Ok(external));
+    }
+    state.paths.insert(external, resolved.guest);
+    state.dir_base.insert(
+        external,
+        (req.rights_base as u64) & resolved.root_inheriting,
+    );
+    state.dir_inheriting.insert(
+        external,
+        (req.rights_inheriting as u64) & resolved.root_inheriting,
+    );
+    state.files.insert(external, opened);
+    caller.data_mut().processes.reserve_file(external);
+    Ok(Ok(external))
+}
+
+fn check_root_open_rights(root_base: u64, root_inheriting: u64, req: &CoopOpenRequest) -> bool {
+    const O_CREAT: i32 = 1;
+    const O_TRUNC: i32 = 8;
+    if root_base & RIGHT_PATH_OPEN == 0 {
+        return false;
+    }
+    if ((req.rights_base as u64) & !root_inheriting) != 0
+        || ((req.rights_inheriting as u64) & !root_inheriting) != 0
+    {
+        return false;
+    }
+    if req.oflags & O_CREAT != 0 && root_base & RIGHT_PATH_CREATE_FILE == 0 {
+        return false;
+    }
+    if req.oflags & O_TRUNC != 0 && root_base & RIGHT_PATH_FILESTAT_SET_SIZE == 0 {
+        return false;
+    }
+    true
+}
+
 fn open_cooperative_path(
     state: &mut Namespace,
     caller: &mut Caller<'_, Host>,
     memory: &GuestMemory,
-    open: &Delegated,
-    open_again: &Delegated,
-    scratch: wasmtime::Memory,
-    req: PathOpenArgs,
-    expected_alias: i64,
+    host: &CoopHost<'_>,
+    req: CoopOpenRequest,
     output: std::ops::Range<usize>,
 ) -> Result<i32> {
     const EBADF: i32 = 8;
-    const EINVAL: i32 = 28;
     const ENOTDIR: i32 = 54;
     const ENOTCAPABLE: i32 = 76;
 
-    let path = match links::read_path(caller, req.path, req.length)? {
-        Ok(path) if !path.is_empty() && !path.contains('\0') => path,
-        Ok(_) => return Ok(EINVAL),
-        Err(errno) => return Ok(if errno == links::ILSEQ { EINVAL } else { errno }),
+    let path_bytes = match links::read_path_bytes(caller, req.path_ptr, req.path_len)? {
+        Ok(bytes) => bytes,
+        Err(errno) => return Ok(errno),
     };
     state.initialize(caller)?;
     if !state.files.contains_key(&req.fd) {
@@ -1597,86 +1687,102 @@ fn open_cooperative_path(
             EBADF
         });
     }
-    if !state.is_root_preopen(req.fd) || path.starts_with('/') {
+    if !state.is_root_preopen(req.fd) || path_bytes.starts_with(b"/") {
         return Ok(ENOTCAPABLE);
     }
-    let exclusive = (req.flags & 1 != 0) && (req.flags & 4 != 0);
-    let follow = !exclusive && ((req.dirflags & 1) != 0 || path.ends_with('/'));
-    let target = match resolve_cooperative_target(&mut state.roots, &path, follow) {
-        Ok(target) => target,
+    let (root_base, root_inheriting) = state.effective_dir_rights(req.fd);
+    if !check_root_open_rights(root_base, root_inheriting, &req) {
+        return Ok(ENOTCAPABLE);
+    }
+    let exclusive = (req.oflags & 1 != 0) && (req.oflags & 4 != 0);
+    let follow = !exclusive && ((req.dirflags & 1) != 0 || path_bytes.ends_with(b"/"));
+    let live: Vec<bool> = (0..state.roots.len())
+        .map(|index| state.root_fd(index).is_some())
+        .collect();
+    let virtual_index = state.virtual_root.map(|v| (v - 3) as usize);
+    let resolved = match state
+        .roots
+        .resolve_cooperative(&live, virtual_index, &path_bytes, follow)
+    {
+        Ok(resolved) => resolved,
         Err(errno) => return Ok(errno),
     };
-    if expected_alias >= 0 {
-        let Some((CooperativeTarget::Alias(logical), false)) = target else {
-            return Ok(ENOTCAPABLE);
-        };
-        if i64::from(logical) != expected_alias {
-            return Ok(ENOTCAPABLE);
+    match resolved {
+        links::CooperativeResolution::Alias { logical, indirect } => {
+            if req.expected_alias < 0 || indirect || i64::from(logical) != req.expected_alias {
+                return Ok(ENOTCAPABLE);
+            }
+            store_word(memory, caller, output.start, 1)?;
+            store_word(memory, caller, output.start + 4, logical)?;
+            Ok(0)
         }
-        store_word(memory, caller, output.start, 1)?;
-        store_word(memory, caller, output.start + 4, logical)?;
-        return Ok(0);
-    }
-    if matches!(target, Some((CooperativeTarget::Alias(_), _))) {
-        return Ok(ENOTCAPABLE);
-    }
-    if matches!(target, Some((CooperativeTarget::Null, _))) {
-        let Some(external) = state.available(caller.data()) else {
-            return Ok(-super::AGAIN);
-        };
-        let err = open_null_device(
-            caller,
-            external,
-            req.flags,
-            req.rights as u64,
-            req.inheriting as u64,
-            req.fdflags,
-        )?;
-        if err != 0 {
-            return Ok(err);
+        links::CooperativeResolution::Null => {
+            if req.expected_alias >= 0 {
+                return Ok(ENOTCAPABLE);
+            }
+            let Some(external) = state.available(caller.data()) else {
+                return Ok(-super::AGAIN);
+            };
+            let err = open_null_device(
+                caller,
+                external,
+                req.oflags,
+                (req.rights_base as u64) & root_inheriting,
+                (req.rights_inheriting as u64) & root_inheriting,
+                req.fdflags,
+            );
+            if err != 0 {
+                return Ok(err);
+            }
+            store_word(memory, caller, output.start, 0)?;
+            store_word(memory, caller, output.start + 4, external as u32)?;
+            Ok(0)
         }
-        store_word(memory, caller, output.start, 0)?;
-        store_word(memory, caller, output.start + 4, external as u32)?;
-        return Ok(0);
+        links::CooperativeResolution::Path {
+            root,
+            relative,
+            guest,
+        } => {
+            if req.expected_alias >= 0 {
+                return Ok(ENOTCAPABLE);
+            }
+            let open_spec = ResolvedOpen {
+                root,
+                relative,
+                guest,
+                root_inheriting,
+            };
+            let external = match open_resolved_in_scratch(state, caller, host, open_spec, &req)? {
+                Ok(external) => external,
+                Err(errno) => return Ok(errno),
+            };
+            store_word(memory, caller, output.start, 0)?;
+            store_word(memory, caller, output.start + 4, external as u32)?;
+            Ok(0)
+        }
     }
-    let fd_output = (output.start + 4)..output.end;
-    let result = perform_path_open(
-        state,
-        caller,
-        memory,
-        open,
-        open_again,
-        scratch,
-        PathOpenArgs {
-            out: req.out.wrapping_add(4),
-            ..req
-        },
-        fd_output,
-    )?;
-    if result == 0 {
-        store_word(memory, caller, output.start, 0)?;
-    }
-    Ok(result)
 }
 
 fn reopen_fd_alias(
     state: &mut Namespace,
     caller: &mut Caller<'_, Host>,
     memory: &GuestMemory,
-    reopen_dir_open: &Delegated,
-    scratch: wasmtime::Memory,
+    host: &CoopHost<'_>,
     req: ReopenAliasArgs,
     output: std::ops::Range<usize>,
 ) -> Result<i32> {
     const EBADF: i32 = 8;
     const ENOTCAPABLE: i32 = 76;
+    const O_TRUNC: i32 = 8;
 
     state.initialize(caller)?;
     let Some(root_fd) = state.root_preopen_fd() else {
         return Ok(ENOTCAPABLE);
     };
-    if let Some(&inheriting) = state.dir_inheriting.get(&root_fd)
-        && ((req.rights_base as u64) & !inheriting) != 0
+    let (root_base, root_inheriting) = state.effective_dir_rights(root_fd);
+    if root_base & RIGHT_PATH_OPEN == 0
+        || ((req.rights_base as u64) & !root_inheriting) != 0
+        || (req.oflags & O_TRUNC != 0 && root_base & RIGHT_PATH_FILESTAT_SET_SIZE == 0)
     {
         return Ok(ENOTCAPABLE);
     }
@@ -1696,11 +1802,10 @@ fn reopen_fd_alias(
     let Some(&actual) = state.files.get(&req.fd) else {
         return Ok(EBADF);
     };
-    let external =
-        match reopen_directory_alias(state, caller, reopen_dir_open, scratch, actual, req)? {
-            Ok(external) => external,
-            Err(errno) => return Ok(errno),
-        };
+    let external = match reopen_directory_alias(state, caller, host, actual, req)? {
+        Ok(external) => external,
+        Err(errno) => return Ok(errno),
+    };
     store_word(memory, caller, output.start, external as u32)?;
     Ok(0)
 }
@@ -1710,9 +1815,7 @@ fn reopen_fd_alias(
 fn install_cooperative_fs(
     linker: &mut Linker<Host>,
     namespace: &Arc<Mutex<Namespace>>,
-    open: Arc<Delegated>,
-    open_again: Arc<Delegated>,
-    reopen_dir_open: Delegated,
+    coop_open: Arc<Delegated>,
     scratch: wasmtime::Memory,
 ) -> Result<()> {
     const EFAULT: i32 = 21;
@@ -1721,6 +1824,7 @@ fn install_cooperative_fs(
     const O_EXCL: i32 = 4;
 
     let state = namespace.clone();
+    let open_for_coop = Arc::clone(&coop_open);
     linker.func_wrap(
         "runtime_fs",
         "path_open_cooperative",
@@ -1739,37 +1843,44 @@ fn install_cooperative_fs(
             if !(-1..=0xffff_ffff).contains(&expected_alias)
                 || (dirflags as u32) & !1 != 0
                 || (oflags as u32) & !15 != 0
-                || (fdflags as u32) & !0x1f != 0
             {
                 return Ok(EINVAL);
             }
             if expected_alias != -1 && (oflags & (O_CREAT | O_EXCL)) != 0 {
                 return Ok(EINVAL);
             }
+            if (fdflags as u32) > u16::MAX as u32 {
+                return Ok(EINVAL);
+            }
+            let flag_err = descriptor_flag_error(fdflags as u16, 0);
+            if flag_err != 0 {
+                return Ok(flag_err);
+            }
             let memory = memory(&mut caller)?;
             let Some(output) = span(memory.len(&caller), out, 8) else {
                 return Ok(EFAULT);
+            };
+            let host = CoopHost {
+                open: &open_for_coop,
+                scratch,
             };
             let mut state = state.lock().unwrap();
             open_cooperative_path(
                 &mut state,
                 &mut caller,
                 &memory,
-                &open,
-                &open_again,
-                scratch,
-                PathOpenArgs {
+                &host,
+                CoopOpenRequest {
                     fd,
                     dirflags,
-                    path: path_ptr,
-                    length: path_len,
-                    flags: oflags,
-                    rights: rights_base,
-                    inheriting: rights_inheriting,
+                    path_ptr,
+                    path_len,
+                    oflags,
+                    rights_base,
+                    rights_inheriting,
                     fdflags,
-                    out,
+                    expected_alias,
                 },
-                expected_alias,
                 output,
             )
         },
@@ -1792,17 +1903,24 @@ fn install_cooperative_fs(
             };
             if (oflags as u32) & !15 != 0
                 || (oflags & (O_CREAT | O_EXCL)) != 0
-                || (fdflags as u32) & !0x1f != 0
+                || (fdflags as u32) > u16::MAX as u32
             {
                 return Ok(EINVAL);
             }
+            let flag_err = descriptor_flag_error(fdflags as u16, 0);
+            if flag_err != 0 {
+                return Ok(flag_err);
+            }
+            let host = CoopHost {
+                open: &coop_open,
+                scratch,
+            };
             let mut state = state.lock().unwrap();
             reopen_fd_alias(
                 &mut state,
                 &mut caller,
                 &memory,
-                &reopen_dir_open,
-                scratch,
+                &host,
                 ReopenAliasArgs {
                     fd,
                     oflags,
