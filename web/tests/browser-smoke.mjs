@@ -1,45 +1,23 @@
 // Headless, artifact-free browser gate. Run with `bun run test:browser` in web/.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { browserTestRun } from "./browser-test-run.ts";
 
-let server;
-let browser;
-let browserLaunch;
-let scratch;
-let cleanupPromise;
-function cleanup() {
-  return cleanupPromise ??= (async () => {
-    try {
-      // An interruption during launch must still reclaim the process once launch settles.
-      const launched = browser ?? await browserLaunch?.catch(() => undefined);
-      await launched?.close();
-    } finally {
-      server?.stop(true);
-      if (scratch) await rm(scratch, { recursive: true, force: true });
-    }
-  })();
-}
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.once(signal, () => { void cleanup().finally(() => process.exit(signal === "SIGINT" ? 130 : 143)); });
-}
-const timeout = setTimeout(() => {
-  console.error("Browser smoke exceeded 60 seconds");
-  void cleanup().finally(() => process.exit(1));
-}, 60_000);
+const run = browserTestRun("Browser smoke");
 
 try {
   // All generated files and the browser profile are task-owned and removed in finally.
-  scratch = await mkdtemp(fileURLToPath(new URL("../node_modules/.browser-smoke-", import.meta.url)));
+  const scratch = run.scratch = await mkdtemp(fileURLToPath(new URL("../node_modules/.browser-smoke-", import.meta.url)));
   const bundle = await Bun.build({
     entrypoints: [fileURLToPath(new URL("./browser-smoke-worker.ts", import.meta.url))],
     target: "browser", format: "esm", write: false,
   });
   assert.equal(bundle.success, true, bundle.logs.map(String).join("\n"));
   const worker = await bundle.outputs[0].text();
-  server = Bun.serve({
+  const server = run.server = Bun.serve({
     hostname: "127.0.0.1", port: Number(process.env.SMOKE_PORT ?? 4179),
     fetch(request) {
       const path = new URL(request.url).pathname;
@@ -54,14 +32,15 @@ try {
       return new Response("<!doctype html><title>Browser host smoke</title>", { headers });
     },
   });
-  browserLaunch = chromium.launch({
+  run.browserLaunch = chromium.launch({
     headless: true,
+    handleSIGINT: false, handleSIGTERM: false,
     timeout: 30_000,
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined,
     downloadsPath: join(scratch, "downloads"),
     tracesDir: join(scratch, "traces"),
   });
-  browser = await browserLaunch;
+  const browser = await run.browserLaunch;
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
@@ -80,6 +59,5 @@ try {
   assert.deepEqual(errors, []);
   console.log(`Chromium ${browser.version()}: ${result.checks.join(", ")}; WASI stdout, memory growth, MemFS read, preopen confinement, descriptor rights, isolated worker passed`);
 } finally {
-  clearTimeout(timeout);
-  await cleanup();
+  await run.finish();
 }
