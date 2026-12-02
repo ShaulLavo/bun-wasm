@@ -615,6 +615,10 @@ impl Processes {
         self.fds.contains_key(&fd)
     }
 
+    pub(crate) fn endpoint(&self, fd: i32) -> Option<Arc<Endpoint>> {
+        self.fds.get(&fd).cloned()
+    }
+
     pub fn close(&mut self, fd: i32) -> i32 {
         if self.fds.remove(&fd).is_some() {
             0
@@ -646,7 +650,17 @@ impl Processes {
     }
 
     pub fn is_file(&self, fd: i32) -> bool {
-        self.fds.get(&fd).is_some_and(|endpoint| endpoint.is_file())
+        self.fds
+            .get(&fd)
+            .is_some_and(|endpoint| endpoint.is_file() || endpoint.is_null() || endpoint.is_dir())
+    }
+
+    pub fn is_dir(&self, fd: i32) -> bool {
+        self.fds.get(&fd).is_some_and(|endpoint| endpoint.is_dir())
+    }
+
+    pub fn readdir(&self, fd: i32, buf: &mut [u8], cookie: u64) -> Result<usize, i32> {
+        descriptors::get(&self.fds, fd)?.readdir(buf, cookie)
     }
 
     pub fn file_inode(&self, fd: i32) -> Option<u64> {

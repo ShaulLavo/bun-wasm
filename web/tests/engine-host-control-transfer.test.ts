@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { runInNewContext } from "node:vm";
-import { RuntimeWorkerSignal } from "waffle/browser/worker";
-import { memoryViews } from "waffle/core";
+import { RuntimeWorkerSignal } from "waffle/adapter/worker";
+import { memoryViews } from "waffle/adapter/worker";
 import { DefaultSignal } from "../src/default-signal.ts";
 import { createTickScheduler } from "../src/tick-scheduler.ts";
 import { createIoPumpGate } from "../src/io-pump-gate.ts";
@@ -11,7 +11,7 @@ import { createIoPumpGate } from "../src/io-pump-gate.ts";
 // The released constructor is private. Use the same module as the installed bootstrap,
 // rather than inventing a lookalike or loading a second copy of Waffle's source.
 const { ProcessReplaced }: { ProcessReplaced: new (message: string) => Error } =
-  await import(new URL("../proc/exec.js", import.meta.resolve("waffle/browser/worker")).href);
+  await import(new URL("../proc/exec.js", import.meta.resolve("waffle/adapter/worker")).href);
 
 const source = readFileSync(new URL("../src/engine-host.js", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "")

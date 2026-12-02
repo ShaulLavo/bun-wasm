@@ -1,4 +1,4 @@
-import { prepareLinkPlan } from "waffle/link";
+import { prepareLinkPlan } from "waffle/adapter/host";
 import { tagProgramCore } from "../../../src/engine-kind.ts";
 
 const leb = (value: number): number[] => value < 128 ? [value] : [(value % 128) + 128].concat(leb(Math.floor(value / 128)));

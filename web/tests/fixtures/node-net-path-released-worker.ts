@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { NetHost } from "../../src/net/host";
 import { networkFixture } from "../node-net-fixture";
-import type { NetRequest } from "waffle/browser/net/protocol";
+import type { NetRequest } from "waffle/adapter/net";
 
 const next = Promise.withResolvers<void>();
 self.onmessage = ({ data }: MessageEvent<{ ring: SharedArrayBuffer; mode?: "abstract" } | { continue: true }>) => {

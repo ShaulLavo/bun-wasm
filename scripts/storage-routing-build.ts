@@ -9,14 +9,26 @@ const transforms = {
   "browser/net/helper.ts": instrumentHelper,
   "browser/net/runtime.ts": instrumentProjection,
 };
-export function routingObservationSource(path: string, source: string): string | undefined {
+export function waffleRelativePath(path: string, runtimeRoots?: readonly string[]): string | undefined {
+  const normalized = path.replaceAll("\\", "/");
+  if (runtimeRoots) {
+    for (const root of runtimeRoots) {
+      const prefix = root.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
+      if (normalized.startsWith(prefix)) return normalized.slice(prefix.length);
+    }
+  }
+  return /(?:^|\/)(?:waffle|@waffle-os\/runtime)\/(.+)$/.exec(normalized)?.[1];
+}
+export function routingObservationSource(path: string, source: string, runtimeRoots?: readonly string[]): string | undefined {
   const collector = `import ${JSON.stringify(resolve(import.meta.dir, "storage-routing-collector.ts"))};\n`;
   if (/\/(?:sandbox|web)\/src\/main\.ts$/.test(path) || path.endsWith("/web/src/sw.ts")) return collector + source;
   if (path.endsWith("/sandbox/src/sandbox.ts")) return instrumentSandbox(source);
   if (path.endsWith("/web/src/preview.ts")) return instrumentConsumerPreview(source);
   if (path.endsWith("/web/src/sw-routing.ts")) return instrumentRoutedWorker(source);
+  const relative = waffleRelativePath(path, runtimeRoots);
+  if (!relative) return;
   for (const [name, transform] of Object.entries(transforms)) {
-    if (path.endsWith("/waffle/" + name)) return transform(source);
+    if (relative === name) return transform(source);
   }
 }
 export function verifyRoutingInstallation(runtime: string): void {

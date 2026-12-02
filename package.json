@@ -2,7 +2,7 @@
   "name": "bun-wasm",
   "version": "0.0.61",
   "private": true,
-  "waffleHostInterface": 3,
+  "waffleHostInterface": 4,
   "type": "module",
   "exports": {
     ".": {
@@ -95,6 +95,7 @@
     "web/src/net",
     "src/executable-paths.ts",
     "web/src/bun-launcher.ts",
+    "web/src/lazy-preview1-network.ts",
     "web/src/install-cache.ts",
     "web/src/entry-assets.ts",
     "src/preview-origins.ts",
@@ -138,9 +139,9 @@
     "bench:engines": "bun scripts/bench-engines.ts"
   },
   "peerDependencies": {
-    "@waffle-os/relay": "0.0.156",
-    "waffle": "*",
-    "waffle-base": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz"
+    "@waffle-os/base": "0.0.25",
+    "@waffle-os/relay": "0.0.167",
+    "waffle": "*"
   },
   "peerDependenciesMeta": {
     "@waffle-os/relay": { "optional": true }
@@ -149,14 +150,15 @@
     "@builder.io/qwik": "1.17.2",
     "@types/bun": "^1.4.5",
     "@types/node": "26.6.5",
-    "@waffle-os/relay": "0.0.156",
-    "@waffle-os/runtime": "0.0.156",
+    "@waffle-os/base": "0.0.25",
+    "@waffle-os/relay": "0.0.167",
+    "@waffle-os/runtime": "0.0.167",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "typescript-api": "npm:typescript@6.0.2",
     "unknot": "0.1.2",
     "vite": "8.3.4",
-    "waffle": "npm:@waffle-os/runtime@0.0.156",
+    "waffle": "npm:@waffle-os/runtime@0.0.167",
     "jscpd": "5.4.1",
     "knip": "6.41.0",
     "miniflare": "5.20261012.0-beta",

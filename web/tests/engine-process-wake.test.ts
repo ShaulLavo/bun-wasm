@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createIoPumpGate } from "../src/io-pump-gate.ts";
-import { GuestWatchTable } from "../node_modules/waffle/fs/guest-watch.ts";
+import { GuestWatchTable } from "../node_modules/waffle/core/guest-watch.ts";
 
 const source = readFileSync(new URL("../src/engine-host.js", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "")

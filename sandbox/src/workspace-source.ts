@@ -1,4 +1,4 @@
-import type { StoredWorkspaceEntry } from "waffle";
+import type { StoredWorkspaceEntry } from "waffle/workspaces";
 
 export const SOURCE_LIMIT_BYTES = 8 * 1024 * 1024;
 export const SOURCE_LIMIT_ENTRIES = 10_000;

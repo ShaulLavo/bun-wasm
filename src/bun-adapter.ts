@@ -1,5 +1,5 @@
 import type { ProcessRuntime } from "./process-runtime.js";
-import { FilesystemClient } from "waffle/fs/client";
+import { FilesystemClient } from "waffle/adapter/host";
 import { BunWasmExecutableConflictError, createExecutable, matchesMarker, rollbackExecutables } from "./executable-marker.js";
 export { BunWasmExecutableConflictError } from "./executable-marker.js";
 import { BUN_WASM_ASSET, loadBunPmWasm, loadBunWasm, type BunWasmFile, type LoadBunWasmOptions } from "./assets.js";

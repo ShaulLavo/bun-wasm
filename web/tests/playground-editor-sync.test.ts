@@ -83,3 +83,76 @@ test("Playground Editor tracks monotonic revisions, overlapping saves, deferredS
   expect(editor.path).toBe("");
   expect(editor.view.state.doc.toString()).toBe("");
 });
+
+test("opening a cached Playground file reads latest state after a concurrent watch sync and ignores deleted targets", async () => {
+  const fixture = filesystemFixture();
+  fixture.files.set("/home/user/a.ts", "file A");
+  fixture.files.set("/home/user/b.ts", "old B");
+  fixture.directories.add("/home/user");
+
+  const page = await models(fixture);
+  cleanups.push(page.cleanup);
+
+  let readGate: ReturnType<typeof deferred<void>> | null = null;
+  let readStarted: ReturnType<typeof deferred<void>> | null = null;
+  const baseFs = filesystem(fixture);
+  const gatedFs = {
+    ...baseFs,
+    async readFile(path: string) {
+      const result = await baseFs.readFile(path);
+      const gate = readGate;
+      if (gate && path === "/home/user/b.ts") {
+        readGate = null;
+        readStarted?.resolve();
+        await gate.promise;
+      }
+      return result;
+    },
+  };
+
+  const editor = new page.PlaygroundEditor(gatedFs, {
+    run: async () => {},
+    report(err) { throw err; },
+    changed() {},
+  });
+  await editor.open("/home/user/a.ts");
+  await editor.open("/home/user/b.ts");
+  await editor.open("/home/user/a.ts");
+
+  // Resolve gate synchronously before open(b.ts) so syncFile mutates states on the microtask
+  // after stateFor(b.ts) captures old B and before open(b.ts) resumes.
+  const updateGate = deferred<void>();
+  readGate = updateGate;
+  readStarted = deferred<void>();
+  fixture.files.set("/home/user/b.ts", "new B");
+  const syncUpdate = editor.syncPaths(["b.ts"]);
+  await readStarted.promise;
+
+  updateGate.resolve();
+  const openingUpdated = editor.open("/home/user/b.ts");
+  await Promise.all([syncUpdate, openingUpdated]);
+
+  expect(editor.path).toBe("/home/user/b.ts");
+  expect(editor.view.state.doc.toString()).toBe("new B");
+  expect(editor.dirty("/home/user/b.ts")).toBe(false);
+
+  // Switch back to a.ts, then delete b.ts via watch sync in the exact same microtask window
+  // while open(b.ts) awaits stateFor: editor must keep a.ts paired with a.ts's text.
+  await editor.open("/home/user/a.ts");
+  const deleteGate = deferred<void>();
+  readGate = deleteGate;
+  readStarted = deferred<void>();
+  fixture.files.delete("/home/user/b.ts");
+  const syncDelete = editor.syncPaths(["b.ts"]);
+  await readStarted.promise;
+
+  deleteGate.resolve();
+  const openingDeleted = editor.open("/home/user/b.ts");
+  await Promise.all([syncDelete, openingDeleted]);
+
+  expect(editor.path).toBe("/home/user/a.ts");
+  expect(editor.view.state.doc.toString()).toBe("file A");
+  await editor.save();
+  expect(fixture.files.has("/home/user/b.ts")).toBe(false);
+  expect(fixture.files.get("/home/user/a.ts")).toBe("file A");
+});

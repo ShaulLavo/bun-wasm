@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { GuestLauncher } from "waffle";
+import type { GuestLauncher } from "waffle/programs";
 import { PACKAGE_CONTINUATION } from "../../src/package-continuation-binding";
 import { prepareProgram } from "../../src/assets";
 import { BUN_MEMORY_GROUP_POLICY, type Engine } from "../../src/engine-kind";
@@ -41,7 +41,7 @@ test("Angular's engine picker can return to Browser while an explicit shared ove
 });
 
 for (const engine of ["quickjs", "jsc", "spidermonkey"] as const) test(`${engine} prepared split aliases register only for the explicit split profile`, async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
   const adapter = spyOn(runtime, "registerAdapter"), programs = spyOn(runtime, "registerProgram");
   try {
     const module = await prepareProgram({ kind: engine, ...quickjsPair(engine) });
@@ -58,7 +58,7 @@ for (const engine of ["quickjs", "jsc", "spidermonkey"] as const) test(`${engine
 });
 
 for (const profile of ["split", "shared-group"] satisfies PlaygroundProfile[]) test(`relocatable core registration requires shared-group intent instead of ${profile} substitution`, async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
   const programs = spyOn(runtime, "registerProgram");
   try {
     const pending = registerPlaygroundBun({ runtime, engine: "quickjs", module: groupCore, profile, ...providers });
@@ -75,7 +75,7 @@ for (const profile of ["split", "shared-group"] satisfies PlaygroundProfile[]) t
 });
 
 test("Browser's ordinary prepared module registers with the split default", async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
   try {
     const module = await prepareProgram({ kind: "single", core: empty });
     const registered = await registerPlaygroundBun({ runtime, engine: "browser", module, profile: "split", ...providers });
@@ -85,7 +85,7 @@ test("Browser's ordinary prepared module registers with the split default", asyn
 });
 
 for (const profile of ["split", "shared-group"] satisfies PlaygroundProfile[]) test(`${profile} engine paths keep their providers and lazily load matching modules`, async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
   const programs = spyOn(runtime, "registerProgram"), adapters = spyOn(runtime, "registerAdapter");
   const loads: Array<[Engine, PlaygroundProfile]> = [];
   const module = profile === "shared-group" ? groupCore : new WebAssembly.Module(empty);
@@ -118,7 +118,7 @@ for (const profile of ["split", "shared-group"] satisfies PlaygroundProfile[]) t
 });
 
 test("engine provider installation preserves unrelated files and rolls back its new markers", async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("../src/fs-worker.ts", import.meta.url) }, memoryGroups: BUN_MEMORY_GROUP_POLICY });
   const path = `${ENGINE_BIN.jsc}/bun`;
   try {
     await runtime.filesystem.mkdirp(ENGINE_BIN.jsc);

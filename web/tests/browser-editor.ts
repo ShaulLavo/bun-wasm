@@ -2,7 +2,7 @@
 // bun web/tests/browser-editor.ts [chromium|firefox|webkit]
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit, type Page } from "playwright";
@@ -243,7 +243,7 @@ try {
   for (const app of ["sandbox", "web"]) {
     const prefix = app === "web" ? "/playground" : "/sandbox";
     const outdir = join(scratch, app);
-    let filesystemOwners = 0;
+    const filesystemOwners = new Set<string>();
     const config = browserBuildConfig([join(root, app, "src/main.ts"), join(root, "web/src/fs-worker.ts")], outdir);
     const build = await Bun.build({
       ...config,
@@ -253,9 +253,16 @@ try {
         setup(build) {
           // Keep the page runtime and real filesystem worker. Pause the filesystem it
           // actually owns, not the old web re-export used only for message constants.
-          build.onResolve({ filter: /^\.\/browser\/shared-fs\.js$/ }, () => {
-            filesystemOwners++;
+          let interceptedRuntimeDir: string | undefined;
+          build.onResolve({ filter: /^\.\/browser\/shared-fs\.js$/ }, ({ importer }) => {
+            if (!importer.endsWith("/runtime.ts")) return;
+            filesystemOwners.add(importer);
+            interceptedRuntimeDir = dirname(importer);
             return { path: join(root, "web/tests/fixtures/startup-filesystem.ts") };
+          });
+          build.onResolve({ filter: /^\.\.\/\.\.\/node_modules\/waffle\/browser\/shared-fs\.ts$/ }, ({ importer }) => {
+            if (!importer.endsWith("/startup-filesystem.ts") || !interceptedRuntimeDir) return;
+            return { path: join(interceptedRuntimeDir, "browser/shared-fs.ts") };
           });
           // Execution is disabled at explicit engine/Shell seams. Runtime, filesystem,
           // editor/startup/save and the page's information producer remain real.
@@ -298,7 +305,9 @@ try {
       }] satisfies Bun.BunPlugin[]).concat(config.plugins ?? []),
     });
     assert.equal(build.success, true, build.logs.map(String).join("\n"));
-    assert.equal(filesystemOwners, 1, `${app}: startup gate must instrument the runtime-owned filesystem`);
+    assert.equal(filesystemOwners.size, 1, `${app}: startup gate must instrument the runtime-owned filesystem`);
+    const allocators = Object.keys(build.metafile?.inputs ?? {}).filter(input => input.endsWith("/memory/allocator.ts"));
+    assert.equal(allocators.length, 1, `${app}: startup gate must bundle one Waffle allocator (${allocators.join(", ")})`);
     addEditorAssets(build, prefix, outdir);
     assets.set(`${prefix}/`, Bun.file(join(root, app, "index.html")));
   }

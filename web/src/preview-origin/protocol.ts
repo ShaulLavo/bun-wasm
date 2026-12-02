@@ -1,6 +1,6 @@
 // Names and wire shapes shared by the IDE page, the relay frame, the preview-origin service worker,
 // the page shim and the static host. Nothing here touches the DOM, so every realm can import it.
-import type { PreviewHostInput, PreviewHostOutput } from "waffle/browser/preview-host";
+import type { PreviewHostInput, PreviewHostOutput } from "waffle/preview";
 
 /** Everything the preview origin serves for itself lives under this directory. */
 const PREVIEW_ORIGIN_DIR = "/__bunwasm-preview";

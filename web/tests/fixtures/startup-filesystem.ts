@@ -1,5 +1,5 @@
-import { SharedFilesystem as Filesystem } from "waffle/browser/shared-fs";
-export * from "waffle/browser/shared-fs";
+import { SharedFilesystem as Filesystem } from "../../node_modules/waffle/browser/shared-fs.ts";
+export * from "../../node_modules/waffle/browser/shared-fs.ts";
 
 const initialParams = new URLSearchParams(location.search);
 if (initialParams.has("takeover-startup") || initialParams.has("wait-startup")) {
@@ -13,18 +13,21 @@ const state = { paused: false, resume: () => {}, failWriteAfter: (count: number)
 Object.assign(globalThis, { startupFilesystem: state });
 
 export class SharedFilesystem extends Filesystem {
-  constructor(options: ConstructorParameters<typeof Filesystem>[0] = {}, onStartupStage?: ConstructorParameters<typeof Filesystem>[1]) {
+  constructor(
+    options: ConstructorParameters<typeof Filesystem>[0] = {},
+    ...rest: [ConstructorParameters<typeof Filesystem>[1]?, ConstructorParameters<typeof Filesystem>[2]?]
+  ) {
     const params = new URLSearchParams(location.search);
     if (params.has("takeover-startup") && options.mode !== "memory") {
-      super({ ...options, whenBusy: "takeover" }, onStartupStage);
+      super({ ...options, whenBusy: "takeover" }, ...rest);
       return;
     }
     if (!params.has("wait-startup")) {
-      super(options, onStartupStage);
+      super(options, ...rest);
       return;
     }
     if (options.mode !== "fast") throw new Error("Editor waiting control requires fast mode");
-    super({ ...options, whenBusy: "wait" }, onStartupStage);
+    super({ ...options, whenBusy: "wait" }, ...rest);
   }
   // Fault the real owner: page capabilities deliberately cannot be monkey-patched.
   override async writeFile(path: string, text: string | Uint8Array, append = false): Promise<void> {

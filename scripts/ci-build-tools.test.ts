@@ -103,6 +103,7 @@ function fixture(root: string, pinned: boolean): void {
   mkdirSync(join(root, "waffle/patches/wasi-libc"), { recursive: true });
   writeFileSync(join(root, "waffle/scripts/build-wasi-libc.sh"), "exit 0\n");
   writeFileSync(join(root, "waffle/patches/wasi-libc/preopen-scan.patch"), "patch\n");
+  writeFileSync(join(root, "waffle/patches/wasi-libc/command-cwd-startup.patch"), "cwd-patch\n");
 }
 function job(root: string, image: string, script: string) {
   const env: Record<string, string> = {

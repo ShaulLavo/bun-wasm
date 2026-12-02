@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WASI } from "node:wasi";
-import { createWorkerProcessTransport } from "waffle/proc/worker-client";
+import { createWorkerProcessTransport } from "waffle/adapter/host";
 import { createNodeProcess, type NodeWasiImports } from "../../scripts/node-process.ts";
 import { compileSections, section, utf8Name } from "../../src/nested/binary.ts";
 
@@ -49,7 +49,18 @@ try {
   let instance: WebAssembly.Instance | undefined;
   const { proc } = created.install(imports, () => instance!);
   instance = new WebAssembly.Instance(guest, imports);
-  assert.deepEqual(Object.keys(imports.runtime_fs!).toSorted(), ["path_permissions_get", "path_probe", "path_realpath", "watch_close", "watch_next", "watch_open", "watch_read", "watch_ready"]);
+  assert.deepEqual(Object.keys(imports.runtime_fs!).toSorted(), [
+    "fd_reopen_alias",
+    "path_open_cooperative",
+    "path_permissions_get",
+    "path_probe",
+    "path_realpath",
+    "watch_close",
+    "watch_next",
+    "watch_open",
+    "watch_read",
+    "watch_ready",
+  ]);
   const permissions = imports.runtime_fs!.path_permissions_get;
   if (typeof permissions !== "function") throw new Error("missing path_permissions_get import");
   assert.equal(permissions(-1, -1, -1, -1, -1), ENOTSUP);
@@ -144,6 +155,165 @@ try {
   assert.deepEqual(probe(["\uFEFFmodule.js"], 1), [0, 0]);
   // More than 64 pathnames is rejected with EINVAL.
   assert.deepEqual(probe(Array.from({ length: 65 }, () => "missing"), 1), [EINVAL, UNTOUCHED]);
+
+  // path_permissions_get (Waffle v4): flag bit 0 follows a final symlink; flag 0 inspects the link itself.
+  const perms = (path: string, flags: number, fd = 3) => {
+    const input = new TextEncoder().encode(path);
+    new Uint8Array(namedMemory.buffer).set(input, 256);
+    const errno = (named.imports.runtime_fs!.path_permissions_get as (...args: number[]) => number)(fd, 256, input.length, flags, 128);
+    const v = new DataView(namedMemory.buffer);
+    return [errno, v.getUint32(128, true), v.getUint32(132, true), v.getUint32(136, true), v.getUint32(140, true)];
+  };
+  assert.equal(perms("link", 0)[0], 0);
+  assert.equal(perms("link", 0)[4], 0, "nofollow symlink reports accessSupported=0");
+  assert.equal(perms("link/.", 0)[0], 0);
+  assert.equal(perms("link/.", 0)[4], 7, "terminal /. follows symlink to directory");
+  assert.equal(perms("real/dir/file.txt/.", 0)[0], 54, "terminal /. on regular file returns ENOTDIR");
+  assert.equal(perms("link", 1)[0], 0);
+  assert.equal(perms("link", 1)[4], 7, "followed directory symlink reports directory accessSupported=7");
+  assert.equal(perms("link", 2)[0], ENOTSUP);
+
+  // path_open_cooperative & fd_reopen_alias (Waffle v4): ordinary files, /dev/null, direct aliases, and rejections.
+  const coop = named.imports.runtime_fs!.path_open_cooperative as (
+    fd: number, dirflags: number, ptr: number, len: number, oflags: number,
+    base: bigint, inheriting: bigint, fdflags: number, expected: bigint, out: number,
+  ) => number;
+  const reopen = named.imports.runtime_fs!.fd_reopen_alias as (
+    fd: number, oflags: number, fdflags: number, base: bigint, out: number,
+  ) => number;
+  const openCoop = (path: string, expected: bigint, opts?: { fd?: number; dirflags?: number; oflags?: number; base?: bigint; fdflags?: number }) => {
+    const input = new TextEncoder().encode(path);
+    new Uint8Array(namedMemory.buffer).set(input, 256);
+    const errno = coop(opts?.fd ?? 3, opts?.dirflags ?? 1, 256, input.length, opts?.oflags ?? 0, opts?.base ?? 0x3fff_ffffn, 0n, opts?.fdflags ?? 0, expected, 128);
+    const v = new DataView(namedMemory.buffer);
+    return [errno, v.getUint32(128, true), v.getUint32(132, true)];
+  };
+  const [fileErrno, fileKind, openedFileFd] = openCoop("real/dir/file.txt", -1n);
+  assert.equal(fileErrno, 0);
+  assert.equal(fileKind, 0);
+  // Seek source file forward, reopen alias, and verify independent offset starting at 0.
+  const namedWasi = named.imports.wasi_snapshot_preview1 as Record<string, (...args: (number | bigint)[]) => number>;
+  assert.equal(namedWasi.fd_seek!(openedFileFd!, 1n, 0, 144), 0);
+  assert.equal(reopen(openedFileFd!, 0, 0, 0x3fff_ffffn, 152), 0);
+  const reopenedFileFd = new DataView(namedMemory.buffer).getUint32(152, true);
+  assert.equal(namedWasi.fd_tell!(reopenedFileFd, 160), 0);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(160, true), 0n);
+  assert.equal(namedWasi.fd_tell!(openedFileFd!, 160), 0);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(160, true), 1n);
+  assert.equal(reopen(openedFileFd!, 1, 0, 2n, 152), EINVAL);
+  assert.equal(reopen(openedFileFd!, 2, 0, 2n, 152), 54);
+  assert.equal(reopen(3, 8, 0, 2n, 152), 31);
+  // /dev/null virtual device: writes discard, reads return 0, seek returns ESPIPE, reopen intersects rights.
+  const [nullErrno, nullKind, nullFd] = openCoop("/dev/null", -1n, { base: 0x820004an });
+  assert.deepEqual([nullErrno, nullKind], [0, 0]);
+  const nv = new DataView(namedMemory.buffer);
+  new Uint8Array(namedMemory.buffer).set(new TextEncoder().encode("drop"), 320);
+  nv.setUint32(300, 320, true);
+  nv.setUint32(304, 4, true);
+  assert.equal(namedWasi.fd_write!(nullFd!, 300, 1, 312), 0);
+  assert.equal(nv.getUint32(312, true), 4);
+  assert.equal(namedWasi.fd_read!(nullFd!, 300, 1, 312), 0);
+  assert.equal(nv.getUint32(312, true), 0);
+  assert.equal(namedWasi.fd_seek!(nullFd!, 0n, 1, 312), 70);
+  assert.equal(reopen(nullFd!, 0, 0, 2n, 152), 0);
+  assert.equal(openCoop("/dev/null", -1n, { oflags: 5 })[0], 20);
+  assert.equal(openCoop("/dev/null", -1n, { oflags: 2 })[0], 54);
+  // Direct aliases succeed only when matching expectedAlias and not reached indirectly.
+  assert.deepEqual(openCoop("/dev/stdin", 0n), [0, 1, 0]);
+  assert.deepEqual(openCoop("/dev/fd/1", 1n), [0, 1, 1]);
+  assert.deepEqual(openCoop("/proc/self/fd/2", 2n), [0, 1, 2]);
+  assert.equal(openCoop("/dev/stdin", 1n)[0], 76);
+  assert.equal(openCoop("/dev/stdin", -1n)[0], 76);
+  assert.equal(openCoop("real/../dev/stdin", 0n)[0], 76);
+  symlinkSync("/dev/stdin", join(scratch, "stdin-link"));
+  assert.equal(openCoop("stdin-link", 0n)[0], 76);
+  assert.equal(openCoop("stdin-link", -1n)[0], 76);
+  assert.equal(openCoop("/dev/fd/9999999999999", -1n)[0], 44);
+  assert.equal(openCoop("/dev/stdin/", 0n)[0], 54);
+  assert.equal(openCoop("/dev/stdin", 0n, { oflags: 1 })[0], EINVAL);
+  assert.equal(openCoop("real/dir/file.txt", -1n, { fdflags: 16 })[0], ENOTSUP);
+  assert.equal(openCoop("real/dir/file.txt", -1n, { fdflags: 32 })[0], EINVAL);
+
+  // Cooperative open without FD_FILESTAT_GET still classifies directories and adopts regular files.
+  const [noStatDirErr, , noStatDirFd] = openCoop("real/dir", -1n, { base: 1n << 18n });
+  assert.equal(noStatDirErr, 0);
+  assert.equal(perms("file.txt", 0, noStatDirFd!)[0], 0, "directory opened without O_DIRECTORY or FD_FILESTAT_GET stays a directory");
+  assert.equal(namedWasi.fd_filestat_get!(noStatDirFd!, 352), 76, "internal stat right never leaks to guest");
+  const [noStatFileErr, , noStatFileFd] = openCoop("real/dir/file.txt", -1n, { base: (1n << 1n) | (1n << 2n) | (1n << 5n) });
+  assert.equal(noStatFileErr, 0);
+  assert.equal(namedWasi.fd_seek!(noStatFileFd!, 1n, 0, 144), 0);
+  assert.equal(reopen(noStatFileFd!, 0, 0, (1n << 1n) | (1n << 5n), 152), 0);
+  const noStatReopened = new DataView(namedMemory.buffer).getUint32(152, true);
+  assert.equal(namedWasi.fd_tell!(noStatReopened, 160), 0);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(160, true), 0n, "reopened file starts at independent offset 0");
+
+  // Reopened directory aliases enforce restricted rights without mutating the source descriptor.
+  assert.equal(reopen(3, 2, 0, 1n << 18n, 152), 0);
+  const restrictedDir = new DataView(namedMemory.buffer).getUint32(152, true);
+  assert.equal(namedWasi.fd_readdir!(restrictedDir, 512, 64, 0n, 160), 76);
+  const relFile = new TextEncoder().encode("real/dir/file.txt");
+  new Uint8Array(namedMemory.buffer).set(relFile, 256);
+  assert.equal(namedWasi.path_open!(restrictedDir, 1, 256, relFile.length, 0, 2n, 0n, 0, 160), 76);
+  assert.equal(namedWasi.fd_fdstat_get!(restrictedDir, 352), 0);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(360, true), 1n << 18n);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(368, true), 0n);
+  assert.equal(namedWasi.fd_fdstat_set_rights!(restrictedDir, 0n, 0n), 0);
+  assert.equal(perms("real/dir/file.txt", 0, restrictedDir)[0], 76);
+  assert.equal(perms("real/dir/file.txt", 0, 3)[0], 0, "reducing alias rights leaves source directory intact");
+
+  // Mixed poll_oneoff with /dev/null, an invalid fd, an expired absolute monotonic clock, and a native directory fd.
+  assert.equal(namedWasi.clock_time_get!(1, 0n, 1936), 0);
+  const expiredMono = nv.getBigUint64(1936, true) - 1_000_000n;
+  const pollIn = 1024, pollOut = 1536, pollCountOut = 1920;
+  new Uint8Array(namedMemory.buffer, pollIn, 192).fill(0);
+  nv.setBigUint64(pollIn, 11n, true);
+  nv.setUint8(pollIn + 8, 1);
+  nv.setUint32(pollIn + 16, nullFd!, true);
+  nv.setBigUint64(pollIn + 48, 22n, true);
+  nv.setUint8(pollIn + 56, 1);
+  nv.setUint32(pollIn + 64, 99, true);
+  nv.setBigUint64(pollIn + 96, 33n, true);
+  nv.setUint8(pollIn + 104, 0);
+  nv.setUint32(pollIn + 112, 1, true);
+  nv.setBigUint64(pollIn + 120, expiredMono, true);
+  nv.setUint16(pollIn + 136, 1, true);
+  nv.setBigUint64(pollIn + 144, 44n, true);
+  nv.setUint8(pollIn + 152, 1);
+  nv.setUint32(pollIn + 160, 3, true);
+  assert.equal(namedWasi.poll_oneoff!(pollIn, pollOut, 4, pollCountOut), 0);
+  assert.equal(nv.getUint32(pollCountOut, true), 4);
+  assert.deepEqual([nv.getBigUint64(pollOut, true), nv.getUint16(pollOut + 8, true)], [11n, 0]);
+  assert.deepEqual([nv.getBigUint64(pollOut + 32, true), nv.getUint16(pollOut + 40, true)], [22n, EBADF]);
+  assert.deepEqual([nv.getBigUint64(pollOut + 64, true), nv.getUint16(pollOut + 72, true)], [33n, 0]);
+  assert.deepEqual([nv.getBigUint64(pollOut + 96, true), nv.getUint16(pollOut + 104, true)], [44n, 0]);
+
+  // Ordinary preview1 path_open of a directory without O_DIRECTORY stays a directory for child path_open and path_realpath.
+  const dirName = new TextEncoder().encode("real/dir");
+  new Uint8Array(namedMemory.buffer).set(dirName, 256);
+  const dirRights = (1n << 13n) | (1n << 18n) | (1n << 21n);
+  const fullChildRights = (1n << 0n) | (1n << 1n) | (1n << 2n) | (1n << 6n) | (1n << 21n);
+  assert.equal(namedWasi.path_open!(3, 1, 256, dirName.length, 0, dirRights, fullChildRights, 0, 160), 0);
+  const dirNoOdir = nv.getUint32(160, true);
+  const childName = new TextEncoder().encode("file.txt");
+  new Uint8Array(namedMemory.buffer).set(childName, 256);
+  assert.equal(
+    (named.imports.runtime_fs!.path_realpath as (...args: number[]) => number)(dirNoOdir, 256, childName.length, 512, 64, 128),
+    0,
+  );
+  // Narrow a shared directory binding's inheriting rights to drop FD_SEEK (uvwasi's shared fd still has FD_SEEK).
+  const dupDir = named.created.descriptors.dup(dirNoOdir);
+  assert.equal(namedWasi.fd_fdstat_set_rights!(dupDir, dirRights, fullChildRights & ~(1n << 2n)), 0);
+  assert.equal(namedWasi.path_open!(dupDir, 1, 256, childName.length, 0, 1n << 6n, 0n, 0, 164), 76);
+  assert.equal(namedWasi.path_open!(dupDir, 1, 256, childName.length, 0, 1n << 0n, 0n, 0, 164), 76);
+  assert.equal(namedWasi.path_open!(dupDir, 1, 256, childName.length, 0, 1n << 6n, 0n, 1, 164), 0);
+  assert.equal(namedWasi.path_open!(dirNoOdir, 1, 256, childName.length, 0, 1n << 6n, 0n, 0, 164), 0);
+
+  // Resize-only cooperative open (FD_FILESTAT_SET_SIZE without FD_WRITE) resizes and still rejects fd_write.
+  writeFileSync(join(scratch, "resize.txt"), "hello");
+  const [resizeErr, , resizeFd] = openCoop("resize.txt", -1n, { base: 1n << 22n });
+  assert.equal(resizeErr, 0);
+  assert.equal(namedWasi.fd_filestat_set_size!(resizeFd!, 2n), 0);
+  assert.equal(namedWasi.fd_write!(resizeFd!, 300, 1, 312), 76);
 
   // A guest that fails before wasi.start() still releases its process host; the unstarted Node
   // WASI keeps its preopen, so release must not surface ERR_WASI_NOT_STARTED.

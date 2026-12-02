@@ -174,7 +174,7 @@ export function instrumentRoutedWorker(source: string): string {
 }
 
 
-const sources: Record<string, string> = {"browser/service-worker.ts": "11141b1fc8b8ffd0d7810d46bfa599e8923c84d6e719a597c70afa72f47ddce2", "browser/preview.ts": "482a5f1678f4ed22f9bf1c932097d4c98388216ad2547b530c1c15e0f5c2bb42", "browser/net/helper.ts": "e64e1a736c40fa916b986cedbb0c87d6b2099312df4402d2a2a90d4cf583cf27", "browser/net/runtime.ts": "269d7b68e9e693bc9d0645740ebabb33fd6412844600cb239424426efc015bfe"};
+const sources: Record<string, string> = {"browser/service-worker.ts": "11141b1fc8b8ffd0d7810d46bfa599e8923c84d6e719a597c70afa72f47ddce2", "browser/preview.ts": "c0413132431c573b881f6f6f563340c7d465a824d86882b23672870a04e36e92", "browser/net/helper.ts": "7961f9c55911a7f771ef9273010bcaafdec7aeba5217c9dcfed005dd923b1376", "browser/net/runtime.ts": "8d5abb18b09620165739ff39adebba9985a7c8111ebea2cbe5130723e835ae3c"};
 export function verifySource(path: string, source: string): void {
   if (sources[path] !== sha(source)) throw Error(`Storage routing source differs from the qualified Waffle source: ${path}`);
 }
@@ -188,11 +188,11 @@ export function instrumentHelper(source: string): string {
   verifySource("browser/net/helper.ts", source);
   return applyEdits(source, [
     [
-      "    if (!signal) return this.requestConnection(port, req, sink) !== null;",
+      "    if (!signal) return this.requestConnection(port, req, sink, undefined, expected) !== null;",
       `    if (!signal) {
       __trace("helper-request", { helper: __id(this), request: __id(req), port, target: req.target });
       try {
-        const connection = this.requestConnection(port, req, sink);
+        const connection = this.requestConnection(port, req, sink, undefined, expected);
         __trace("helper-request-return", { helper: __id(this), request: __id(req), port, target: req.target, accepted: connection !== null });
         return connection !== null;
       } catch (error) {
@@ -202,13 +202,18 @@ export function instrumentHelper(source: string): string {
     }`,
     ],
     [
-      "  connect(port: number, sink: ConnectionSink, host?: string): PreviewConnection | null {",
-      `  connect(port: number, sink: ConnectionSink, host?: string): PreviewConnection | null {
+      "  connect(\n    port: number,\n    sink: ConnectionSink,\n    host?: string,\n    expected?: PeerAddr,\n  ): PreviewConnection | null {",
+      `  connect(
+    port: number,
+    sink: ConnectionSink,
+    host?: string,
+    expected?: PeerAddr,
+  ): PreviewConnection | null {
     const __routingReq = Reflect.get(sink, "__routingRequest") as { target?: string } | undefined;
-    if (!__routingReq) return this.__rawConnect(port, sink, host);
+    if (!__routingReq) return this.__rawConnect(port, sink, host, expected);
     __trace("helper-request", { helper: __id(this), request: __id(__routingReq), port, target: __routingReq.target ?? null });
     try {
-      const __conn = this.__rawConnect(port, sink, host);
+      const __conn = this.__rawConnect(port, sink, host, expected);
       __trace("helper-request-return", { helper: __id(this), request: __id(__routingReq), port, target: __routingReq.target ?? null, accepted: __conn !== null });
       return __conn;
     } catch (error) {
@@ -216,14 +221,19 @@ export function instrumentHelper(source: string): string {
       throw error;
     }
   }
-  private __rawConnect(port: number, sink: ConnectionSink, host?: string): PreviewConnection | null {`,
+  private __rawConnect(
+    port: number,
+    sink: ConnectionSink,
+    host?: string,
+    expected?: PeerAddr,
+  ): PreviewConnection | null {`,
     ],
   ]);
 }
 export function instrumentProjection(source: string): string {
   verifySource("browser/net/runtime.ts", source);
-  return prelude + insert(source, "      helpers.set(helper, capability);", `      __trace("helper-projection", { helper: __id(helper), capability: __id(capability), namespace: __id(namespace) });
-      helpers.set(helper, capability);`);
+  return prelude + insert(source, "      helpers.set(helper, { identity: owner?.identity ?? manual, capability });", `      __trace("helper-projection", { helper: __id(helper), capability: __id(capability), namespace: __id(namespace) });
+      helpers.set(helper, { identity: owner?.identity ?? manual, capability });`);
 }
 
 function applyEdits(source: string, edits: [string, string][]): string {

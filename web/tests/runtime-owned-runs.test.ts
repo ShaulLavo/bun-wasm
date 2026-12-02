@@ -1,11 +1,12 @@
 import { fixtureModule } from "./process-module-fixture.ts";
 import { expect, spyOn, test } from "bun:test";
 import { createRuntime } from "waffle";
-import { FilesystemService, MemoryBackend, type FilesystemConnection } from "waffle/fs";
-import { FilesystemSection } from "waffle/fs/protocol";
-import { createWorkerProcessTransport } from "waffle/proc/worker-client";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { WorkerProcessClient, workerProcessState, type WorkerProcessMessage } from "waffle/proc/worker-client";
+import { FilesystemService, MemoryBackend, type FilesystemConnection } from "waffle/adapter/host";
+import { FilesystemSection } from "waffle/adapter/host";
+import { createWorkerProcessTransport } from "waffle/adapter/host";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
 import { startRun } from "../src/runner";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest } from "./notification-worker-fixture";
@@ -40,7 +41,7 @@ for (const alreadyFinishing of [false, true]) test(`page disposal fences two roo
   globalThis.Worker = FakeWorker as unknown as typeof Worker;
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.test/") });
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: true });
-  const runtime = createRuntime({ filesystem: { workerURL: "https://example.test/fs-worker.js", mode: "memory" } });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "https://example.test/fs-worker.js" } });
   const descriptors = new DescriptorTable();
   let section: FilesystemSection | undefined;
   let entered = false;
@@ -109,7 +110,7 @@ for (const generic of [false, true]) test(`same-task page disposal owns an unadm
   globalThis.Worker = FakeWorker as unknown as typeof Worker;
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.test/") });
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: true });
-  const runtime = createRuntime({ filesystem: { workerURL: "https://example.test/fs-worker.js", mode: "memory" } });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "https://example.test/fs-worker.js" } });
   const diagnostics = spyOn(console, "error").mockImplementation(() => {});
   let section: FilesystemSection | undefined, held = false, disposal: Promise<void> | undefined;
   try {

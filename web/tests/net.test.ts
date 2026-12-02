@@ -1,6 +1,6 @@
 // Bun networking bindings; generic transport and helper regressions live in runtime/tests/browser-net.test.ts.
 import { expect, test } from "bun:test";
-import { createRing } from "waffle/browser/net/ring";
+import { createRing } from "waffle/adapter/net";
 import { trampolineModule } from "../src/net/trampoline";
 
 const encode = (s: string) => new TextEncoder().encode(s);

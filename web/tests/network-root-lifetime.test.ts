@@ -1,7 +1,7 @@
 import { fixtureModule } from "./process-module-fixture.ts";
 import { expect, spyOn, test } from "bun:test";
-import { createFilesystemIdentity } from "waffle/fs";
-import { NetHost } from "waffle/browser/net/host";
+import { createFilesystemIdentity } from "waffle/adapter/host";
+import { NetHost } from "waffle/adapter/net";
 import type { RuntimeNetwork, RuntimeNetworkHelper } from "waffle";
 import { startRun } from "../src/runner";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
@@ -108,7 +108,7 @@ for (const cancel of ["kill", "dispose"] as const) test(`${cancel} during networ
     await activating.promise;
     const disposal = cancel === "dispose" ? state.runtime.dispose() : undefined;
     if (cancel === "kill") run.kill(9);
-    activation.resolve({ lookup: capability.lookup.bind(capability), createHelper(options) { allocations++; return capability.createHelper(options); } });
+    activation.resolve({ ...capability, lookup: capability.lookup.bind(capability), createHelper(options) { allocations++; return capability.createHelper(options); } });
     state.gate.resolve();
     await disposal;
     expect((await run.done).code).toBe(137);

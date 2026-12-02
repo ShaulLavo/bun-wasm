@@ -1,42 +1,43 @@
 {
-  "hostInterface": 3,
-  "url": "https://registry.npmjs.org/@waffle-os/runtime/-/runtime-0.0.156.tgz",
-  "sha256": "bdafaf7a3d442f6f40e214c29d871d6389ba63ca7873b2777e3ca2c3ef406352",
-  "bytes": 1967015,
-  "version": "0.0.156",
-  "sourceCommit": "be2e58bebc094d5185f24f45ed2b7be27d985f30",
+  "hostInterface": 4,
+  "url": "https://registry.npmjs.org/@waffle-os/runtime/-/runtime-0.0.167.tgz",
+  "sha256": "e3889edfda6d8f424a2555cfb072a4df47019e2401922f2c96616de53458eb96",
+  "bytes": 2215816,
+  "version": "0.0.167",
+  "sourceCommit": "7a0177d53e7ae07fb5e81dc7ecf7271384539120",
   "packagePath": "packages/waffle",
   "files": {
-    "package.json": "ddb5aadc43a081c0b340f2d2d133aedb61e4c035e62fd663f57129d09334672f",
-    "scripts/build-wasi-libc.sh": "b24092a79e1f0d22b12b8eb5615be7229f0331d3b0da2d472aa385984f550e0e",
-    "patches/wasi-libc/preopen-scan.patch": "856730a158d7fdaa08a787c572883a57baaf09a4d967b366c9d198a9c98de302"
+    "package.json": "93c7744f4ba9745d85aa167a36eb11d8b38edba8385662241d967027d8a7d916",
+    "scripts/build-wasi-libc.sh": "ca434a0cd312f42128cac86ea6a2c5cf8d1fa6600f52aa7d7810151847c7044c",
+    "patches/wasi-libc/preopen-scan.patch": "856730a158d7fdaa08a787c572883a57baaf09a4d967b366c9d198a9c98de302",
+    "patches/wasi-libc/command-cwd-startup.patch": "fdbb43dea7b7a6accdb4269269323dd2f58734a40d037bb3d5f0c1080664c9fd"
   },
   "programs": {
-    "tag": "programs-v0.0.23",
-    "sourceCommit": "3050f69d810fe7c851e487135517698b5dfd93e5",
+    "tag": "programs-v0.0.25",
+    "sourceCommit": "6b27558d10a1870b9ae76fad99dbafd69222c62b",
     "manifest": {
-      "url": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/program-release.json",
-      "bytes": 617759,
-      "sha256": "a46f8abe50d270a07ca6038080a33f2df0672d695b91323c6e7f8f771c37edf4"
+      "url": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.25/program-release-manifest.json",
+      "bytes": 9135231,
+      "sha256": "5821bef92d10ceb7d7368c90e23587c0d7c1ccfa63478ee832137ab94259b21f"
     },
     "base": {
-      "url": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz",
-      "bytes": 1662,
-      "sha256": "1ed1d6432ebe2d1cf213b14be1574418b55d0061cbcb1e0c92fb21ddba487730",
+      "url": "https://registry.npmjs.org/@waffle-os/base/-/base-0.0.25.tgz",
+      "bytes": 1935,
+      "sha256": "41538aa4ea30260609f06d9e4e890fbc71dd54c8a9b44498d76ff5d04d69e943",
       "sourceDirectory": "packages/base",
-      "sourceTree": "a2795f209dd23bfac9161e9abeede51da25cad97",
-      "version": "0.0.23"
+      "sourceTree": "630158d6c2d40884270b708e70712fff5d3a6709",
+      "version": "0.0.25"
     },
-    "schema": "waffle-program-release/2",
-    "toolCommit": "1a2e4b3d5b4c8ae77863f60b88b33c9e9af2082b"
+    "schema": "waffle-program-release/3",
+    "toolCommit": "6b27558d10a1870b9ae76fad99dbafd69222c62b"
   },
   "relay": {
-    "url": "https://registry.npmjs.org/@waffle-os/relay/-/relay-0.0.156.tgz",
-    "version": "0.0.156",
-    "sourceCommit": "be2e58bebc094d5185f24f45ed2b7be27d985f30",
-    "sha256": "95bcb7146344188924ccf3c0819d31167d421e3f2befa53b7d8b1cc57dc1b0ad",
-    "bytes": 110713,
-    "hostInterface": 3
+    "url": "https://registry.npmjs.org/@waffle-os/relay/-/relay-0.0.167.tgz",
+    "version": "0.0.167",
+    "sourceCommit": "7a0177d53e7ae07fb5e81dc7ecf7271384539120",
+    "sha256": "1321a3946b226737aa597a73a2fe7ac35daf082c9f6f0ae1f8039ed17710c4ed",
+    "bytes": 110741,
+    "hostInterface": 4
   },
-  "packageManifestSha256": "ddb5aadc43a081c0b340f2d2d133aedb61e4c035e62fd663f57129d09334672f"
+  "packageManifestSha256": "a8d2161c5b63cfbe341a2b30749bfe51effea2ea6ab17b069246fa98c9b37c65"
 }

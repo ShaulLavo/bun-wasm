@@ -1,8 +1,9 @@
 import { recordProgramMemory } from "../../src/program-memory.ts";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/fs";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { createWorkerProcessTransport, WorkerProcessClient, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/proc/worker-client";
+import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { createWorkerProcessTransport, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
 import { SubprocessBroker, type SubprocessBrokerOptions } from "../src/subprocess-broker";
 import type { SharedFilesystem } from "../src/shared-fs";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
@@ -10,7 +11,7 @@ import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-
 /** A page-side broker, its fake runtime, and a worker-side client for the root process it adopts.
  * The client posts into `messages` instead of a worker, so a test delivers each one explicitly. */
 export function rootFixture(
-  options?: SubprocessBrokerOptions & { activate?: () => Promise<typeof import("waffle/proc")> },
+  options?: SubprocessBrokerOptions & { activate?: () => Promise<typeof import("../node_modules/waffle/proc/index.ts")> },
   prepare?: (root: WorkerProcessTransport) => ConstructorParameters<typeof WorkerProcessClient>[0]["prepareSpawn"],
 ) {
   const ports: MessagePort[] = [];

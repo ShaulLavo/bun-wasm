@@ -1,7 +1,7 @@
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import "../src/style.css";
-import { PreviewRouter } from "waffle/browser/preview";
+import { PreviewRouter } from "waffle/preview";
 import { installPreviewLinks } from "../src/playground/preview-links";
 
 const term = new Terminal({ cols: 100, rows: 8, fontSize: 14 });

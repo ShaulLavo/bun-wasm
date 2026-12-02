@@ -1,11 +1,11 @@
 // Bun's network policy adapter. Generic I/O and ring handling belong to the runtime;
 // only Bun's installer download cache is selected here.
-import { NetHelper as RuntimeNetHelper, type NetNamespace, type NetHelperHooks } from "waffle/browser/net/helper";
-import type { NetConnect } from "waffle/browser/net/outbound";
+import { NetHelper as RuntimeNetHelper, type NetNamespace, type NetHelperHooks } from "waffle/adapter/net";
+import type { NetConnect } from "waffle/adapter/net";
 import { createInstallFetch, installFetch, markPackageFetchHeaders } from "./install-cache.js";
 import type { PackageRequest, PackageRequestKind, PackageRewriteResult, PackageUrlRewriter } from "./package-fetch.js";
 
-export type { ConnectionSink, NetFetch, NetHelperHooks, PreviewConnection, PreviewSink } from "waffle/browser/net/helper";
+export type { ConnectionSink, NetFetch, NetHelperHooks, PreviewConnection, PreviewSink } from "waffle/adapter/net";
 export type {
   PackageRequest as BunPackageRequest,
   PackageRequestKind as BunPackageRequestKind,
@@ -21,8 +21,8 @@ export class NetHelper extends RuntimeNetHelper {
 
 export type { RuntimeNetworkHelper } from "waffle";
 import type { RuntimeNetwork, RuntimeNetworkHelper } from "waffle";
-import type { NetFetch } from "waffle/browser/net/helper";
-import type { NetRequest } from "waffle/browser/net/protocol";
+import type { NetFetch } from "waffle/adapter/net";
+import type { NetRequest } from "waffle/adapter/net";
 
 export interface BunRelayOptions {
   readonly endpoint: string | URL;

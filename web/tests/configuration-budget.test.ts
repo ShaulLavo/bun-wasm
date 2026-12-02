@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { DescriptorTable, type Stream } from "waffle/core/descriptors";
-import { MemFS } from "waffle/fs/memory";
-import { ProcessABI } from "waffle/proc/abi";
-import { ExecutableRegistry } from "waffle/proc/registry";
-import { ProcessSupervisor } from "waffle/proc/supervisor";
-import type { ProcessContext } from "waffle/proc/types";
+import { DescriptorTable, type Stream } from "waffle/adapter/worker";
+import { MemFS } from "waffle/adapter/worker";
+import { ProcessABI } from "waffle/adapter/worker";
+import { ExecutableRegistry } from "waffle/adapter/host";
+import { ProcessSupervisor } from "waffle/adapter/node";
+import type { ProcessContext } from "waffle/adapter/host";
 
 // The tool's actual five-second/eight-MiB enforcement and all error-path cleanup are
 // exercised in crates/bunwasm-tools/src/configuration_process.rs. These tests cover

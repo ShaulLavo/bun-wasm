@@ -1,7 +1,7 @@
 // Browser counterpart of the native host's runtime_nested service
 // (crates/bunwasm-host/src/nested.rs). Regionized modules run on the page's own WebAssembly in
 // this member's worker, over regions of the group memory the embedded engine's SABs alias.
-import { WasiExit } from "waffle/core/wasi";
+import { WasiExit } from "waffle/adapter/worker";
 import { compileSections, section, utf8Name } from "./binary.js";
 import { FunctionTypes, type WasmFunction } from "./function-type.js";
 import { isReference, readModuleInfo, type FunctionType, type GlobalType, type ImportInfo, type ModuleInfo, type ValueName } from "./module-info.js";

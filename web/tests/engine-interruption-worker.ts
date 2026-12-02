@@ -1,6 +1,6 @@
 // Test bootstrap only: run the unmodified production worker with observed imports.
 import type { RunRequest } from "../src/bun-executor";
-import type { RuntimeWorkerRequest } from "waffle/browser/worker";
+import type { RuntimeWorkerRequest } from "waffle/adapter/worker";
 import type { EngineInterruptionOptions } from "./engine-interruption-probe";
 import { installAtomicsObservers, observedAtomics } from "./engine-interruption-atomics";
 
@@ -19,7 +19,7 @@ context.onmessage = async (event: MessageEvent<RuntimeWorkerRequest & Partial<Ru
   // Importing even the probe/transport loads Waffle's intrinsic-capture module.
   const { observeEngineImports, observePreview1Dequeue, observeEventLoopWait, observedEngineStart, probeCell } = await import("./engine-interruption-probe");
   const { engineInterruptionTransport } = await import("./engine-interruption-transport");
-  const { adoptLinkPlan } = await import("waffle/link");
+  const { adoptLinkPlan } = await import("waffle/adapter/host");
   const { observeProcessPoll } = await import("./engine-interruption-sleep");
   const options = event.data.engineInterruption;
   const probe = new Int32Array(options.evidence);
@@ -49,7 +49,7 @@ context.onmessage = async (event: MessageEvent<RuntimeWorkerRequest & Partial<Ru
   const restoreWait = options.observeCheckpoints
     ? observeEventLoopWait(probe, transport.waitWord, observedAtomics, options.idleWaitTimeoutMs) : () => {};
   try {
-    if (event.data.engine === undefined) await import("waffle/browser/preview1-worker");
+    if (event.data.engine === undefined) await import("waffle/workers/preview1");
     // The Bun bootstrap behind the worker entry, which this harness's own message already replaced.
     else (await import("../src/worker-main")).start(context, [], () => {});
     const run = context.onmessage;

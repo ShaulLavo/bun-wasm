@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { rootObservationHost, containsStopFailure } from "./root-observation-host.ts";
 import type { ProcessService } from "waffle";
-import { createWorkerProcessTransport } from "waffle/proc/worker-client";
-import { captureProcessObserver, type ProcessObservation } from "waffle/proc/observation";
+import { createWorkerProcessTransport } from "waffle/adapter/host";
+import { captureProcessObserver, type ProcessObservation } from "waffle/adapter/host";
 import type { ProcessRuntime } from "../../../src/process-runtime.ts";
 import { startRun } from "../../src/runner.ts";
 import { fixtureModule } from "../process-module-fixture.ts";

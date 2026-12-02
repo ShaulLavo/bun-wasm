@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import type { PreviewServer } from "waffle/browser/preview";
+import type { PreviewServer } from "waffle/preview";
 import { Previews } from "../src/preview";
 import { activeWorker } from "../src/preview-origin/relay";
 

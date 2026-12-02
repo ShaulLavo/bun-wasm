@@ -1,5 +1,5 @@
 // One HTTP request relayed from the preview-origin service worker to the IDE page.
-import type { PreviewHostInput, PreviewHostOutput } from "waffle/browser/preview-host";
+import type { PreviewHostInput, PreviewHostOutput } from "waffle/preview";
 
 export type ResponseHead = Extract<PreviewHostOutput, { type: "head" }>;
 

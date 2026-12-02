@@ -1,5 +1,5 @@
 import { Previews } from "../src/preview";
-import type { PreviewServer } from "waffle/browser/preview";
+import type { PreviewServer } from "waffle/preview";
 
 type PreviewSink = Parameters<PreviewServer["request"]>[2];
 

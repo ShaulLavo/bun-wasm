@@ -40,7 +40,7 @@ function isWebClosureAsset(path: string): boolean {
   if (path.endsWith(".br") && publicationAssets.some(name => path === `web/${name}.br`)) return true;
   return /^web\/programs\/(?:shell-engine|env)\.wasm(?:\.(?:br|gz))?$/.test(path)
     || /^web\/(?:__bunwasm\/)?(?:chunks\/)?network\.wasm$/.test(path)
-    || /^web\/programs\/base\/waffle-(?:coreutils|findutils|grep|ripgrep|sed)\/dist\/[^/]+\.wasm(?:\.(?:br|gz))?$/.test(path);
+    || /^web\/programs\/base\/(?:coreutils|findutils|grep|ripgrep|sed)\/dist\/[^/]+\.wasm(?:\.(?:br|gz))?$/.test(path);
 }
 export function requireClosureFiles(profile: ProgramProfile, files: readonly { readonly path: string }[]): void {
   for (const file of files) rejectWithdrawnPublicationPath(file.path);

@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { createFilesystemIdentity } from "waffle/fs";
-import { createWorkerProcessTransport, WorkerProcessClient, workerProcessState, type WorkerProcessMessage } from "waffle/proc/worker-client";
-import { WorkerPipeHost } from "waffle/proc/worker-pipes";
-import type { PipeEndpoint } from "waffle/proc/pipes";
-import type { RuntimeWorkerRequest } from "waffle/browser/worker";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { createFilesystemIdentity } from "waffle/adapter/host";
+import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { WorkerPipeHost } from "waffle/adapter/host";
+import type { PipeEndpoint } from "waffle/adapter/host";
+import type { RuntimeWorkerRequest } from "waffle/adapter/worker";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { processRuntimeFixture, fixtureFilesystemConnection } from "./process-runtime-fixture";
 

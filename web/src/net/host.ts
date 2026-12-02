@@ -1,8 +1,8 @@
 // Bun ABI adapters over the runtime's generic handles, rings and network state.
 // Guest pointers, native names and slot installation stay on this side of the boundary.
-import { memoryViews, type MemoryViews } from "waffle/core";
-import { NetHost as RuntimeNetHost } from "waffle/browser/net/host";
-import { ERROR, type NetRequest, UNSUPPORTED } from "waffle/browser/net/protocol";
+import { memoryViews, type MemoryViews } from "waffle/adapter/worker";
+import { NetHost as RuntimeNetHost } from "waffle/adapter/net";
+import { ERROR, type NetRequest, UNSUPPORTED } from "waffle/adapter/net";
 import { SLOT_NAMES, type SlotImpls } from "./trampoline.js";
 
 /** What engine-host.js takes as `net` (see engine-host.d.ts). */

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { NetNamespace } from "waffle/browser/net/helper";
+import { NetNamespace } from "waffle/adapter/net";
 import { NetHelper } from "../web/src/net/helper";
 import { createRing } from "../web/src/net/ring";
 import type { RunResult } from "../web/src/runner";

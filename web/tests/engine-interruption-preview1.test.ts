@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
-import { WasiExit } from "waffle/core";
+import { WasiExit } from "waffle/adapter/worker";
 import { preview1SignalClockGuest } from "./engine-interruption-preview1";
 
 function fixture(firstPollErrno = 27) {

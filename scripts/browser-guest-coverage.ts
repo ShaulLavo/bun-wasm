@@ -143,8 +143,8 @@ function programBytes(programs: ReadonlyMap<string, Uint8Array>, name: string): 
 }
 async function requireShellAndBase(site: string): Promise<void> {
   for (const name of ["shell-engine.wasm", "env.wasm"]) requiredFile(join(site, "programs", name));
-  const entry = Bun.resolveSync("waffle-base", join(repository, "web"));
-  const { basePrograms }: typeof import("waffle-base") = await import(entry);
+  const entry = Bun.resolveSync("@waffle-os/base", join(repository, "web"));
+  const { basePrograms }: typeof import("@waffle-os/base") = await import(entry);
   const wasmPrograms = basePrograms.filter(program => program.wasm);
   if (!wasmPrograms.length) throw new Error("Pinned base installation has no WASM assets");
   for (const program of wasmPrograms) {

@@ -1,4 +1,4 @@
-import { FilesystemClient, type FilesystemConnection } from "waffle/fs";
+import { FilesystemClient, type FilesystemConnection } from "waffle/adapter/worker";
 
 let opened: { client: FilesystemClient; root: ReturnType<FilesystemClient["preopen"]>; file: ReturnType<FilesystemClient["preopen"]> } | undefined;
 function open(connection: FilesystemConnection) {

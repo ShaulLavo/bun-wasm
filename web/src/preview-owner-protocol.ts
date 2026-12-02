@@ -1,4 +1,4 @@
-import type { PreviewHostAuthorization, PreviewHostInput, PreviewHostOpen, PreviewHostOutput } from "waffle/browser/preview-host";
+import type { PreviewHostAuthorization, PreviewHostInput, PreviewHostOpen, PreviewHostOutput } from "waffle/preview";
 
 export const OWNER_PATH = "/__bun_preview_owner";
 export const MAX_FRAME = 8 * 1024 * 1024;

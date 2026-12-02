@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { EditorState } from "@codemirror/state";
-import { SharedFilesystem } from "waffle/browser/shared-fs";
-import { FilesystemClient, FilesystemError, FilesystemService, MemoryBackend, createFilesystemConnection } from "waffle/fs";
+import { SharedFilesystem } from "waffle/adapter/host";
+import { FilesystemClient, FilesystemError, FilesystemService, MemoryBackend, createFilesystemConnection } from "waffle/adapter/host";
 import { deferred, filesystem, filesystemFixture as pageFilesystem, method, models, turn } from "./ui-model-helpers";
 import { StorageRecovery } from "../../sandbox/src/workspace-policy";
 import { PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.ts";
@@ -448,7 +448,7 @@ function filesystemFixture() {
     return asyncCall(...args);
   });
   const fs: SharedFilesystem = Object.assign(Object.create(SharedFilesystem.prototype), {
-    client, writes: Promise.resolve(),
+    client, writes: Promise.resolve(), activeRequests: 0, requestWaiters: [], requestWaiterHead: 0,
   });
   filesystemCleanups.push(async () => {
     requests.mockRestore();
@@ -518,11 +518,12 @@ test("shared filesystem flush reports failed writes and permits later writes", a
   const failure = await writing.catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(FilesystemError);
   expect(failure).toHaveProperty("errno", 51);
-  await expect(fs.flush()).rejects.toBe(failure);
-  expect(operations).toEqual(["writeFile"]);
+  // Waffle v4 delivers write failures to the write's own caller without poisoning drain()/flush().
+  await fs.flush();
+  expect(operations).toEqual(["writeFile", "flush"]);
   await fs.writeFile("/file", "second");
   await fs.flush();
-  expect(operations).toEqual(["writeFile", "writeFile", "flush"]);
+  expect(operations).toEqual(["writeFile", "flush", "writeFile", "flush"]);
   expect(decoder.decode(await fs.readFile("/file"))).toBe("second");
 });
 

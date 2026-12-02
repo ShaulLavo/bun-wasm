@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { FilesystemClient, FilesystemService, MemoryBackend, createFilesystemConnection } from "waffle/fs";
+import { FilesystemClient, FilesystemService, MemoryBackend, createFilesystemConnection } from "waffle/adapter/host";
 
 // Two processes of one tree share a live filesystem through separate connections: edits are
 // visible to the other without snapshots, stdio traffic or process exit as synchronization.

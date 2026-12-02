@@ -326,25 +326,33 @@ async function unsupportedData(page: Page, base: string, observer?: StorageObser
 /** Waffle's fast mode stores each workspace in the IndexedDB database named after it. */
 const PLAYGROUND_WORKSPACE = "bun-wasm-workspace";
 
+function seedUnreadableDatabase(name: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(name, 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore("metadata");
+      request.result.createObjectStore("journal");
+      request.result.createObjectStore("data");
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const database = request.result;
+      const transaction = database.transaction("metadata", "readwrite");
+      const metadata = transaction.objectStore("metadata");
+      metadata.put("waffle-fast-workspace", "waffle:owner");
+      metadata.put("waffle-indexeddb-v0", "format");
+      transaction.oncomplete = () => { database.close(); resolve(); };
+      transaction.onabort = () => { database.close(); reject(transaction.error); };
+    };
+  });
+}
+
 /**
  * Seeds stored workspaces this Waffle cannot read: the database layout it expects, with a format
  * identity it does not know, as a workspace saved by another format would have.
  */
 async function seedUnreadable(page: Page, names: readonly string[]): Promise<void> {
-  await page.evaluate(async names => {
-    for (const name of names) await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.open(name, 1);
-      request.onupgradeneeded = () => { for (const store of ["metadata", "journal", "data"]) request.result.createObjectStore(store); };
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const database = request.result;
-        const transaction = database.transaction("metadata", "readwrite");
-        transaction.objectStore("metadata").put("waffle-indexeddb-v0", "format");
-        transaction.oncomplete = () => { database.close(); resolve(); };
-        transaction.onabort = () => { database.close(); reject(transaction.error); };
-      };
-    });
-  }, names);
+  for (const name of names) await page.evaluate(seedUnreadableDatabase, name);
 }
 
 async function storedName(page: Page, name: string): Promise<boolean> {

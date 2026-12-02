@@ -1,4 +1,4 @@
-import type { ProcessExit } from "waffle/proc/types";
+import type { ProcessExit } from "waffle/adapter/host";
 
 // Waffle .130 proc/start-errno.ts and proc/start-diagnostic.ts, restricted to a
 // synchronous ProcessError reservation failure. No original Error crosses a worker.

@@ -1,5 +1,5 @@
 import type { ProcessRuntime } from "../../../src/process-runtime.js";
-import type { NetConnect } from "waffle/browser/net/outbound";
+import type { NetConnect } from "waffle/adapter/net";
 import type { BunRelayOptions } from "./helper.js";
 
 interface RelayClient {

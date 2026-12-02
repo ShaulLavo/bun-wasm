@@ -1,4 +1,4 @@
-import type { prepareLinkPlan, LinkPlanSource, PreparedLinkPlan } from "waffle/link";
+import type { prepareLinkPlan, LinkPlanSource, PreparedLinkPlan } from "waffle/adapter/host";
 import { appendCustomSection, programEngineDeclaration, programKind, programProfile, SHARED_GROUP_CORE_INITIALIZE_MEMORY, sharedGroupPair, verifyProgramSide, type PairedProgramFiles } from "./engine-kind.ts";
 
 /** Own both snapshots through pair identity, preparation and compiled-side validation. */

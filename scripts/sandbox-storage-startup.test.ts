@@ -6,12 +6,11 @@ const sources = { "package.json": JSON.stringify({ scripts: { dev: "vite", build
 const formatError = () => Object.assign(new Error("Incompatible IndexedDB filesystem format identity"), { name: "VfsError", code: "INVALID_VFS_FORMAT", vfs: "indexeddb" });
 
 /** A sandbox whose filesystem failed to open with `error`; by default the stored format is unreadable. */
-async function unreadableSandbox(answer: "deleted" | "busy", error: Error = formatError()) {
+async function unreadableSandbox(answer: "deleted" | "busy" | "readable", error: Error = formatError()) {
   const page = await models(undefined, sources);
   const fs = page.runtime.filesystem;
   Object.assign(fs, { state: { status: "failed", error }, mkdirp: async () => { throw error; } });
   page.boundary.deleteResult = answer;
-  page.boundary.openIdle = async () => { throw formatError(); };
   const sandbox = new page.Sandbox("?mode=fast");
   sandbox.start();
   await turn();
@@ -32,7 +31,7 @@ test("a workspace that cannot be opened offers Start fresh, which deletes only i
     expect(html).not.toContain(">Reset template</button>");
     await sandbox.startFresh();
     const name = `bun-wasm-sandbox-${sandbox.template}`;
-    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "close", `open ${name}`, `delete ${name}`]);
+    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "close", `delete-unreadable ${name}`]);
     expect(page.boundary.location.reloads).toBe(1);
   } finally { await page.cleanup(); }
 });
@@ -65,13 +64,11 @@ test("a filesystem that failed for a reason a retry can fix keeps the workspace 
 });
 
 test("a stale Start fresh keeps a workspace another tab recovered and reloads onto it", async () => {
-  const { page, sandbox } = await unreadableSandbox("deleted");
+  const { page, sandbox } = await unreadableSandbox("readable");
   try {
-    let closed = 0;
-    page.boundary.openIdle = async () => ({ close: async () => { closed++; } });
     await sandbox.startFresh();
-    expect(closed).toBe(1);
-    expect(page.storageEvents.some(event => event.startsWith("delete"))).toBe(false);
+    const name = `bun-wasm-sandbox-${sandbox.template}`;
+    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "close", `delete-unreadable ${name}`]);
     expect(page.boundary.location.reloads).toBe(1);
   } finally { await page.cleanup(); }
 });

@@ -7,7 +7,7 @@ import { isMainThread, parentPort, threadId, workerData } from "node:worker_thre
 import { createNodeWorker } from "../../scripts/node-worker.ts";
 import { NodeProcessBroker } from "../../scripts/node-spawn.ts";
 import { createNodeProcess, nodeStdioCodec, releaseNodeFile, type NodeFileHoldMessage, type NodeFileToken, type NodeWasiImports } from "../../scripts/node-process.ts";
-import { createWorkerProcessTransport, type WorkerProcessTransport } from "waffle/proc/worker-client";
+import { createWorkerProcessTransport, type WorkerProcessTransport } from "waffle/adapter/host";
 
 interface ProbeData {
   mode: "reuse-on-exit" | "terminate-opened" | "terminate-inherited" | "lock-and-hold" | "read-shared-token" | "churn-holds";

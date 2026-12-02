@@ -14,14 +14,15 @@ import { guestProvenance } from "./app-matrix/product-provenance";
 import { createProductCleanup, exitAfterDeadline, foregroundCycle, liveServer, requireLiveServer, settleResources, withProgress, type Pending } from "../tests/shell-product/lifecycle";
 import { PreparationFlow } from "../tests/shell-product/prepare-flow";
 import * as preparation from "../tests/shell-product/prepare-flow";
-import { assertInstalledWaffle, assertWafflePeer, networkFiles, readWaffleSelection, waffleCommits, waffleSelectionFile, waffleSourcePlan, writeWaffleSelection } from "../tests/shell-product/waffle-stage";
+import { assertInstalledWaffle, assertWafflePeer, networkFiles, readWaffleSelection, unifyRuntimeSpecifiers, waffleCommits, waffleSelectionFile, waffleSourcePlan, writeWaffleSelection } from "../tests/shell-product/waffle-stage";
 import { parseHostInterface } from "./waffle-release-inputs";
 import release from "./waffle-release-inputs.json";
 import { writeInstalledWaffleFixture } from "./fixtures/waffle-host-interface";
 import { WorkerJobs } from "../tests/shell-product/worker-jobs";
-import { confirmWorkerProcessJob, createWorkerProcessTransport, WorkerProcessClient, workerProcessState, type WorkerProcessTransport } from "waffle/proc/worker-client";
-import type { SpawnRequest } from "waffle/proc";
-import { DescriptorTable } from "waffle/core/descriptors";
+import { confirmWorkerProcessJob, createWorkerProcessTransport, workerProcessState, type WorkerProcessTransport } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import type { SpawnRequest } from "waffle/adapter/host";
+import { DescriptorTable } from "waffle/adapter/worker";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -742,7 +743,8 @@ test("actual preparation caller restores Bun from the packed archive without edi
     if (!peer) throw new Error("Missing preparation peer check");
     const caller = driver.slice(driver.indexOf("  const installedWaffle ="), driver.indexOf("  await detachPackage(shell);"));
     const script = new Bun.Transpiler({ loader: "ts" }).transformSync(`${peer}\n(async () => { ${caller} })()`);
-    await runInNewContext(script, { ...preparation, assert, assertInstalledWaffle, assertWafflePeer, Bun, join, destination, temporary, archive, waffle, flow });
+    const context = { ...preparation, assert, assertInstalledWaffle, assertWafflePeer, unifyRuntimeSpecifiers, Bun, join, destination, temporary, archive, waffle, flow };
+    await runInNewContext(script, context);
     expect(await readFile(join(installed, "launcher.ts"), "utf8")).toBe(await readFile(join(source, "launcher.ts"), "utf8"));
     expect(await readFile(join(installed, "package.json"), "utf8")).toBe(metadata);
     expect(existsSync(join(installed, "stale-only.ts"))).toBe(false);
@@ -750,7 +752,7 @@ test("actual preparation caller restores Bun from the packed archive without edi
     await writeFile(join(installed, "launcher.ts"), "private caller edit");
     expect(await readFile(join(cached, "launcher.ts"), "utf8")).toBe('import "./missing-diagnostic.js";\n');
     await writeFile(join(shell, "package.json"), JSON.stringify({ peerDependencies: { waffle: waffle + "different" } }));
-    await expect(runInNewContext(script, { ...preparation, assert, assertInstalledWaffle, assertWafflePeer, Bun, join, destination, temporary, archive, waffle, flow })).rejects.toThrow("Reject mismatched public Shell before any fixture build");
+    await expect(runInNewContext(script, context)).rejects.toThrow("Reject mismatched public Shell before any fixture build");
   } finally { await rm(directory, { recursive: true, force: true }); }
   expect(existsSync(directory)).toBe(false);
 });

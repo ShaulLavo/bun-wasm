@@ -1,6 +1,6 @@
 import { memoryDeclarations } from "../../src/program-memory.ts";
 import { createRuntime, type Runtime, type ProcessService } from "waffle";
-import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage } from "waffle/proc/worker-client";
+import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
 import { installBunAdapters, type BunAdapterOptions } from "../../src/bun-adapter.js";
 import { runtimeProcFixture } from "./runtime-proc-fixtures";
 import { bunRuntimeProcFixture, bunRuntimeProcScenarios, bunRuntimeProcToolsScenario } from "./bun-runtime-proc-fixtures";
@@ -70,7 +70,7 @@ Reflect.set(globalThis, "bunRuntimeProcDiagnostics", diagnostics);
 try {
   equal(crossOriginIsolated, true, "external root requires SharedArrayBuffer isolation");
   if (!scenario && name !== "generic-control") throw new Error(`unknown scenario ${name}`);
-  runtime = createRuntime({ filesystem: { workerURL: new URL("./fs-worker.js", location.href) } });
+  runtime = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
   await runtime.filesystem.mkdirp("/home/user");
   await runtime.filesystem.writeFile("/home/user/preopen-data", "ROOT_PREOPEN_OK");
   if (scenario?.fileCursor) await runtime.filesystem.writeFile("/home/user/inherited-cursor", "xxcursor!");
@@ -97,7 +97,7 @@ try {
   const module = genericBytes ? new WebAssembly.Module(genericBytes) : undefined;
   if (module) {
     runtime.registerAdapter("preview1", (context, processes) => processes.launchWorker(context, {
-      workerUrl: new URL("./preview1-worker.js", location.href).href,
+      worker: new URL("./preview1-worker.js", location.href).href,
       request: { module: context.module, args: context.request.argv, env: context.request.env, interruptible: context.interruptible },
     }));
     await runtime.filesystem.mkdirp("/bin");

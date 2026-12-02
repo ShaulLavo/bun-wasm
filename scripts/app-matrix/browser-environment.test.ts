@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { createRuntime } from "../../node_modules/waffle/runtime";
+import { createRuntime } from "waffle";
 import { examples } from "../../web/src/examples";
 import { projectFiles } from "./apps.mjs";
 import { request, type Route } from "playwright";
@@ -254,7 +254,7 @@ test("the launcher fixture honors a TMPDIR override and removes its files", () =
 });
 
 test("fixture admission removes all seeded and stale project files, not runtime files", async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL("../../node_modules/waffle/browser/fs-worker.ts", import.meta.url) } });
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const fs = runtime.filesystem;
   try {
     await fs.mkdirp("/home/user/stale/nested");

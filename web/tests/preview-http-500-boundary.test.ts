@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { Server } from "bun";
 import { createServer, type Server as NetServer, type Socket } from "node:net";
 import { gzipSync } from "node:zlib";
-import type { PreviewHostExchange, PreviewHostInput, PreviewHostOpen, PreviewHostOutput } from "waffle/browser/preview-host";
+import type { PreviewHostExchange, PreviewHostInput, PreviewHostOpen, PreviewHostOutput } from "waffle/preview";
 import { NativeHTTPExchange, type NativeExchangeTransport } from "../scripts/preview-exchanges";
 import { PreviewOwnerHost, type OwnerSession } from "../scripts/preview-owner-host";
 import { nativeBinding } from "./fixtures/preview-owner-relay";

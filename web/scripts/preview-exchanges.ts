@@ -1,5 +1,5 @@
 import type { Duplex } from "node:stream";
-import type { PreviewHostInput, PreviewHostOpen, PreviewHostOutput } from "waffle/browser/preview-host";
+import type { PreviewHostInput, PreviewHostOpen, PreviewHostOutput } from "waffle/preview";
 import { MAX_FRAME } from "../src/preview-owner-protocol";
 
 export interface NativeExchangeTransport {

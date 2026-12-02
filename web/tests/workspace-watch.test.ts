@@ -1,278 +1,318 @@
-import { expect, test } from "bun:test";
-import type { WatchBatch } from "waffle/fs/watch";
-import { startWorkspaceWatch, type FilesystemClientLike, type ReconcileReason } from "../src/workspace-watch";
+import { afterEach, expect, test } from "bun:test";
+import { createRuntime, type FilesystemWatchEvent, type WatchResyncReason } from "waffle";
+import { deferred, filesystem, filesystemFixture, models } from "./ui-model-helpers";
 
-interface MockWatchControl {
-  push(batch: WatchBatch): void;
-  fail(err: unknown): void;
-  closed: boolean;
-}
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const fn of cleanups.splice(0)) await fn();
+});
 
-class MockClient implements FilesystemClientLike {
-  readonly retained = new Set<number>();
-  readonly released: number[] = [];
-  disposed = false;
-  watchCalls = 0;
-  readonly watches: MockWatchControl[] = [];
-  private nextNode = 10;
-  private readonly inodes = new Map<string, bigint>();
-  private readonly nodeToIno = new Map<number, bigint>();
-  blockWatchOpen?: Promise<void>;
-  watchOpenPending = false;
-  watchOpenAborted = false;
+const fsWorkerUrl = new URL(import.meta.resolve("waffle/workers/fs"));
 
-  constructor(initialInodes: Record<string, bigint> = { "": 1n, "home/user/app": 100n }) {
-    for (const [k, v] of Object.entries(initialInodes)) this.inodes.set(k, v);
-  }
-
-  setInode(relPath: string, ino: bigint | null): void {
-    if (ino === null) this.inodes.delete(relPath);
-    else this.inodes.set(relPath, ino);
-  }
-
-  async asyncCall(method: string, args: unknown[]): Promise<any> {
-    if (this.disposed) throw new Error("Client disposed");
-    if (method === "preopen") {
-      return 1;
-    }
-    if (method === "resolve") {
-      const [, relPath] = args as [number, string, boolean];
-      const key = relPath === "." ? "" : relPath;
-      const ino = this.inodes.get(key);
-      if (ino === undefined) throw Object.assign(new Error(`ENOENT ${relPath}`), { errno: 44 });
-      const node = ++this.nextNode;
-      this.nodeToIno.set(node, ino);
-      return { node, ino };
-    }
-    if (method === "stat") {
-      const [node] = args as [number];
-      const ino = this.nodeToIno.get(node);
-      if (ino === undefined) throw new Error("EBADF");
-      return { ino };
-    }
-    if (method === "resolvePath") {
-      const [path] = args as [string];
-      const key = path.replace(/^\/+|\/+$/g, "");
-      const ino = this.inodes.get(key);
-      if (ino === undefined) return undefined;
-      return { path, kind: "dir", ino };
-    }
-    throw new Error(`Unexpected method ${method}`);
-  }
-
-  retain(node: number): void {
-    this.retained.add(node);
-  }
-
-  release(node: number): void {
-    this.retained.delete(node);
-    this.released.push(node);
-  }
-
-  async watch(_handle: number, options?: { recursive?: boolean; signal?: AbortSignal }) {
-    this.watchCalls++;
-    if (this.blockWatchOpen) {
-      this.watchOpenPending = true;
-      await Promise.race([
-        this.blockWatchOpen,
-        new Promise<void>((_, reject) => {
-          const abort = () => {
-            this.watchOpenAborted = true;
-            reject(new DOMException("Aborted", "AbortError"));
-          };
-          if (options?.signal?.aborted) abort();
-          else options?.signal?.addEventListener("abort", abort, { once: true });
-        }),
-      ]);
-      this.watchOpenPending = false;
-    }
-    if (this.disposed) throw new Error("Client disposed");
-    const queue: Array<{ ok: true; batch: WatchBatch } | { ok: false; err: unknown }> = [];
-    let waiter: ((item: { ok: true; batch: WatchBatch } | { ok: false; err: unknown }) => void) | null = null;
-    const ctrl: MockWatchControl = {
-      closed: false,
-      push(batch) {
-        const item = { ok: true as const, batch };
-        if (waiter) { const w = waiter; waiter = null; w(item); } else queue.push(item);
-      },
-      fail(err) {
-        const item = { ok: false as const, err };
-        if (waiter) { const w = waiter; waiter = null; w(item); } else queue.push(item);
-      },
-    };
-    this.watches.push(ctrl);
-    return {
-      async next(): Promise<WatchBatch> {
-        const item = queue.length > 0
-          ? queue.shift()!
-          : await new Promise<{ ok: true; batch: WatchBatch } | { ok: false; err: unknown }>((resolve) => {
-            waiter = resolve;
-          });
-        if (!item.ok) throw item.err;
-        return item.batch;
-      },
-      async close() {
-        if (ctrl.closed) return;
-        ctrl.closed = true;
-        ctrl.push({ kind: "closed", events: [] });
-      },
-    };
-  }
-
-  dispose(): void {
-    this.disposed = true;
-    for (const w of this.watches) {
-      if (!w.closed) { w.closed = true; w.push({ kind: "closed", events: [] }); }
-    }
+async function withRuntime<T>(run: (runtime: ReturnType<typeof createRuntime>) => Promise<T>): Promise<T> {
+  const runtime = createRuntime({
+    filesystem: { mode: "memory" },
+    workers: { fs: fsWorkerUrl },
+  });
+  try {
+    return await run(runtime);
+  } finally {
+    await runtime.dispose();
   }
 }
 
-const flush = () => new Promise<void>((r) => setTimeout(r, 25));
+async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for watch condition");
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+}
 
-test("workspace-watch watches immutable root, coalesces relative paths, and retains/releases handles cleanly", async () => {
-  const client = new MockClient();
-  const batches: string[][] = [];
-  const reconciles: ReconcileReason[] = [];
-  const handle = startWorkspaceWatch({
-    fs: { fork: () => ({}) as never },
-    targetPath: "/home/user/app",
-    coalesceMs: 5,
-    createClient: () => client,
-    onPaths: (paths) => { batches.push([...paths]); },
-    onReconcile: (reason) => { reconciles.push(reason); },
+test("runtime.filesystem.watch delivers scoped relative paths, serializes async callbacks, and joins dispose()", async () => {
+  await withRuntime(async (runtime) => {
+    await runtime.filesystem.mkdirp("/home/user/app/src");
+    await runtime.filesystem.mkdirp("/home/user/other");
+    const seen: string[] = [];
+    const resyncs: WatchResyncReason[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const watch = runtime.filesystem.watch("/home/user/app", {
+      recursive: true,
+      onEvents: async (events: readonly FilesystemWatchEvent[]) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise<void>((resolve) => setTimeout(resolve, 15));
+          for (const event of events) seen.push(event.name);
+        } finally {
+          inFlight--;
+        }
+      },
+      onResync: (reason) => {
+        resyncs.push(reason);
+      },
+    });
+    await watch.ready;
+
+    await runtime.filesystem.writeFile("/home/user/other/ignored.ts", "ignore");
+    await runtime.filesystem.writeFile("/home/user/app/src/App.tsx", "export const a = 1;\n");
+    await runtime.filesystem.writeFile("/home/user/app/src/New.ts", "export const b = 2;\n");
+
+    await waitFor(() => seen.includes("src/App.tsx") && seen.includes("src/New.ts"));
+    expect(seen.some((name) => name.includes("ignored"))).toBe(false);
+    expect(maxInFlight).toBe(1);
+    expect(resyncs).toEqual([]);
+
+    await watch.dispose();
+    const countAfterDispose = seen.length;
+    await runtime.filesystem.writeFile("/home/user/app/src/After.ts", "after");
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    expect(seen.length).toBe(countAfterDispose);
   });
-
-  await handle.ready;
-  expect(client.watchCalls).toBe(1);
-  expect(client.retained.size).toBe(1);
-
-  client.watches[0]!.push({
-    kind: "events",
-    events: [
-      { type: "change", id: 1n, name: "home/user/app/src/App.tsx" },
-      { type: "rename", id: 2n, name: "home/user/app/src/New.ts" },
-      { type: "change", id: 3n, name: "home/user/other/ignored.ts" },
-    ],
-  });
-  await flush();
-
-  expect(batches).toEqual([["src/App.tsx", "src/New.ts"]]);
-  expect(reconciles).toEqual([]);
-
-  handle.stop();
-  await flush();
-  expect(client.disposed).toBe(true);
-  expect(client.retained.size).toBe(0);
 });
 
-test("workspace-watch distinguishes same-inode ancestor move from target recreate and handles overflow + recovery", async () => {
-  const clients: MockClient[] = [];
-  const reconciles: ReconcileReason[] = [];
-  const handle = startWorkspaceWatch({
-    fs: { fork: () => ({}) as never },
-    targetPath: "/home/user/app",
-    coalesceMs: 5,
-    backoffMs: [5, 10],
-    createClient: () => {
-      const c = new MockClient({ "": 1n, "home/user/app": 100n });
-      clients.push(c);
-      return c;
+test("rebind({ reconcile: false }) suppresses synthetic resync and preserves live watch across reset with epoch fencing", async () => {
+  await withRuntime(async (runtime) => {
+    await runtime.filesystem.mkdirp("/home/user/app/src");
+    const applied: Array<{ epoch: number; name: string }> = [];
+    const resyncs: WatchResyncReason[] = [];
+    let workspaceEpoch = 0;
+    const gate = Promise.withResolvers<void>();
+    let enteredPreReset = false;
+
+    const watch = runtime.filesystem.watch("/home/user/app", {
+      recursive: true,
+      onEvents: async (events) => {
+        const epoch = workspaceEpoch;
+        if (events.some((event) => event.name === "src/before.ts")) {
+          enteredPreReset = true;
+          await gate.promise;
+        }
+        if (epoch !== workspaceEpoch) return;
+        for (const event of events) applied.push({ epoch, name: event.name });
+      },
+      onResync: (reason) => {
+        resyncs.push(reason);
+      },
+    });
+    await watch.ready;
+
+    await runtime.filesystem.writeFile("/home/user/app/src/before.ts", "old");
+    await waitFor(() => enteredPreReset);
+
+    // Simulate same-runtime workspace reset: advance epoch, suppress synthetic resync on rebind, release stale work.
+    workspaceEpoch++;
+    const rebind = watch.rebind({ reconcile: false });
+    gate.resolve();
+    await rebind;
+    expect(resyncs).toEqual([]);
+    expect(applied.some((item) => item.name === "src/before.ts")).toBe(false);
+
+    await runtime.filesystem.writeFile("/home/user/app/src/after.ts", "new");
+    await waitFor(() => applied.some((item) => item.name === "src/after.ts"));
+    expect(applied.every((item) => item.epoch === workspaceEpoch)).toBe(true);
+
+    // Explicit reconcile: true emits one "reconnected" resync.
+    await watch.rebind({ reconcile: true });
+    await waitFor(() => resyncs.includes("reconnected"));
+    expect(resyncs).toEqual(["reconnected"]);
+
+    await watch.dispose();
+  });
+});
+
+test("aborting a watch epoch prevents a held consumer read from publishing across rebind or teardown", async () => {
+  const fixture = filesystemFixture();
+  fixture.files.set("/home/user/index.ts", "initial");
+  fixture.directories.add("/home/user");
+
+  const page = await models(fixture);
+  cleanups.push(page.cleanup);
+
+  let readGate: ReturnType<typeof deferred<void>> | null = null;
+  let readStarted: ReturnType<typeof deferred<void>> | null = null;
+  const baseFs = filesystem(fixture);
+  const gatedFs = {
+    ...baseFs,
+    async readFile(path: string) {
+      const gate = readGate;
+      if (gate && path === "/home/user/index.ts") {
+        readGate = null;
+        readStarted?.resolve();
+        await gate.promise;
+      }
+      return baseFs.readFile(path);
     },
-    onPaths: () => {},
-    onReconcile: (reason) => { reconciles.push(reason); },
+  };
+
+  let changes = 0;
+  const editor = new page.PlaygroundEditor(gatedFs, {
+    run: async () => {},
+    report(err) { throw err; },
+    changed() { changes++; },
   });
+  await editor.open("/home/user/index.ts");
+  expect(editor.view.state.doc.toString()).toBe("initial");
 
-  await handle.ready;
-  const c0 = clients[0]!;
+  // Hold a watch sync read across rebind: aborting the old controller fences the stale buffer/file publication.
+  await withRuntime(async (runtime) => {
+    await runtime.filesystem.mkdirp("/home/user");
+    let controller = new AbortController();
+    const callbacks = new Set<Promise<void>>();
+    const watch = runtime.filesystem.watch("/home/user", {
+      recursive: true,
+      onEvents: (events) => {
+        const signal = controller.signal;
+        const paths = events.map((event) => event.name).filter(Boolean);
+        if (!paths.length) return;
+        const work = editor.syncPaths(paths, signal).finally(() => callbacks.delete(work));
+        callbacks.add(work);
+      },
+      onResync: () => {},
+    });
+    await watch.ready;
 
-  // Same-inode ancestor move-away + move-back -> "ancestor-moved".
-  c0.watches[0]!.push({ kind: "events", events: [{ type: "rename", id: 1n, name: "home/user" }] });
-  await flush();
-  expect(reconciles).toEqual(["ancestor-moved"]);
+    const rebindGate = deferred<void>();
+    readGate = rebindGate;
+    readStarted = deferred<void>();
+    fixture.files.set("/home/user/index.ts", "stale-before-rebind");
+    await runtime.filesystem.writeFile("/home/user/index.ts", "stale-before-rebind");
+    await readStarted.promise;
 
-  // Target replaced with a new inode -> "rebound".
-  c0.setInode("home/user/app", 200n);
-  c0.watches[0]!.push({ kind: "events", events: [{ type: "rename", id: 2n, name: "home/user/app" }] });
-  await flush();
-  expect(reconciles).toEqual(["ancestor-moved", "rebound"]);
+    const changesBeforeRebind = changes;
+    controller.abort();
+    controller = new AbortController();
+    const rebind = watch.rebind({ reconcile: false });
+    rebindGate.resolve();
+    await Promise.allSettled([rebind, ...callbacks]);
+    expect(editor.view.state.doc.toString()).toBe("initial");
+    expect(changes).toBe(changesBeforeRebind);
 
-  // Overflow batch -> "fs-overflow".
-  c0.watches[0]!.push({ kind: "overflow", events: [] });
-  await flush();
-  expect(reconciles).toEqual(["ancestor-moved", "rebound", "fs-overflow"]);
+    // Hold another read across dispose: teardown aborts, joins the held callback, and blocks stale writes.
+    const disposeGate = deferred<void>();
+    readGate = disposeGate;
+    readStarted = deferred<void>();
+    fixture.files.set("/home/user/index.ts", "stale-before-dispose");
+    await runtime.filesystem.writeFile("/home/user/index.ts", "stale-before-dispose");
+    await readStarted.promise;
 
-  // Watch error/close on the active post-overflow client -> auto-recovers with a new client and emits "recovered".
-  const c1 = clients.at(-1)!;
-  c1.watches[0]!.fail(new Error("worker recycled"));
-  await new Promise<void>((r) => setTimeout(r, 40));
-  expect(clients.length).toBeGreaterThanOrEqual(3);
-  expect(reconciles.includes("recovered")).toBe(true);
+    let teardownFinished = false;
+    controller.abort();
+    const teardown = Promise.allSettled([watch.dispose(), ...callbacks]).then(() => {
+      teardownFinished = true;
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    expect(teardownFinished).toBe(false);
 
-  await handle.rebind({ reconcile: false });
-  handle.stop();
-  await flush();
-  for (const c of clients) expect(c.disposed).toBe(true);
+    disposeGate.resolve();
+    await teardown;
+    expect(teardownFinished).toBe(true);
+    expect(editor.view.state.doc.toString()).toBe("initial");
+    expect(changes).toBe(changesBeforeRebind);
+  });
 });
 
-test("workspace-watch abort settles a blocked watchOpen immediately via client.dispose()", async () => {
-  const blocked = Promise.withResolvers<void>();
-  const client = new MockClient();
-  client.blockWatchOpen = blocked.promise;
+test("Sandbox onWatchRebind aborts the previous epoch and waits for held watch callbacks before resolving", async () => {
+  const fixture = filesystemFixture();
+  const page = await models(fixture);
+  cleanups.push(page.cleanup);
 
-  const controller = new AbortController();
-  const handle = startWorkspaceWatch({
-    fs: { fork: () => ({}) as never },
-    targetPath: "/home/user/app",
-    signal: controller.signal,
-    createClient: () => client,
-    onPaths: () => {},
-    onReconcile: () => {},
-  });
+  const sandbox = new page.Sandbox("?mode=fast");
+  const holdGate = deferred<void>();
+  const callbackEntered = deferred<void>();
+  let capturedSignal: AbortSignal | undefined;
+  let capturedOnEvents: ((events: readonly FilesystemWatchEvent[]) => void | Promise<void>) | undefined;
+  let rebindCalls = 0;
 
-  await flush();
-  expect(client.watchOpenPending).toBe(true);
-  controller.abort();
-  await expect(handle.ready).rejects.toThrow(/Abort/i);
-  expect(client.disposed).toBe(true);
-  blocked.resolve();
-});
-
-test("workspace-watch rebind joins an in-flight openSession without opening or leaking a second client", async () => {
-  const blocked = Promise.withResolvers<void>();
-  const clients: MockClient[] = [];
-  const reconciles: ReconcileReason[] = [];
-
-  const handle = startWorkspaceWatch({
-    fs: { fork: () => ({}) as never },
-    targetPath: "/home/user/app",
-    createClient: () => {
-      const c = new MockClient();
-      if (clients.length === 0) c.blockWatchOpen = blocked.promise;
-      clients.push(c);
-      return c;
+  const fakeWatch = {
+    ready: Promise.resolve(),
+    rebind: async () => { rebindCalls++; },
+    dispose: async () => {},
+  };
+  const fakeWs = {
+    fs: {
+      ownershipLost: false,
+      watch: (_path: string, options: { onEvents: (events: readonly FilesystemWatchEvent[]) => void | Promise<void> }) => {
+        capturedOnEvents = options.onEvents;
+        return fakeWatch;
+      },
     },
-    onPaths: () => {},
-    onReconcile: (reason) => { reconciles.push(reason); },
+    runtime: { disposed: false },
+  };
+  const fakeEditor = {
+    syncPaths: async (_paths: readonly string[], _lease?: unknown, signal?: AbortSignal) => {
+      capturedSignal = signal;
+      callbackEntered.resolve();
+      await holdGate.promise;
+    },
+  };
+
+  type SandboxInternals = {
+    workspace: unknown;
+    editorInstance: unknown;
+    watch: unknown;
+    startWorkspaceWatcher(ws: unknown): unknown;
+    initCoordinator(): {
+      stop(): void;
+      host: { onWatchRebind(opts?: { reconcile?: boolean }): Promise<void> };
+    };
+  };
+  const internals = sandbox as unknown as SandboxInternals;
+  internals.workspace = fakeWs;
+  internals.editorInstance = fakeEditor;
+  internals.watch = internals.startWorkspaceWatcher(fakeWs);
+
+  const coordinator = internals.initCoordinator();
+  cleanups.push(async () => { coordinator.stop(); });
+  expect(capturedOnEvents).toBeDefined();
+  const inFlight = capturedOnEvents?.([{ name: "src/main.ts", type: "change", id: 1n }]);
+  await callbackEntered.promise;
+  expect(capturedSignal?.aborted).toBe(false);
+
+  let rebindFinished = false;
+  const rebind = coordinator.host.onWatchRebind({ reconcile: false }).then(() => {
+    rebindFinished = true;
   });
+  await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  expect(rebindCalls).toBe(1);
+  expect(capturedSignal?.aborted).toBe(true);
+  expect(rebindFinished).toBe(false);
 
-  await flush();
-  expect(clients.length).toBe(1);
-  expect(clients[0]!.watchOpenPending).toBe(true);
+  holdGate.resolve();
+  await Promise.all([inFlight, rebind]);
+  expect(rebindFinished).toBe(true);
 
-  const rebindPromise = handle.rebind({ reconcile: true });
-  await flush();
-  // Joining the in-flight open must not spawn a second client.
-  expect(clients.length).toBe(1);
+  // Both a rejected rebind promise and a synchronous throw must drain held callbacks before propagating.
+  for (const syncThrow of [false, true]) {
+    const rejectError = new Error(syncThrow ? "watch rebind threw synchronously" : "watch rebind failed");
+    fakeWatch.rebind = () => {
+      rebindCalls++;
+      if (syncThrow) throw rejectError;
+      return Promise.reject(rejectError);
+    };
+    const holdGate2 = deferred<void>();
+    const callbackEntered2 = deferred<void>();
+    fakeEditor.syncPaths = async (_paths: readonly string[], _lease?: unknown, signal?: AbortSignal) => {
+      capturedSignal = signal;
+      callbackEntered2.resolve();
+      await holdGate2.promise;
+    };
+    const inFlight2 = capturedOnEvents?.([{ name: "src/other.ts", type: "change", id: syncThrow ? 3n : 2n }]);
+    await callbackEntered2.promise;
 
-  blocked.resolve();
-  await Promise.all([handle.ready, rebindPromise]);
-  expect(clients.length).toBe(1);
-  expect(reconciles).toEqual(["rebound"]);
+    let rebindSettled = false;
+    const failingRebind = coordinator.host.onWatchRebind({ reconcile: false }).then(
+      () => { rebindSettled = true; return null; },
+      (error: unknown) => { rebindSettled = true; return error; },
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    expect(rebindSettled).toBe(false);
 
-  handle.stop();
-  await flush();
-  for (const c of clients) {
-    expect(c.disposed).toBe(true);
-    expect(c.retained.size).toBe(0);
+    holdGate2.resolve();
+    const [, caught] = await Promise.all([inFlight2, failingRebind]);
+    expect(rebindSettled).toBe(true);
+    expect(caught).toBe(rejectError);
   }
 });

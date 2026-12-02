@@ -1,10 +1,10 @@
 import { fixtureModule } from "./process-module-fixture.ts";
 import { expect, test } from "bun:test";
 import type { RuntimeNetworkHelper } from "waffle";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/fs";
-import { claimOutcome, readOutcome } from "waffle/proc/outcome";
-import { setSignalDisposition, takeSignal } from "waffle/proc/signals";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/proc/worker-client";
+import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { claimOutcome, readOutcome } from "waffle/adapter/host";
+import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { startRun, type Run } from "../src/runner";
 import type { RunRequest } from "../src/bun-executor";
 import { fixtureFilesystemConnection } from "./process-runtime-fixture";
@@ -64,7 +64,7 @@ function fixture(explicit = true, deferNetwork = false) {
     revoke: revokeFilesystem,
     reap() {},
     async quiesce(value) { events.push("fence"); revokeFilesystem(value); await fence.promise; },
-  }, { async activate() { admitting.resolve(); await admission.promise; return import("waffle/proc"); } });
+  }, { async activate() { admitting.resolve(); await admission.promise; return import("../node_modules/waffle/proc/index.ts"); } });
   const transport = createWorkerProcessTransport({ pid: runtime.identities.pid(), job: runtime.identities.job(), identity: runtime.identities.buffer });
   transport.data = { filesystem: identity };
   const signals = workerProcessState(transport).signals;
@@ -73,7 +73,7 @@ function fixture(explicit = true, deferNetwork = false) {
     activating.resolve();
     if (deferNetwork) await activation.promise;
     const capability = await network();
-    return { lookup: capability.lookup.bind(capability), createHelper(options) {
+    return { ...capability, lookup: capability.lookup.bind(capability), createHelper(options) {
       allocations++;
       const helper = capability.createHelper(options);
       onAllocate();

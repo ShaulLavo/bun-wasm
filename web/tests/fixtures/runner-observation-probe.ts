@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { rootObservationHost, containsStopFailure } from "./root-observation-host.ts";
-import { captureProcessObserver, type ProcessObservation } from "waffle/proc/observation";
+import { captureProcessObserver, type ProcessObservation } from "waffle/adapter/host";
 import { startRun } from "../../src/runner.ts";
 import type { RunRequest } from "../../src/bun-executor.ts";
 import { fixtureModule } from "../process-module-fixture.ts";

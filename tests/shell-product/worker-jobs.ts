@@ -1,7 +1,8 @@
 import type { ProcessAdmissionEvent } from "waffle";
-import { captureProcessObserver } from "waffle/proc/observation";
-import type { ProcessRecord } from "waffle/proc";
-import { workerProcessDirectoryId, workerProcessState, type WorkerProcessTransport } from "waffle/proc/worker-client";
+import { captureProcessObserver } from "waffle/adapter/worker";
+import type { ProcessRecord } from "waffle/adapter/host";
+import { workerProcessDirectoryId, workerProcessState } from "waffle/adapter/host";
+import { type WorkerProcessTransport } from "waffle/adapter/worker";
 
 type ProcessWorker = Pick<ReturnType<typeof workerProcessState>, "pid" | "parentPid" | "rootPid" | "job" | "jobOwner" | "jobLeaderPid"> & { generation: number; directory: string; adapter: unknown };
 type Scope<W> = { baseline: ReadonlySet<W>; root: ProcessWorker; after: number };

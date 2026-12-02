@@ -5,15 +5,16 @@ import { isSharedGroupCore } from "../../src/engine-kind.ts";
 import { bunEnvironment } from "../../src/executable-paths.js";
 // Page-side launchers: one Waffle worker per Bun or preview1 process. The service owns admission,
 // descriptors, signals and filesystem fences; these only describe the worker to start.
-import type { GuestLauncher, RuntimeNetworkHelper } from "waffle";
-import type { Preview1SocketBinding } from "waffle/browser/preview1-network";
+import type { GuestLauncher } from "waffle/programs";
+import type { RuntimeNetworkHelper } from "waffle";
+import type { Preview1SocketBinding } from "waffle/adapter/host";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
-import { normalize } from "waffle/core/path";
+import { normalize } from "waffle/adapter/worker";
 import type { Engine, RunRequest } from "./bun-executor.js";
 import { pageFacts } from "./engine-stack-budget.js";
 import type { BunNetworkOptions } from "./net/helper.js";
 import { runtimeRelay } from "./net/relay.js";
-import { readOutcome } from "waffle/proc/outcome";
+import { readOutcome } from "waffle/adapter/host";
 import { isPmCommand, isToolCommand } from "./tool-command.js";
 import { installLookupServer } from "./net/lookup.js";
 import { runtimeSharedObjectRoute, type SharedObjectRoute } from "./shared-objects/runtime.js";
@@ -28,7 +29,7 @@ export interface BunLauncherOptions {
   /** The module worker URL that runs createBunExecutor (worker.ts). */
   workerUrl: string;
   /**
-   * The module worker URL running waffle/browser/notification-worker. Each Bun process gets one
+   * The module worker URL running waffle/workers/notification. Each Bun process gets one
    * helper, so its network poll also wakes on filesystem commits for fs.watch.
    */
   notificationWorkerUrl: string;
@@ -155,8 +156,8 @@ async function launchBunProcess(engine: Engine, options: BunLauncherOptions, con
     const memoryTelemetry = beginMemorySnapshot(engine, memoryTelemetryId, memoryCommandId(options.runtime, context.job), module);
     attempt = ++launchAttempt;
     return service.launchWorker<RunRequest>(context, {
-      workerUrl: options.workerUrl,
-      notificationWorkerUrl: options.notificationWorkerUrl,
+      worker: options.workerUrl,
+      notificationWorker: options.notificationWorkerUrl,
       // A group core has no other way to link. A guest thread joins its parent's group; every
       // other process starts its own, as on the native host. Only the typed spawn request decides.
       memoryGroup: memoryGroup = sharedGroupLaunch(module, context.request.worker),
@@ -235,7 +236,7 @@ function launchPreview1Worker(
   request: ReturnType<typeof preview1Request>,
 ) {
   return service.launchWorker(context, {
-    workerUrl: siblingWorkerUrl(workerUrl, "preview1-worker.js"),
+    worker: siblingWorkerUrl(workerUrl, "preview1-worker.js"),
     request,
   });
 }
@@ -245,7 +246,7 @@ async function createPreview1Network(
   sockets: readonly Preview1SocketBinding[],
   connect: BunNetworkOptions["connect"],
 ) {
-  const { createPreview1Network: createNetwork } = await import("waffle/browser/preview1-network");
+  const { createPreview1Network: createNetwork } = await import("./lazy-preview1-network.js");
   return createNetwork(runtime, { sockets, connect });
 }
 
@@ -259,7 +260,7 @@ function launchOwnedPreview1(
   if (!owner) return launchPreview1Worker(workerUrl, context, service, request);
   try {
     return service.launchWorker(context, {
-      workerUrl: siblingWorkerUrl(workerUrl, "preview1-worker.js"),
+      worker: siblingWorkerUrl(workerUrl, "preview1-worker.js"),
       network: owner,
       request,
     });

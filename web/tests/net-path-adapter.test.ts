@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import type { RuntimeNetwork } from "waffle";
-import { createFilesystemIdentity } from "waffle/fs/protocol";
-import { NetHost as RuntimeNetHost } from "waffle/browser/net/host";
-import { NetNamespace } from "waffle/browser/net/helper";
+import { createFilesystemIdentity } from "waffle/adapter/host";
+import { NetHost as RuntimeNetHost } from "waffle/adapter/net";
+import { NetNamespace } from "waffle/adapter/net";
 
 import { NetHost } from "../src/net/host";
 import { NetHelper, createBunNetworkHelper, dispatchBunNetwork, disposeBunNetworkHelper } from "../src/net/helper";
@@ -118,8 +118,12 @@ test("Bun forwards the trusted guest scope without putting it in guest requests"
   const helper = new NetHelper(ring, namespace);
   let captured: unknown;
   const network: RuntimeNetwork = {
+    runtimeId: "test",
     lookup: () => [],
     createHelper(options) { captured = options; return helper; },
+    getListenerSnapshot: () => [],
+    subscribeListeners: () => () => {},
+    resolveListener: () => undefined,
   };
   const pathScope = { filesystem: createFilesystemIdentity(), directory: 1 };
   try {
@@ -144,8 +148,9 @@ test("bunx abstract leases use origin-wide Web Locks across independent network 
   const nsB = await NetNamespace.create();
   const helperA = new NetHelper(createRing(), nsA);
   const helperB = new NetHelper(createRing(), nsB);
-  const netA: RuntimeNetwork = { lookup: () => [], createHelper: () => helperA };
-  const netB: RuntimeNetwork = { lookup: () => [], createHelper: () => helperB };
+  const baseNetwork = { runtimeId: "test", lookup: () => [], getListenerSnapshot: () => [], subscribeListeners: () => () => {}, resolveListener: () => undefined };
+  const netA: RuntimeNetwork = { ...baseNetwork, createHelper: () => helperA };
+  const netB: RuntimeNetwork = { ...baseNetwork, createHelper: () => helperB };
   const bunA = createBunNetworkHelper(netA, createRing());
   const bunB = createBunNetworkHelper(netB, createRing());
   const sendAndWait = async (target: typeof bunA, req: Record<string, unknown>) => {

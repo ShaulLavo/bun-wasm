@@ -1,6 +1,6 @@
 // Original byte-encoded external shell guest, following runtime-proc-fixtures.ts's ABI layout.
 // This is intentionally not a Bun root: only its registered children execute Bun JavaScript.
-import type { SpawnRequest } from "waffle/proc/types";
+import type { SpawnRequest } from "waffle/adapter/host";
 
 interface BunRuntimeCommand {
   executable?: string;

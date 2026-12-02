@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import type { PreviewServer } from "waffle/browser/preview";
+import type { PreviewServer } from "waffle/preview";
 import { previewOrigin, previewOriginId, RELAY_INSPECT_QUERY, RELAY_MESSAGE, RELAY_PATH, type FrameDocument, type SessionReply } from "../src/preview-origin/protocol";
 import { RootPreviews } from "../src/preview-origin/root-previews";
 

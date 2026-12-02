@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { MemoryBackend } from "waffle/fs/backend";
-import { FilesystemService } from "waffle/fs/service";
-import { createFilesystemConnection } from "waffle/fs/protocol";
+import { MemoryBackend } from "waffle/adapter/host";
+import { FilesystemService } from "waffle/adapter/host";
+import { createFilesystemConnection } from "waffle/adapter/host";
 import {
   DevServerCoordinator,
   type CoordinatorHost,

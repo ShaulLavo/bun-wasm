@@ -25,7 +25,7 @@ update_release_pins() {
   for file in "${files[@]}"; do
     [[ -f "$file" ]] || continue
     sed -E -i \
-      "s|programs-v[0-9]+\.[0-9]+\.[0-9]+/waffle-([[:alnum:]-]+)-[0-9]+\.[0-9]+\.[0-9]+\.tgz|${tag}/waffle-\1-${version}.tgz|g" \
+      "s|(\"@waffle-os/base\": \")[0-9]+\.[0-9]+\.[0-9]+\"|\1${version}\"|g" \
       "$file"
   done
 }

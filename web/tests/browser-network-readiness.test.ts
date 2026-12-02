@@ -10,11 +10,11 @@ const bindings = new Map([
   ["../src/engine-loader.ts", "export const loadWasm = () => globalThis.control.load();"],
   ["../src/runner", "export const startRun = () => { throw Error('unexpected guest run'); }"],
   ["../../src/bun-adapter", "export const installBunAdapters = globalThis.control.install"],
-  ["waffle/proc/worker-client", "export const createWorkerProcessTransport = options => options; export const workerProcessState = transport => transport;"],
+  ["waffle/adapter/host", "export const createWorkerProcessTransport = options => options; export const workerProcessState = transport => transport;"],
 ]);
 const config = browserBuildConfig([entry], import.meta.dir, { splitting: false });
 const controls: Bun.BunPlugin = { name: "isolated-runtime", setup(build) {
-  build.onResolve({ filter: /^(waffle$|\.\.\/src\/engine-loader\.ts$|\.\.\/src\/runner$|\.\.\/\.\.\/src\/bun-adapter$|waffle\/proc\/worker-client$)/ }, ({ path }) => ({ path, namespace: "control" }));
+  build.onResolve({ filter: /^(waffle$|\.\.\/src\/engine-loader\.ts$|\.\.\/src\/runner$|\.\.\/\.\.\/src\/bun-adapter$|waffle\/adapter\/host$)/ }, ({ path }) => ({ path, namespace: "control" }));
   build.onLoad({ filter: /.*/, namespace: "control" }, ({ path }) => {
     const contents = bindings.get(path);
     if (!contents) throw new Error(`unexpected control import: ${path}`);
@@ -57,7 +57,7 @@ function fixture() {
       return { dispose() { disposals++; } };
     } },
     Worker, URL, TextEncoder, TextDecoder, SharedArrayBuffer, Int32Array, Uint8Array, Atomics,
-    WebAssembly,
+    WebAssembly, crypto,
     fetch: () => Promise.resolve(new Response()), console, performance,
     setTimeout() { throw new Error("control unexpectedly needs polling"); },
     location: { href: "http://fixture.test/" },

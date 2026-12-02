@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { adoptLinkPlan, prepareLinkPlan } from "waffle/link";
+import { adoptLinkPlan, prepareLinkPlan } from "waffle/adapter/host";
 import { BunWasmAssetError, prepareProgram, programMetadata } from "../../src/assets.ts";
 import { appendCustomSection, ENGINE_SECTION, isSharedGroupCore, pairedEngineKinds, programEngineDeclaration } from "../../src/engine-kind.ts";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";

@@ -3,9 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRuntime } from "waffle";
-import { prepareLinkPlan } from "waffle/link";
-import { captureNativeReturn, captureProcessObserver } from "waffle/proc/observation";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/proc/worker-client";
+import { prepareLinkPlan } from "waffle/adapter/host";
+import { captureNativeReturn, captureProcessObserver } from "waffle/adapter/worker";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { browserBuildConfig } from "../../../scripts/browser-build.ts";
 import type { RunRequest } from "../../src/bun-executor.ts";
 import { engineLinkPlan } from "../../../src/quickjs-program.ts";
@@ -17,7 +17,7 @@ const gate = new Int32Array(new SharedArrayBuffer(8));
 const scratch = await mkdtemp(join(tmpdir(), "bun-wasm-entry-observation-"));
 let worker: Worker | undefined;
 let stopWorker = () => Promise.resolve();
-const runtime = createRuntime({ filesystem: { workerURL: new URL("../../src/fs-worker.ts", import.meta.url), mode: "memory" } });
+const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("../../src/fs-worker.ts", import.meta.url) } });
 const filesystem = runtime.filesystem.fork();
 try {
   // The bootstrap module behind the worker entry; worker-signals.test.ts covers the entry itself.

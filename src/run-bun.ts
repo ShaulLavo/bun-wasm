@@ -1,7 +1,5 @@
-import type { Runtime } from "waffle";
-import { startCommand, type CommandLeaderExit, type CommandOutputOptions, type CommandResult } from "waffle/command";
-import type { ProcessExit, ProcessSignal } from "waffle/proc";
-import { waitStatus } from "waffle/proc/wait-status";
+import type { CommandLeaderExit, CommandOutputOptions, CommandResult, Runtime } from "waffle";
+import { waitStatus, type ProcessExit, type ProcessSignal } from "waffle/adapter/host";
 import { ENGINE_BIN, pathEnvironment } from "./executable-paths.js";
 
 export interface RunBunOptions {
@@ -83,13 +81,11 @@ function runResult(result: CommandResult): BunRunResult {
 export function startBun(runtime: Runtime, args: readonly string[], options: RunBunOptions = {}): BunProcess {
   const executable = options.executable ?? DEFAULT_EXECUTABLE;
   const limit = options.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT;
-  const command = startCommand(runtime, executable, {
-    filesystem: "runtime-root",
+  const command = runtime.spawn(executable, args, {
     // Bun registers as a compiled cooperative module, not as interruptible Wasm bytes.
     programs: "guest",
     onLeaderExit: options.onLeaderExit,
     terminal: options.terminal ?? false,
-    args,
     cwd: options.cwd ?? "/",
     env: pathEnvironment(executable.slice(0, executable.lastIndexOf("/")) || "/", options.env ?? {}),
     stdin: typeof options.stdin === "string" ? new TextEncoder().encode(options.stdin) : options.stdin,

@@ -78,10 +78,12 @@ export class Editor {
     ];
   }
 
-  private async stateFor(path: string): Promise<EditorState> {
+  private async stateFor(path: string, signal?: AbortSignal): Promise<EditorState | undefined> {
     let state = this.states.get(path);
     if (!state) {
+      if (signal?.aborted) return undefined;
       const text = decode(await this.fs.readFile(path) ?? new Uint8Array());
+      if (signal?.aborted) return undefined;
       // Another open may have populated (and edited) this file while the read was pending.
       state = this.states.get(path);
       if (state) return state;
@@ -97,20 +99,26 @@ export class Editor {
     return state !== undefined && state.doc.toString() !== this.saved.get(path);
   }
 
-  async open(path: string): Promise<void> {
+  async open(path: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     const revision = ++this.openRevision;
     if (path !== this.path || !this.opened) {
-      await this.stateFor(path);
-      if (revision !== this.openRevision) return;
+      await this.stateFor(path, signal);
+      if (signal?.aborted || revision !== this.openRevision) return;
+      const target = this.states.get(path);
+      if (!target) {
+        await this.ensureActiveFileFallback(signal);
+        await this.refreshFiles(signal);
+        return;
+      }
       // Keep path and view paired until the requested state is ready. Typing and saves
       // during the read still belong to the file currently on screen.
       if (this.opened && this.path && this.states.has(this.path)) this.states.set(this.path, this.view.state);
       this.path = path;
-      const target = this.states.get(path);
-      if (target) this.view.setState(target);
+      this.view.setState(target);
       this.opened = true;
     }
-    await this.refreshFiles();
+    await this.refreshFiles(signal);
   }
 
   async save(): Promise<void> {
@@ -152,7 +160,8 @@ export class Editor {
     }
   }
 
-  async syncPaths(relativeOrAbsolutePaths: readonly string[]): Promise<void> {
+  async syncPaths(relativeOrAbsolutePaths: readonly string[], signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     const absSet = new Set(
       relativeOrAbsolutePaths.map((p) => (p.startsWith("/") ? p : `${HOME}/${p.replace(/^\/+/, "")}`)),
     );
@@ -160,46 +169,57 @@ export class Editor {
       this.states.set(this.path, this.view.state);
     }
     for (const path of Array.from(this.states.keys())) {
+      if (signal?.aborted) return;
       if (matchesChangedPath(path, absSet)) {
-        await this.syncFile(path);
+        await this.syncFile(path, signal);
       }
     }
-    await this.ensureActiveFileFallback();
-    await this.refreshFiles();
+    if (signal?.aborted) return;
+    await this.ensureActiveFileFallback(signal);
+    if (signal?.aborted) return;
+    await this.refreshFiles(signal);
   }
 
   /** Pick up files created, changed or deleted by bun.wasm, the shell, or peer tabs. Unsaved edits win. */
-  async syncFromFs(): Promise<void> {
+  async syncFromFs(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     if (this.opened && this.path && this.states.has(this.path)) {
       this.states.set(this.path, this.view.state);
     }
-    for (const path of Array.from(this.states.keys())) await this.syncFile(path);
-    await this.ensureActiveFileFallback();
-    await this.refreshFiles();
+    for (const path of Array.from(this.states.keys())) {
+      if (signal?.aborted) return;
+      await this.syncFile(path, signal);
+    }
+    if (signal?.aborted) return;
+    await this.ensureActiveFileFallback(signal);
+    if (signal?.aborted) return;
+    await this.refreshFiles(signal);
   }
 
-  private async ensureActiveFileFallback(): Promise<void> {
-    if (this.path && this.states.has(this.path)) return;
+  private async ensureActiveFileFallback(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || (this.path && this.states.has(this.path))) return;
     const revision = this.openRevision;
     const list = await this.fs.listFiles(HOME);
-    if (revision !== this.openRevision) return;
+    if (signal?.aborted || revision !== this.openRevision) return;
     const first = list[0];
     if (first) {
-      await this.open(first);
-    } else {
-      this.path = "";
-      this.view.setState(EditorState.create({ extensions: [EditorState.readOnly.of(true)] }));
-      this.host.changed();
+      await this.open(first, signal);
+      return;
     }
+    this.path = "";
+    this.view.setState(EditorState.create({ extensions: [EditorState.readOnly.of(true)] }));
+    this.host.changed();
   }
 
-  private async syncFile(path: string): Promise<void> {
+  private async syncFile(path: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     if ((this.inFlightCount.get(path) ?? 0) > 0) {
       this.deferredSync.add(path);
       return;
     }
     const revBefore = this.pathRevision.get(path) ?? 0;
     const data = await this.fs.readFile(path);
+    if (signal?.aborted) return;
     if ((this.inFlightCount.get(path) ?? 0) > 0) {
       this.deferredSync.add(path);
       return;
@@ -227,10 +247,11 @@ export class Editor {
     if (path === this.path) this.view.setState(next);
   }
 
-  private async refreshFiles(): Promise<void> {
+  private async refreshFiles(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     const revision = ++this.filesRevision;
     const files = await this.fs.listFiles(HOME);
-    if (revision !== this.filesRevision) return;
+    if (signal?.aborted || revision !== this.filesRevision) return;
     for (const path of this.states.keys()) if (!files.includes(path)) files.push(path);
     this.files = files;
     this.host.changed();

@@ -1,6 +1,6 @@
 import { storageReportPath } from "../sandbox/tests/storage-browser";
 import { describe, expect, test } from "bun:test";
-import { MemoryBackend } from "waffle/fs";
+import { MemoryBackend } from "waffle/adapter/host";
 import { pageEntry } from "../web/tests/page-entry";
 import { templates } from "../sandbox/src/template-catalog";
 import { templateFiles } from "../sandbox/template-files";

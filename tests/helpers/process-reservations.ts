@@ -1,5 +1,5 @@
 import { createRuntime } from "waffle";
-import { BrowserProcessBroker } from "waffle/browser/process-broker";
+import { BrowserProcessBroker } from "waffle/adapter/host";
 
 type Reservations = ConstructorParameters<typeof BrowserProcessBroker>[0]["reservations"];
 const NativeWorker = globalThis.Worker;
@@ -10,7 +10,7 @@ async function createOwner() {
   let construct = createRuntime, Broker = BrowserProcessBroker;
   if (typeof Bun !== "undefined") {
     const runtimeApi: typeof import("waffle") = await import(Bun.resolveSync("waffle", process.cwd()));
-    const brokerApi: typeof import("waffle/browser/process-broker") = await import(Bun.resolveSync("waffle/browser/process-broker", process.cwd()));
+    const brokerApi: typeof import("waffle/adapter/host") = await import(Bun.resolveSync("waffle/adapter/host", process.cwd()));
     construct = runtimeApi.createRuntime;
     Broker = brokerApi.BrowserProcessBroker;
   }
@@ -20,7 +20,7 @@ async function createOwner() {
   let runtime: ReturnType<typeof createRuntime>;
   try {
     runtime = construct({
-      filesystem: { mode: "memory", workerURL: typeof Bun === "undefined" ? new URL("./fs-worker.js", location.href) : new URL("../../web/src/fs-worker.ts", import.meta.url) },
+      filesystem: { mode: "memory" }, workers: { fs: typeof Bun === "undefined" ? new URL("./fs-worker.js", location.href) : new URL("../../web/src/fs-worker.ts", import.meta.url) },
       processHost(options) { ready.resolve(options.reservations); return new Broker(options); },
     });
   } finally { globalThis.Worker = previous; }

@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readdir, rename, rm, symlink } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { PreparationFlow, restorePackedBun } from "../../tests/shell-product/prepare-flow";
-import { assertInstalledWaffle, assertWafflePeer, stageReleasedWaffle, stageWaffle, waffleCommits, waffleSourceRoot, writeWaffleSelection } from "../../tests/shell-product/waffle-stage";
+import { assertInstalledWaffle, assertWafflePeer, stageReleasedWaffle, stageWaffle, unifyRuntimeSpecifiers, waffleCommits, waffleSourceRoot, writeWaffleSelection } from "../../tests/shell-product/waffle-stage";
 
 const root = resolve(import.meta.dir, "../..");
 function directory(name: string) {
@@ -32,7 +32,7 @@ async function peer(directory: string) {
   assert.ok(metadata && typeof metadata === "object");
   const peers: unknown = Reflect.get(metadata, "peerDependencies");
   assert.ok(peers && typeof peers === "object");
-  const value: unknown = Reflect.get(peers, "waffle");
+  const value: unknown = Reflect.get(peers, "@waffle-os/runtime") ?? Reflect.get(peers, "waffle");
   assert.ok(typeof value === "string", "Exact Waffle peer");
   return value;
 }
@@ -61,6 +61,7 @@ async function prepareConsumer() {
   const installedWaffle = join(destination, "node_modules/waffle");
   const shell = join(destination, "node_modules/bash-web");
   await restorePackedBun(flow, { archive: join(temporary, archive), destination: join(destination, "node_modules/bun-wasm") });
+  await unifyRuntimeSpecifiers(destination);
   assertWafflePeer(await peer(shell), waffle, "Reject mismatched public Shell before any fixture build");
   assertWafflePeer(await peer(join(destination, "node_modules/bun-wasm")), waffle, "Reject mismatched public Bun before any fixture build");
   await assertInstalledWaffle(destination, waffle);
@@ -70,8 +71,13 @@ async function prepareConsumer() {
     await stageReleasedWaffle(flow, { peer: waffle, archive: join(temporary, "waffle-release.tgz"), destination: installedWaffle });
   if (sourceVariant)
     await stageWaffle(flow, { ...sourceVariant, commit: waffleHostCommit, archive: join(temporary, "waffle-source.tar"), destination: installedWaffle, env: process.env });
-  await mkdir(join(shell, "node_modules"), { recursive: true });
+  await unifyRuntimeSpecifiers(destination);
+  await mkdir(join(shell, "node_modules/@waffle-os"), { recursive: true });
+  await rm(join(shell, "node_modules/waffle"), { recursive: true, force: true });
+  await rm(join(shell, "node_modules/@waffle-os/runtime"), { recursive: true, force: true });
   await symlink("../../waffle", join(shell, "node_modules/waffle"), "dir");
+  await symlink("../../../waffle", join(shell, "node_modules/@waffle-os/runtime"), "dir");
+  await assertInstalledWaffle(destination, waffle);
   const env = { ...process.env, CARGO_TARGET_DIR: join(destination, "cargo") };
   await flow.execute([process.execPath, "scripts/build-worker.mjs"], shell, env);
   await flow.execute([process.execPath, "scripts/build-shell-browser.mjs"], shell, env);

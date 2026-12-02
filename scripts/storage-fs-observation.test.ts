@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { receive, retain, validAssociation } from "./storage-fs-observation";
-import { storageObservationSource } from "./storage-fs-build";
+import { storageObservationPlugin, storageObservationSource } from "./storage-fs-build";
 import { browserBuildConfig } from "./browser-build";
 import { discoverChecks } from "./test-checks";
 import { needsRust } from "./ci-changes";
@@ -34,13 +35,13 @@ test("retention bounds recent metadata and separates stale shared closure from a
   expect(JSON.stringify(emitted)).toContain('"initiatingCauseProved":false');
 });
 test("all actual consumer seams fail closed on source drift and leave executors untouched", () => {
-  const waffle = ["web", "sandbox"].flatMap(app => ["fs/client.ts", "fs/service.ts", "runtime.ts", "browser/shared-fs.ts"].map(file => `${app}/node_modules/waffle/${file}`));
+  const waffle = ["web", "sandbox"].flatMap(app => ["fs/client.ts", "fs/client/requests.ts", "fs/service.ts", "runtime.ts", "browser/shared-fs.ts"].map(file => `${app}/node_modules/waffle/${file}`));
   const consumers = ["web/src/main.ts", "sandbox/src/main.ts", "web/src/worker-main.ts", "web/src/preview1-worker.ts", "web/src/fs-worker.ts", "web/node_modules/bash-web/src/runtime/worker.ts", "sandbox/node_modules/bash-web/src/runtime/worker.ts"].concat(waffle);
   for (const file of consumers) {
     const path = resolve(import.meta.dir, "..", file), original = readFileSync(path, "utf8");
     const transformed = storageObservationSource(path, original);
     expect(transformed).toBeDefined();
-    if (file.endsWith("/client.ts") || file.endsWith("/service.ts") || file.endsWith("/worker.ts") || file.endsWith("/worker-main.ts") || file.endsWith("/preview1-worker.ts")) {
+    if (file.endsWith("/client.ts") || file.endsWith("/requests.ts") || file.endsWith("/service.ts") || file.endsWith("/worker.ts") || file.endsWith("/worker-main.ts") || file.endsWith("/preview1-worker.ts")) {
       expect(() => storageObservationSource(path, "source drift")).toThrow();
     }
     if (file === "web/src/worker-main.ts") expect(transformed).toContain("await bootstrap(request, executor, host);");
@@ -59,6 +60,90 @@ test("default build has no observation plugin and helper-only edits select the s
   for (const path of ["scripts/storage-fs-build.ts", "scripts/storage-fs-endpoint.ts", "scripts/storage-fs-observation.ts", "scripts/storage-fs-metadata.ts"]) {
     expect(storage?.inputs).toContain(path);
     expect(needsRust([path])).toBe(true);
+  }
+});
+
+test("diagnostic web build instruments isolated @waffle-os/runtime service-worker and main bundles", async () => {
+  const previous = process.env.BUN_WASM_STORAGE_DIAGNOSTICS;
+  process.env.BUN_WASM_STORAGE_DIAGNOSTICS = "1";
+  try {
+    const mainEntry = resolve(import.meta.dir, "../web/src/main.ts");
+    const swEntry = resolve(import.meta.dir, "../web/src/sw.ts");
+    const { plugins } = browserBuildConfig([mainEntry], "/work/tmp/unused");
+    const sw = await Bun.build({
+      entrypoints: [swEntry], target: "browser", format: "iife", minify: false, plugins,
+      define: { __PREVIEW_SOCKET_SCRIPT__: JSON.stringify("") },
+    });
+    expect(sw.success).toBe(true);
+    expect(await sw.outputs[0]!.text()).toContain("claim-open");
+    const { outdir: _outdir, ...mainConfig } = browserBuildConfig([mainEntry], "/work/tmp/unused", { splitting: false });
+    const main = await Bun.build({ ...mainConfig, minify: false });
+    expect(main.success).toBe(true);
+    const mainCode = await main.outputs[0]!.text();
+    expect(mainCode).toContain("bindRuntime");
+    expect(mainCode).toContain("observeEndpoint");
+    expect(mainCode).toContain("qualifyEndpoint");
+  } finally {
+    if (previous === undefined) delete process.env.BUN_WASM_STORAGE_DIAGNOSTICS;
+    else process.env.BUN_WASM_STORAGE_DIAGNOSTICS = previous;
+  }
+});
+
+test("diagnostic build qualifies FilesystemClient after requests.start installs handlers", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bw-fs-obs-client-"));
+  const outdir = join(scratch, "out");
+  const entry = join(scratch, "entry.ts");
+  const runtimeDir = resolve(import.meta.dir, "../web/node_modules/waffle");
+  writeFileSync(
+    entry,
+    `export { installPage } from ${JSON.stringify(resolve(import.meta.dir, "storage-fs-observation.ts"))};\n` +
+      `export { FilesystemClient } from ${JSON.stringify(join(runtimeDir, "fs/client.ts"))};\n`,
+  );
+  const previousDebug = console.debug;
+  const previousError = console.error;
+  const previousWorker = globalThis.Worker;
+  const previousLocation = Reflect.get(globalThis, "location");
+  const previousFlag = Reflect.get(globalThis, "__bunwasmStorageFirstEvent");
+  const previousSnapshot = Reflect.get(globalThis, "__bunwasmStorageFirstEventSnapshot");
+  const pair = createFilesystemConnection();
+  try {
+    const built = await Bun.build({
+      entrypoints: [entry],
+      outdir,
+      target: "bun",
+      minify: false,
+      plugins: [storageObservationPlugin(() => runtimeDir)],
+    });
+    expect(built.success).toBe(true);
+    const logs: string[] = [];
+    const errors: string[] = [];
+    console.debug = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); };
+    console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+    if (!previousLocation) Reflect.set(globalThis, "location", { href: "http://localhost/" });
+    Reflect.set(globalThis, "__bunwasmStorageFirstEvent", true);
+    const mod = await import(`${join(outdir, "entry.js")}?t=${Date.now()}`) as {
+      installPage(): void;
+      FilesystemClient: new (connection: typeof pair.client) => { dispose?(): void };
+    };
+    mod.installPage();
+    new mod.FilesystemClient(pair.client);
+    const joined = logs.join("\n");
+    expect(errors).toEqual([]);
+    expect(joined).toContain('"endpoint":"client"');
+    expect(joined).toContain('"handlersQualified":true');
+  } finally {
+    pair.client.port.close();
+    pair.server.port.close();
+    console.debug = previousDebug;
+    console.error = previousError;
+    globalThis.Worker = previousWorker;
+    if (previousLocation === undefined) Reflect.deleteProperty(globalThis, "location");
+    else Reflect.set(globalThis, "location", previousLocation);
+    if (previousFlag === undefined) Reflect.deleteProperty(globalThis, "__bunwasmStorageFirstEvent");
+    else Reflect.set(globalThis, "__bunwasmStorageFirstEvent", previousFlag);
+    if (previousSnapshot === undefined) Reflect.deleteProperty(globalThis, "__bunwasmStorageFirstEventSnapshot");
+    else Reflect.set(globalThis, "__bunwasmStorageFirstEventSnapshot", previousSnapshot);
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 

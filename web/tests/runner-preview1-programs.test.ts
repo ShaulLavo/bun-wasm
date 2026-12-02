@@ -1,6 +1,6 @@
 import { fixtureModule } from "./process-module-fixture.ts";
 import { expect, spyOn, test } from "bun:test";
-import { createFilesystemIdentity } from "waffle/fs";
+import { createFilesystemIdentity } from "waffle/adapter/host";
 import { startRun, type RunOptions, type RunResult } from "../src/runner";
 import type { RunRequest } from "../src/bun-executor";
 import { SubprocessBroker, type ExecutableRegistration } from "../src/subprocess-broker";

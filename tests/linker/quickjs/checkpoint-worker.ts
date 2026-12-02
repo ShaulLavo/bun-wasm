@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { parentPort, workerData } from "node:worker_threads";
-import { bootstrap, preview1Executor } from "waffle/browser/worker";
-import { linkedWorkerHooks } from "waffle/link";
+import { bootstrap, preview1Executor } from "waffle/adapter/worker";
+import { linkedWorkerHooks } from "waffle/adapter/host";
 
 assert(parentPort);
 const port = parentPort;

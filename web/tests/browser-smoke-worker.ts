@@ -1,7 +1,7 @@
 // Tiny WASI guest assembled here: this smoke never needs dist/ or a Rust build.
 import { MemFS } from "../src/fs";
-import { memoryViews } from "waffle/core";
-import { Wasi } from "waffle/core";
+import { memoryViews } from "waffle/adapter/worker";
+import { Wasi } from "waffle/adapter/worker";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

@@ -1,6 +1,6 @@
 // Waffle's process bootstrap running Bun's executor (bun-executor.ts), started by worker.ts.
-import { captureProcessObserver } from "waffle/proc/observation";
-import { bootstrap, type WorkerExecutor } from "waffle/browser/worker";
+import { captureProcessObserver } from "waffle/adapter/worker";
+import { bootstrap, type WorkerExecutor } from "waffle/adapter/worker";
 import { createBunExecutor, hasTerminalMetadata, type NestedModule, type RunRequest, type TerminalModule } from "./bun-executor.js";
 import type { EarlyInstance } from "./early-instance.js";
 

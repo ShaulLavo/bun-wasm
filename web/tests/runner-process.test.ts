@@ -3,8 +3,8 @@ import { prepareProgram } from "../../src/assets.ts";
 import { quickjsPair } from "../../tests/package/quickjs-plan-fixture.ts";
 import { initializationPair } from "../../tests/package/engine-initialization-fixture.ts";
 import { programProfile } from "../../src/engine-kind";
-import { TaggedCells, controlLoad } from "waffle/proc/control";
-import type { RootProcessOptions } from "waffle/proc";
+import { TaggedCells, controlLoad } from "waffle/adapter/host";
+import type { RootProcessOptions } from "waffle/adapter/host";
 import { fixtureFilesystemConnection } from "./process-runtime-fixture";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import { expect, spyOn, test } from "bun:test";
@@ -15,11 +15,12 @@ import { ENGINE_BIN } from "../../src/executable-paths.js";
 import { PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.ts";
 import type { SharedFilesystem } from "../src/shared-fs";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
-import { claimOutcome, readOutcome } from "waffle/proc/outcome";
-import { setSignalDisposition, takeSignal } from "waffle/proc/signals";
-import { WorkerProcessClient, workerProcessState } from "waffle/proc/worker-client";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { createFilesystemIdentity } from "waffle/fs";
+import { claimOutcome, readOutcome } from "waffle/adapter/host";
+import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { workerProcessState } from "waffle/adapter/host";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { createFilesystemIdentity } from "waffle/adapter/host";
 import { installRuntimeSharedObjects } from "../src/shared-objects/runtime";
 import { createSharedObjects } from "../src/shared-objects/service";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
@@ -740,7 +741,7 @@ for (const acknowledged of [false, true]) test(`runner root job completion uses 
 });
 
 test("run.done waits for deferred root activation and descriptor release", async () => {
-  const proc = await import("waffle/proc");
+  const proc = await import("../node_modules/waffle/proc/index.ts");
   let broker!: SubprocessBroker;
   let activate!: () => void;
   const activation = new Promise<void>(resolve => { activate = resolve; });
@@ -796,7 +797,7 @@ test("run.done waits for deferred root activation and descriptor release", async
 });
 
 for (const partial of [false, true]) test(`run.done safely handles rejected deferred process activation (partial root ${partial})`, async () => {
-  const proc = await import("waffle/proc");
+  const proc = await import("../node_modules/waffle/proc/index.ts");
   let broker!: SubprocessBroker;
   let failActivation!: () => void;
   const failure = new Error("process module could not initialize");
@@ -1014,7 +1015,8 @@ test("a stop during adoption cannot publish a late memory group", async () => {
 });
 
 test("manual roots declare the posted module and keep their grant through physical stop", async () => {
-  const { createSharedControlAllocator, pages } = await import("waffle");
+  const { createSharedControlAllocator } = await import("waffle/adapter/host");
+  const { pages } = await import("waffle");
   const module = fixtureModule(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 4, 1, 1, 1, 3]));
   const admission = spyOn(SubprocessBroker.prototype, "adoptRuntimeRoot");
   const state = isolatedRoot(false, "browser", {}, [], undefined, module);

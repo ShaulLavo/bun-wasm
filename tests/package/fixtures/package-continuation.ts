@@ -1,10 +1,12 @@
-import { createRuntime, type GuestLauncher, type Runtime, type RuntimeProcessContext } from "waffle";
-import { DescriptorTable, type Stream } from "waffle/core/descriptors";
+import { createRuntime, type Runtime } from "waffle";
+import { type GuestLauncher } from "waffle/programs";
+import { type RuntimeProcessContext } from "waffle/adapter/host";
+import { DescriptorTable, type Stream } from "waffle/adapter/worker";
 import { createProgramShell } from "./program-shell.js";
-import { createRuntimeTerminalCodec } from "waffle/browser/runtime-terminals";
-import { createWorkerPipeCodec } from "waffle/proc/worker-pipes";
-import { BrowserProcessBroker } from "waffle/browser/process-broker";
-import { FilesystemClient } from "waffle/fs/client";
+import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
+import { createWorkerPipeCodec } from "waffle/adapter/worker";
+import { BrowserProcessBroker } from "waffle/adapter/host";
+import { FilesystemClient } from "waffle/adapter/host";
 import { packageContinuation, admittedIdentity } from "../../../src/package-continuation.js";
 import type { PackagePlan } from "../../../src/package-continuation-plan.js";
 
@@ -16,7 +18,7 @@ export function plan(patch: Partial<PackagePlan> = {}): PackagePlan {
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 export async function fixture(launch?: GuestLauncher, setup?: (context: RuntimeProcessContext, filesystem: FilesystemClient, service: Parameters<GuestLauncher>[1]) => void) {
   const hostErrors: unknown[] = [];
-  const runtime = createRuntime({ processHost: options => new BrowserProcessBroker({ ...options, onError: error => { hostErrors.push(error); } }), filesystem: { mode: "memory", workerURL: new URL(import.meta.resolve("waffle/browser/fs-worker")) } });
+  const runtime = createRuntime({ processHost: options => new BrowserProcessBroker({ ...options, onError: error => { hostErrors.push(error); } }), filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const tables: DescriptorTable[] = [];
   const unregister: Array<() => void> = [];
   const clients: FilesystemClient[] = [];

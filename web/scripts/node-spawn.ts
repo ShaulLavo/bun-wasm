@@ -4,15 +4,15 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, ope
 import { dirname, join, posix, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Worker } from "node:worker_threads";
-import { ExecutableRegistry } from "waffle/proc/registry";
-import { ProcessSupervisor } from "waffle/proc/supervisor";
-import { WorkerProcessBroker } from "waffle/proc/worker-broker";
-import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/proc/worker-client";
-import { WorkerPipeBroker } from "waffle/proc/worker-pipes";
-import type { ProcessContext } from "waffle/proc/types";
-import { startStatus } from "waffle/proc/outcome";
-import { captureNativeReturn, captureProcessObserver } from "waffle/proc/observation";
-import { PipeController, PipePublicationRegistry } from "waffle/proc/pipes";
+import { ExecutableRegistry } from "waffle/adapter/host";
+import { ProcessSupervisor } from "waffle/adapter/node";
+import { WorkerProcessBroker } from "waffle/adapter/node";
+import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
+import { WorkerPipeBroker } from "waffle/adapter/node";
+import type { ProcessContext } from "waffle/adapter/host";
+import { startStatus } from "waffle/adapter/host";
+import { captureNativeReturn, captureProcessObserver } from "waffle/adapter/host";
+import { PipeController, PipePublicationRegistry } from "waffle/adapter/host";
 import {
   createNodeFileInheritedBuffer,
   createNodeFilePendingBuffer,
@@ -24,8 +24,8 @@ import {
   type NodeFileHoldMessage,
   type NodeFileToken,
 } from "./node-process.ts";
-import { drainDiagnostic } from "waffle/browser/diagnostic";
-import { ProcessErrno, ProcessError } from "waffle/proc/types";
+import { drainDiagnostic } from "waffle/adapter/worker";
+import { ProcessErrno, ProcessError } from "waffle/adapter/host";
 
 export const nodeExecutables = ["/bin/bun", "/bin/node", "/bin/nodejs"] as const;
 export type NodeEngineModules = Partial<Record<import("../../src/engine-kind.ts").PairedEngine, WebAssembly.Module>>;

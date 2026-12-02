@@ -1,7 +1,8 @@
 import { createBunExecutor, type RunRequest } from "../../src/bun-executor";
-import { createFilesystemIdentity } from "waffle/fs/protocol";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { WorkerProcessClient, workerProcessState } from "waffle/proc/worker-client";
+import { createFilesystemIdentity } from "waffle/adapter/host";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { workerProcessState } from "waffle/adapter/host";
 import { attachTerminalOutput } from "../../../node_modules/waffle/browser/terminal-output";
 
 function reportEnvironment(data: RunRequest, env: Record<string, string>) {

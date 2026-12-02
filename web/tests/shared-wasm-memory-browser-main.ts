@@ -1,6 +1,6 @@
 // Real shared-group guest on the production Browser host: startRun, Waffle's broker and worker.
 import { createRuntime } from "waffle";
-import { BrowserProcessBroker } from "waffle/browser/process-broker";
+import { BrowserProcessBroker } from "waffle/adapter/host";
 import { prepareProgram } from "../../src/assets.ts";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { startRun } from "../src/runner";
@@ -36,7 +36,18 @@ interface MemberWatch { sample(): void; settled(): Promise<void>; ended(): reado
 
 /** Every production worker's lock name, and the fixture tag once the page has matched it to a member. */
 const hostStacks: unknown[] = [];
-const agents = new WeakMap<Worker, { readonly id: string; tag?: string }>();
+const agents = new WeakMap<Worker, { readonly id: string; tag?: string; pid?: number }>();
+const workersByPid = new Map<number, Worker>();
+
+function launchedPid(data: unknown): number | undefined {
+  const payload = Array.isArray(data) ? data[0] : data;
+  if (!payload || typeof payload !== "object") return undefined;
+  const observation =
+    ("observation" in payload && payload.observation)
+    || ("runtimeProcess" in payload && payload.runtimeProcess);
+  if (!observation || typeof observation !== "object" || !("pid" in observation)) return undefined;
+  return typeof observation.pid === "number" ? observation.pid : undefined;
+}
 
 /** Names each worker for its agent lock, and can refuse one member's native stop. */
 function installAgentWorkers(): void {
@@ -55,17 +66,27 @@ function installAgentWorkers(): void {
       });
     }
     override postMessage(data: unknown, options: Transferable[] | StructuredSerializeOptions = []): void {
-      const captured = captureLaunch(this, agents.get(this)!.id, data);
+      const pid = launchedPid(data);
+      const agent = agents.get(this)!;
+      if (pid !== undefined) {
+        agent.pid = pid;
+        workersByPid.set(pid, this);
+      }
+      const captured = captureLaunch(this, agent.id, data);
       if (Array.isArray(options)) super.postMessage(captured, options);
       else super.postMessage(captured, options);
     }
     override terminate(): void {
       captureStop(this, "native-terminate-entered");
-      if (agents.get(this)?.tag?.startsWith(FAIL_STOP)) {
+      const agent = agents.get(this);
+      if (agent?.tag?.startsWith(FAIL_STOP)) {
         captureStop(this, "injected-native-terminate-failure");
         throw new Error("injected native terminate failure");
       }
       super.terminate();
+      if (agent?.pid !== undefined && workersByPid.get(agent.pid) === this) {
+        workersByPid.delete(agent.pid);
+      }
       captureStop(this, "native-terminate-returned");
     }
   };
@@ -120,9 +141,17 @@ function watchMembers(runtime: ReturnType<typeof createRuntime>, processes: Awai
   const delays: Record<string, number> = {};
   let querying = false;
   const encoder = new TextEncoder();
-  // The broker creates its group table at the first admission.
-  const groups = () => Reflect.get(broker() ?? {}, "groups") as GroupOwners | undefined;
-  const children = () => Reflect.get(broker() ?? {}, "children") as Map<number, BrokerChild> | undefined;
+  // The broker creates its group table at the first admission on `membership` (Waffle v4).
+  const groups = () => {
+    const current = broker();
+    const membership = current ? (Reflect.get(current, "membership") as object | undefined) : undefined;
+    return membership ? (Reflect.get(membership, "groups") as GroupOwners | undefined) : undefined;
+  };
+  const children = () => {
+    const current = broker();
+    const images = current ? (Reflect.get(current, "images") as object | undefined) : undefined;
+    return images ? (Reflect.get(images, "children") as Map<number, BrokerChild> | undefined) : undefined;
+  };
   const tagOf = (pid: number) => children()?.get(pid)?.context?.request?.argv?.find(value => value.startsWith(MEMBER_TAG))?.slice(MEMBER_TAG.length);
   let writes = Promise.resolve();
   const publish = (path: string, text: string) => {
@@ -139,7 +168,8 @@ function watchMembers(runtime: ReturnType<typeof createRuntime>, processes: Awai
   };
   const bindAgent = (pid: number, tag: string) => {
     if (tag.startsWith(UNARMED) || !navigator.locks) return refuseObserver(tag);
-    const agent = agents.get(children()?.get(pid)?.worker as Worker);
+    const worker = workersByPid.get(pid);
+    const agent = worker ? agents.get(worker) : undefined;
     if (!agent || agentOf.has(tag)) return;
     agent.tag = tag;
     agentOf.set(tag, agent.id);
@@ -238,7 +268,7 @@ async function run() {
   const entry = query.get("entry") ?? "browser-guest.ts";
   const fixture = query.has("oxc") ? "/" : FIXTURE;
   const runtime = createRuntime({
-    filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", location.href) },
+    filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) },
     memoryGroups: BUN_MEMORY_GROUP_POLICY,
   });
   await installFixtureTree(runtime.filesystem, fixture, entries, path => bytes(fixtureFileUrl(path)));

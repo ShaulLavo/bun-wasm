@@ -2,7 +2,7 @@ import { createMemoryChannel, createMemoryPublisher, memoryChannelReady, readMem
 import { programCoreMemoryLimits, type CoreMemoryLimits } from "../../src/program-memory.ts";
 import { isPairedEngine, type Engine } from "../../src/engine-kind.js";
 import type { ProcessService } from "waffle";
-import type { ProcessExit } from "waffle/proc/types";
+import type { ProcessExit } from "waffle/adapter/host";
 import { copyLaunchFailure, type LaunchFailureFact } from "./launch-failure.js";
 export type TelemetryEngine = Engine;
 export interface FailedAllocation { bytes: number | null; category: string }

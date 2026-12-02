@@ -1,7 +1,7 @@
-import type { Descriptor, DescriptorTable } from "waffle/core/descriptors";
-import type { WorkerBindingsContext, WorkerExecutionContext, WorkerSetupContext } from "waffle/browser/worker";
-import { controlLoad } from "waffle/proc/control";
-import { SignalDisposition } from "waffle/proc/signals";
+import type { Descriptor, DescriptorTable } from "waffle/adapter/worker";
+import type { WorkerBindingsContext, WorkerExecutionContext, WorkerSetupContext } from "waffle/adapter/worker";
+import { controlLoad } from "waffle/adapter/host";
+import { SignalDisposition } from "waffle/adapter/host";
 import { parsePackagePlan, type PackagePlan } from "./package-continuation-plan.js";
 
 export const PACKAGE_CONTINUATION = "/.bun-wasm/package-continuation";

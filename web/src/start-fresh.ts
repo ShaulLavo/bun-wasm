@@ -1,4 +1,4 @@
-import { deleteWorkspace, openIdleWorkspace } from "waffle";
+import { deleteUnreadableWorkspace } from "waffle/workspaces";
 import { acquireLockHandle, presenceLockName } from "./workspace-claims";
 
 /** Shown when another tab still holds the workspace; Waffle then deletes nothing. */
@@ -49,20 +49,72 @@ function codes(error: unknown): string[] {
   return found;
 }
 
-const waffle = { open: openIdleWorkspace, remove: deleteWorkspace };
+const waffle = { removeUnreadable: deleteUnreadableWorkspace };
+
+export const DEFAULT_QUEUED_DELETION_TIMEOUT_MS = 1_500;
 
 export interface StartFreshOptions {
   /** Optional custom Web Locks manager for deterministic tests. */
   locks?: Pick<LockManager, "request">;
   /** Set false to bypass presenceLock (only for non-WebLocks legacy tests). Default true when navigator.locks exists. */
   usePresenceLock?: boolean;
+  /** Maximum time to wait for a browser-blocked IndexedDB deletion before reporting busy. */
+  queuedDeletionTimeoutMs?: number;
+}
+
+function raceQueuedTimeout(
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  onDetach: () => void,
+): { promise: Promise<"busy">; cancel(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const promise = new Promise<"busy">((resolve, reject) => {
+    timer = setTimeout(() => {
+      onDetach();
+      resolve("busy");
+    }, timeoutMs);
+    if (!signal) return;
+    onAbort = () => {
+      onDetach();
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const cancel = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  };
+  return { promise, cancel };
+}
+
+export async function settleQueuedDeletion<T extends "deleted" | "missing">(
+  settled: Promise<T>,
+  timeoutMs = DEFAULT_QUEUED_DELETION_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<T | "busy"> {
+  if (signal?.aborted) {
+    void settled.catch(() => {});
+    throw signal.reason;
+  }
+  let detached = false;
+  const waiter = raceQueuedTimeout(timeoutMs, signal, () => {
+    detached = true;
+  });
+  try {
+    return await Promise.race([settled, waiter.promise]);
+  } finally {
+    waiter.cancel();
+    if (detached) void settled.catch(() => {});
+  }
 }
 
 /**
- * Deletes the named fast-mode workspace, but only while it still cannot be opened, so the page
- * can open it fresh. Disposes the failed runtime first (releasing its own shared presenceLock),
- * then acquires `presenceLock` exclusively (`ifAvailable: true`) continuously across BOTH
- * `openIdleWorkspace` (`INVALID_VFS_FORMAT`) AND `deleteWorkspace` to prevent TOCTOU races.
+ * Deletes the named fast-mode IndexedDB workspace, but only while Waffle still finds it
+ * unreadable (`INVALID_VFS_FORMAT`), so the page can open it fresh. Disposes the failed
+ * runtime first (releasing its own shared `presenceLock`), then acquires `presenceLock`
+ * exclusively (`ifAvailable: true`) across `deleteUnreadableWorkspace` (which atomically
+ * re-validates and deletes IndexedDB only, avoiding OPFS root inspection in ephemeral WebKit).
  */
 export async function startFresh(
   dispose: (() => Promise<unknown>) | undefined,
@@ -86,15 +138,10 @@ export async function startFresh(
   }
 
   try {
-    const selection = { mode: "fast", name } as const;
-    let opened: Awaited<ReturnType<typeof openIdleWorkspace>>;
-    try { opened = await storage.open(selection); } catch (error) {
-      if (!codes(error).includes("INVALID_VFS_FORMAT")) throw error;
-      return await storage.remove(selection);
-    }
-    if (typeof opened === "string") return opened;
-    await opened.close();
-    return "readable";
+    const queuedTimeoutMs = options.queuedDeletionTimeoutMs ?? DEFAULT_QUEUED_DELETION_TIMEOUT_MS;
+    const removed = await storage.removeUnreadable({ mode: "fast", name });
+    if (typeof removed === "object") return await settleQueuedDeletion(removed.settled, queuedTimeoutMs);
+    return removed;
   } finally {
     presenceHandle?.release();
   }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MemFS } from "waffle/fs/memory";
+import { MemFS } from "waffle/adapter/worker";
 import { clearEarlyStaging } from "../src/install-staging";
 
 test("boot clears every early-install staging directory in /tmp and nothing else", async () => {

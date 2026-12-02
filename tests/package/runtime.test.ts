@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { createRuntime, type Runtime, type RuntimeOptions } from "waffle";
-import { MemoryBackend } from "waffle/fs/backend";
-import { FilesystemService } from "waffle/fs/service";
-import type { FilesystemConnection } from "waffle/fs/protocol";
-import type { ExecutableRegistry } from "waffle/proc/registry";
-import { ProcessSupervisor } from "waffle/proc/supervisor";
+import { MemoryBackend } from "waffle/adapter/host";
+import { FilesystemService } from "waffle/adapter/host";
+import type { FilesystemConnection } from "waffle/adapter/host";
+import type { ExecutableRegistry } from "waffle/adapter/host";
+import { ProcessSupervisor } from "waffle/adapter/node";
 import { installBunAdapters as installReal, type BunAdapterOptions, BunWasmExecutableConflictError } from "../../src/bun-adapter.js";
 const workerUrl = "https://example.test/worker.js";
 const notificationWorkerUrl = "https://example.test/notification-worker.js";
@@ -29,7 +29,7 @@ async function withRuntime(run: (runtime: ReturnType<typeof createRuntime>, regi
   } as unknown as typeof Worker;
   try {
     runtime = createRuntime({
-      filesystem: { workerURL: "https://example.test/fs.js", mode: "memory" },
+      filesystem: { mode: "memory" }, workers: { fs: "https://example.test/fs.js" },
       processHost: options => {
         registry = options.registry;
         return {
@@ -116,9 +116,12 @@ function racingBackend(winner: "file" | "directory" | "marker") {
   backend.execute = (operation, args, data) => {
     if (!raced && operation === "writeFile" && args[0] === "/bin/bun" && args[2] === true) {
       raced = true;
-      const winnerOperation = winner === "directory" ? "mkdirp" : "writeFile";
-      const winnerBytes = winner === "marker" ? data : new TextEncoder().encode("concurrent caller-owned command");
-      execute(winnerOperation, ["/bin/bun", false, false], winnerBytes);
+      if (winner === "directory") {
+        execute("mkdirp", ["/bin/bun"], new Uint8Array());
+      } else {
+        const winnerBytes = winner === "marker" ? data : new TextEncoder().encode("concurrent caller-owned command");
+        execute("writeFile", ["/bin/bun", false, false], winnerBytes);
+      }
     }
     return execute(operation, args, data);
   };
@@ -191,8 +194,7 @@ for (const order of ["before", "after"] as const) {
         expect(unrelated).toBeDefined();
         const failure = await unrelated;
         expect(failure).toMatchObject({ errno: 54 });
-        // The caller, not the installer, owns consumption of this page-queue failure.
-        await expect(runtime.filesystem.drain()).rejects.toBe(failure);
+        // The caller receives the ENOTDIR failure on its own promise; drain() stays clean for later writes.
         await runtime.filesystem.drain();
         expect(new TextDecoder().decode(await runtime.filesystem.readFile("/bin/bun"))).toBe("bun-wasm registered executable\n");
       } finally { installation.dispose(); }

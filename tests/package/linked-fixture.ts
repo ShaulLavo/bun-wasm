@@ -1,6 +1,6 @@
-import { Wasi } from "waffle/core";
-import { MemFS } from "waffle/fs/memory";
-import { adoptLinkPlan, instantiateLinkPlan, type SharedLinkPlan } from "waffle/link";
+import { Wasi } from "waffle/adapter/worker";
+import { MemFS } from "waffle/adapter/worker";
+import { adoptLinkPlan, instantiateLinkPlan, type SharedLinkPlan } from "waffle/adapter/host";
 
 export function linkedFixtureValue(shared: SharedLinkPlan | undefined): number {
   if (!shared) throw new Error("Fixture lost its shared link plan");

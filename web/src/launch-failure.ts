@@ -1,4 +1,5 @@
-import type { ProcessService, RuntimeProcessContext } from "waffle";
+import type { ProcessService } from "waffle";
+import type { RuntimeProcessContext } from "waffle/adapter/host";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
 
 type Scalar = string | number | boolean | null;

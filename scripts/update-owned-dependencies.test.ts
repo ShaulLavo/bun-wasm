@@ -44,17 +44,16 @@ function sha256Hex(bytes: Uint8Array): string {
 
 function manifests(runtime: string, relay: string, programs: string, bashUrl: string) {
   const waffle = `npm:@waffle-os/runtime@${runtime}`;
-  const base = `${waffleDownload}/programs-v${programs}/waffle-base-${programs}.tgz`;
   return {
     "package.json": {
-      devDependencies: { "@waffle-os/runtime": runtime, waffle, "@waffle-os/relay": relay },
-      peerDependencies: { "waffle-base": base, "@waffle-os/relay": relay },
+      devDependencies: { "@waffle-os/runtime": runtime, waffle, "@waffle-os/base": programs, "@waffle-os/relay": relay },
+      peerDependencies: { "@waffle-os/base": programs, "@waffle-os/relay": relay },
     },
     "web/package.json": {
-      dependencies: { "@waffle-os/runtime": runtime, waffle, "waffle-base": base, "@waffle-os/relay": relay, "bash-web": bashUrl },
+      dependencies: { "@waffle-os/runtime": runtime, waffle, "@waffle-os/base": programs, "@waffle-os/relay": relay, "bash-web": bashUrl },
     },
     "sandbox/package.json": {
-      dependencies: { waffle, "waffle-base": base, "bash-web": bashUrl },
+      dependencies: { waffle, "@waffle-os/base": programs, "bash-web": bashUrl },
     },
   };
 }

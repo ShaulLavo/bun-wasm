@@ -1,13 +1,15 @@
-import type { ControlCells } from "waffle/proc/control";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { FilesystemClient, createProcessFilesystemIdentity, type FilesystemIdentity } from "waffle/fs";
-import { ProcessABI } from "waffle/proc/abi";
-import { readOutcome, type OutcomeWord } from "waffle/proc/outcome";
-import { createWorkerProcessTransport, WorkerProcessClient, workerProcessState } from "waffle/proc/worker-client";
-import { attachPipePublicationRegistry, type PipePublicationRegistryHandle } from "waffle/proc/pipes";
-import { createRuntimeTerminalCodec } from "waffle/browser/runtime-terminals";
+import type { ControlCells } from "waffle/adapter/host";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { FilesystemClient, createProcessFilesystemIdentity, type FilesystemIdentity } from "waffle/adapter/host";
+import { ProcessABI } from "waffle/adapter/worker";
+import { readOutcome, type OutcomeWord } from "waffle/adapter/host";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { attachPipePublicationRegistry } from "waffle/adapter/worker";
+import { type PipePublicationRegistryHandle } from "waffle/adapter/host";
+import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
 import { bunLauncher, preview1Launcher } from "../src/bun-launcher";
-import type { ProcessExit } from "waffle/proc";
+import type { ProcessExit } from "waffle/adapter/host";
 import type { Runtime, ProcessService } from "waffle";
 import type { Engine } from "../src/bun-executor";
 

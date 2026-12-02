@@ -13,7 +13,7 @@ const wasm = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
 const brotli = brotliCompressSync(wasm);
 const gzip = gzipSync(wasm);
 const rawOnly = Buffer.concat([wasm, Buffer.from([0, 0x80, 0x80, 0x08]), Buffer.alloc(128 * 1024)]);
-const program = "/programs/base/waffle-coreutils/dist/ls.wasm";
+const program = "/programs/base/coreutils/dist/ls.wasm";
 // The bash-web shell guest sits directly under programs/, outside Waffle's base families.
 const shell = Buffer.concat([wasm, Buffer.from([0, 0x80, 0x80, 0x04]), Buffer.alloc(64 * 1024, 7)]);
 const shellBrotli = brotliCompressSync(shell);

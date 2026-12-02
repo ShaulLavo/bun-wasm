@@ -1,13 +1,13 @@
 import { workerControlFixture } from "./worker-control-fixture.ts";
 import { afterAll, expect, mock, spyOn, test } from "bun:test";
-import { createFilesystemConnection, revokeFilesystem } from "waffle/fs";
-import { controlAdd, controlLoad } from "waffle/proc/control";
-import { WasiExit, type Wasi } from "waffle/core";
-import { claimOutcome, readOutcome } from "waffle/proc/outcome";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/proc/worker-client";
-import { bootstrap, type RuntimeWorkerHost, type WorkerSetupContext } from "waffle/browser/worker";
-import { createRing } from "waffle/browser/net/ring";
-import { createNotificationBridge } from "waffle/browser/notification-relay";
+import { createFilesystemConnection, revokeFilesystem } from "waffle/adapter/worker";
+import { controlAdd, controlLoad } from "waffle/adapter/worker";
+import { WasiExit, type Wasi } from "waffle/adapter/worker";
+import { claimOutcome, readOutcome } from "waffle/adapter/worker";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
+import { bootstrap, type RuntimeWorkerHost, type WorkerSetupContext } from "waffle/adapter/worker";
+import { createRing } from "waffle/adapter/net";
+import { createNotificationBridge } from "waffle/adapter/host";
 import { DefaultSignal } from "../src/default-signal";
 import type { BunExecutorHost, RunRequest, WorkerMessage } from "../src/bun-executor";
 import { earlyInstance, type EarlyInstance } from "../src/early-instance";
@@ -23,14 +23,16 @@ import { beginMemorySnapshot, endMemorySnapshot } from "../src/memory-telemetry.
 // an injected host and a hand-assembled guest; only the browser engine host is replaced.
 const actualEngineHost = { ...await import("../src/engine-host.js") };
 const actualTrampoline = { ...await import("../src/net/trampoline") };
-const actualControl = { ...await import("waffle/proc/control") };
-const actualLink = { ...await import("waffle/link") };
+const controlModulePath = new URL("../proc/control.ts", import.meta.resolve("waffle/adapter/worker")).pathname;
+const linkModulePath = new URL("../link/index.ts", import.meta.resolve("waffle/adapter/host")).pathname;
+const actualControl = { ...await import(controlModulePath) } as typeof import("waffle/adapter/worker");
+const actualLink = { ...await import(linkModulePath) } as typeof import("waffle/adapter/host");
 let linkedFinishFailure: Error | undefined;
 let linkedInitializationFailure: Error | undefined;
 let linkedAllocatorCore: WebAssembly.Instance | undefined;
 let linkedDisposals = 0;
 let linkedSideReads = 0;
-mock.module("waffle/link", () => ({ ...actualLink, instantiateLinkPlan(...args: Parameters<typeof actualLink.instantiateLinkPlan>) {
+mock.module(linkModulePath, () => ({ ...actualLink, instantiateLinkPlan(...args: Parameters<typeof actualLink.instantiateLinkPlan>) {
   const group = actualLink.instantiateLinkPlan(...args);
   return { ...group, entry: linkedAllocatorCore ?? group.entry,
     libraries: linkedAllocatorCore ? group.libraries.map(library => ({ ...library, instance: { exports: {
@@ -47,7 +49,7 @@ mock.module("waffle/link", () => ({ ...actualLink, instantiateLinkPlan(...args: 
 // Test-only observation of Waffle's existing exported wait boundary. Production captures
 // Atomics.wait before guest code runs; changing that global must not affect it.
 let observeWait: typeof actualControl.controlWait | undefined;
-mock.module("waffle/proc/control", () => ({ ...actualControl,
+mock.module(controlModulePath, () => ({ ...actualControl,
   controlWait: (...args: Parameters<typeof actualControl.controlWait>) =>
     (observeWait ?? actualControl.controlWait)(...args),
 }));
@@ -59,7 +61,7 @@ const startEngineHost = mock(async (_options: Record<string, unknown>): Promise<
 mock.module("../src/engine-host.js", () => ({ startEngineHost }));
 const { createBunExecutor } = await import("../src/bun-executor");
 // Module mocks are process-wide in `bun test`: leave the real engine host for the other files.
-afterAll(() => { mock.module("../src/engine-host.js", () => actualEngineHost); mock.module("../src/net/trampoline", () => actualTrampoline); mock.module("waffle/proc/control", () => actualControl); mock.module("waffle/link", () => actualLink); });
+afterAll(() => { mock.module("../src/engine-host.js", () => actualEngineHost); mock.module("../src/net/trampoline", () => actualTrampoline); mock.module(controlModulePath, () => actualControl); mock.module(linkModulePath, () => actualLink); });
 
 async function run(options: Partial<Pick<RunRequest, "engine" | "adapter" | "slots" | "env" | "net" | "memoryTelemetry">> & { ready?: number; fetched?: string[]; onFetch?(): void; early?: "request" | "other" } = {}) {
   const connection = createFilesystemConnection();
@@ -679,7 +681,7 @@ for (const kind of ["quickjs", "jsc"] as const) test(`${kind} executor initializ
     args: ["bun"], env: {}, filesystem: connection.client, trace: false, net: null, slots: "off" };
   const host: BunExecutorHost & RuntimeWorkerHost = { crossOriginIsolated: true, location: { href: "https://example.test/worker.js" },
     postMessage(message) { messages.push(message); }, async fetch() { throw new Error("unexpected fetch"); } };
-  const { adoptLinkPlan } = await import("waffle/link");
+  const { adoptLinkPlan } = await import("waffle/adapter/host");
   if (!request.linkPlan) throw new Error("fixture link plan missing");
   const local = adoptLinkPlan(request.linkPlan);
   const executor = createBunExecutor(request, host);

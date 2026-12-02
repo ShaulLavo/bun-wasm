@@ -1,12 +1,13 @@
-import { DescriptorTable } from "waffle/core/descriptors";
-import { createWorkerProcessTransport, WorkerProcessClient, type WorkerProcessTransport } from "waffle/proc/worker-client";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { createWorkerProcessTransport } from "waffle/adapter/host";
+import { WorkerProcessClient, type WorkerProcessTransport } from "waffle/adapter/worker";
 
 // The package binding and its bootstrap must consume the same installed Waffle peer.
-export { bootstrap } from "waffle/browser/worker";
-export { createFilesystemConnection } from "waffle/fs";
-export { controlLoad } from "waffle/proc/control";
+export { bootstrap } from "waffle/adapter/worker";
+export { createFilesystemConnection } from "waffle/adapter/worker";
+export { controlLoad } from "waffle/adapter/worker";
 export const { ProcessReplaced }: { ProcessReplaced: new (message: string) => Error } =
-  await import(new URL("../proc/exec.js", import.meta.resolve("waffle/browser/worker")).href);
+  await import(new URL("../proc/exec.js", import.meta.resolve("waffle/adapter/worker")).href);
 
 export function childTransport(): WorkerProcessTransport {
   const root = createWorkerProcessTransport({ pid: 1, job: 1 });

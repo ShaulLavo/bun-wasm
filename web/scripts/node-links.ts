@@ -14,11 +14,13 @@ import { accessSync, constants, lstatSync, readlinkSync, realpathSync, symlinkSy
 type Preview1 = Record<string, (...args: never[]) => number>;
 type Call = (...args: unknown[]) => number;
 
-const BADF = 8, EXIST = 20, FAULT = 21, ILSEQ = 25, LOOP = 32, NAMETOOLONG = 37, NOENT = 44, NOTDIR = 54, PERM = 63;
+const ACCES = 2, BADF = 8, EXIST = 20, FAULT = 21, ILSEQ = 25, INVAL = 28, LOOP = 32, NAMETOOLONG = 37, NOENT = 44, NOTDIR = 54, PERM = 63, NOTCAPABLE = 76;
 const O_CREAT = 1, O_DIRECTORY = 2, O_EXCL = 4;
-const FD_READ = 1n << 1n, FD_WRITE = 1n << 6n, FD_APPEND = 1;
+const FD_READ = 1n << 1n, FD_WRITE = 1n << 6n, FD_FILESTAT_GET = 1n << 21n, FD_FILESTAT_SET_SIZE = 1n << 22n, FD_APPEND = 1;
+const UVWASI_INHERITING_RIGHTS = (1n << 28n) - 1n;
 const MAX_LINKS = 40;
 const PATH_LIMIT = 32 << 10;
+const VIRTUAL_DIRS = new Set(["dev", "dev/fd", "proc", "proc/self", "proc/self/fd"]);
 const ERRNO: Record<string, number> = {
   EACCES: 2, EBADF: BADF, EBUSY: 10, EEXIST: 20, EINVAL: 28, EIO: 29, EISDIR: 31, ELOOP: LOOP,
   ENAMETOOLONG: NAMETOOLONG, ENOENT: NOENT, ENOSPC: 51, ENOTDIR: NOTDIR, ENOTEMPTY: 55, EPERM: PERM,
@@ -235,7 +237,7 @@ export type NodeRealpath = (fd: number, path: string) => string | number;
 
 /** Inode permission query in the guest namespace from a Node WASI descriptor (Waffle's
  * `runtime_fs.path_permissions_get`, docs/host-abi.md): `[mode, modeSupported, access, accessSupported]` or a WASI errno. */
-export type NodePermissions = (fd: number, path: string) => readonly [number, number, number, number] | number;
+export type NodePermissions = (fd: number, path: string, follow?: boolean) => readonly [number, number, number, number] | number;
 
 export interface NodeOpenedFile {
   host: string;
@@ -243,13 +245,35 @@ export interface NodeOpenedFile {
   ino: bigint;
   readable: boolean;
   writable: boolean;
+  resizable?: boolean;
   append: boolean;
   fdflags: number;
+}
+
+export type CooperativeResolution =
+  | { kind: "alias"; logical: number }
+  | { kind: "null" }
+  | { kind: "inode"; resolved: Resolved; trailingSlash: boolean };
+
+export interface OpenedNodeDescriptor {
+  nodeFd: number;
+  isDirectory: boolean;
 }
 
 export interface NodeLinks {
   realpath: NodeRealpath;
   permissions: NodePermissions;
+  preopenPath(fd: number): string | undefined;
+  resolveCooperative(path: string, follow: boolean, expectedAlias: number | null): CooperativeResolution | number;
+  openResolved(
+    resolved: Resolved,
+    trailingSlash: boolean,
+    dirflags: number,
+    oflags: number,
+    rightsBase: bigint,
+    rightsInheriting: bigint,
+    fdflags: number,
+  ): OpenedNodeDescriptor | number;
   openedFile(fd: number): NodeOpenedFile | undefined;
   fileIo(fd: number, ptr: number, len: number, write: boolean): number;
 }
@@ -259,8 +283,10 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   const namespace = new GuestNamespace(preopens);
   const guest = new Memory(memory);
   const paths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
+  const preopenPaths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
   const files = new Map<number, NodeOpenedFile>();
   const original = wasi as unknown as Record<string, Call>;
+  const rawOpen = original.path_open;
   const rawRead = original.fd_read;
   const rawWrite = original.fd_write;
   const rawFilestat = original.fd_filestat_get;
@@ -289,7 +315,11 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   };
   return {
     realpath: (fd, path) => realpath(namespace, paths, fd, path),
-    permissions: (fd, path) => permissions(namespace, paths, fd, path),
+    permissions: (fd, path, follow = true) => permissions(namespace, paths, fd, path, follow),
+    preopenPath: fd => preopenPaths.get(fd),
+    resolveCooperative: (path, follow, expectedAlias) => resolveCooperativePath(namespace, path, follow, expectedAlias),
+    openResolved: (resolved, trailingSlash, dirflags, oflags, rightsBase, rightsInheriting, fdflags) =>
+      openResolvedInode(namespace, guest, paths, files, rawOpen, rawFilestat, resolved, trailingSlash, dirflags, oflags, rightsBase, rightsInheriting, fdflags),
     openedFile: fd => files.get(fd),
     fileIo: (fd, ptr, len, write) => ioDescriptor(guest, write ? rawWrite : rawRead, fd, ptr, len),
   };
@@ -329,15 +359,17 @@ function permissions(
   paths: Map<number, string>,
   fd: number,
   path: string,
+  follow: boolean,
 ): readonly [number, number, number, number] | number {
   const start = paths.get(fd);
   if (start === undefined) return BADF;
   if (namespace.kind(joinGuest(start, ".")).kind !== "directory") return NOTDIR;
-  const resolved = namespace.resolve(start, path, true);
+  const resolved = namespace.resolve(start, path, follow || namesDirectory(path), true);
   if (typeof resolved === "number") return resolved;
   const host = resolved.relative === "." ? resolved.mount.host : `${resolved.mount.host}/${resolved.relative}`;
   let stat;
   try { stat = lstatSync(host); } catch (error) { return errnoOf(error); }
+  if (stat.isSymbolicLink()) return [stat.mode & 0o7777, 0o7777, 0, 0] as const;
   const isDir = stat.isDirectory();
   const readBit = canAccess(host, constants.R_OK) ? 4 : 0;
   const writeBit = canAccess(host, constants.W_OK) ? 2 : 0;
@@ -409,24 +441,21 @@ function fileIdentity(
 }
 
 function recordOpenedFile(
-  guest: Memory,
-  rawFilestat: Call | undefined,
   files: Map<number, NodeOpenedFile>,
   fd: number,
   host: string,
-  out: number,
+  identity: { dev: bigint; ino: bigint; filetype: number } | undefined,
   args: unknown[],
 ): void {
-  if ((Number(args[4]) & O_DIRECTORY) !== 0) return;
+  if (!identity || identity.filetype !== 4) return;
   const rights = BigInt(args[5] as bigint | number);
   const readable = (rights & FD_READ) !== 0n;
   const writable = (rights & FD_WRITE) !== 0n;
-  if (!readable && !writable) return;
-  const identity = fileIdentity(guest, rawFilestat, fd, [[out, 4]]);
-  if (!identity || identity.filetype !== 4) return;
+  const resizable = (rights & FD_FILESTAT_SET_SIZE) !== 0n;
+  if (!readable && !writable && !resizable) return;
   const fdflags = Number(args[7]) & 0b11111;
   const append = writable && (fdflags & FD_APPEND) !== 0;
-  files.set(fd, { host, dev: identity.dev, ino: identity.ino, readable, writable, append, fdflags });
+  files.set(fd, { host, dev: identity.dev, ino: identity.ino, readable, writable, resizable, append, fdflags });
 }
 
 function recordOpen(
@@ -444,8 +473,11 @@ function recordOpen(
   const fd = new DataView(guest.bytes().buffer, out, 4).getUint32(0, true);
   paths.set(fd, opened);
   files.delete(fd);
+  if ((Number(args[4]) & O_DIRECTORY) !== 0) return 0;
   const host = namespace.host(opened);
-  if (host !== undefined) recordOpenedFile(guest, rawFilestat, files, fd, host, out, args);
+  if (host === undefined) return 0;
+  const identity = fileIdentity(guest, rawFilestat, fd, [[out, 4]]);
+  recordOpenedFile(files, fd, host, identity, args);
   return 0;
 }
 
@@ -483,4 +515,352 @@ function createLink(namespace: GuestNamespace, guest: Memory, paths: Map<number,
   if (typeof resolved === "number") return resolved;
   const host = resolved.relative === "." ? resolved.mount.host : `${resolved.mount.host}/${resolved.relative}`;
   try { symlinkSync(target, host); return 0; } catch (error) { return errnoOf(error); }
+}
+
+interface CooperativeParents {
+  dev?: string;
+  devFd?: string;
+  procFd?: string;
+}
+
+interface WalkCursor {
+  guest: string;
+  synthetic: boolean;
+  inoKey?: string;
+}
+
+type CooperativeEndpoint = Exclude<CooperativeResolution, { kind: "inode" }>;
+
+function stdioAlias(name: string): number | undefined {
+  if (name === "stdin") return 0;
+  if (name === "stdout") return 1;
+  if (name === "stderr") return 2;
+  return undefined;
+}
+
+function directLogicalAlias(path: string): number | undefined {
+  const segments = path.split("/");
+  const last = segments[segments.length - 1];
+  if (!last || last === "." || last === "..") return undefined;
+  const normalized = segments.filter(part => part && part !== ".").join("/");
+  if (normalized === `dev/${last}`) return stdioAlias(last);
+  if (normalized === `dev/fd/${last}` || normalized === `proc/self/fd/${last}`) {
+    return /^[0-9]+$/.test(last) ? Number(last) : undefined;
+  }
+  return undefined;
+}
+
+function dirInoKey(namespace: GuestNamespace, guestPath: string): string | undefined {
+  const host = namespace.host(guestPath);
+  if (host === undefined) return undefined;
+  try {
+    const stat = lstatSync(host, { bigint: true, throwIfNoEntry: false });
+    return stat?.isDirectory() ? `${stat.dev}:${stat.ino}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function canSearchGuestDir(namespace: GuestNamespace, guestPath: string): number {
+  if (namespace.kind(guestPath).kind !== "directory") return NOTDIR;
+  const host = namespace.host(guestPath);
+  if (host === undefined) return 0;
+  let stat;
+  try { stat = lstatSync(host, { throwIfNoEntry: false }); } catch (error) { return errnoOf(error); }
+  if (!stat) return 0;
+  if (!stat.isDirectory()) return NOTDIR;
+  return canAccess(host, constants.X_OK) ? 0 : ACCES;
+}
+
+function sameParents(a: CooperativeParents, b: CooperativeParents): boolean {
+  return a.dev === b.dev && a.devFd === b.devFd && a.procFd === b.procFd;
+}
+
+function matchEndpoint(
+  parents: CooperativeParents,
+  parentIno: string | undefined,
+  prefix: string,
+  name: string,
+): CooperativeEndpoint | undefined {
+  if (prefix === "dev" || (parentIno !== undefined && parentIno === parents.dev)) {
+    if (name === "null") return { kind: "null" };
+    const stdio = stdioAlias(name);
+    if (stdio !== undefined) return { kind: "alias", logical: stdio };
+  }
+  const inFdDir = prefix === "dev/fd" || prefix === "proc/self/fd"
+    || (parentIno !== undefined && (parentIno === parents.devFd || parentIno === parents.procFd));
+  if (inFdDir && /^[0-9]+$/.test(name)) return { kind: "alias", logical: Number(name) };
+  return undefined;
+}
+
+function rootCursor(namespace: GuestNamespace): WalkCursor {
+  return { guest: "/", synthetic: false, inoKey: dirInoKey(namespace, "/") };
+}
+
+function stepUpCursor(namespace: GuestNamespace, guestPath: string): WalkCursor {
+  if (guestPath === "/") return rootCursor(namespace);
+  const parent = guestPath.slice(0, guestPath.lastIndexOf("/")) || "/";
+  if (namespace.kind(parent).kind === "directory") {
+    return { guest: parent, synthetic: false, inoKey: dirInoKey(namespace, parent) };
+  }
+  return { guest: parent, synthetic: true };
+}
+
+function hasRemainingSegment(pending: readonly string[], offset: number): boolean {
+  for (let i = offset; i < pending.length; i++) {
+    if (pending[i]) return true;
+  }
+  return false;
+}
+
+function discoverReservedDir(namespace: GuestNamespace, path: string, candidates: CooperativeParents): string | undefined {
+  let current = rootCursor(namespace);
+  let pending = path.split("/");
+  let offset = 0;
+  let expansions = 0;
+  while (offset < pending.length) {
+    const part = pending[offset++]!;
+    if (!part || part === ".") continue;
+    if (part === "..") { current = stepUpCursor(namespace, current.guest); continue; }
+    const prefix = current.guest.slice(1);
+    if (matchEndpoint(candidates, current.inoKey, prefix, part)) return undefined;
+    const nextGuest = current.guest === "/" ? `/${part}` : `${current.guest}/${part}`;
+    const found = current.synthetic ? { kind: "missing" as const } : namespace.kind(nextGuest);
+    if (found.kind === "link") {
+      if (++expansions > MAX_LINKS) return undefined;
+      if (found.target.startsWith("/")) current = rootCursor(namespace);
+      pending = found.target.split("/").concat(pending.slice(offset));
+      offset = 0;
+      continue;
+    }
+    if (found.kind === "directory") {
+      current = { guest: nextGuest, synthetic: false, inoKey: dirInoKey(namespace, nextGuest) };
+      continue;
+    }
+    if (found.kind === "missing" && hasRemainingSegment(pending, offset) && VIRTUAL_DIRS.has(nextGuest.slice(1))) {
+      current = { guest: nextGuest, synthetic: true };
+      continue;
+    }
+    return undefined;
+  }
+  return current.synthetic ? undefined : current.inoKey;
+}
+
+function discoverParents(namespace: GuestNamespace, candidates: CooperativeParents): CooperativeParents {
+  return {
+    dev: discoverReservedDir(namespace, "dev", candidates),
+    devFd: discoverReservedDir(namespace, "dev/fd", candidates),
+    procFd: discoverReservedDir(namespace, "proc/self/fd", candidates),
+  };
+}
+
+function classifyReservedParents(namespace: GuestNamespace): { confirmed: CooperativeParents; ambiguous?: CooperativeParents } {
+  let possible = discoverParents(namespace, {});
+  for (;;) {
+    const confirmed = discoverParents(namespace, possible);
+    if (sameParents(confirmed, possible)) return { confirmed };
+    const remaining = discoverParents(namespace, confirmed);
+    if (sameParents(remaining, possible)) return { confirmed, ambiguous: possible };
+    possible = remaining;
+  }
+}
+
+function finishInode(
+  namespace: GuestNamespace,
+  guestPath: string,
+  trailingSlash: boolean,
+  expectedAlias: number | null,
+): CooperativeResolution | number {
+  if (expectedAlias !== null) return NOTCAPABLE;
+  const found = namespace.mount(guestPath);
+  if (!found) return NOENT;
+  const relative = found.rest || ".";
+  return { kind: "inode", resolved: { mount: found.mount, relative, guest: guestPath }, trailingSlash };
+}
+
+function confirmEndpoint(
+  endpoint: CooperativeEndpoint,
+  hasMore: boolean,
+  trailing: boolean,
+  expandedLink: boolean,
+  direct: number | undefined,
+  expectedAlias: number | null,
+): CooperativeResolution | number {
+  if (hasMore || trailing) return NOTDIR;
+  if (endpoint.kind === "alias") {
+    if (!Number.isSafeInteger(endpoint.logical) || endpoint.logical > 0xffff_ffff) return NOENT;
+    if (expandedLink || endpoint.logical !== direct || endpoint.logical !== expectedAlias) return NOTCAPABLE;
+    return endpoint;
+  }
+  return expectedAlias !== null ? NOTCAPABLE : endpoint;
+}
+
+function resolveCooperativePath(
+  namespace: GuestNamespace,
+  path: string,
+  follow: boolean,
+  expectedAlias: number | null,
+): CooperativeResolution | number {
+  if (!path) return NOENT;
+  const direct = directLogicalAlias(path);
+  const { confirmed, ambiguous } = classifyReservedParents(namespace);
+  let current = rootCursor(namespace);
+  let pending = path.split("/");
+  let offset = 0;
+  let expansions = 0;
+  let expandedLink = false;
+  while (offset < pending.length) {
+    const part = pending[offset++]!;
+    if (!part) continue;
+    if (!current.synthetic) {
+      const searchError = canSearchGuestDir(namespace, current.guest);
+      if (searchError !== 0) return searchError;
+    }
+    if (part === ".") continue;
+    if (part === "..") { current = stepUpCursor(namespace, current.guest); continue; }
+    const prefix = current.guest.slice(1);
+    const hasMore = hasRemainingSegment(pending, offset);
+    const trailing = pending[pending.length - 1] === "";
+    const endpoint = matchEndpoint(confirmed, current.inoKey, prefix, part);
+    if (endpoint) return confirmEndpoint(endpoint, hasMore, trailing, expandedLink, direct, expectedAlias);
+    if (ambiguous && matchEndpoint(ambiguous, current.inoKey, prefix, part)) return NOTCAPABLE;
+    const nextGuest = current.guest === "/" ? `/${part}` : `${current.guest}/${part}`;
+    const found = current.synthetic ? { kind: "missing" as const } : namespace.kind(nextGuest);
+    if (found.kind === "link") {
+      if (!hasMore && !follow) return trailing ? NOTDIR : finishInode(namespace, nextGuest, false, expectedAlias);
+      if (++expansions > MAX_LINKS) return LOOP;
+      expandedLink = true;
+      if (found.target.startsWith("/")) current = rootCursor(namespace);
+      pending = found.target.split("/").concat(pending.slice(offset));
+      offset = 0;
+      continue;
+    }
+    if (found.kind === "directory") {
+      current = { guest: nextGuest, synthetic: false, inoKey: dirInoKey(namespace, nextGuest) };
+      continue;
+    }
+    if (found.kind === "other") return hasMore || trailing ? NOTDIR : finishInode(namespace, nextGuest, false, expectedAlias);
+    if (hasMore && VIRTUAL_DIRS.has(nextGuest.slice(1))) { current = { guest: nextGuest, synthetic: true }; continue; }
+    if (hasMore || current.synthetic) return NOENT;
+    return finishInode(namespace, nextGuest, trailing, expectedAlias);
+  }
+  if (expectedAlias !== null) return NOTCAPABLE;
+  if (current.synthetic) return NOENT;
+  return finishInode(namespace, current.guest, pending[pending.length - 1] === "", null);
+}
+
+function hostFileIdentity(host: string | undefined): { dev: bigint; ino: bigint; filetype: number } | undefined {
+  if (host === undefined) return undefined;
+  let stat;
+  try { stat = lstatSync(host, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; }
+  if (!stat) return undefined;
+  let filetype = 0;
+  if (stat.isDirectory()) filetype = 3;
+  else if (stat.isFile()) filetype = 4;
+  return { dev: stat.dev, ino: stat.ino, filetype };
+}
+
+function recordCooperativeFile(
+  files: Map<number, NodeOpenedFile>,
+  nodeFd: number,
+  host: string | undefined,
+  identity: { dev: bigint; ino: bigint; filetype: number } | undefined,
+  rightsBase: bigint,
+  fdflags: number,
+): void {
+  if (!identity || identity.filetype !== 4 || host === undefined) return;
+  const readable = (rightsBase & FD_READ) !== 0n;
+  const writable = (rightsBase & FD_WRITE) !== 0n;
+  const resizable = (rightsBase & FD_FILESTAT_SET_SIZE) !== 0n;
+  const maskedFlags = fdflags & 0b11111;
+  files.set(nodeFd, {
+    host,
+    dev: identity.dev,
+    ino: identity.ino,
+    readable,
+    writable,
+    resizable,
+    append: writable && (maskedFlags & FD_APPEND) !== 0,
+    fdflags: maskedFlags,
+  });
+}
+
+function openWithInternalStatRight(
+  rawOpen: Call,
+  mountFd: number,
+  dirflags: number,
+  pathPtr: number,
+  pathLen: number,
+  oflags: number,
+  rightsBase: bigint,
+  rightsInheriting: bigint,
+  fdflags: number,
+  outAt: number,
+): number {
+  const maskedBase = rightsBase & UVWASI_INHERITING_RIGHTS;
+  const maskedInheriting = rightsInheriting & UVWASI_INHERITING_RIGHTS;
+  const withStat = (maskedBase | FD_FILESTAT_GET) & UVWASI_INHERITING_RIGHTS;
+  const errno = rawOpen(mountFd, dirflags, pathPtr, pathLen, oflags, withStat, maskedInheriting, fdflags, outAt);
+  if (errno !== NOTCAPABLE || withStat === maskedBase) return errno;
+  return rawOpen(mountFd, dirflags, pathPtr, pathLen, oflags, maskedBase, maskedInheriting, fdflags, outAt);
+}
+
+function openResolvedInode(
+  namespace: GuestNamespace,
+  guest: Memory,
+  paths: Map<number, string>,
+  files: Map<number, NodeOpenedFile>,
+  rawOpen: Call | undefined,
+  rawFilestat: Call | undefined,
+  resolved: Resolved,
+  trailingSlash: boolean,
+  dirflags: number,
+  oflags: number,
+  rightsBase: bigint,
+  rightsInheriting: bigint,
+  fdflags: number,
+): OpenedNodeDescriptor | number {
+  if (!rawOpen) return BADF;
+  const exclusive = (oflags & (O_CREAT | O_EXCL)) === (O_CREAT | O_EXCL);
+  const follow = !exclusive && ((dirflags & 1) !== 0 || trailingSlash);
+  if (!follow) {
+    const refused = namespace.refuseFinal(resolved.guest, exclusive);
+    if (refused !== 0) return refused;
+  }
+  const existing = namespace.kind(resolved.guest);
+  if (existing.kind === "missing") {
+    if ((oflags & O_CREAT) === 0 || trailingSlash) return NOENT;
+    if ((oflags & O_DIRECTORY) !== 0) return INVAL;
+  }
+  const relPath = trailingSlash && resolved.relative !== "." ? `${resolved.relative}/` : resolved.relative;
+  const relLen = encoder.encode(relPath).length;
+  const effectiveDirflags = follow ? (dirflags | 1) : (dirflags & ~1);
+  const host = namespace.host(resolved.guest);
+  const result = guest.scratch<OpenedNodeDescriptor | number>(4, [], outAt => {
+    const errno = guest.borrow([relPath], [[outAt, 4]], ptrs =>
+      openWithInternalStatRight(
+        rawOpen,
+        resolved.mount.fd,
+        effectiveDirflags,
+        ptrs[0]!,
+        relLen,
+        oflags,
+        rightsBase,
+        rightsInheriting,
+        fdflags,
+        outAt,
+      ),
+    );
+    if (errno !== 0) return errno;
+    const nodeFd = new DataView(guest.bytes().buffer, outAt, 4).getUint32(0, true);
+    const rawIdentity = fileIdentity(guest, rawFilestat, nodeFd, [[outAt, 4]]);
+    const isDirectory = rawIdentity
+      ? rawIdentity.filetype === 3
+      : (hostFileIdentity(host)?.filetype === 3 || (oflags & O_DIRECTORY) !== 0);
+    paths.set(nodeFd, resolved.guest);
+    files.delete(nodeFd);
+    if (!isDirectory) recordCooperativeFile(files, nodeFd, host, rawIdentity, rightsBase, fdflags);
+    return { nodeFd, isDirectory };
+  });
+  return result ?? FAULT;
 }

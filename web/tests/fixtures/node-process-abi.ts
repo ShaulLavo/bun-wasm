@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { NodeProcessBroker } from "../../scripts/node-spawn.ts";
 import { createNodeProcess, type NodeWasiImports } from "../../scripts/node-process.ts";
-import { workerProcessState, type WorkerProcessTransport } from "waffle/proc/worker-client";
+import { workerProcessState, type WorkerProcessTransport } from "waffle/adapter/host";
 import { createNodeSignalController } from "../../scripts/node-signals.ts";
-import type { SpawnRequest } from "waffle/proc/types";
-import type { PipePublicationRegistryHandle } from "waffle/proc/pipes";
-import { markStarted } from "waffle/proc/outcome";
+import type { SpawnRequest } from "waffle/adapter/host";
+import type { PipePublicationRegistryHandle } from "waffle/adapter/host";
+import { markStarted } from "waffle/adapter/host";
 
 const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
 if (isMainThread) {

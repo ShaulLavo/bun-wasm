@@ -195,13 +195,13 @@ async function checkInstalledRelease(root: string) {
   await symlink(resolve(import.meta.dir, "../node_modules/waffle"), join(modules, "waffle"), "dir");
   const entries = [join(root, "main.ts"), join(root, "worker.ts")];
   for (const [index, entry] of entries.entries())
-    await Bun.write(entry, `import { createRuntime } from "waffle"; import { createWorkerProcessTransport } from "waffle/proc/worker-client"; import { loadNetworkModule } from "waffle/network"; globalThis.realm${index} = { createRuntime, createWorkerProcessTransport, loadNetworkModule };`);
+    await Bun.write(entry, `import { createRuntime } from "waffle"; import { createWorkerProcessTransport } from "waffle/adapter/host"; import { loadNetworkModule } from "waffle/network"; globalThis.realm${index} = { createRuntime, createWorkerProcessTransport, loadNetworkModule };`);
   const main = entries[0];
   if (!main) throw new Error("Missing main fixture");
   const runtime = resolveRuntimePackage(main);
   expect(runtime.metadata.version).toBe(release.version);
   const metadata = await Bun.file(join(runtime.path, "package.json")).bytes();
-  expect(new Bun.CryptoHasher("sha256").update(metadata).digest("hex")).toBe(release.files["package.json"]);
+  expect(new Bun.CryptoHasher("sha256").update(metadata).digest("hex")).toBe(release.packageManifestSha256);
   for (const key of Object.keys(runtime.metadata.exports)) {
     const specifier = key === "." ? "waffle" : "waffle" + key.slice(1);
     expect(await Bun.file(runtime.source(specifier)).exists()).toBe(true);

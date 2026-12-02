@@ -1,4 +1,4 @@
-import { preview1Executor, type RuntimeWorkerRequest, type WorkerExecutor, type WorkerSetupContext } from "waffle/browser/worker";
+import { preview1Executor, type RuntimeWorkerRequest, type WorkerExecutor, type WorkerSetupContext } from "waffle/adapter/worker";
 import { attachBunTerminal, type BunTerminal } from "./bun-terminal";
 
 /** Base tools such as env must preserve the shell's terminal for their own children. */

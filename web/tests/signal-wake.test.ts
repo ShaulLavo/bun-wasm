@@ -2,9 +2,9 @@ import { createNotifyObserver } from "./notify-observer";
 import { processRuntimeFixture } from "./process-runtime-fixture";
 import { expect, spyOn, test } from "bun:test";
 import { Worker } from "node:worker_threads";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/fs";
-import { setSignalDisposition, SIGNAL_PENDING } from "waffle/proc/signals";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/proc/worker-client";
+import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { setSignalDisposition, SIGNAL_PENDING } from "waffle/adapter/host";
+import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import type { SharedFilesystem } from "../src/shared-fs";
 

@@ -2,18 +2,19 @@ import { expect, test } from "bun:test";
 import { realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createRuntime, type Runtime } from "waffle";
-import { basePrograms } from "waffle-base";
-import { DescriptorTable, type Stream } from "waffle/core/descriptors";
+import { basePrograms } from "@waffle-os/base";
+import { DescriptorTable, type Stream } from "waffle/adapter/worker";
 import { RIGHT_FD_WRITE, RIGHT_POLL_FD_READWRITE } from "../node_modules/waffle/core/rights";
-import { createWorkerProcessTransport, WorkerProcessClient, type WorkerProcessMessage } from "waffle/proc/worker-client";
-import { createRuntimeTerminalCodec } from "waffle/browser/runtime-terminals";
-import { createWorkerPipeCodec } from "waffle/proc/worker-pipes";
+import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
+import { createWorkerPipeCodec } from "waffle/adapter/worker";
 import { BrowserPrograms } from "../src/browser-programs";
 import { assertExactHostInterface, packageHostInterface, waffleRuntimeName, waffleRuntimePin } from "../../scripts/waffle-release-inputs";
 import { assertWafflePeer } from "../../tests/shell-product/waffle-stage";
 
 const urls = {
-  worker: new URL(import.meta.resolve("waffle/browser/preview1-worker")),
+  worker: new URL(import.meta.resolve("waffle/workers/preview1")),
   shellWorker: new URL("https://example.test/shell-worker.js"),
   shell: new URL("https://example.test/programs/shell-engine.wasm"),
 };
@@ -109,7 +110,7 @@ async function withPrograms(run: (runtime: Runtime, programs: BrowserPrograms, f
   let runtime: Runtime | undefined;
   let programs: BrowserPrograms | undefined;
   try {
-    runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL(import.meta.resolve("waffle/browser/fs-worker")) } });
+    runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
     programs = new BrowserPrograms(runtime, urls);
     await run(runtime, programs, fetches);
   }
@@ -125,7 +126,7 @@ test("one app install publishes PATH metadata without guest downloads; which and
     expect(programs.ready()).toBe(first);
     const installed = await first;
     expect(installed.path).toBe("/usr/local/bin:/usr/bin:/bin");
-    expect(basePrograms).toHaveLength(25);
+    expect(basePrograms).toHaveLength(35);
     for (const program of basePrograms) expect((await runtime.filesystem.lookup(program.path))?.kind).toBe("file");
     expect(fetches).toEqual([]);
     const root = await consumerRoot(runtime);
@@ -188,10 +189,10 @@ test("closing during installation removes its markers and refuses a late ready r
 test("base families, Bash, Bun and relay resolve one physical Waffle package", async () => {
   const expected = waffleRuntimePin;
   const physical = await physicalRuntime("waffle");
-  const baseEntry = Bun.resolveSync("waffle-base", import.meta.dir);
+  const baseEntry = Bun.resolveSync("@waffle-os/base", import.meta.dir);
   const baseRoot = await packageRoot(baseEntry);
-  await assertPackageRuntime("waffle-base", import.meta.dir, physical, expected);
-  for (const name of ["waffle-coreutils", "waffle-findutils", "waffle-grep", "waffle-ripgrep", "waffle-sed"])
+  await assertPackageRuntime("@waffle-os/base", import.meta.dir, physical, expected);
+  for (const name of ["@waffle-os/coreutils", "@waffle-os/findutils", "@waffle-os/grep", "@waffle-os/ripgrep", "@waffle-os/sed"])
     await assertPackageRuntime(name, join(baseRoot, "package.json"), physical, expected);
   await assertPackageRuntime("bash-web", import.meta.dir, physical, expected);
   expect(await physicalRuntime("@waffle-os/relay", import.meta.dir, waffleRuntimeName)).toBe(physical);
@@ -200,10 +201,11 @@ test("base families, Bash, Bun and relay resolve one physical Waffle package", a
 async function assertPackageRuntime(name: string, scope: string, physical: string, expectedPeer: string) {
   const root = await packageRoot(Bun.resolveSync(name, scope));
   const metadata: unknown = await Bun.file(join(root, "package.json")).json();
-  expect(await physicalRuntime(name, scope)).toBe(physical);
+  expect(await physicalRuntime(name, scope, waffleRuntimeName)).toBe(physical);
   const runtime = packageHostInterface(await Bun.file(physical).json(), physical);
   assertExactHostInterface(packageHostInterface(metadata, name), runtime, name);
-  assertWafflePeer(metadata && typeof metadata === "object" ? Reflect.get(Reflect.get(metadata, "peerDependencies") ?? {}, "waffle") : undefined, expectedPeer, name);
+  const peers = metadata && typeof metadata === "object" ? Reflect.get(metadata, "peerDependencies") : undefined;
+  assertWafflePeer(peers && typeof peers === "object" ? Reflect.get(peers, waffleRuntimeName) : undefined, expectedPeer, name);
 }
 
 

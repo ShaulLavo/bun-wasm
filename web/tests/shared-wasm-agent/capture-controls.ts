@@ -1,4 +1,4 @@
-import type { WorkerExecutor, WorkerSetupContext } from "waffle/browser/worker";
+import type { WorkerExecutor, WorkerSetupContext } from "waffle/adapter/worker";
 import type { CapturedRequest, CaptureWriter } from "./capture";
 
 /** Executed in the selected engine's real worker, before that control's guest starts. */

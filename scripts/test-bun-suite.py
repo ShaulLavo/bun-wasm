@@ -34,6 +34,7 @@ class ProvenanceTests(unittest.TestCase):
             "proc/identity.ts": "export const identity = 1;\n",
             "interrupt/index.ts": "export const interrupt = 1;\n",
             "browser/worker.ts": "export const worker = 1;\n",
+            "dist/adapter/node.js": "export const node = 1;\n",
             "dist/core/index.js": "export const core = 1;\n",
             "dist/fs/backend.js": "export const backend = 1;\n",
             "dist/fallback.js": "export const fallback = 1;\n",
@@ -47,7 +48,7 @@ class ProvenanceTests(unittest.TestCase):
             path.write_text(text)
         (self.package / "package.json").write_text(json.dumps({
             "name": "@waffle-os/runtime", "version": "0.0.19", "type": "module",
-            "exports": {"./core": {"bun": "./core/index.ts", "import": "./dist/core/index.js", "default": "./dist/fallback.js"}},
+            "exports": {"./adapter/node": {"bun": "./adapter/node.ts", "import": "./dist/adapter/node.js", "default": "./dist/fallback.js"}},
         }))
         installed = self.root / "web/node_modules/waffle"
         installed.parent.mkdir(parents=True)
@@ -76,7 +77,7 @@ class ProvenanceTests(unittest.TestCase):
         runtime = meta["runtime_package"]
         self.assertEqual(runtime["name"], "@waffle-os/runtime")
         self.assertEqual(runtime["version"], "0.0.19")
-        self.assertEqual(runtime["node_entry"], "dist/core/index.js")
+        self.assertEqual(runtime["node_entry"], "dist/adapter/node.js")
         self.assertEqual(runtime["package_sha256"], suite.digest(self.package / "package.json"))
         self.assertEqual(runtime["sources"], {name: suite.digest(self.package / name) for name in self.files if name.startswith(("core/", "fs/", "proc/", "interrupt/", "browser/"))})
         self.assertEqual(runtime["generated"], {name: suite.digest(self.package / name) for name in self.files if name.startswith("dist/")})
@@ -173,14 +174,14 @@ class ProvenanceTests(unittest.TestCase):
             self.provenance()
 
     def test_missing_generated_node_entry_refuses_provenance(self):
-        (self.package / "dist/core/index.js").unlink()
+        (self.package / "dist/adapter/node.js").unlink()
         with self.assertRaisesRegex(RuntimeError, "Node|generated"):
             self.provenance()
 
     def test_node_source_export_refuses_provenance(self):
         metadata = self.package / "package.json"
         data = json.loads(metadata.read_text())
-        data["exports"]["./core"]["import"] = "./core/index.ts"
+        data["exports"]["./adapter/node"]["import"] = "./adapter/node.ts"
         metadata.write_text(json.dumps(data))
         with self.assertRaisesRegex(RuntimeError, "Node|generated"):
             self.provenance()

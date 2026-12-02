@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import { MemFS } from "../src/fs";
-import { Wasi, type WasiOptions } from "waffle/core";
+import { Wasi } from "waffle/adapter/worker";
+import { type WasiOptions } from "waffle/adapter/host";
 
 const encoder = new TextEncoder();
 const signatures = {

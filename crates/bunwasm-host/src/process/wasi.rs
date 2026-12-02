@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use wasmtime::{Caller, Func, Linker, Store, Val, ValType};
 
-use super::descriptors::Endpoint;
+use super::descriptors::{Endpoint, descriptor_flag_error};
 use super::{AGAIN, BADF, FAULT, INVAL};
 use crate::Host;
 use crate::guest::GuestMemory;
@@ -14,11 +14,37 @@ use wasmtime_wasi::WasiView as _;
 use wasmtime_wasi::filesystem::{Descriptor, FilePerms, OpenMode};
 
 const ALL_FILE_RIGHTS: u64 = (1u64 << 29) - 1;
+const RIGHTS_SET_MODE: u64 = (1u64 << 32) | (1u64 << 33);
+const ALL_DIR_RIGHTS: u64 = ALL_FILE_RIGHTS | RIGHTS_SET_MODE;
 const RIGHT_READ: u64 = 1 << 1;
+const RIGHT_SEEK: u64 = 1 << 2;
+const RIGHT_TELL: u64 = 1 << 5;
 const RIGHT_WRITE: u64 = 1 << 6;
 const RIGHT_ALLOCATE: u64 = 1 << 8;
+const RIGHT_PATH_CREATE_FILE: u64 = 1 << 10;
+const RIGHT_PATH_OPEN: u64 = 1 << 13;
 const RIGHT_READDIR: u64 = 1 << 14;
+const RIGHT_PATH_FILESTAT_SET_SIZE: u64 = 1 << 19;
+const RIGHT_FILESTAT_GET: u64 = 1 << 21;
 const RIGHT_SET_SIZE: u64 = 1 << 22;
+
+fn required_dir_fd_right(name: &str) -> u64 {
+    match name {
+        "fd_datasync" => 1 << 0,
+        "fd_seek" => RIGHT_SEEK,
+        "fd_fdstat_set_flags" => 1 << 3,
+        "fd_sync" => 1 << 4,
+        "fd_tell" => RIGHT_TELL,
+        "fd_advise" => 1 << 7,
+        "fd_allocate" => RIGHT_ALLOCATE,
+        "fd_pread" => RIGHT_READ | RIGHT_SEEK,
+        "fd_pwrite" => RIGHT_WRITE | RIGHT_SEEK,
+        "fd_readdir" => RIGHT_READDIR,
+        "fd_filestat_set_size" => RIGHT_SET_SIZE,
+        "fd_filestat_set_times" => RIGHT_SET_TIMES,
+        _ => 0,
+    }
+}
 const RIGHT_SET_TIMES: u64 = 1 << 23;
 
 fn file_descriptor_ptrs(caller: &mut Caller<'_, Host>) -> Vec<usize> {
@@ -354,17 +380,31 @@ fn store_u64(
         .context("validated output u64")
 }
 
-fn patch_dir_inheriting(
+fn patch_dir_rights(
     caller: &mut Caller<'_, Host>,
     out: i32,
-    dir_inheriting: u64,
+    dir_base: Option<u64>,
+    dir_inheriting: Option<u64>,
 ) -> Result<()> {
     let memory = memory(caller)?;
     let Some(at) = span(memory.len(&*caller), out, 24) else {
         return Ok(());
     };
-    if memory.read(&*caller, at.start..at.start + 1).as_deref() == Some(&[3]) {
-        store_u64(&memory, caller, at.start + 16, dir_inheriting)?;
+    if memory.read(&*caller, at.start..at.start + 1).as_deref() != Some(&[3]) {
+        return Ok(());
+    }
+    if let Some(base) = dir_base {
+        let current = u64::from_le_bytes(
+            memory
+                .read(&*caller, at.start + 8..at.start + 16)
+                .context("validated fdstat base")?
+                .try_into()
+                .unwrap(),
+        );
+        store_u64(&memory, caller, at.start + 8, current & base)?;
+    }
+    if let Some(inheriting) = dir_inheriting {
+        store_u64(&memory, caller, at.start + 16, inheriting)?;
     }
     Ok(())
 }
@@ -413,6 +453,32 @@ fn pio(
         }
     }
     store_word(&memory, caller, output.start, total)?;
+    Ok(0)
+}
+
+fn promoted_readdir(caller: &mut Caller<'_, Host>, fd: i32, args: &[Val]) -> Result<i32> {
+    let memory = memory(caller)?;
+    let size = memory.len(&*caller);
+    let Some(buf_at) = span(
+        size,
+        args[1].unwrap_i32(),
+        args[2].unwrap_i32() as u32 as usize,
+    ) else {
+        return Ok(-FAULT);
+    };
+    let Some(out_at) = span(size, args[4].unwrap_i32(), 4) else {
+        return Ok(-FAULT);
+    };
+    let cookie = args[3].unwrap_i64() as u64;
+    let mut scratch = vec![0u8; buf_at.len()];
+    let written = match caller.data().processes.readdir(fd, &mut scratch, cookie) {
+        Ok(written) => written,
+        Err(error) => return Ok(-error),
+    };
+    memory
+        .write(&mut *caller, buf_at.start, &scratch[..written])
+        .context("validated readdir buffer")?;
+    store_word(&memory, caller, out_at.start, written as u32)?;
     Ok(0)
 }
 
@@ -480,7 +546,7 @@ fn promoted_file_call(caller: &mut Caller<'_, Host>, name: &str, args: &[Val]) -
             args[2].unwrap_i64() as u64,
             args[3].unwrap_i32() as u32,
         )),
-        "fd_readdir" => Ok(-super::NOTDIR),
+        "fd_readdir" => promoted_readdir(caller, fd, args),
         "fd_sync" | "fd_datasync" => Ok(-caller.data().processes.sync(fd, name == "fd_datasync")),
         "fd_filestat_set_size" => Ok(-caller
             .data()
@@ -697,6 +763,9 @@ struct Namespace {
     closing: Arc<Delegated>,
     files: HashMap<i32, i32>,
     preopens: HashSet<i32>,
+    /// Preserved `fs_rights_base` for directories whose rights were narrowed (e.g. via
+    /// `path_open`, `fd_reopen_alias`, or `fd_fdstat_set_rights`).
+    dir_base: HashMap<i32, u64>,
     /// Preserved `fs_rights_inheriting` for non-preopen directories opened via `path_open`.
     /// Wasmtime's preview1 `fd_fdstat_get` copies a subdirectory's stripped `fs_rights_base`
     /// into `fs_rights_inheriting`, dropping `FD_WRITE`/`FD_SEEK`/`FD_FILESTAT_SET_SIZE`.
@@ -719,6 +788,7 @@ impl Namespace {
             closing,
             files: preopens.iter().map(|&fd| (fd, fd)).collect(),
             preopens,
+            dir_base: HashMap::new(),
             dir_inheriting: HashMap::new(),
             paths: (3..)
                 .zip(dirs.iter().map(|(_, guest)| guest.clone()))
@@ -730,6 +800,27 @@ impl Namespace {
     pub(super) fn is_virtual_root(&self, fd: i32) -> bool {
         self.virtual_root
             .is_some_and(|root| self.files.get(&fd) == Some(&root))
+    }
+    pub(super) fn dir_base_rights(&self, fd: i32) -> u64 {
+        self.dir_base.get(&fd).copied().unwrap_or(ALL_DIR_RIGHTS)
+    }
+    fn dir_inheriting_rights(&self, fd: i32) -> u64 {
+        self.dir_inheriting
+            .get(&fd)
+            .copied()
+            .unwrap_or(ALL_DIR_RIGHTS)
+    }
+    fn effective_dir_rights(&self, fd: i32) -> (u64, u64) {
+        (self.dir_base_rights(fd), self.dir_inheriting_rights(fd))
+    }
+    fn root_preopen_fd(&self) -> Option<i32> {
+        self.preopens
+            .iter()
+            .copied()
+            .find(|fd| self.paths.get(fd).is_some_and(|path| path == "/"))
+    }
+    fn is_root_preopen(&self, fd: i32) -> bool {
+        self.preopens.contains(&fd) && self.paths.get(&fd).is_some_and(|path| path == "/")
     }
     /// Wasmtime's descriptor for preopen `index`, while some guest descriptor still holds it.
     fn root_fd(&self, index: usize) -> Option<i32> {
@@ -768,6 +859,7 @@ impl Namespace {
     fn remove(&mut self, fd: i32) {
         self.files.remove(&fd);
         self.preopens.remove(&fd);
+        self.dir_base.remove(&fd);
         self.dir_inheriting.remove(&fd);
         self.paths.remove(&fd);
     }
@@ -781,6 +873,56 @@ impl Namespace {
         }
         Ok(result)
     }
+}
+
+fn set_dir_rights(state: &mut Namespace, fd: i32, next_base: u64, next_inh: u64) -> i32 {
+    let current_base = state.dir_base_rights(fd);
+    let current_inh = state.dir_inheriting_rights(fd);
+    if (next_base & !current_base) != 0 || (next_inh & !current_inh) != 0 {
+        return -super::NOTCAPABLE;
+    }
+    state.dir_base.insert(fd, next_base);
+    state.dir_inheriting.insert(fd, next_inh);
+    0
+}
+
+fn dispatch_wrapped_fd_call(
+    namespace: &Arc<Mutex<Namespace>>,
+    delegate: &Delegated,
+    name: &str,
+    caller: &mut Caller<'_, Host>,
+    args: &[Val],
+) -> Result<i32> {
+    let mut state = namespace.lock().unwrap();
+    state.initialize(caller)?;
+    let fd = args[0].unwrap_i32();
+    if name == "fd_fdstat_set_rights" && caller.data().processes.owns(fd) {
+        drop(state);
+        return Ok(-caller.data().processes.set_rights(
+            fd,
+            args[1].unwrap_i64() as u64,
+            args[2].unwrap_i64() as u64,
+        ));
+    }
+    if caller.data().processes.is_file(fd) {
+        drop(state);
+        return promoted_file_call(caller, name, args);
+    }
+    let Some(&actual) = state.files.get(&fd) else {
+        return Ok(-BADF);
+    };
+    let required = required_dir_fd_right(name);
+    if required != 0 && (state.dir_base_rights(fd) & required) != required {
+        return Ok(-super::NOTCAPABLE);
+    }
+    if name == "fd_fdstat_set_rights" {
+        let next_base = args[1].unwrap_i64() as u64;
+        let next_inh = args[2].unwrap_i64() as u64;
+        return Ok(set_dir_rights(&mut state, fd, next_base, next_inh));
+    }
+    let mut delegated = args.to_vec();
+    delegated[0] = Val::I32(actual);
+    call_values(delegate, caller, &delegated)
 }
 
 /// Called after memory exists; imports also initialize lazily for start sections.
@@ -811,8 +953,9 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
     // Wasmtime's own fd_filestat_get, taken before this file shadows it, over private scratch.
     let watch_stat = original(linker, store, "fd_filestat_get")?;
     let prestat = original(linker, store, "fd_prestat_get")?;
-    let open = original(linker, store, "path_open")?;
-    let open_again = links::rebind(&open);
+    let open = Arc::new(original(linker, store, "path_open")?);
+    let open_again = Arc::new(links::rebind(&open));
+    let coop_open = Arc::new(original(linker, store, "path_open")?);
     let scratch = wasmtime::Memory::new(&mut *store, wasmtime::MemoryType::new(1, None))?;
     let poll = original(linker, store, "poll_oneoff")?;
     let poll_scratch = wasmtime::Memory::new(&mut *store, wasmtime::MemoryType::new(1, None))?;
@@ -967,37 +1110,13 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             name,
             ty,
             move |mut caller, args, results| {
-                let mut state = state.lock().unwrap();
-                state.initialize(&mut caller)?;
-                let fd = args[0].unwrap_i32();
-                if caller.data().processes.is_file(fd) {
-                    drop(state);
-                    results[0] = Val::I32(promoted_file_call(&mut caller, name, args)?);
-                    return Ok(());
-                }
-                let mut args = args.to_vec();
-                let Some(&actual) = state.files.get(&fd) else {
-                    results[0] = Val::I32(-BADF);
-                    return Ok(());
-                };
-                if name == "fd_fdstat_set_rights"
-                    && let Some(&current) = state.dir_inheriting.get(&fd)
-                {
-                    let next = args[2].unwrap_i64() as u64;
-                    if (next & !current) != 0 {
-                        results[0] = Val::I32(-super::NOTCAPABLE);
-                        return Ok(());
-                    }
-                    args[0] = Val::I32(actual);
-                    let result = call_values(&delegate, &mut caller, &args)?;
-                    if result == 0 {
-                        state.dir_inheriting.insert(fd, next);
-                    }
-                    results[0] = Val::I32(result);
-                    return Ok(());
-                }
-                args[0] = Val::I32(actual);
-                results[0] = Val::I32(call_values(&delegate, &mut caller, &args)?);
+                results[0] = Val::I32(dispatch_wrapped_fd_call(
+                    &state,
+                    &delegate,
+                    name,
+                    &mut caller,
+                    args,
+                )?);
                 Ok(())
             },
         )?;
@@ -1029,12 +1148,15 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             state.initialize(&mut caller)?;
             if caller.data().processes.owns(fd) {
                 drop(state);
-                io(&mut caller, false, fd, ptr, count, out)
-            } else if let Some(&actual) = state.files.get(&fd) {
-                call(&read, &mut caller, &[actual, ptr, count, out])
-            } else {
-                Ok(-BADF)
+                return io(&mut caller, false, fd, ptr, count, out);
             }
+            let Some(&actual) = state.files.get(&fd) else {
+                return Ok(-BADF);
+            };
+            if state.dir_base_rights(fd) & RIGHT_READ == 0 {
+                return Ok(-super::NOTCAPABLE);
+            }
+            call(&read, &mut caller, &[actual, ptr, count, out])
         },
     )?;
     let state = namespace.clone();
@@ -1051,12 +1173,15 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             state.initialize(&mut caller)?;
             if caller.data().processes.owns(fd) {
                 drop(state);
-                io(&mut caller, true, fd, ptr, count, out)
-            } else if let Some(&actual) = state.files.get(&fd) {
-                call(&write, &mut caller, &[actual, ptr, count, out])
-            } else {
-                Ok(-BADF)
+                return io(&mut caller, true, fd, ptr, count, out);
             }
+            let Some(&actual) = state.files.get(&fd) else {
+                return Ok(-BADF);
+            };
+            if state.dir_base_rights(fd) & RIGHT_WRITE == 0 {
+                return Ok(-super::NOTCAPABLE);
+            }
+            call(&write, &mut caller, &[actual, ptr, count, out])
         },
     )?;
     let state = namespace.clone();
@@ -1089,6 +1214,9 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             }
             let actual = state.files.remove(&from).unwrap();
             let preopen = state.preopens.remove(&from);
+            if let Some(base) = state.dir_base.remove(&from) {
+                state.dir_base.insert(to, base);
+            }
             if let Some(inheriting) = state.dir_inheriting.remove(&from) {
                 state.dir_inheriting.insert(to, inheriting);
             }
@@ -1104,6 +1232,8 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         },
     )?;
     let state = namespace.clone();
+    let path_open_delegate = Arc::clone(&open);
+    let path_open_again = Arc::clone(&open_again);
     linker.func_wrap(
         "wasi_snapshot_preview1",
         "path_open",
@@ -1124,89 +1254,26 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             };
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            let Some(&actual) = state.files.get(&fd) else {
-                return Ok(-BADF);
-            };
-            let Some(external) = state.available(caller.data()) else {
-                return Ok(-super::AGAIN);
-            };
-            let mut args = [
-                Val::I32(fd),
-                Val::I32(dirflags),
-                Val::I32(path),
-                Val::I32(length),
-                Val::I32(flags),
-                Val::I64(rights),
-                Val::I64(inheriting),
-                Val::I32(fdflags),
-                Val::I32(out),
-            ];
-            links::follow_trailing_slash(&mut caller, &links::OPEN, &mut args)?;
-            args[0] = Val::I32(actual);
-            let existing = if flags & 2 == 0 {
-                file_descriptor_ptrs(&mut caller)
-            } else {
-                Vec::new()
-            };
-            let mut result = call_values(&open, &mut caller, &args)?;
-            let mut guest = None;
-            if result == links::PERM || (result != 0 && state.is_virtual_root(fd)) {
-                args[0] = Val::I32(fd);
-                let guests;
-                (result, guests) = links::retry(
-                    &mut state,
-                    &mut caller,
-                    &open_again,
-                    scratch,
-                    &links::OPEN,
-                    &args,
-                )?;
-                guest = guests.into_iter().next();
-            }
-            if result != 0 {
-                return Ok(result);
-            }
-            let opened = memory
-                .read(&caller, output.clone())
-                .context("validated descriptor output")?;
-            let opened = i32::from_le_bytes(opened.try_into().unwrap());
-            if flags & 2 == 0
-                && let Some(endpoint) = adopt_opened_regular_file(
-                    &mut caller,
-                    &state.closing,
-                    opened,
-                    &existing,
-                    rights as u64,
-                    inheriting as u64,
+            perform_path_open(
+                &mut state,
+                &mut caller,
+                &memory,
+                &path_open_delegate,
+                &path_open_again,
+                scratch,
+                PathOpenArgs {
+                    fd,
+                    dirflags,
+                    path,
+                    length,
+                    flags,
+                    rights,
+                    inheriting,
                     fdflags,
-                )?
-            {
-                caller.data_mut().processes.adopt_file(external, endpoint);
-                store_word(&memory, &mut caller, output.start, external as u32)?;
-                return Ok(0);
-            }
-            let guest = match (guest, state.paths.get(&fd)) {
-                (Some(guest), _) => Some(guest),
-                (None, Some(base)) => links::read_path(&mut caller, path, length)?
-                    .ok()
-                    .map(|path| links::join(base, &path)),
-                (None, None) => None,
-            };
-            if let Some(guest) = guest {
-                state.paths.insert(external, guest);
-            }
-            let parent_inheriting = state
-                .dir_inheriting
-                .get(&fd)
-                .copied()
-                .unwrap_or(ALL_FILE_RIGHTS);
-            state
-                .dir_inheriting
-                .insert(external, (inheriting as u64) & parent_inheriting);
-            state.files.insert(external, opened);
-            caller.data_mut().processes.reserve_file(external);
-            store_word(&memory, &mut caller, output.start, external as u32)?;
-            Ok(0)
+                    out,
+                },
+                output,
+            )
         },
     )?;
     let state = namespace.clone();
@@ -1264,10 +1331,13 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
                     return Ok(-BADF);
                 };
                 let result = call(&fdstat, &mut caller, &[actual, out])?;
-                if result == 0
-                    && let Some(&dir_inheriting) = state.dir_inheriting.get(&fd)
-                {
-                    patch_dir_inheriting(&mut caller, out, dir_inheriting)?;
+                if result == 0 {
+                    patch_dir_rights(
+                        &mut caller,
+                        out,
+                        Some(state.dir_base_rights(fd) & ALL_FILE_RIGHTS),
+                        Some(state.dir_inheriting_rights(fd) & ALL_FILE_RIGHTS),
+                    )?;
                 }
                 return Ok(result);
             };
@@ -1294,10 +1364,13 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
             let Some(result) = caller.data().processes.filestat(fd) else {
-                return match state.files.get(&fd) {
-                    Some(&actual) => call(&filestat, &mut caller, &[actual, out]),
-                    None => Ok(-BADF),
+                let Some(&actual) = state.files.get(&fd) else {
+                    return Ok(-BADF);
                 };
+                if state.dir_base_rights(fd) & RIGHT_FILESTAT_GET == 0 {
+                    return Ok(-super::NOTCAPABLE);
+                }
+                return call(&filestat, &mut caller, &[actual, out]);
             };
             let output = match result {
                 Ok(output) => output,
@@ -1314,8 +1387,636 @@ pub fn install(linker: &mut Linker<Host>, store: &mut Store<Host>) -> Result<()>
         },
     )?;
     links::install(linker, store, &namespace, scratch)?;
+    install_cooperative_fs(linker, &namespace, coop_open, scratch)?;
     install_watches(linker, &namespace, watch_stat, poll_scratch)?;
     linker.allow_shadowing(false);
+    Ok(())
+}
+
+struct PathOpenArgs {
+    fd: i32,
+    dirflags: i32,
+    path: i32,
+    length: i32,
+    flags: i32,
+    rights: i64,
+    inheriting: i64,
+    fdflags: i32,
+    out: i32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn perform_path_open(
+    state: &mut Namespace,
+    caller: &mut Caller<'_, Host>,
+    memory: &GuestMemory,
+    open: &Delegated,
+    open_again: &Delegated,
+    scratch: wasmtime::Memory,
+    req: PathOpenArgs,
+    output: std::ops::Range<usize>,
+) -> Result<i32> {
+    let Some(&actual) = state.files.get(&req.fd) else {
+        return Ok(if caller.data().processes.is_dir(req.fd) {
+            -super::NOTCAPABLE
+        } else {
+            -BADF
+        });
+    };
+    let dir_base = state.dir_base_rights(req.fd);
+    if dir_base & RIGHT_PATH_OPEN == 0
+        || (req.flags & 1 != 0 && dir_base & RIGHT_PATH_CREATE_FILE == 0)
+        || (req.flags & 8 != 0 && dir_base & RIGHT_PATH_FILESTAT_SET_SIZE == 0)
+    {
+        return Ok(-super::NOTCAPABLE);
+    }
+    let parent_inheriting = state.dir_inheriting_rights(req.fd);
+    let child_base = (req.rights as u64) & parent_inheriting;
+    let child_inheriting = (req.inheriting as u64) & parent_inheriting;
+    let Some(external) = state.available(caller.data()) else {
+        return Ok(-super::AGAIN);
+    };
+    let mut args = [
+        Val::I32(req.fd),
+        Val::I32(req.dirflags),
+        Val::I32(req.path),
+        Val::I32(req.length),
+        Val::I32(req.flags),
+        Val::I64((child_base & ALL_FILE_RIGHTS) as i64),
+        Val::I64((child_inheriting & ALL_FILE_RIGHTS) as i64),
+        Val::I32(req.fdflags),
+        Val::I32(req.out),
+    ];
+    links::follow_trailing_slash(caller, &links::OPEN, &mut args)?;
+    args[0] = Val::I32(actual);
+    let existing = if req.flags & 2 == 0 {
+        file_descriptor_ptrs(caller)
+    } else {
+        Vec::new()
+    };
+    let mut result = call_values(open, caller, &args)?;
+    let mut guest = None;
+    if result == links::PERM || (result != 0 && state.is_virtual_root(req.fd)) {
+        args[0] = Val::I32(req.fd);
+        let guests;
+        (result, guests) = links::retry(state, caller, open_again, scratch, &links::OPEN, &args)?;
+        guest = guests.into_iter().next();
+    }
+    if result != 0 {
+        return Ok(result);
+    }
+    let opened = memory
+        .read(&*caller, output.clone())
+        .context("validated descriptor output")?;
+    let opened = i32::from_le_bytes(opened.try_into().unwrap());
+    if req.flags & 2 == 0
+        && let Some(endpoint) = adopt_opened_regular_file(
+            caller,
+            &state.closing,
+            opened,
+            &existing,
+            child_base,
+            child_inheriting,
+            req.fdflags,
+        )?
+    {
+        caller.data_mut().processes.adopt_file(external, endpoint);
+        store_word(memory, caller, output.start, external as u32)?;
+        return Ok(0);
+    }
+    let guest = match (guest, state.paths.get(&req.fd)) {
+        (Some(guest), _) => Some(guest),
+        (None, Some(base)) => links::read_path(caller, req.path, req.length)?
+            .ok()
+            .map(|path| links::join(base, &path)),
+        (None, None) => None,
+    };
+    if let Some(guest) = guest {
+        state.paths.insert(external, guest);
+    }
+    state.dir_base.insert(external, child_base);
+    state.dir_inheriting.insert(external, child_inheriting);
+    state.files.insert(external, opened);
+    caller.data_mut().processes.reserve_file(external);
+    store_word(memory, caller, output.start, external as u32)?;
+    Ok(0)
+}
+
+fn open_null_device(
+    caller: &mut Caller<'_, Host>,
+    external: i32,
+    oflags: i32,
+    rights_base: u64,
+    rights_inheriting: u64,
+    fdflags: i32,
+) -> i32 {
+    const EEXIST: i32 = 20;
+    const ENOTDIR: i32 = 54;
+    if oflags & 2 != 0 {
+        return ENOTDIR;
+    }
+    if oflags & 1 != 0 && oflags & 4 != 0 {
+        return EEXIST;
+    }
+    let endpoint = Endpoint::null(rights_base, rights_inheriting, fdflags as u16);
+    caller.data_mut().processes.adopt_file(external, endpoint);
+    0
+}
+
+struct CoopHost<'a> {
+    open: &'a Delegated,
+    scratch: wasmtime::Memory,
+}
+
+struct ScratchOpenArgs<'a> {
+    actual: i32,
+    path: &'a [u8],
+    oflags: i32,
+    rights_base: i64,
+    rights_inheriting: i64,
+    fdflags: i32,
+}
+
+fn call_open_in_scratch(
+    caller: &mut Caller<'_, Host>,
+    host: &CoopHost<'_>,
+    args: ScratchOpenArgs<'_>,
+) -> Result<Result<i32, i32>> {
+    host.scratch.data_mut(&mut *caller)[..args.path.len()].copy_from_slice(args.path);
+    let call_args = [
+        Val::I32(args.actual),
+        Val::I32(0),
+        Val::I32(0),
+        Val::I32(args.path.len() as i32),
+        Val::I32(args.oflags),
+        Val::I64(((args.rights_base as u64) & ALL_FILE_RIGHTS) as i64),
+        Val::I64(((args.rights_inheriting as u64) & ALL_FILE_RIGHTS) as i64),
+        Val::I32(args.fdflags),
+        Val::I32(links::OUTPUT_OFFSET as i32),
+    ];
+    let result = call_values_in(host.open, caller, &call_args, Some(host.scratch))?;
+    if result != 0 {
+        return Ok(Err(result));
+    }
+    let out_at = links::OUTPUT_OFFSET;
+    let opened = i32::from_le_bytes(
+        host.scratch.data(&*caller)[out_at..out_at + 4]
+            .try_into()
+            .unwrap(),
+    );
+    Ok(Ok(opened))
+}
+
+struct ReopenAliasArgs {
+    fd: i32,
+    oflags: i32,
+    fdflags: i32,
+    rights_base: i64,
+}
+
+fn reopen_directory_alias(
+    state: &mut Namespace,
+    caller: &mut Caller<'_, Host>,
+    host: &CoopHost<'_>,
+    actual: i32,
+    req: ReopenAliasArgs,
+) -> Result<Result<i32, i32>> {
+    const EACCES: i32 = 2;
+    const EISDIR: i32 = 31;
+    const O_DIRECTORY: i32 = 2;
+    if req.oflags & 8 != 0 {
+        return Ok(Err(EISDIR));
+    }
+    if (req.rights_base as u64) & RIGHT_WRITE != 0 {
+        return Ok(Err(EACCES));
+    }
+    let (source_base, _) = state.effective_dir_rights(req.fd);
+    let Some(external) = state.available(caller.data()) else {
+        return Ok(Err(-super::AGAIN));
+    };
+    let opened = match call_open_in_scratch(
+        caller,
+        host,
+        ScratchOpenArgs {
+            actual,
+            path: b".",
+            oflags: O_DIRECTORY,
+            rights_base: req.rights_base,
+            rights_inheriting: 0,
+            fdflags: req.fdflags,
+        },
+    )? {
+        Ok(opened) => opened,
+        Err(errno) => return Ok(Err(errno)),
+    };
+    if let Some(guest) = state.paths.get(&req.fd).cloned() {
+        state.paths.insert(external, guest);
+    }
+    state
+        .dir_base
+        .insert(external, (req.rights_base as u64) & source_base);
+    state.dir_inheriting.insert(external, 0);
+    state.files.insert(external, opened);
+    caller.data_mut().processes.reserve_file(external);
+    Ok(Ok(external))
+}
+
+struct CoopOpenRequest {
+    fd: i32,
+    dirflags: i32,
+    path_ptr: i32,
+    path_len: i32,
+    oflags: i32,
+    rights_base: i64,
+    rights_inheriting: i64,
+    fdflags: i32,
+    expected_alias: i64,
+}
+
+struct ResolvedOpen {
+    root: usize,
+    relative: Vec<u8>,
+    guest: String,
+    root_inheriting: u64,
+}
+
+fn open_resolved_in_scratch(
+    state: &mut Namespace,
+    caller: &mut Caller<'_, Host>,
+    host: &CoopHost<'_>,
+    resolved: ResolvedOpen,
+    req: &CoopOpenRequest,
+) -> Result<Result<i32, i32>> {
+    const ENAMETOOLONG: i32 = 37;
+    const EPERM: i32 = 63;
+
+    if resolved.relative.len() > links::PATH_SLOT_BYTES {
+        return Ok(Err(ENAMETOOLONG));
+    }
+    let Some(actual) = state.root_fd(resolved.root) else {
+        return Ok(Err(EPERM));
+    };
+    let Some(external) = state.available(caller.data()) else {
+        return Ok(Err(-super::AGAIN));
+    };
+    if std::str::from_utf8(&resolved.relative).is_err() {
+        if state.virtual_root == Some(actual) {
+            return Ok(Err(2));
+        }
+        let Some(root_fd) = state.roots.dir_fd(resolved.root) else {
+            return Ok(Err(EPERM));
+        };
+        let endpoint = match Endpoint::open_resolved_raw_entry(
+            root_fd,
+            &resolved.relative,
+            req.oflags,
+            (req.rights_base as u64) & resolved.root_inheriting,
+            (req.rights_inheriting as u64) & resolved.root_inheriting,
+            req.fdflags as u16,
+        ) {
+            Ok(endpoint) => endpoint,
+            Err(errno) => return Ok(Err(-errno)),
+        };
+        caller.data_mut().processes.adopt_file(external, endpoint);
+        return Ok(Ok(external));
+    }
+    let existing = if req.oflags & 2 == 0 {
+        file_descriptor_ptrs(caller)
+    } else {
+        Vec::new()
+    };
+    // Cooperative walk already resolved symlinks; pass dirflags=0 so unfollowed final links fail ELOOP.
+    let opened = match call_open_in_scratch(
+        caller,
+        host,
+        ScratchOpenArgs {
+            actual,
+            path: &resolved.relative,
+            oflags: req.oflags,
+            rights_base: req.rights_base,
+            rights_inheriting: req.rights_inheriting,
+            fdflags: req.fdflags,
+        },
+    )? {
+        Ok(opened) => opened,
+        Err(errno) => return Ok(Err(errno)),
+    };
+    if req.oflags & 2 == 0
+        && let Some(endpoint) = adopt_opened_regular_file(
+            caller,
+            &state.closing,
+            opened,
+            &existing,
+            (req.rights_base as u64) & resolved.root_inheriting,
+            (req.rights_inheriting as u64) & resolved.root_inheriting,
+            req.fdflags,
+        )?
+    {
+        caller.data_mut().processes.adopt_file(external, endpoint);
+        return Ok(Ok(external));
+    }
+    state.paths.insert(external, resolved.guest);
+    state.dir_base.insert(
+        external,
+        (req.rights_base as u64) & resolved.root_inheriting,
+    );
+    state.dir_inheriting.insert(
+        external,
+        (req.rights_inheriting as u64) & resolved.root_inheriting,
+    );
+    state.files.insert(external, opened);
+    caller.data_mut().processes.reserve_file(external);
+    Ok(Ok(external))
+}
+
+fn check_root_open_rights(root_base: u64, root_inheriting: u64, req: &CoopOpenRequest) -> bool {
+    const O_CREAT: i32 = 1;
+    const O_TRUNC: i32 = 8;
+    if root_base & RIGHT_PATH_OPEN == 0 {
+        return false;
+    }
+    if ((req.rights_base as u64) & !root_inheriting) != 0
+        || ((req.rights_inheriting as u64) & !root_inheriting) != 0
+    {
+        return false;
+    }
+    if req.oflags & O_CREAT != 0 && root_base & RIGHT_PATH_CREATE_FILE == 0 {
+        return false;
+    }
+    if req.oflags & O_TRUNC != 0 && root_base & RIGHT_PATH_FILESTAT_SET_SIZE == 0 {
+        return false;
+    }
+    true
+}
+
+fn open_cooperative_path(
+    state: &mut Namespace,
+    caller: &mut Caller<'_, Host>,
+    memory: &GuestMemory,
+    host: &CoopHost<'_>,
+    req: CoopOpenRequest,
+    output: std::ops::Range<usize>,
+) -> Result<i32> {
+    const EBADF: i32 = 8;
+    const ENOTDIR: i32 = 54;
+    const ENOTCAPABLE: i32 = 76;
+
+    let path_bytes = match links::read_path_bytes(caller, req.path_ptr, req.path_len)? {
+        Ok(bytes) => bytes,
+        Err(errno) => return Ok(errno),
+    };
+    state.initialize(caller)?;
+    if !state.files.contains_key(&req.fd) {
+        return Ok(if caller.data().processes.owns(req.fd) {
+            ENOTDIR
+        } else {
+            EBADF
+        });
+    }
+    if !state.is_root_preopen(req.fd) || path_bytes.starts_with(b"/") {
+        return Ok(ENOTCAPABLE);
+    }
+    let (root_base, root_inheriting) = state.effective_dir_rights(req.fd);
+    if !check_root_open_rights(root_base, root_inheriting, &req) {
+        return Ok(ENOTCAPABLE);
+    }
+    let exclusive = (req.oflags & 1 != 0) && (req.oflags & 4 != 0);
+    let follow = !exclusive && ((req.dirflags & 1) != 0 || path_bytes.ends_with(b"/"));
+    let live: Vec<bool> = (0..state.roots.len())
+        .map(|index| state.root_fd(index).is_some())
+        .collect();
+    let virtual_index = state.virtual_root.map(|v| (v - 3) as usize);
+    let resolved = match state
+        .roots
+        .resolve_cooperative(&live, virtual_index, &path_bytes, follow)
+    {
+        Ok(resolved) => resolved,
+        Err(errno) => return Ok(errno),
+    };
+    match resolved {
+        links::CooperativeResolution::Alias { logical, indirect } => {
+            if req.expected_alias < 0 || indirect || i64::from(logical) != req.expected_alias {
+                return Ok(ENOTCAPABLE);
+            }
+            store_word(memory, caller, output.start, 1)?;
+            store_word(memory, caller, output.start + 4, logical)?;
+            Ok(0)
+        }
+        links::CooperativeResolution::Null => {
+            if req.expected_alias >= 0 {
+                return Ok(ENOTCAPABLE);
+            }
+            let Some(external) = state.available(caller.data()) else {
+                return Ok(-super::AGAIN);
+            };
+            let err = open_null_device(
+                caller,
+                external,
+                req.oflags,
+                (req.rights_base as u64) & root_inheriting,
+                (req.rights_inheriting as u64) & root_inheriting,
+                req.fdflags,
+            );
+            if err != 0 {
+                return Ok(err);
+            }
+            store_word(memory, caller, output.start, 0)?;
+            store_word(memory, caller, output.start + 4, external as u32)?;
+            Ok(0)
+        }
+        links::CooperativeResolution::Path {
+            root,
+            relative,
+            guest,
+        } => {
+            if req.expected_alias >= 0 {
+                return Ok(ENOTCAPABLE);
+            }
+            let open_spec = ResolvedOpen {
+                root,
+                relative,
+                guest,
+                root_inheriting,
+            };
+            let external = match open_resolved_in_scratch(state, caller, host, open_spec, &req)? {
+                Ok(external) => external,
+                Err(errno) => return Ok(errno),
+            };
+            store_word(memory, caller, output.start, 0)?;
+            store_word(memory, caller, output.start + 4, external as u32)?;
+            Ok(0)
+        }
+    }
+}
+
+fn reopen_fd_alias(
+    state: &mut Namespace,
+    caller: &mut Caller<'_, Host>,
+    memory: &GuestMemory,
+    host: &CoopHost<'_>,
+    req: ReopenAliasArgs,
+    output: std::ops::Range<usize>,
+) -> Result<i32> {
+    const EBADF: i32 = 8;
+    const ENOTCAPABLE: i32 = 76;
+    const O_TRUNC: i32 = 8;
+
+    state.initialize(caller)?;
+    let Some(root_fd) = state.root_preopen_fd() else {
+        return Ok(ENOTCAPABLE);
+    };
+    let (root_base, root_inheriting) = state.effective_dir_rights(root_fd);
+    if root_base & RIGHT_PATH_OPEN == 0
+        || ((req.rights_base as u64) & !root_inheriting) != 0
+        || (req.oflags & O_TRUNC != 0 && root_base & RIGHT_PATH_FILESTAT_SET_SIZE == 0)
+    {
+        return Ok(ENOTCAPABLE);
+    }
+    if let Some(endpoint) = caller.data().processes.endpoint(req.fd) {
+        let Some(external) = state.available(caller.data()) else {
+            return Ok(-super::AGAIN);
+        };
+        let reopened =
+            match endpoint.reopen_alias(req.oflags, req.fdflags as u16, req.rights_base as u64) {
+                Ok(reopened) => reopened,
+                Err(errno) => return Ok(-errno),
+            };
+        caller.data_mut().processes.adopt_file(external, reopened);
+        store_word(memory, caller, output.start, external as u32)?;
+        return Ok(0);
+    }
+    let Some(&actual) = state.files.get(&req.fd) else {
+        return Ok(EBADF);
+    };
+    let external = match reopen_directory_alias(state, caller, host, actual, req)? {
+        Ok(external) => external,
+        Err(errno) => return Ok(errno),
+    };
+    store_word(memory, caller, output.start, external as u32)?;
+    Ok(0)
+}
+
+/// Waffle's `runtime_fs.path_open_cooperative` and `runtime_fs.fd_reopen_alias`
+/// (docs/host-abi.md, "Cooperative descriptor-alias open").
+fn install_cooperative_fs(
+    linker: &mut Linker<Host>,
+    namespace: &Arc<Mutex<Namespace>>,
+    coop_open: Arc<Delegated>,
+    scratch: wasmtime::Memory,
+) -> Result<()> {
+    const EFAULT: i32 = 21;
+    const EINVAL: i32 = 28;
+    const O_CREAT: i32 = 1;
+    const O_EXCL: i32 = 4;
+
+    let state = namespace.clone();
+    let open_for_coop = Arc::clone(&coop_open);
+    linker.func_wrap(
+        "runtime_fs",
+        "path_open_cooperative",
+        move |mut caller: Caller<'_, Host>,
+              fd: i32,
+              dirflags: i32,
+              path_ptr: i32,
+              path_len: i32,
+              oflags: i32,
+              rights_base: i64,
+              rights_inheriting: i64,
+              fdflags: i32,
+              expected_alias: i64,
+              out: i32|
+              -> Result<i32> {
+            if !(-1..=0xffff_ffff).contains(&expected_alias)
+                || (dirflags as u32) & !1 != 0
+                || (oflags as u32) & !15 != 0
+            {
+                return Ok(EINVAL);
+            }
+            if expected_alias != -1 && (oflags & (O_CREAT | O_EXCL)) != 0 {
+                return Ok(EINVAL);
+            }
+            if (fdflags as u32) > u16::MAX as u32 {
+                return Ok(EINVAL);
+            }
+            let flag_err = descriptor_flag_error(fdflags as u16, 0);
+            if flag_err != 0 {
+                return Ok(flag_err);
+            }
+            let memory = memory(&mut caller)?;
+            let Some(output) = span(memory.len(&caller), out, 8) else {
+                return Ok(EFAULT);
+            };
+            let host = CoopHost {
+                open: &open_for_coop,
+                scratch,
+            };
+            let mut state = state.lock().unwrap();
+            open_cooperative_path(
+                &mut state,
+                &mut caller,
+                &memory,
+                &host,
+                CoopOpenRequest {
+                    fd,
+                    dirflags,
+                    path_ptr,
+                    path_len,
+                    oflags,
+                    rights_base,
+                    rights_inheriting,
+                    fdflags,
+                    expected_alias,
+                },
+                output,
+            )
+        },
+    )?;
+
+    let state = namespace.clone();
+    linker.func_wrap(
+        "runtime_fs",
+        "fd_reopen_alias",
+        move |mut caller: Caller<'_, Host>,
+              fd: i32,
+              oflags: i32,
+              fdflags: i32,
+              rights_base: i64,
+              out: i32|
+              -> Result<i32> {
+            let memory = memory(&mut caller)?;
+            let Some(output) = span(memory.len(&caller), out, 4) else {
+                return Ok(EFAULT);
+            };
+            if (oflags as u32) & !15 != 0
+                || (oflags & (O_CREAT | O_EXCL)) != 0
+                || (fdflags as u32) > u16::MAX as u32
+            {
+                return Ok(EINVAL);
+            }
+            let flag_err = descriptor_flag_error(fdflags as u16, 0);
+            if flag_err != 0 {
+                return Ok(flag_err);
+            }
+            let host = CoopHost {
+                open: &coop_open,
+                scratch,
+            };
+            let mut state = state.lock().unwrap();
+            reopen_fd_alias(
+                &mut state,
+                &mut caller,
+                &memory,
+                &host,
+                ReopenAliasArgs {
+                    fd,
+                    oflags,
+                    fdflags,
+                    rights_base,
+                },
+                output,
+            )
+        },
+    )?;
     Ok(())
 }
 

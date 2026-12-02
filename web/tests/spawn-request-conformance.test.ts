@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { MemFS } from "waffle/fs/memory";
-import { ProcessABI } from "waffle/proc/abi";
-import { outcomeWord } from "waffle/proc/outcome";
-import { createSignalState } from "waffle/proc/signals";
-import type { SpawnRequest } from "waffle/proc/types";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { MemFS } from "waffle/adapter/worker";
+import { ProcessABI } from "waffle/adapter/worker";
+import { outcomeWord } from "waffle/adapter/host";
+import { createSignalState } from "waffle/adapter/host";
+import type { SpawnRequest } from "waffle/adapter/host";
 
 // The same fixture drives the native host's decoder (tests/fixtures/runtime-proc-spawn-requests.json).
 // "valid" means the generic ProcessABI decoder accepts the JSON; the service may still refuse it.

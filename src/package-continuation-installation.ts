@@ -1,5 +1,5 @@
 import type { ProcessRuntime } from "./process-runtime.js";
-import { FilesystemClient } from "waffle/fs/client";
+import { FilesystemClient } from "waffle/adapter/host";
 import { createExecutable } from "./executable-marker.js";
 import { PACKAGE_ADAPTER, PACKAGE_CONTINUATION } from "./package-continuation-binding.js";
 

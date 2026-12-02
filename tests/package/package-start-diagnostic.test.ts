@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ProcessError } from "waffle/proc/types";
+import { ProcessError } from "waffle/adapter/host";
 import { describeStartError, diagnosticBytes, diagnosticText } from "../../src/package-start-diagnostic.js";
 import * as released from "../../node_modules/waffle/proc/start-diagnostic.ts";
 

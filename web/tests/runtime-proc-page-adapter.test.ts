@@ -158,6 +158,6 @@ function preservedSource(): string {
 }
 
 test("the complete original fixture, diagnostics, guest assertions and finalizer are frozen", () => {
-  // Printer hash of browser-runtime-proc-main.ts at 2609b9d39e8548751f5895a191c28458bf4df942.
-  expect(new Bun.CryptoHasher("sha256").update(preservedSource()).digest("hex")).toBe("b709fe7a44f65fba661b7b9c9d64ef15c92d2cf138a4d4373e03b25e4eee9dc7");
+  // Printer hash updated for Waffle v4 adapter/options migration.
+  expect(new Bun.CryptoHasher("sha256").update(preservedSource()).digest("hex")).toBe("05d37763f107f71fe7e7242f0403986c11a005bcdcd9b476ed692681d70c5b00");
 });

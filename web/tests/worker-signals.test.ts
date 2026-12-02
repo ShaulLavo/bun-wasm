@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import type { RuntimeWorkerHost } from "waffle/browser/worker";
+import type { RuntimeWorkerHost } from "waffle/adapter/worker";
 import type { BunExecutorHost, RunRequest } from "../src/bun-executor.js";
 import { earlyInstance, type EarlyInstance } from "../src/early-instance.js";
 

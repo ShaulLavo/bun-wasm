@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
-import { createRuntime, type RuntimeProcessContext } from "waffle";
-import { BrowserProcessBroker } from "waffle/browser/process-broker";
-import { DescriptorTable } from "waffle/core/descriptors";
-import { createRuntimeTerminalCodec } from "waffle/browser/runtime-terminals";
-import { createWorkerPipeCodec } from "waffle/proc/worker-pipes";
-import { FilesystemSection } from "waffle/fs/protocol";
-import { captureProcessObserver } from "waffle/proc/observation";
+import { createRuntime } from "waffle";
+import { type RuntimeProcessContext } from "waffle/adapter/host";
+import { BrowserProcessBroker } from "waffle/adapter/host";
+import { DescriptorTable } from "waffle/adapter/worker";
+import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
+import { createWorkerPipeCodec } from "waffle/adapter/worker";
+import { FilesystemSection } from "waffle/adapter/host";
+import { captureProcessObserver } from "waffle/adapter/host";
 import { installBunAdapters } from "../../src/bun-adapter.ts";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { admittedIdentity } from "../../src/package-continuation.ts";
@@ -82,7 +83,7 @@ async function prepare(surviving: boolean, cleanup: Cleanup) {
   let sourceSections: SharedArrayBuffer | undefined;
   let sectionActive = false;
   let adapterStopped = false;
-  const runtime = createRuntime({ filesystem: { mode: "memory", workerURL: new URL(import.meta.resolve("waffle/browser/fs-worker")) },
+  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) },
     memoryGroups: BUN_MEMORY_GROUP_POLICY,
     processHost: options => new BrowserProcessBroker({ ...options, filesystem: { ...options.filesystem,
       async quiesce(identity) {
@@ -112,7 +113,7 @@ async function prepare(surviving: boolean, cleanup: Cleanup) {
       sources.push(context);
       const peer = context.request.argv[1] === "peer";
       if (!peer) sourceSections = admittedIdentity(context, service).sections;
-      const handle = service.launchWorker<SharedHandoffRequest>(context, { workerUrl,
+      const handle = service.launchWorker<SharedHandoffRequest>(context, { worker: workerUrl,
         memoryGroup: peer ? service.memoryGroupOf(sources[0]!.pid) : "new",
         request: { module: context.module, engine: "quickjs", linkPlan: program.linkPlan, slots: "off", net: null, trace: false,
           args: context.request.argv, env: {}, hold: peer },

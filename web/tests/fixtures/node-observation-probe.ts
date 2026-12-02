@@ -4,9 +4,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { NodeProcessBroker } from "../../scripts/node-spawn.ts";
-import { captureProcessObserver, type ProcessObservation } from "waffle/proc/observation";
-import { WorkerProcessClient, type WorkerProcessTransport } from "waffle/proc/worker-client";
-import { DescriptorTable } from "waffle/core/descriptors";
+import { captureProcessObserver, type ProcessObservation } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { type WorkerProcessTransport } from "waffle/adapter/host";
+import { DescriptorTable } from "waffle/adapter/worker";
 import { containsStopFailure } from "./root-observation-host.ts";
 
 const mode = process.argv[2];

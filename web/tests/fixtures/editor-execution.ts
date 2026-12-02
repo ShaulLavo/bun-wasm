@@ -12,7 +12,7 @@ export class EditorOnlyShell {
   readonly lastExit = 0;
 
   static async create(options: SessionOptions): Promise<EditorOnlyShell> {
-    options.onState("ready");
+    options.onState?.("ready");
     return new EditorOnlyShell();
   }
 

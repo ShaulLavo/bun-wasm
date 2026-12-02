@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MessagePort, Worker } from "node:worker_threads";
-import { FilesystemService, MemoryBackend, createFilesystemConnection } from "waffle/fs";
+import { FilesystemService, MemoryBackend, createFilesystemConnection } from "waffle/adapter/host";
 import { prepareQuickjsProgram, programMetadata } from "../../../src/assets.ts";
-import { createWorkerProcessTransport } from "waffle/proc";
+import { createWorkerProcessTransport } from "waffle/adapter/host";
 
 async function runCLI(args: string[], files: Readonly<Record<string, Uint8Array | string>>) {
   const directory = process.env.BUN_PROGRAM_DIR;

@@ -35,12 +35,12 @@ function writeReceipt(dist: string, bashWeb: string, rustToolchain: string): Rec
 
 /** Stage the env asset selected by the consumer's installed base package. */
 async function stageEnv(consumer: string, dist: string): Promise<void> {
-  const entry = Bun.resolveSync("waffle-base", consumer);
-  const { basePrograms }: typeof import("waffle-base") = await import(entry);
+  const entry = Bun.resolveSync("@waffle-os/base", consumer);
+  const { basePrograms }: typeof import("@waffle-os/base") = await import(entry);
   const env = basePrograms.find(program => program.path === "/usr/bin/env");
-  if (!env?.wasm) throw new Error(`Installed waffle-base has no env WASM program: ${entry}`);
+  if (!env?.wasm) throw new Error(`Installed @waffle-os/base has no env WASM program: ${entry}`);
   const source = fileURLToPath(env.wasm);
-  if (!statSync(source, { throwIfNoEntry: false })?.isFile()) throw new Error(`Missing waffle-base env WASM asset: ${source}`);
+  if (!statSync(source, { throwIfNoEntry: false })?.isFile()) throw new Error(`Missing @waffle-os/base env WASM asset: ${source}`);
   copyFileSync(source, join(dist, GUESTS["env.wasm"]));
 }
 

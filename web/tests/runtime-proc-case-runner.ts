@@ -3,7 +3,7 @@ import { createRuntime, type ProcessAdmissionEvent, type Runtime } from "waffle"
 import { cliShimFixture } from "./cli-shim-fixture";
 import { startRun, type Run } from "../src/runner";
 import { installBunAdapters } from "../src/subprocess-broker";
-import { createWorkerProcessTransport, workerProcessDirectoryId, workerProcessState } from "waffle/proc/worker-client";
+import { createWorkerProcessTransport, workerProcessDirectoryId, workerProcessState } from "waffle/adapter/host";
 import { runtimeProcChecks, runtimeProcFixture, runtimeProcStages, runtimeProcJobWaitChecks, runtimeProcJobWaitFixture, runtimeProcJobWaitStages } from "./runtime-proc-fixtures";
 import { observeRuntimeProcWorker, type RuntimeProcABIObservation } from "./runtime-proc-worker-observer";
 
@@ -269,7 +269,7 @@ Reflect.set(globalThis, "runtimeProcDiagnostics", () => result ?? {
 });
 try {
   equal(crossOriginIsolated, true, "SharedArrayBuffer isolation");
-  runtime = createRuntime({ filesystem: { ...(databaseName ? { name: databaseName } : {}), workerURL: new URL("./fs-worker.js", location.href) },
+  runtime = createRuntime({ filesystem: { ...(databaseName ? { mode: "fast" as const, name: databaseName } : {}) }, workers: { fs: new URL("./fs-worker.js", location.href) },
     onProcessAdmission(event) {
       admissionReports++;
       if (admissions.length === 128) admissions.shift();

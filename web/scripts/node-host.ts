@@ -8,11 +8,12 @@ import * as zlib from "node:zlib";
 import { posix, resolve } from "node:path";
 import { WASI } from "node:wasi";
 import { isMainThread, parentPort, workerData, type ResourceLimits, type Worker } from "node:worker_threads";
-import { workerProcessState, wakeWorkerProcess, type WorkerProcessTransport } from "waffle/proc/worker-client";
-import type { PipePublicationRegistryHandle } from "waffle/proc/pipes";
-import type { SpawnRequest } from "waffle/proc/types";
-import { claimOutcome, markStarted } from "waffle/proc/outcome";
-import { ExecutableFormatError, startFailure } from "waffle/proc";
+import { workerProcessState, type WorkerProcessTransport } from "waffle/adapter/host";
+import { wakeWorkerProcess } from "waffle/adapter/worker";
+import type { PipePublicationRegistryHandle } from "waffle/adapter/host";
+import type { SpawnRequest } from "waffle/adapter/host";
+import { claimOutcome, markStarted } from "waffle/adapter/host";
+import { ExecutableFormatError, startFailure } from "waffle/adapter/host";
 import { installCliFetch } from "./node-install-net.ts";
 import { nodeModule, NodeProcessBroker, validateNodeCwd } from "./node-spawn.ts";
 import { createNodeSignalController } from "./node-signals.ts";
@@ -22,7 +23,7 @@ import { loadNodeProgram, linkNodeProgram, parseEngineAllocationFault, startNode
 import { createNodeWorker } from "./node-worker.ts";
 import { loadNodeShell } from "./node-shell.ts";
 import { pairedEngineKinds, isPairedEngine, type PairedEngine } from "../../src/engine-kind.ts";
-import type { SharedLinkPlan, LinkedGroup } from "waffle/link";
+import type { SharedLinkPlan, LinkedGroup } from "waffle/adapter/host";
 
 const STACK_MB = 32, GUEST_STACK_KIB = "6144";
 // The guest replaces globalThis.process; retain the actual native exit capability.

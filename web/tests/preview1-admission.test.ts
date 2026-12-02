@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { workerProcessState } from "waffle/proc/worker-client";
+import { workerProcessState } from "waffle/adapter/host";
 import type { RunRequest } from "../src/bun-executor";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { rootFixture } from "./process-root-fixture";

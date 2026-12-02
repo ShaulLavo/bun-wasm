@@ -1,14 +1,15 @@
 import { terminalOutputFixture } from "./terminal-output-fixture";
 import { expect, test } from "bun:test";
 import { createRuntime, type Runtime } from "waffle";
-import { FilesystemService } from "waffle/fs/service";
-import { MemoryBackend } from "waffle/fs/backend";
-import type { FilesystemConnection } from "waffle/fs/protocol";
+import { FilesystemService } from "waffle/adapter/host";
+import { MemoryBackend } from "waffle/adapter/host";
+import type { FilesystemConnection } from "waffle/adapter/host";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
-import { workerProcessState } from "waffle/proc/worker-client";
+import { workerProcessState } from "waffle/adapter/host";
 import { createRuntimeEngineScope } from "./engine-interruption-scope";
-import { setSignalDisposition, takeSignal } from "waffle/proc/signals";
-import { attachPipePublicationRegistry, type PipePublicationRegistryHandle } from "waffle/proc/pipes";
+import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
+import { attachPipePublicationRegistry } from "waffle/adapter/worker";
+import { type PipePublicationRegistryHandle } from "waffle/adapter/host";
 import { preview1SignalClockGuest } from "./engine-interruption-preview1";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
 
@@ -69,7 +70,7 @@ function runtimeRealm() {
   // Install constructor-failure cleanup before replacing a global or starting the page owner.
   try {
     globalThis.Worker = FakeWorker as unknown as typeof Worker;
-    runtime = createRuntime({ filesystem: { workerURL: filesystemURL, mode: "memory" } });
+    runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: filesystemURL } });
   } catch (error) { restore(); throw error; }
   return {
     runtime, workers, filesystemWorkers, ports, closedPorts,

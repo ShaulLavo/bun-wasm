@@ -16,7 +16,7 @@ export async function bundleProduct(root: string, installation: string, output: 
   const peer = (metadata: object) => {
     const peers: unknown = Reflect.get(metadata, "peerDependencies");
     assert.ok(peers && typeof peers === "object");
-    const value: unknown = Reflect.get(peers, "waffle");
+    const value: unknown = Reflect.get(peers, "@waffle-os/runtime") ?? Reflect.get(peers, "waffle");
     assert.ok(typeof value === "string", "Exact Waffle peer");
     return value;
   };

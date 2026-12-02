@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { browserBuildConfig, resolveRuntimePackage } from "../../scripts/browser-build";
-import { adoptLinkPlan } from "waffle/link";
+import { adoptLinkPlan } from "waffle/adapter/host";
 import { prepareQuickjsProgram, programMetadata } from "../../src/assets";
 import { quickjsPair } from "../../tests/package/quickjs-plan-fixture";
 import type { RunRequest } from "../src/bun-executor";
@@ -47,11 +47,11 @@ test("ordinary and Preview1 requests retain exact event-module identity", () => 
 const bundledControl = `
 import { prepareQuickjsProgram, programMetadata } from ${JSON.stringify(new URL("../../src/assets.ts", import.meta.url).pathname)};
 import { quickjsPair } from ${JSON.stringify(new URL("../../tests/package/quickjs-plan-fixture.ts", import.meta.url).pathname)};
-import { Wasi } from "waffle/core";
-import { createFilesystemConnection, FilesystemClient } from "waffle/fs";
+import { Wasi } from "waffle/adapter/worker";
+import { createFilesystemConnection, FilesystemClient } from "waffle/adapter/host";
 ${javascript}
 export async function control() {
-  const { adoptLinkPlan } = await import("waffle/link");
+  const { adoptLinkPlan } = await import("waffle/adapter/host");
   const { core, side } = quickjsPair();
   const pageModule = await prepareQuickjsProgram(core, side);
   const linkPlan = programMetadata(pageModule).linkPlan;
@@ -59,7 +59,7 @@ export async function control() {
   const first = adoptLinkPlan(received);
   const second = adoptLinkPlan(received);
   const request = { module: structuredClone(pageModule), linkPlan: received };
-  const { linkedWorkerHooks } = await import("waffle/link");
+  const { linkedWorkerHooks } = await import("waffle/adapter/host");
   const hooks = linkedWorkerHooks();
   const connection = createFilesystemConnection();
   const wasi = new Wasi({ args: [], env: {}, preopens: {}, fs: new FilesystemClient(connection.client), stdout() {}, stderr() {}, sleep() {} });
@@ -118,6 +118,6 @@ test("real browser bundling adopts the received core in dynamically imported wor
 });
 
 test("Waffle stays dynamically imported after the Atomics observers are installed", () => {
-  expect(source).not.toMatch(/^import\s+\{[^\n]+from "waffle\/link"/m);
-  expect(source.indexOf('await import("waffle/link")')).toBeGreaterThan(source.indexOf("installAtomicsObservers();"));
+  expect(source).not.toMatch(/^import\s+\{[^\n]+from "waffle\/adapter\/host"/m);
+  expect(source.indexOf('await import("waffle/adapter/host")')).toBeGreaterThan(source.indexOf("installAtomicsObservers();"));
 });

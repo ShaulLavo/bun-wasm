@@ -1,5 +1,5 @@
-import { createPreviewServiceWorker, type PreviewClient } from "waffle/browser/service-worker";
-import type { PreviewMessage, PreviewReply } from "waffle/browser/preview-protocol";
+import { createPreviewServiceWorker, type PreviewClient } from "waffle/preview/sw";
+import type { PreviewMessage, PreviewReply } from "waffle/preview";
 import { insertAfterDoctype } from "./preview-html";
 
 export const UNROUTED_KEY = "__unrouted__";

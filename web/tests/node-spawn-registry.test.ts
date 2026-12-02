@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ProcessSupervisor } from "waffle/proc/supervisor";
+import { ProcessSupervisor } from "waffle/adapter/node";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

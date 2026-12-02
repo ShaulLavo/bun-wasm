@@ -1,7 +1,7 @@
 import { relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Page, Response as BrowserResponse } from "playwright";
-import type { RuntimeWorkerMessage } from "waffle/browser/worker";
+import type { RuntimeWorkerMessage } from "waffle/adapter/worker";
 import { guestArtifacts, object, readVerifiedFile, recheckDependencies, tlsLoaded, verifyReviewedHostSource, type ObservedResponse, type TlsIntake } from "../../scripts/tls-qualification-inputs.ts";
 import { qualificationCases, assertCaseContext, isCase, type QualificationCase, type QualificationEngine } from "../../scripts/tls-qualification-context.ts";
 import { acquireOwned, deadline, type TlsCleanup } from "../../scripts/tls-qualification-lifecycle.ts";

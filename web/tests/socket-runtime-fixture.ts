@@ -1,4 +1,4 @@
-import { createFilesystemIdentity } from "waffle/fs";
+import { createFilesystemIdentity } from "waffle/adapter/host";
 import { processRuntimeFixture } from "./process-runtime-fixture";
 
 export function networkPathScopeFixture(_context: unknown, directory: number) {

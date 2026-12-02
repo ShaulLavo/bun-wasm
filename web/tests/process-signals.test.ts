@@ -1,5 +1,5 @@
-import { controlLoad } from "waffle/proc/control";
-import { createSignalState } from "waffle/proc/signals";
+import { controlLoad } from "waffle/adapter/host";
+import { createSignalState } from "waffle/adapter/host";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";

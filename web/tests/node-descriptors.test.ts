@@ -6,7 +6,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } fro
 import { runInNewContext } from "node:vm";
 import { join, resolve } from "node:path";
 import { createNodeProcess } from "../scripts/node-process.ts";
-import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/proc/worker-client";
+import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/adapter/host";
 
 for (const output of ["pipe", "file"] as const) {
   test(`Node WASI preserves ${output} stdio metadata and descriptor translation`, () => {

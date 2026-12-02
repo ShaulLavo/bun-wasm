@@ -40,7 +40,7 @@ export interface InstalledBrowserPrograms {
 const BASE_PROVISIONED_MARKER = "/usr/local/bin/.bunwasm-base-provisioned";
 const BASE_MARKER_BYTES = new TextEncoder().encode("bunwasm-base-v1\n");
 
-const modules = () => Promise.all([import("waffle-base"), import("bash-web")]);
+const modules = () => Promise.all([import("@waffle-os/base"), import("bash-web")]);
 
 async function installAndCommit(
   runtime: Runtime,

@@ -1,8 +1,8 @@
 import { TypedEventTarget } from "@remix-run/component";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { createRuntime, type Runtime } from "waffle";
-import { FilesystemClient } from "waffle/fs/client";
+import { createRuntime, type FilesystemWatchHandle, type Runtime } from "waffle";
+import { FilesystemClient } from "waffle/adapter/host";
 import { memoryGroupPolicy } from "../host-memory-policy";
 import { playgroundProfile, registerPlaygroundBun, templateProfile, type PlaygroundProfile } from "./program-profile";
 import { ENGINE_BIN } from "../../../src/executable-paths";
@@ -24,7 +24,7 @@ import type { BrowserSession, SessionState } from "bash-web/session";
 import { START_FRESH_BUSY, startFresh, unreadableWorkspace } from "../start-fresh";
 import { errorText } from "../startup";
 import { commandChunks } from "../startup-cache";
-import { entryAssetName, entryAssetUrl } from "../entry-assets";
+import { entryAssetUrl } from "../entry-assets";
 import { openTerminal } from "../terminal-mount";
 import { installPreviewLinks } from "./preview-links";
 import { Editor } from "./editor";
@@ -56,7 +56,6 @@ import {
   withProvisionBinsLock,
   withProvisionSeedLock,
 } from "../workspace-provision";
-import { startWorkspaceWatch, type WorkspaceWatchHandle } from "../workspace-watch";
 
 type Filesystem = Runtime["filesystem"];
 export type Status = { text: string; kind: "" | "ok" | "error" };
@@ -175,7 +174,10 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   private browserPrograms?: BrowserPrograms;
   private previews?: Previews;
   private bunRegistration?: { dispose(): void };
-  private watch?: WorkspaceWatchHandle;
+  private watch?: FilesystemWatchHandle;
+  private watchController?: AbortController;
+  private readonly watchCallbacks = new Set<Promise<void>>();
+  private workspaceEpoch = 0;
   private identityObserver?: WorkerIdentityObserver;
   private shell?: BrowserSession;
   private shellState: SessionState = "starting";
@@ -688,6 +690,41 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     return this.teardownPromise;
   }
 
+  private trackWatchCallback(work: Promise<void>): Promise<void> {
+    this.watchCallbacks.add(work);
+    const cleanup = () => {
+      this.watchCallbacks.delete(work);
+    };
+    return work.finally(cleanup);
+  }
+
+  private startWorkspaceWatch(fs: Filesystem, editor: Editor): FilesystemWatchHandle {
+    const watchEpoch = ++this.workspaceEpoch;
+    this.watchController?.abort();
+    const watchController = new AbortController();
+    this.watchController = watchController;
+    const onWatchError = (error: unknown) => {
+      if (!this.disposed && !fs.ownershipLost) this.report(error);
+    };
+    const watch = fs.watch(HOME, {
+      recursive: true,
+      onEvents: (events) => {
+        if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
+        const paths = Array.from(new Set(events.map((event) => event.name)));
+        if (paths.length === 0) return;
+        return this.trackWatchCallback(editor.syncPaths(paths, watchController.signal));
+      },
+      onResync: () => {
+        if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
+        return this.trackWatchCallback(editor.syncFromFs(watchController.signal));
+      },
+      onError: onWatchError,
+      onTerminal: onWatchError,
+    });
+    this.watch = watch;
+    return watch;
+  }
+
   private async runTeardown(): Promise<void> {
     const deadline = performance.now() + STOP_WAIT_MS;
     this.disposed = true;
@@ -695,8 +732,14 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     this.disposePreviewRecovery?.();
     this.disposePreviewRecovery = undefined;
     this.bootAbortController?.abort();
-    this.watch?.stop();
+    this.workspaceEpoch++;
+    this.watchController?.abort();
+    this.watchController = undefined;
+    const watch = this.watch;
     this.watch = undefined;
+    const pendingWatchWork: Promise<unknown>[] = Array.from(this.watchCallbacks);
+    if (watch) pendingWatchWork.push(watch.dispose().catch(() => {}));
+    const watchDisposal = pendingWatchWork.length > 0 ? Promise.allSettled(pendingWatchWork) : undefined;
     for (const prov of this.uncommittedProvisions) prov.controller.abort();
 
     const initialFs = this.fs ?? null;
@@ -709,6 +752,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       void this.previews?.dispose();
     }
 
+    if (watchDisposal) await withDeadline(watchDisposal, deadline);
     const retireOk = await this.retireRuntimeForTeardown(deadline);
     await this.finalizeTeardown(retireOk, initialFs, initialWorkerIdentity, failedBeforeStartup);
   }
@@ -871,7 +915,6 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       this.pageAliveLock = await acquireLockHandle(pageAliveLockName(this.workspaceName, this.tabId), { mode: "exclusive", signal: bootSignal });
     }
 
-    const fsWorker = entryAssetName("fs-worker.js");
     const workerInstanceId = crypto.randomUUID();
     const pageAlive = pageAliveLockName(this.workspaceName, this.tabId);
     let observer: WorkerIdentityObserver | undefined;
@@ -884,22 +927,20 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
         observer = createWorkerIdentityObserver(workerInstanceId, this.tabId, pageAlive);
       }
       const baseWorkerUrl = entryAssetUrl("./fs-worker.js");
-      const workerURL = this.attachEnabled
+      const fsWorkerUrl = this.attachEnabled
         ? new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`)
-        : fsWorker !== "fs-worker.js"
-          ? baseWorkerUrl
-          : undefined;
+        : baseWorkerUrl;
 
       const filesystem = mode === "memory"
-        ? { mode: "memory" as const, name: this.workspaceName, ...(workerURL ? { workerURL } : {}) }
+        ? { mode: "memory" as const, name: this.workspaceName }
         : {
           mode,
           name: this.workspaceName,
-          ...(workerURL ? { workerURL } : {}),
           ...(this.attachEnabled ? { whenBusy: "attach" as const } : {}),
         };
       runtime = createRuntime({
         filesystem,
+        workers: { fs: fsWorkerUrl },
         memoryGroups: memoryGroupPolicy(this.engine, navigator.userAgent),
       });
       sharedObjects = installRuntimeSharedObjects(runtime);
@@ -1131,13 +1172,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     await editor.open(this.template ? `${HOME}/${this.template.editorFile}` : editor.path);
 
     if (this.attachEnabled) {
-      this.watch = startWorkspaceWatch({
-        fs,
-        targetPath: HOME,
-        onPaths: (paths) => editor.syncPaths(paths),
-        onReconcile: () => editor.syncFromFs(),
-      });
-      await raceAbort(this.watch.ready, bootSignal);
+      const watch = this.startWorkspaceWatch(fs, editor);
+      await raceAbort(watch.ready, bootSignal);
     }
 
     this.printWelcomeBanner(term, fs);

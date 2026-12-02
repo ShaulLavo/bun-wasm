@@ -3,7 +3,7 @@
 // browser uses a service worker for that). The wasm runs on the main thread, blocked, so this has
 // to be another thread.
 import { NetHelper } from "../src/net/helper";
-import { NetNamespace } from "waffle/browser/net/helper";
+import { NetNamespace } from "waffle/adapter/net";
 import { createCliPreview } from "./cli-preview";
 import type { NetRequest } from "../src/net/protocol";
 

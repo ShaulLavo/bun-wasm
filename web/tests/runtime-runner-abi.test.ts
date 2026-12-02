@@ -4,14 +4,16 @@ import { createNotifyObserver } from "./notify-observer";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
 import { expect, spyOn, test } from "bun:test";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/fs";
-import { createWorkerProcessTransport, WorkerProcessClient, workerProcessState, type WorkerProcessMessage } from "waffle/proc/worker-client";
-import { DescriptorTable } from "waffle/core/descriptors";
+import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
+import { WorkerProcessClient } from "waffle/adapter/worker";
+import { DescriptorTable } from "waffle/adapter/worker";
 import { SubprocessBroker, type ExecutableRegistration } from "../src/subprocess-broker";
-import { WorkerPipeBroker } from "waffle/proc/worker-pipes";
-import { PipeController, attachPipePublicationRegistry, type PipePublicationRegistryHandle } from "waffle/proc/pipes";
-import { setSignalDisposition, takeSignal } from "waffle/proc/signals";
-import { readOutcome } from "waffle/proc/outcome";
+import { WorkerPipeBroker } from "waffle/adapter/node";
+import { PipeController, type PipePublicationRegistryHandle } from "waffle/adapter/host";
+import { attachPipePublicationRegistry } from "waffle/adapter/worker";
+import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
+import { readOutcome } from "waffle/adapter/host";
 import { startRun, type RunOptions } from "../src/runner";
 import type { RunRequest } from "../src/worker";
 import type { SharedFilesystem } from "../src/shared-fs";
@@ -166,7 +168,7 @@ test("UI signals freeze canonical root pipe publication only for fatal actions",
   } finally { controller?.dispose(); await state.dispose(); }
 });
 
-function registryFixture(options?: ConstructorParameters<typeof SubprocessBroker>[2] & { activate?: () => Promise<typeof import("waffle/proc")> }) {
+function registryFixture(options?: ConstructorParameters<typeof SubprocessBroker>[2] & { activate?: () => Promise<typeof import("../node_modules/waffle/proc/index.ts")> }) {
   return rootFixture(options, root => pid => {
     const pipeRegistry = (root.data as { pipeRegistry: PipePublicationRegistryHandle }).pipeRegistry;
     const registry = attachPipePublicationRegistry(pipeRegistry);
@@ -287,7 +289,7 @@ test("explicit root metadata without a filesystem forks an identity and preserve
 
 test("pipe-only generic work uses the responsive relay without activating the process supervisor", async () => {
   let activations = 0;
-  const state = registryFixture({ activate: async () => { activations++; return import("waffle/proc"); } });
+  const state = registryFixture({ activate: async () => { activations++; return import("../node_modules/waffle/proc/index.ts"); } });
   let controller: PipeController | undefined;
   try {
     await state.broker.adoptRuntimeRoot(state.root, []);

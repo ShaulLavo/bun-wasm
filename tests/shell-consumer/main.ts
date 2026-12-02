@@ -2,9 +2,10 @@ import { installCat } from "bash-web/utilities/cat";
 import { installMkdir } from "bash-web/utilities/mkdir";
 import { createShell, SharedBridge, control, OUTPUT_CAPACITY, runtimeSnapshot, type Shell } from "bash-web";
 import { installBunAdapters, type BunAdapterInstallation, type RuntimeNetworkHelper } from "bun-wasm";
-import { createRuntime, type ProcessAdmissionEvent, type RuntimeSupervisor } from "waffle";
-import { PreviewRouter } from "waffle/browser/preview";
-import { activated } from "waffle/browser/service-worker";
+import { createRuntime, type ProcessAdmissionEvent } from "waffle";
+import { type RuntimeSupervisor } from "waffle/adapter/host";
+import { PreviewRouter } from "waffle/preview";
+import { activated } from "waffle/preview";
 import { binaryBytes, commands, guests, previewPort } from "./guests";
 import { MessageListenerProbe } from "./message-listener-probe";
 
@@ -29,7 +30,7 @@ function observePipe(data: unknown) {
 }
 const admissions: ProcessAdmissionEvent[] = [];
 const runtime = createRuntime({
-  filesystem: { mode: "memory", workerURL: new URL("./fs-worker.js", location.href) },
+  filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) },
   onProcessAdmission(event) { if (admissions.length < 1024) admissions.push(event); },
 });
 const router = new PreviewRouter({ baseURL: location.href, prefix: "__preview" });

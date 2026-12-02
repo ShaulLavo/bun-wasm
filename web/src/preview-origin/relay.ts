@@ -5,7 +5,7 @@
 // It also tells the IDE page what one of that page's frames holds (frame-watch.ts): this page
 // shares the preview's origin, so it can look where the IDE page cannot. An IDE tab that only
 // shows another tab's server mounts it with `?inspect` for that alone.
-import { activated } from "waffle/browser/service-worker";
+import { activated } from "waffle/preview";
 import { describeFrame } from "./frame-watch";
 import { RELAY_INSPECT_QUERY, RELAY_MESSAGE, SW_ATTACH, SW_NEED_PORT, SW_PATH, relayMessage, type RelayEvent, type RelayMessage } from "./protocol";
 

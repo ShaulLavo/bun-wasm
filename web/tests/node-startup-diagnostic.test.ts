@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { ProcessError } from "waffle/proc/types";
-import { drainDiagnostic, DIAGNOSTIC_STALL_TIMEOUT_MS } from "waffle/browser/diagnostic";
+import { ProcessError } from "waffle/adapter/host";
+import { drainDiagnostic } from "waffle/adapter/worker";
+import { DIAGNOSTIC_STALL_TIMEOUT_MS } from "waffle/adapter/host";
 import { emitTiming } from "../../scripts/timing-observation.ts";
 
 for (const asynchronous of [false, true]) for (const error of [new Error("writer defect"), new ProcessError(8, "closed fd"), Object.assign(new Error("closed pipe"), { code: "EPIPE" })]) {

@@ -3,11 +3,11 @@ import { recordProgramMemory } from "../../src/program-memory.ts";
 import { programKind, programProfile } from "../../src/engine-kind";
 import { prepareProgram } from "../../src/assets";
 import { observedAtomics } from "./engine-interruption-atomics";
-import { controlLoad, controlStore, controlAdd } from "waffle/proc/control";
+import { controlLoad, controlStore, controlAdd } from "waffle/adapter/host";
 import { createRuntime, type Runtime } from "waffle";
 import type { Engine, RunRequest } from "../src/bun-executor";
-import type { RuntimeWorkerRequest } from "waffle/browser/worker";
-import { workerProcessState } from "waffle/proc/worker-client";
+import type { RuntimeWorkerRequest } from "waffle/adapter/worker";
+import { workerProcessState } from "waffle/adapter/host";
 import { startRun, type Run } from "../src/runner";
 import { preview1SignalClockGuest } from "./engine-interruption-preview1";
 import { assertCausalIdleWake, assertFatalEngineCompletion, assertNativeEngineCompletion, engineInterruptionFailure, probeCell, probeLength, snapshotProbe, suppressBudgetNotifications } from "./engine-interruption-probe";
@@ -128,7 +128,7 @@ Object.assign(globalThis, { engineInterruptionHarness: { destroy } });
 const watchdog = setTimeout(() => { watchdogExpired = true; void destroy(); }, new URLSearchParams(location.search).has("benchmark") ? 480_000 : 600_000);
 async function fixtureRuntime(): Promise<Runtime> {
   if (destroyed) throw new Error("engine interruption harness was destroyed");
-  const owner = createRuntime({ filesystem: { workerURL: new URL("./fs-worker.js", location.href) } });
+  const owner = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
   runtime = owner;
   try {
     await owner.filesystem.mkdirp("/home/user"); await owner.filesystem.flush();

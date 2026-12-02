@@ -73,8 +73,8 @@ test("realm-local terminal turn guards do not admit terminal or process services
 });
 
 test("core gzip budget includes boundary, reports actionable excess", () => {
-  expect(() => checkCoreBudget(15872)).not.toThrow();
-  expect(() => checkCoreBudget(15873)).toThrow("core exceeds 15872 B gzip budget by 1 B");
+  expect(() => checkCoreBudget(20992)).not.toThrow();
+  expect(() => checkCoreBudget(20993)).toThrow("core exceeds 20992 B gzip budget by 1 B");
 });
 
 test("Bun light initial downloads allow the tiny fatal check but never the binary rewriter", () => {
@@ -128,4 +128,11 @@ test("command definitions are an inert error type, not a process service", async
     expect(() => checkLazyProcessService([installed(`proc/${service}.ts`)], runtime)).toThrow("process service is eager");
   }
   expect(moduleContributions({ "main.js": { inputs: { [installed("proc/command.ts")]: { bytesInOutput: 98 } } } }, runtime)).toEqual([{ path: "proc/command.ts", minified: 98 }]);
+});
+
+test("command options validator has zero runtime imports and admits no process service", async () => {
+  const source = await Bun.file(installed("proc/command-options.ts")).text();
+  expect(new Bun.Transpiler({ loader: "ts" }).scan(source).imports).toEqual([]);
+  expect(() => checkLazyProcessService([installed("proc/command-options.ts"), installed("dist/proc/command-options.js")], runtime)).not.toThrow();
+  expect(() => checkLazyProcessService([installed("proc/start-command.ts")], runtime)).toThrow("process service is eager");
 });

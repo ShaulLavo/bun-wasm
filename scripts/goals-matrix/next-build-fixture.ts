@@ -1,8 +1,8 @@
-import { MemoryBackend, type FilesystemBackend } from "waffle/fs/backend";
-import { FilesystemService } from "waffle/fs/service";
-import { createFilesystemConnection } from "waffle/fs";
-import { MemFS } from "waffle/fs/memory";
-import { isRevoked } from "waffle/fs/protocol";
+import { MemoryBackend, type FilesystemBackend } from "waffle/adapter/host";
+import { FilesystemService } from "waffle/adapter/host";
+import { createFilesystemConnection } from "waffle/adapter/host";
+import { MemFS } from "waffle/adapter/worker";
+import { isRevoked } from "waffle/adapter/host";
 import { nextBuildFiles } from "./next-build-files";
 
 export function nextBuildFilesystem() {
