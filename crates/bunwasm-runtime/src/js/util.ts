@@ -25,19 +25,8 @@
   }
 
   function describeReceived(value: unknown) {
-    if (value === null || value === undefined) return String(value);
-    if (typeof value === "function") return `function ${value.name}`;
-    if (typeof value === "object") {
-      if (value.constructor && value.constructor.name) return `an instance of ${value.constructor.name}`;
-      return inspect(value, { depth: -1 });
-    }
-    if (typeof value === "string") {
-      const shown = value.length > 28 ? `${value.slice(0, 25)}...` : value;
-      return `type string (${shown.indexOf("'") === -1 ? `'${shown}'` : JSON.stringify(shown)})`;
-    }
-    if (typeof value === "bigint") return `type bigint (${value}n)`;
-    if (typeof value === "number" && Object.is(value, -0)) return "type number (-0)";
-    return `type ${typeof value} (${String(value)})`;
+    if (Object.is(value, -0)) return "type number (-0)";
+    return internal.require("received_value").describeReceived(value, object => inspect(object, { depth: -1 }));
   }
 
   function invalidArgType(name: string, expected: string, value: unknown) {

@@ -458,6 +458,9 @@ declare namespace BunWasm {
     capturedStackLimit?(sites: object): number | undefined;
     hotErrorStacks: WeakMap<object, string>;
     require(name: "inspect"): ConsoleInspector;
+    require(name: "received_value"): {
+      describeReceived(value: unknown, inspectObject: (value: object) => string): string;
+    };
     require(name: "host_call_sites"): object;
   }
   interface ShellFs {

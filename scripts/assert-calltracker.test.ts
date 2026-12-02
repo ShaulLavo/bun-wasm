@@ -53,9 +53,11 @@ function isAssertModule(value: unknown): value is AssertModule {
 }
 
 function loadCurrent(): AssertModule {
+  const receivedValue = evaluate(new URL("crates/bunwasm-runtime/src/js/received_value.ts", root))({});
   const util = evaluate(new URL("crates/bunwasm-runtime/src/js/util.ts", root))({
     require(name: string) {
       if (name === "inspect") return { nodeInspect: inspect };
+      if (name === "received_value") return receivedValue;
       throw new Error(`Unexpected util dependency: ${name}`);
     },
   });
@@ -64,6 +66,7 @@ function loadCurrent(): AssertModule {
       if (name === "util") return util;
       if (name === "inspect") return { nodeInspect: inspect };
       if (name === "partial_assert") return { create: () => () => {} };
+      if (name === "received_value") return receivedValue;
       throw new Error(`Unexpected assert dependency: ${name}`);
     },
   });

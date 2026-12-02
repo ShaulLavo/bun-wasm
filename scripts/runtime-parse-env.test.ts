@@ -11,13 +11,24 @@ const root = resolve(import.meta.dir, "..");
 const scratch = mkdtempSync(join(tmpdir(), "bun-wasm-parse-env-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const output = join(scratch, "util.js");
-const stripped = Bun.spawnSync(["node", join(root, "scripts/transpile-runtime.ts"), join(root, "crates/bunwasm-runtime/src/js/util.ts"), output]);
-if (stripped.exitCode !== 0) throw new Error(stripped.stderr.toString());
-const factory: unknown = runInNewContext(readFileSync(output, "utf8"), { TypeError });
+function transpile(name: string, path: string): unknown {
+  const stripped = Bun.spawnSync(["node", join(root, "scripts/transpile-runtime.ts"), join(root, `crates/bunwasm-runtime/src/js/${name}.ts`), path]);
+  if (stripped.exitCode !== 0) throw new Error(stripped.stderr.toString());
+  return runInNewContext(readFileSync(path, "utf8"), { TypeError });
+}
+const factory = transpile("util", output);
 if (typeof factory !== "function") throw new TypeError("Expected utility factory");
+const receivedValueFactory = transpile("received_value", join(scratch, "received_value.js"));
+if (typeof receivedValueFactory !== "function") throw new TypeError("Expected received-value factory");
+const receivedValue: unknown = receivedValueFactory();
+// Invalid-argument errors load the shared received-value formatter.
+function require(name: string): unknown {
+  if (name === "received_value") return receivedValue;
+  throw new Error(`Unexpected util dependency: ${name}`);
+}
 const inputs: string[] = [];
 const result = { VALUE: "literal $OTHER" };
-const util: unknown = factory({ native: { parseEnv(content: string) { inputs.push(content); return Object.entries(result); } } });
+const util: unknown = factory({ native: { parseEnv(content: string) { inputs.push(content); return Object.entries(result); } }, require });
 if (!util || typeof util !== "object") throw new TypeError("Expected utility module");
 const utility = util;
 
@@ -41,7 +52,7 @@ test.each([undefined, null, 1, true, {}, new String("A=1")])("parseEnv rejects n
 
 test("parseEnv constructs own data properties for prototype-like keys", () => {
   if (typeof factory !== "function") throw new TypeError("Expected utility factory");
-  const module: unknown = factory({ native: { parseEnv: () => [["__proto__", "safe"], ["constructor", "value"]] } });
+  const module: unknown = factory({ native: { parseEnv: () => [["__proto__", "safe"], ["constructor", "value"]] }, require });
   if (!module || typeof module !== "object") throw new TypeError("Expected utility module");
   const parse: unknown = Reflect.get(module, "parseEnv");
   if (typeof parse !== "function") throw new TypeError("Missing parseEnv export");
