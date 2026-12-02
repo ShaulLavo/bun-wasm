@@ -656,3 +656,39 @@ test("TLS source drift changes the core inputs without invalidating separate eng
     expect(after[2]).toEqual(before[2]);
   });
 });
+
+test("modules a JSC build script includes with #[path] change only the JSC inputs", async () => {
+  await withReceiptFixture(async options => {
+    const root = options.repository;
+    await mkdir(join(root, "crates/bunwasm-jsc"), { recursive: true });
+    await mkdir(join(root, "crates/bunwasm-runtime/build"), { recursive: true });
+    await writeFile(join(root, "crates/bunwasm-jsc/build.rs"), '#[path = "../bunwasm-runtime/build/bun_version.rs"]\nmod bun_version;\nfn main() {}\n');
+    await writeFile(join(root, "crates/bunwasm-runtime/build/bun_version.rs"), '#[path = "version_text.rs"]\nmod version_text;\n');
+    await writeFile(join(root, "crates/bunwasm-runtime/build/version_text.rs"), "pub fn parse() {}\n");
+    fixtureGit(root, "add", "crates");
+    fixtureGit(root, "commit", "-m", "JSC build script with shared modules");
+    const jsc = () => captureProgramInputs({ ...options, build: "jsc" }, "jsc");
+    const quickjs = () => captureProgramInputs({ ...options, build: "quickjs" }, "quickjs");
+    const [jscBefore, quickjsBefore] = await Promise.all([jsc(), quickjs()]);
+    // A module the included module includes counts too.
+    await committedDelta(root, "crates/bunwasm-runtime/build/version_text.rs");
+    const [jscNested, quickjsNested] = await Promise.all([jsc(), quickjs()]);
+    expect(jscNested.contentSha256).not.toBe(jscBefore.contentSha256);
+    expect(quickjsNested.contentSha256).toBe(quickjsBefore.contentSha256);
+    await committedDelta(root, "crates/bunwasm-runtime/build/bun_version.rs");
+    const [jscAfter, quickjsAfter] = await Promise.all([jsc(), quickjs()]);
+    expect(jscAfter.contentSha256).not.toBe(jscNested.contentSha256);
+    expect(quickjsAfter.contentSha256).toBe(quickjsBefore.contentSha256);
+  });
+});
+
+test("a build script include outside the repository is refused", async () => {
+  await withReceiptFixture(async options => {
+    const root = options.repository;
+    await mkdir(join(root, "crates/bunwasm-jsc"), { recursive: true });
+    await writeFile(join(root, "crates/bunwasm-jsc/build.rs"), '#[path = "../../../outside.rs"]\nmod outside;\nfn main() {}\n');
+    fixtureGit(root, "add", "crates");
+    fixtureGit(root, "commit", "-m", "escaping include");
+    await expect(captureProgramInputs({ ...options, build: "jsc" }, "jsc")).rejects.toThrow("Build script include escapes the repository: crates/bunwasm-jsc/build.rs -> ../../../outside.rs");
+  });
+});

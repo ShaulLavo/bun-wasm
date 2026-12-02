@@ -1,7 +1,7 @@
 import { programKindForBuild, type SupportedPairedEngine } from "../src/engine-kind.ts";
 import { realpathSync } from "node:fs";
 import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { waffleNativeDirectory } from "./waffle-release-inputs";
 
 export const guestBuilds = {
@@ -146,7 +146,7 @@ export async function captureSourceManifest(options: SourceOptions, scope: "gues
   const source = { head: git(repository, "rev-parse", "HEAD"), tree: git(repository, "rev-parse", "HEAD^{tree}") };
   const repositoryPaths = scope === "guest"
     ? ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo", "env.sh", "package.json", "bun.lock", "crates", "third_party", "scripts", "patches", "jsc", "src/engine-kind.ts", "src/quickjs-program.ts", "web/src/native-direct-stream.ts", "web/src/dev-html-client.ts"]
-    : scopedRepositoryPaths(scope, sharedGroup);
+    : withBuildScriptIncludes(repository, scopedRepositoryPaths(scope, sharedGroup));
   const groups = [await committedGroup("repository", repository, repositoryPaths, "reject", path => scope === "core" && /^(crates\/bunwasm-(engine-quickjs|engine-jsc|jsc|engine-hermes|hermes)\/|third_party\/rquickjs)/.test(path))];
   const bun = join(repository, "vendor/bun");
   if (scope === "guest" || scope === "core") {
@@ -218,6 +218,37 @@ function scopedRepositoryPaths(scope: ProgramInputScope, sharedGroup: boolean): 
   const own = owned[scope];
   return common.concat(shared, program, own, [`scripts/build-engine-${scope}.sh`, "scripts/src/engine-explicit-init.ts", "scripts/src/engine-init.c", "scripts/src/group-errno-wraps.sh", "crates/bunwasm-engine-quickjs/group-errno.c",
     "scripts/src/transfer-fault.sh", "crates/bunwasm-engine-quickjs/build/transfer_fault.rs"]);
+}
+
+const RUST_PATH_INCLUDE = /#\[path\s*=\s*"([^"]+)"\]/g;
+
+/** Committed files a Rust source includes with `#[path]`, relative to the repository. */
+function pathIncludes(repository: string, file: string): string[] {
+  return Array.from(git(repository, "show", `HEAD:${file}`).matchAll(RUST_PATH_INCLUDE), match => {
+    const included = posix.normalize(posix.join(posix.dirname(file), match[1]!));
+    if (included.startsWith("../") || posix.isAbsolute(included)) throw new Error(`Build script include escapes the repository: ${file} -> ${match[1]}`);
+    return included;
+  });
+}
+
+/**
+ * Adds every file a listed crate's build script pulls in with `#[path]` (and what those
+ * files include), so a shared build module outside the crate still changes the receipt.
+ */
+function withBuildScriptIncludes(repository: string, paths: readonly string[]): string[] {
+  const listed = new Set(git(repository, "ls-tree", "-r", "--name-only", "HEAD", "--", ...paths).split("\n").filter(Boolean));
+  const pending = Array.from(listed).filter(path => path === "build.rs" || path.endsWith("/build.rs"));
+  const scanned = new Set(pending);
+  const added = new Set<string>();
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    for (const included of pathIncludes(repository, file)) {
+      if (!listed.has(included)) added.add(included);
+      if (scanned.has(included)) continue;
+      scanned.add(included);
+      pending.push(included);
+    }
+  }
+  return paths.concat(Array.from(added).sort());
 }
 
 type HeaderRoot = "prebuild" | "sdk" | "sysroot";
