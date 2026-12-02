@@ -1,4 +1,4 @@
-import { deleteWorkspace, openIdleWorkspace } from "waffle/workspaces";
+import { deleteUnreadableWorkspace } from "waffle/workspaces";
 import { acquireLockHandle, presenceLockName } from "./workspace-claims";
 
 /** Shown when another tab still holds the workspace; Waffle then deletes nothing. */
@@ -49,7 +49,7 @@ function codes(error: unknown): string[] {
   return found;
 }
 
-const waffle = { open: openIdleWorkspace, remove: deleteWorkspace };
+const waffle = { removeUnreadable: deleteUnreadableWorkspace };
 
 export const DEFAULT_QUEUED_DELETION_TIMEOUT_MS = 1_500;
 
@@ -110,10 +110,11 @@ export async function settleQueuedDeletion<T extends "deleted" | "missing">(
 }
 
 /**
- * Deletes the named fast-mode workspace, but only while it still cannot be opened, so the page
- * can open it fresh. Disposes the failed runtime first (releasing its own shared presenceLock),
- * then acquires `presenceLock` exclusively (`ifAvailable: true`) continuously across BOTH
- * `openIdleWorkspace` (`INVALID_VFS_FORMAT`) AND `deleteWorkspace` to prevent TOCTOU races.
+ * Deletes the named fast-mode IndexedDB workspace, but only while Waffle still finds it
+ * unreadable (`INVALID_VFS_FORMAT`), so the page can open it fresh. Disposes the failed
+ * runtime first (releasing its own shared `presenceLock`), then acquires `presenceLock`
+ * exclusively (`ifAvailable: true`) across `deleteUnreadableWorkspace` (which atomically
+ * re-validates and deletes IndexedDB only, avoiding OPFS root inspection in ephemeral WebKit).
  */
 export async function startFresh(
   dispose: (() => Promise<unknown>) | undefined,
@@ -137,26 +138,10 @@ export async function startFresh(
   }
 
   try {
-    const selection = { mode: "fast", name } as const;
     const queuedTimeoutMs = options.queuedDeletionTimeoutMs ?? DEFAULT_QUEUED_DELETION_TIMEOUT_MS;
-    const removeUnreadable = async (): Promise<"deleted" | "missing" | "busy"> => {
-      const removed = await storage.remove(selection);
-      if (typeof removed === "object") return await settleQueuedDeletion(removed.settled, queuedTimeoutMs);
-      return removed;
-    };
-    let opened: Awaited<ReturnType<typeof openIdleWorkspace>>;
-    try { opened = await storage.open(selection); } catch (error) {
-      if (!codes(error).includes("INVALID_VFS_FORMAT")) throw error;
-      return await removeUnreadable();
-    }
-    if (opened === "busy" || opened === "missing") return opened;
-    if (opened === "exists") return "readable";
-    if ("status" in opened && opened.status === "unreadable") {
-      if (!codes(opened.error).includes("INVALID_VFS_FORMAT")) throw opened.error;
-      return await removeUnreadable();
-    }
-    await opened.close();
-    return "readable";
+    const removed = await storage.removeUnreadable({ mode: "fast", name });
+    if (typeof removed === "object") return await settleQueuedDeletion(removed.settled, queuedTimeoutMs);
+    return removed;
   } finally {
     presenceHandle?.release();
   }

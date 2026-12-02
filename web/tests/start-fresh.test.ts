@@ -18,84 +18,74 @@ test("failures a retry can fix keep the workspace and offer no Start fresh", () 
   expect(unreadableWorkspace(new Error("engine missing"), { status: "ready" })).toBe(false);
 });
 
-function storage(open: () => Promise<unknown>, answer: "deleted" | "missing" | "busy" = "deleted") {
+type RemoveUnreadableResult =
+  | "deleted"
+  | "missing"
+  | "busy"
+  | "readable"
+  | { readonly status: "queued"; readonly settled: Promise<"deleted" | "missing"> };
+
+function storage(removeUnreadable: () => Promise<RemoveUnreadableResult>) {
   const calls: string[] = [];
   return {
     calls,
     waffle: {
-      open: async (selection: { mode: "fast"; name: string }) => { calls.push(`open ${selection.mode} ${selection.name}`); return open() as never; },
-      remove: async (selection: { mode: "fast"; name: string }) => { calls.push(`delete ${selection.mode} ${selection.name}`); return answer; },
+      removeUnreadable: async (selection: { mode: "fast"; name: string }) => {
+        calls.push(`delete-unreadable ${selection.mode} ${selection.name}`);
+        return removeUnreadable();
+      },
     },
   };
 }
 
-test("Start fresh disposes the failed runtime, then deletes the workspace only while it still cannot be opened", async () => {
-  const { calls, waffle } = storage(async () => { throw vfsError("INVALID_VFS_FORMAT"); });
+test("Start fresh disposes the failed runtime, then atomically resets an unreadable fast workspace", async () => {
+  const { calls, waffle } = storage(async () => "deleted");
   expect(await startFresh(async () => { calls.push("dispose"); }, "bun-wasm-sandbox-vanilla", waffle)).toBe("deleted");
-  expect(calls).toEqual(["dispose", "open fast bun-wasm-sandbox-vanilla", "delete fast bun-wasm-sandbox-vanilla"]);
+  expect(calls).toEqual(["dispose", "delete-unreadable fast bun-wasm-sandbox-vanilla"]);
 });
 
-test("a workspace another tab recovered in the meantime is kept", async () => {
-  const closed: string[] = [];
-  const { calls, waffle } = storage(async () => ({ close: async () => { closed.push("closed"); } }));
-  expect(await startFresh(undefined, "bun-wasm-workspace", waffle)).toBe("readable");
-  expect(calls).toEqual(["open fast bun-wasm-workspace"]);
-  expect(closed).toEqual(["closed"]);
+test("a workspace another tab recovered in the meantime or already removed is kept", async () => {
+  const readable = storage(async () => "readable");
+  expect(await startFresh(undefined, "bun-wasm-workspace", readable.waffle)).toBe("readable");
+  expect(readable.calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
   const missing = storage(async () => "missing");
   expect(await startFresh(undefined, "bun-wasm-workspace", missing.waffle)).toBe("missing");
-  expect(missing.calls).toEqual(["open fast bun-wasm-workspace"]);
+  expect(missing.calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
 });
 
-test("Start fresh deletes nothing while another tab holds the workspace, or when the check itself fails", async () => {
+test("Start fresh passes through busy and storage check errors", async () => {
   const held = storage(async () => "busy");
   expect(await startFresh(undefined, "bun-wasm-workspace", held.waffle)).toBe("busy");
-  expect(held.calls).toEqual(["open fast bun-wasm-workspace"]);
+  expect(held.calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
   const failing = storage(async () => { throw new Error("Connection to Indexed Database server lost"); });
   await expect(startFresh(undefined, "bun-wasm-workspace", failing.waffle)).rejects.toThrow("Connection to Indexed Database server lost");
-  expect(failing.calls).toEqual(["open fast bun-wasm-workspace"]);
+  expect(failing.calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
 });
 
-test("Start fresh still checks and deletes when disposal fails, and passes a busy delete through", async () => {
-  const { calls, waffle } = storage(async () => { throw vfsError("INVALID_VFS_FORMAT"); }, "busy");
+test("Start fresh still resets when disposal fails, and passes a busy result through", async () => {
+  const { calls, waffle } = storage(async () => "busy");
   const warn = console.warn;
   console.warn = () => {};
   try {
     expect(await startFresh(async () => { calls.push("dispose"); throw new Error("worker gone"); }, "bun-wasm-workspace", waffle)).toBe("busy");
   } finally { console.warn = warn; }
-  expect(calls).toEqual(["dispose", "open fast bun-wasm-workspace", "delete fast bun-wasm-workspace"]);
+  expect(calls).toEqual(["dispose", "delete-unreadable fast bun-wasm-workspace"]);
 });
 
-test("Start fresh handles v4 unreadable status and queued deletion", async () => {
-  const calls: string[] = [];
-  const waffle = {
-    open: async (selection: { mode: "fast"; name: string }) => {
-      calls.push(`open ${selection.mode} ${selection.name}`);
-      return { status: "unreadable" as const, error: vfsError("INVALID_VFS_FORMAT") } as never;
-    },
-    remove: async (selection: { mode: "fast"; name: string }) => {
-      calls.push(`delete ${selection.mode} ${selection.name}`);
-      return { status: "queued" as const, settled: Promise.resolve("deleted" as const) };
-    },
-  };
+test("Start fresh settles queued unreadable deletion", async () => {
+  const { calls, waffle } = storage(async () => ({
+    status: "queued",
+    settled: Promise.resolve("deleted"),
+  }));
   expect(await startFresh(undefined, "bun-wasm-workspace", waffle)).toBe("deleted");
-  expect(calls).toEqual(["open fast bun-wasm-workspace", "delete fast bun-wasm-workspace"]);
+  expect(calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
 });
 
 test("Start fresh reports busy without stalling when IndexedDB deletion stays queued", async () => {
-  const calls: string[] = [];
   const pending = new Promise<"deleted">(() => {});
-  const waffle = {
-    open: async (selection: { mode: "fast"; name: string }) => {
-      calls.push(`open ${selection.mode} ${selection.name}`);
-      return { status: "unreadable" as const, error: vfsError("INVALID_VFS_FORMAT") } as never;
-    },
-    remove: async (selection: { mode: "fast"; name: string }) => {
-      calls.push(`delete ${selection.mode} ${selection.name}`);
-      return { status: "queued" as const, settled: pending };
-    },
-  };
+  const { calls, waffle } = storage(async () => ({ status: "queued", settled: pending }));
   expect(await startFresh(undefined, "bun-wasm-workspace", waffle, { queuedDeletionTimeoutMs: 25 })).toBe("busy");
-  expect(calls).toEqual(["open fast bun-wasm-workspace", "delete fast bun-wasm-workspace"]);
+  expect(calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
 });
 
 test("settleQueuedDeletion aborts immediately on AbortSignal and suppresses late rejections after timeout", async () => {

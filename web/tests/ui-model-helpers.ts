@@ -170,8 +170,8 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     storedWorkspaces: async () => [],
     openIdleWorkspace: (selection: { name: string }) => { storageEvents.push(`open ${selection.name}`); return boundary.openIdle(); },
     openIdle: async (): Promise<"missing" | "busy" | { close(): Promise<void> }> => "missing",
-    deleteWorkspace: async (selection: { name: string }) => { storageEvents.push(`delete ${selection.name}`); return boundary.deleteResult; },
-    deleteResult: "deleted" as "deleted" | "missing" | "busy",
+    deleteUnreadableWorkspace: async (selection: { name: string }) => { storageEvents.push(`delete-unreadable ${selection.name}`); return boundary.deleteResult; },
+    deleteResult: "deleted" as "deleted" | "missing" | "busy" | "readable",
     openStorage: async () => {}, prepareStorage: async () => {},
     WorkspaceStorage: class {
       readonly recovery = new StorageRecovery(async () => { storageEvents.push("recover"); });
@@ -255,7 +255,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     "@codemirror/state": Object.keys(stateModule), "@codemirror/view": Object.keys(viewModule),
     "@xterm/addon-fit": ["FitAddon"], "@xterm/xterm": ["Terminal"],
     waffle: ["CommandStdioError", "UNSAVED_CHANGES_LOST", "VfsError", "WORKSPACE_TAKEN_OVER", "getVfsDescriptor", "createRuntime", "declareModuleMemory", "pages"],
-    "waffle/workspaces": ["storedWorkspaces", "openIdleWorkspace", "deleteWorkspace"],
+    "waffle/workspaces": ["storedWorkspaces", "openIdleWorkspace", "deleteUnreadableWorkspace"],
     "browser-programs": ["BrowserPrograms", "ProvisionAbortedError", "ProvisionRollbackError"],
     "workspace-storage": ["WorkspaceStorage"],
     "engine-loader": ["ENGINES", "WasmMissing", "createPmLoader", "createToolsLoader", "engineBuildHint", "engineUnavailable", "isEngine", "loadEngineProgram", "loadWasm", "mb", "registerModuleScope"],
