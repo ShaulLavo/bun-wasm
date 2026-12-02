@@ -909,7 +909,7 @@ function checkNativePathOpenRights(descriptors: DescriptorTable, args: readonly 
   const reqBase = BigInt.asUintN(64, BigInt(args[5]!));
   const reqInheriting = BigInt.asUintN(64, BigInt(args[6]!));
   const fdflags = Number(args[7]!) >>> 0;
-  const writeRights = RIGHT_FD_WRITE | RIGHT_FD_ALLOCATE | RIGHT_FD_FILESTAT_SET_SIZE;
+  const writeRights = RIGHT_FD_DATASYNC | RIGHT_FD_WRITE | RIGHT_FD_ALLOCATE | RIGHT_FD_FILESTAT_SET_SIZE;
   let neededInheriting = reqBase | reqInheriting;
   if ((fdflags & 2) !== 0) neededInheriting |= RIGHT_FD_DATASYNC;
   if ((fdflags & (8 | 16)) !== 0) neededInheriting |= RIGHT_FD_SYNC;
@@ -1030,8 +1030,8 @@ function readWasiClockNs(
   scratchAt: number,
   clock: number,
 ): bigint | undefined {
-  if (clockTimeGet && clockTimeGet(clock, 0n, scratchAt + 160) === 0) {
-    return views.view().getBigUint64(scratchAt + 160, true);
+  if (clockTimeGet && clockTimeGet(clock, 0n, scratchAt) === 0) {
+    return views.view().getBigUint64(scratchAt, true);
   }
   if (clock === 0) return BigInt(Date.now()) * 1_000_000n;
   if (clock === 1) return process.hrtime.bigint();
@@ -1065,37 +1065,9 @@ function evaluateMixedClock(
   return 1;
 }
 
-function pollSingleNativeNonBlocking(
-  views: ReturnType<typeof memoryViews>,
-  origPoll: (...args: number[]) => number,
-  subPtr: number,
-  outAt: number,
-  scratchAt: number,
-): number {
-  const bytes = views.bytes();
-  bytes.copyWithin(scratchAt, subPtr, subPtr + 48);
-  bytes.fill(0, scratchAt + 48, scratchAt + 168);
-  const view = views.view();
-  // Pair the native FD subscription with a 0ns relative monotonic clock so uvwasi never blocks.
-  view.setUint32(scratchAt + 48 + 16, 1, true);
-  const errno = origPoll(scratchAt, scratchAt + 96, 2, scratchAt + 160);
-  if (errno !== 0) return -errno;
-  const nevents = views.view().getUint32(scratchAt + 160, true);
-  const outBytes = views.bytes();
-  const outView = views.view();
-  for (let i = 0; i < nevents; i++) {
-    const eventPtr = scratchAt + 96 + i * 32;
-    if (outView.getUint8(eventPtr + 10) === 0) continue;
-    outBytes.copyWithin(outAt, eventPtr, eventPtr + 32);
-    return 1;
-  }
-  return 0;
-}
-
 function evaluateMixedSubscription(
   views: ReturnType<typeof memoryViews>,
   descriptors: DescriptorTable,
-  origPoll: (...args: number[]) => number,
   clockTimeGet: ((...args: (number | bigint)[]) => number) | undefined,
   scratchAt: number,
   ptr: number,
@@ -1108,16 +1080,17 @@ function evaluateMixedSubscription(
   const entry = descriptors.get(view.getUint32(ptr + 16, true));
   if (!entry) { emitPollRecord(views, outAt, userdata, 8, type, 0n, false); return 1; }
   if ((entry.rightsBase & POLL) === 0n) { emitPollRecord(views, outAt, userdata, 76, type, 0n, false); return 1; }
-  if (entry.resource.kind === "device") { emitPollRecord(views, outAt, userdata, 0, type, 0n, false); return 1; }
-  if (entry.resource.kind === "pipe" || entry.resource.kind === "terminal") {
+  const kind = entry.resource.kind;
+  if (kind === "device" || kind === "file" || kind === "directory") {
+    emitPollRecord(views, outAt, userdata, 0, type, 0n, false);
+    return 1;
+  }
+  if (kind === "pipe" || kind === "terminal") {
     const state = entry.resource.readiness();
     const ready = type === 1 ? (state.readable || state.hangup) : (state.writable || state.hangup);
     if (!ready) return 0;
     emitPollRecord(views, outAt, userdata, state.error ?? 0, type, type === 1 ? BigInt(state.nbytes ?? 0) : 0n, state.hangup);
     return 1;
-  }
-  if (nodeWasiDescriptor(entry) !== undefined) {
-    return pollSingleNativeNonBlocking(views, origPoll, ptr, outAt, scratchAt);
   }
   emitPollRecord(views, outAt, userdata, 8, type, 0n, false);
   return 1;
@@ -1126,7 +1099,6 @@ function evaluateMixedSubscription(
 function pollMixedWithDevices(
   views: ReturnType<typeof memoryViews>,
   descriptors: DescriptorTable,
-  origPoll: (...args: number[]) => number,
   clockTimeGet: ((...args: (number | bigint)[]) => number) | undefined,
   input: number,
   output: number,
@@ -1136,13 +1108,13 @@ function pollMixedWithDevices(
   views.range(output, count * 32);
   views.range(result, 4);
   const bytes = views.bytes();
-  const scratchAt = findDisjointScratch(bytes.length, 168, [[input, count * 48], [output, count * 32], [result, 4]]);
+  const scratchAt = findDisjointScratch(bytes.length, 8, [[input, count * 48], [output, count * 32], [result, 4]]);
   if (scratchAt === undefined) return 21;
-  const saved = bytes.slice(scratchAt, scratchAt + 168);
+  const saved = bytes.slice(scratchAt, scratchAt + 8);
   try {
     let emitted = 0;
     for (let i = 0; i < count; i++) {
-      const added = evaluateMixedSubscription(views, descriptors, origPoll, clockTimeGet, scratchAt, input + i * 48, output + emitted * 32);
+      const added = evaluateMixedSubscription(views, descriptors, clockTimeGet, scratchAt, input + i * 48, output + emitted * 32);
       if (added < 0) return -added;
       emitted += added;
     }
@@ -1333,7 +1305,7 @@ function installSharedFileWasi(
       const mixed = hasDeviceSubscription(v, descriptors, input! >>> 0, count! >>> 0);
       if (typeof mixed === "number") return mixed;
       if (!mixed) return origPoll(input!, output!, count!, result!);
-      return pollMixedWithDevices(v, descriptors, origPoll, clockTimeGet, input! >>> 0, output! >>> 0, count! >>> 0, result! >>> 0);
+      return pollMixedWithDevices(v, descriptors, clockTimeGet, input! >>> 0, output! >>> 0, count! >>> 0, result! >>> 0);
     });
   }
 }
