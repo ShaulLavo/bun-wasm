@@ -166,6 +166,9 @@ try {
   };
   assert.equal(perms("link", 0)[0], 0);
   assert.equal(perms("link", 0)[4], 0, "nofollow symlink reports accessSupported=0");
+  assert.equal(perms("link/.", 0)[0], 0);
+  assert.equal(perms("link/.", 0)[4], 7, "terminal /. follows symlink to directory");
+  assert.equal(perms("real/dir/file.txt/.", 0)[0], 54, "terminal /. on regular file returns ENOTDIR");
   assert.equal(perms("link", 1)[0], 0);
   assert.equal(perms("link", 1)[4], 7, "followed directory symlink reports directory accessSupported=7");
   assert.equal(perms("link", 2)[0], ENOTSUP);
@@ -201,7 +204,7 @@ try {
   assert.equal(reopen(openedFileFd!, 2, 0, 2n, 152), 54);
   assert.equal(reopen(3, 8, 0, 2n, 152), 31);
   // /dev/null virtual device: writes discard, reads return 0, seek returns ESPIPE, reopen intersects rights.
-  const [nullErrno, nullKind, nullFd] = openCoop("/dev/null", -1n, { base: 0x20004an });
+  const [nullErrno, nullKind, nullFd] = openCoop("/dev/null", -1n, { base: 0x820004an });
   assert.deepEqual([nullErrno, nullKind], [0, 0]);
   const nv = new DataView(namedMemory.buffer);
   new Uint8Array(namedMemory.buffer).set(new TextEncoder().encode("drop"), 320);
@@ -230,6 +233,47 @@ try {
   assert.equal(openCoop("/dev/stdin", 0n, { oflags: 1 })[0], EINVAL);
   assert.equal(openCoop("real/dir/file.txt", -1n, { fdflags: 16 })[0], ENOTSUP);
   assert.equal(openCoop("real/dir/file.txt", -1n, { fdflags: 32 })[0], EINVAL);
+
+  // Cooperative open without FD_FILESTAT_GET still classifies directories and adopts regular files.
+  const [noStatDirErr, , noStatDirFd] = openCoop("real/dir", -1n, { base: 1n << 18n });
+  assert.equal(noStatDirErr, 0);
+  assert.equal(perms("file.txt", 0, noStatDirFd!)[0], 0, "directory opened without O_DIRECTORY or FD_FILESTAT_GET stays a directory");
+  assert.equal(namedWasi.fd_filestat_get!(noStatDirFd!, 352), 76, "internal stat right never leaks to guest");
+  const [noStatFileErr, , noStatFileFd] = openCoop("real/dir/file.txt", -1n, { base: (1n << 1n) | (1n << 2n) | (1n << 5n) });
+  assert.equal(noStatFileErr, 0);
+  assert.equal(namedWasi.fd_seek!(noStatFileFd!, 1n, 0, 144), 0);
+  assert.equal(reopen(noStatFileFd!, 0, 0, (1n << 1n) | (1n << 5n), 152), 0);
+  const noStatReopened = new DataView(namedMemory.buffer).getUint32(152, true);
+  assert.equal(namedWasi.fd_tell!(noStatReopened, 160), 0);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(160, true), 0n, "reopened file starts at independent offset 0");
+
+  // Reopened directory aliases enforce restricted rights without mutating the source descriptor.
+  assert.equal(reopen(3, 2, 0, 1n << 18n, 152), 0);
+  const restrictedDir = new DataView(namedMemory.buffer).getUint32(152, true);
+  assert.equal(namedWasi.fd_readdir!(restrictedDir, 512, 64, 0n, 160), 76);
+  const relFile = new TextEncoder().encode("real/dir/file.txt");
+  new Uint8Array(namedMemory.buffer).set(relFile, 256);
+  assert.equal(namedWasi.path_open!(restrictedDir, 1, 256, relFile.length, 0, 2n, 0n, 0, 160), 76);
+  assert.equal(namedWasi.fd_fdstat_get!(restrictedDir, 352), 0);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(360, true), 1n << 18n);
+  assert.equal(new DataView(namedMemory.buffer).getBigUint64(368, true), 0n);
+  assert.equal(namedWasi.fd_fdstat_set_rights!(restrictedDir, 0n, 0n), 0);
+  assert.equal(perms("real/dir/file.txt", 0, restrictedDir)[0], 76);
+  assert.equal(perms("real/dir/file.txt", 0, 3)[0], 0, "reducing alias rights leaves source directory intact");
+
+  // Mixed poll_oneoff with /dev/null and an invalid fd emits both events in subscription order.
+  const pollIn = 1024, pollOut = 1536, pollCountOut = 1920;
+  new Uint8Array(namedMemory.buffer, pollIn, 96).fill(0);
+  nv.setBigUint64(pollIn, 11n, true);
+  nv.setUint8(pollIn + 8, 1);
+  nv.setUint32(pollIn + 16, nullFd!, true);
+  nv.setBigUint64(pollIn + 48, 22n, true);
+  nv.setUint8(pollIn + 56, 1);
+  nv.setUint32(pollIn + 64, 99, true);
+  assert.equal(namedWasi.poll_oneoff!(pollIn, pollOut, 2, pollCountOut), 0);
+  assert.equal(nv.getUint32(pollCountOut, true), 2);
+  assert.deepEqual([nv.getBigUint64(pollOut, true), nv.getUint16(pollOut + 8, true)], [11n, 0]);
+  assert.deepEqual([nv.getBigUint64(pollOut + 32, true), nv.getUint16(pollOut + 40, true)], [22n, EBADF]);
 
   // A guest that fails before wasi.start() still releases its process host; the unstarted Node
   // WASI keeps its preopen, so release must not surface ERR_WASI_NOT_STARTED.

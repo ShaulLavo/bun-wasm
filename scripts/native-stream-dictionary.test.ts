@@ -27,22 +27,27 @@ function conversions({ controls, initialize }: { controls: string; initialize: s
 function representation({ controls, initialize }: { controls: string; initialize: string }) {
   return new Function(`${controls}\nreturn dictionaryRepresentation(() => new Function(${JSON.stringify(initialize)})());`)();
 }
+async function runInFreshPage<T>(
+  browser: Awaited<ReturnType<typeof webkit.launch>>,
+  errors: string[],
+  fn: (arg: { controls: string; initialize: string }) => T,
+  arg: { controls: string; initialize: string },
+): Promise<T> {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    page.on("pageerror", error => errors.push(error.message));
+    return await page.evaluate(fn, arg);
+  } finally { await context.close(); }
+}
 async function browserDictionaryControl(engine: typeof webkit | typeof chromium) {
   const browser = await engine.launch({ headless: true });
   try {
     const errors: string[] = [];
-    const runInFreshPage = async <T>(fn: (arg: { controls: string; initialize: string }) => T, arg: { controls: string; initialize: string }): Promise<T> => {
-      const context = await browser.newContext();
-      try {
-        const page = await context.newPage();
-        page.on("pageerror", error => errors.push(error.message));
-        return await page.evaluate(fn, arg);
-      } finally { await context.close(); }
-    };
     const [native, patched] = await Promise.all([
-      runInFreshPage(conversions, { controls, initialize: "" }),
-      runInFreshPage(conversions, { controls, initialize }),
-      runInFreshPage(representation, { controls, initialize }),
+      runInFreshPage(browser, errors, conversions, { controls, initialize: "" }),
+      runInFreshPage(browser, errors, conversions, { controls, initialize }),
+      runInFreshPage(browser, errors, representation, { controls, initialize }),
     ]);
     expect(patched).toEqual(native);
     expect(errors).toEqual([]);

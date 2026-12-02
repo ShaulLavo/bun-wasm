@@ -1,4 +1,5 @@
 import { readOutcome } from "waffle/adapter/host";
+import { spawnSync } from "node:child_process";
 import { closeSync, constants, fdatasyncSync, fstatSync, fsyncSync, ftruncateSync, futimesSync, openSync, readSync, writeSync } from "node:fs";
 import { threadId } from "node:worker_threads";
 import { DescriptorTable, OpenDescription, type Stream } from "waffle/adapter/worker";
@@ -30,13 +31,24 @@ const RIGHT_FD_TELL = 1n << 5n;
 const RIGHT_FD_WRITE = 1n << 6n;
 const RIGHT_FD_ADVISE = 1n << 7n;
 const RIGHT_FD_ALLOCATE = 1n << 8n;
+const RIGHT_PATH_CREATE_DIRECTORY = 1n << 9n;
 const RIGHT_PATH_CREATE_FILE = 1n << 10n;
+const RIGHT_PATH_LINK_SOURCE = 1n << 11n;
+const RIGHT_PATH_LINK_TARGET = 1n << 12n;
 const RIGHT_PATH_OPEN = 1n << 13n;
+const RIGHT_FD_READDIR = 1n << 14n;
+const RIGHT_PATH_READLINK = 1n << 15n;
+const RIGHT_PATH_RENAME_SOURCE = 1n << 16n;
+const RIGHT_PATH_RENAME_TARGET = 1n << 17n;
 const RIGHT_PATH_FILESTAT_GET = 1n << 18n;
 const RIGHT_PATH_FILESTAT_SET_SIZE = 1n << 19n;
+const RIGHT_PATH_FILESTAT_SET_TIMES = 1n << 20n;
 const RIGHT_FD_FILESTAT_GET = 1n << 21n;
 const RIGHT_FD_FILESTAT_SET_SIZE = 1n << 22n;
 const RIGHT_FD_FILESTAT_SET_TIMES = 1n << 23n;
+const RIGHT_PATH_SYMLINK = 1n << 24n;
+const RIGHT_PATH_REMOVE_DIRECTORY = 1n << 25n;
+const RIGHT_PATH_UNLINK_FILE = 1n << 26n;
 const READ = RIGHT_FD_READ, WRITE = RIGHT_FD_WRITE, POLL = 1n << 27n;
 const O_CREAT = 1, O_DIRECTORY = 2, O_EXCL = 4, O_TRUNC = 8;
 const FDFLAG_APPEND = 1, FDFLAG_NONBLOCK = 4, FDFLAG_SYNC_BITS = 2 | 8 | 16;
@@ -279,17 +291,48 @@ function nodeFsErrno(error: unknown): number {
   return NODE_FS_ERRNOS[code] ?? 29;
 }
 
-function reopenVerifiedHostPath(token: NodeFileToken, openFlags: number): number | { errno: number } {
-  if (token.host === undefined || token.dev === undefined || token.ino === undefined) return { errno: 44 };
+function closeQuietly(fd: number): void {
+  try { closeSync(fd); } catch {}
+}
+
+function openVerifiedPath(path: string, openFlags: number, dev: bigint, ino: bigint): number | { errno: number } {
   let reopened: number;
-  try { reopened = openSync(token.host, openFlags | (constants.O_NOFOLLOW ?? 0)); }
+  try { reopened = openSync(path, openFlags | (constants.O_NOFOLLOW ?? 0)); }
   catch (error) { return { errno: nodeFsErrno(error) }; }
   try {
     const stat = fstatSync(reopened, { bigint: true });
-    if (stat.isFile() && stat.dev === token.dev && stat.ino === token.ino) return reopened;
+    if (stat.isFile() && stat.dev === dev && stat.ino === ino) return reopened;
   } catch {}
-  try { closeSync(reopened); } catch {}
+  closeQuietly(reopened);
   return { errno: 44 };
+}
+
+function darwinLiveFdPath(osFd: number): string | undefined {
+  if (process.platform !== "darwin") return undefined;
+  const probe = spawnSync("/usr/sbin/lsof", ["-a", "-p", String(process.pid), "-d", String(osFd), "-Fn0"], { encoding: "utf8" });
+  if (probe.status !== 0 || !probe.stdout) return undefined;
+  for (const field of probe.stdout.split("\0")) {
+    if (field.startsWith("n/")) return field.slice(1);
+  }
+  return undefined;
+}
+
+function reopenFallbackPath(token: NodeFileToken, openFlags: number): number | { errno: number } {
+  let live: { dev: bigint; ino: bigint };
+  try { live = fstatSync(token.osFd, { bigint: true }); }
+  catch (error) { return { errno: nodeFsErrno(error) }; }
+  if (token.host !== undefined) {
+    const direct = openVerifiedPath(token.host, openFlags, live.dev, live.ino);
+    if (typeof direct === "number" || direct.errno !== 44) return direct;
+  }
+  const livePath = darwinLiveFdPath(token.osFd);
+  if (livePath === undefined) return { errno: 44 };
+  return openVerifiedPath(livePath, openFlags, live.dev, live.ino);
+}
+
+function truncateReopenedFd(fd: number): number {
+  try { ftruncateSync(fd, 0); return 0; }
+  catch (error) { closeQuietly(fd); return nodeFsErrno(error); }
 }
 
 function reopenNativeFileFd(
@@ -308,18 +351,13 @@ function reopenNativeFileFd(
   } catch (error) {
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
     if (code !== "ENOENT") return { errno: nodeFsErrno(error) };
-    const fallback = reopenVerifiedHostPath(token, openFlags);
+    const fallback = reopenFallbackPath(token, openFlags);
     if (typeof fallback !== "number") return fallback;
     reopened = fallback;
   }
-  if ((oflags & O_TRUNC) !== 0) {
-    try { ftruncateSync(reopened, 0); }
-    catch (error) {
-      try { closeSync(reopened); } catch {}
-      return { errno: nodeFsErrno(error) };
-    }
-  }
-  return reopened;
+  if ((oflags & O_TRUNC) === 0) return reopened;
+  const truncErr = truncateReopenedFd(reopened);
+  return truncErr === 0 ? reopened : { errno: truncErr };
 }
 
 function ensureAltFd(token: NodeFileToken, ctrl: Int32Array, wantAppend: boolean): number | undefined {
@@ -492,8 +530,7 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
     fdFlags: () => Atomics.load(ctrl, 3),
     setFlags(flags) {
       if (closed()) return 8;
-      const flagErr = descriptorFlagError(flags, Atomics.load(ctrl, 3));
-      if (flagErr !== 0) return flagErr;
+      if ((flags & ~5) !== 0) return 28;
       const wantAppend = (flags & 1) !== 0;
       return withFileLock(ctrl, () => {
         if (closed()) return 8;
@@ -749,15 +786,9 @@ export function createNodeProcess(options: NodeProcessOptions) {
       );
       imports.runtime_fs.fd_reopen_alias = guard(reopenAliasImport(memory, descriptors, createTrackedNativeFile));
       installNodeWasiDescriptors(imports, memory, descriptors, preopenCount, client, isSignalPending, guard);
-      if (links) {
-        descriptors.forEach(entry => {
-          const nodeFd = nodeWasiDescriptor(entry);
-          if (nodeFd === undefined) return;
-          const preopen = links.preopenPath(nodeFd);
-          if (preopen !== undefined) entry.preopen = preopen;
-        });
-      }
-      installSharedFileWasi(imports.wasi_snapshot_preview1, memory, descriptors, guard, guestFd => adoptNativeFile(links, guestFd));
+      if (links) markPreopenDescriptors(descriptors, links);
+      installNativeRightsWasi(imports.wasi_snapshot_preview1, memory, descriptors, guard);
+      installSharedFileWasi(imports.wasi_snapshot_preview1, memory, descriptors, isSignalPending, guard, guestFd => adoptNativeFile(links, guestFd));
       const original = imports.wasi_snapshot_preview1.sock_send!;
       let dispatch: ReturnType<typeof installHostSlotsViaImport> = null;
       const views = () => memoryViews(memory());
@@ -804,34 +835,227 @@ export function createNodeProcess(options: NodeProcessOptions) {
   };
 }
 
-function pollDeviceSubscriptions(
+function markPreopenDescriptors(descriptors: DescriptorTable, links: NodeLinks): void {
+  descriptors.forEach(entry => {
+    const nodeFd = nodeWasiDescriptor(entry);
+    if (nodeFd === undefined) return;
+    const preopen = links.preopenPath(nodeFd);
+    if (preopen !== undefined) entry.preopen = preopen;
+  });
+}
+
+const NATIVE_RIGHT_CHECKS: readonly (readonly [string, readonly (readonly [number, bigint])[]])[] = [
+  ["fd_datasync", [[0, RIGHT_FD_DATASYNC]]],
+  ["fd_read", [[0, RIGHT_FD_READ]]],
+  ["fd_seek", [[0, RIGHT_FD_SEEK]]],
+  ["fd_fdstat_set_flags", [[0, RIGHT_FD_FDSTAT_SET_FLAGS]]],
+  ["fd_sync", [[0, RIGHT_FD_SYNC]]],
+  ["fd_tell", [[0, RIGHT_FD_TELL]]],
+  ["fd_write", [[0, RIGHT_FD_WRITE]]],
+  ["fd_advise", [[0, RIGHT_FD_ADVISE]]],
+  ["fd_allocate", [[0, RIGHT_FD_ALLOCATE]]],
+  ["fd_pread", [[0, RIGHT_FD_READ | RIGHT_FD_SEEK]]],
+  ["fd_pwrite", [[0, RIGHT_FD_WRITE | RIGHT_FD_SEEK]]],
+  ["fd_readdir", [[0, RIGHT_FD_READDIR]]],
+  ["fd_filestat_get", [[0, RIGHT_FD_FILESTAT_GET]]],
+  ["fd_filestat_set_size", [[0, RIGHT_FD_FILESTAT_SET_SIZE]]],
+  ["fd_filestat_set_times", [[0, RIGHT_FD_FILESTAT_SET_TIMES]]],
+  ["path_create_directory", [[0, RIGHT_PATH_CREATE_DIRECTORY]]],
+  ["path_link", [[0, RIGHT_PATH_LINK_SOURCE], [4, RIGHT_PATH_LINK_TARGET]]],
+  ["path_readlink", [[0, RIGHT_PATH_READLINK]]],
+  ["path_rename", [[0, RIGHT_PATH_RENAME_SOURCE], [3, RIGHT_PATH_RENAME_TARGET]]],
+  ["path_filestat_get", [[0, RIGHT_PATH_FILESTAT_GET]]],
+  ["path_filestat_set_times", [[0, RIGHT_PATH_FILESTAT_SET_TIMES]]],
+  ["path_symlink", [[2, RIGHT_PATH_SYMLINK]]],
+  ["path_remove_directory", [[0, RIGHT_PATH_REMOVE_DIRECTORY]]],
+  ["path_unlink_file", [[0, RIGHT_PATH_UNLINK_FILE]]],
+];
+
+function checkNativeArgsRights(
+  descriptors: DescriptorTable,
+  args: readonly (number | bigint)[],
+  checks: readonly (readonly [number, bigint])[],
+): number {
+  for (const [index, required] of checks) {
+    const entry = descriptors.get((Number(args[index]!) >>> 0));
+    if (!entry || nodeWasiDescriptor(entry) === undefined) continue;
+    if ((entry.rightsBase & required) !== required) return 76;
+  }
+  return 0;
+}
+
+function checkNativePathOpenRights(descriptors: DescriptorTable, args: readonly (number | bigint)[]): number {
+  const entry = descriptors.get(Number(args[0]!) >>> 0);
+  if (!entry || nodeWasiDescriptor(entry) === undefined) return 0;
+  if (entry.resource.kind !== "directory") return 54;
+  if ((entry.rightsBase & RIGHT_PATH_OPEN) === 0n) return 76;
+  const oflags = Number(args[4]!) >>> 0;
+  if ((oflags & O_CREAT) !== 0 && (entry.rightsBase & RIGHT_PATH_CREATE_FILE) === 0n) return 76;
+  if ((oflags & O_TRUNC) !== 0 && (entry.rightsBase & RIGHT_PATH_FILESTAT_SET_SIZE) === 0n) return 76;
+  const reqBase = BigInt.asUintN(64, BigInt(args[5]!));
+  const reqInheriting = BigInt.asUintN(64, BigInt(args[6]!));
+  if ((reqBase & entry.rightsInheriting) !== reqBase) return 76;
+  if ((reqInheriting & entry.rightsInheriting) !== reqInheriting) return 76;
+  return 0;
+}
+
+function installNativeRightsWasi(
+  wasi: NodeWasiImports["wasi_snapshot_preview1"],
+  memory: () => WebAssembly.Memory,
+  descriptors: DescriptorTable,
+  guard: <Args extends readonly (number | bigint)[]>(fn: (...args: Args) => number) => (...args: Args) => number,
+): void {
+  for (const [name, checks] of NATIVE_RIGHT_CHECKS) {
+    const orig = wasi[name];
+    if (!orig) continue;
+    wasi[name] = guard((...args) => {
+      const error = checkNativeArgsRights(descriptors, args, checks);
+      return error !== 0 ? error : orig(...(args as number[]));
+    });
+  }
+  const origOpen = wasi.path_open;
+  if (origOpen) {
+    wasi.path_open = guard((...args) => {
+      const error = checkNativePathOpenRights(descriptors, args);
+      return error !== 0 ? error : origOpen(...(args as number[]));
+    });
+  }
+  const origFdstat = wasi.fd_fdstat_get;
+  if (origFdstat) {
+    wasi.fd_fdstat_get = guard((fd, ptr) => {
+      const errno = origFdstat(fd!, ptr!);
+      if (errno !== 0) return errno;
+      const entry = descriptors.get(fd! >>> 0);
+      if (!entry || nodeWasiDescriptor(entry) === undefined) return 0;
+      const view = memoryViews(memory()).view();
+      const at = ptr! >>> 0;
+      view.setBigUint64(at + 8, view.getBigUint64(at + 8, true) & entry.rightsBase, true);
+      view.setBigUint64(at + 16, view.getBigUint64(at + 16, true) & entry.rightsInheriting, true);
+      return 0;
+    });
+  }
+  const origSetRights = wasi.fd_fdstat_set_rights;
+  if (origSetRights) {
+    wasi.fd_fdstat_set_rights = guard((fd, base, inheriting) => {
+      const entry = descriptors.get(fd! >>> 0);
+      if (!entry || nodeWasiDescriptor(entry) === undefined || entry.description.references <= 1) {
+        return origSetRights(fd!, base!, inheriting!);
+      }
+      const nextBase = BigInt.asUintN(64, BigInt(base!));
+      const nextInheriting = BigInt.asUintN(64, BigInt(inheriting!));
+      if ((entry.rightsBase & nextBase) !== nextBase || (entry.rightsInheriting & nextInheriting) !== nextInheriting) return 76;
+      entry.rightsBase = nextBase;
+      entry.rightsInheriting = nextInheriting;
+      return 0;
+    });
+  }
+}
+
+function hasDeviceSubscription(
   views: ReturnType<typeof memoryViews>,
   descriptors: DescriptorTable,
   input: number,
-  output: number,
   count: number,
-): number {
+): boolean | number {
   views.range(input, count * 48);
-  views.range(output, count * 32);
   const view = views.view();
-  let emitted = 0;
+  let found = false;
   for (let i = 0; i < count; i++) {
     const ptr = input + i * 48;
     const type = view.getUint8(ptr + 8);
-    if (type > 2) return -28;
+    if (type > 2) return 28;
     if (type === 0) continue;
-    const fd = view.getUint32(ptr + 16, true);
-    const entry = descriptors.get(fd);
-    if (!entry || entry.resource.kind !== "device") continue;
-    const outAt = output + emitted * 32;
-    views.range(outAt, 32).fill(0);
-    const outView = views.view();
-    outView.setBigUint64(outAt, view.getBigUint64(ptr, true), true);
-    outView.setUint16(outAt + 8, (entry.rightsBase & POLL) === 0n ? 76 : 0, true);
-    outView.setUint8(outAt + 10, type);
-    emitted++;
+    const entry = descriptors.get(view.getUint32(ptr + 16, true));
+    if (entry?.resource.kind === "device") found = true;
   }
-  return emitted;
+  return found;
+}
+
+function emitPollRecord(
+  views: ReturnType<typeof memoryViews>,
+  outAt: number,
+  userdata: bigint,
+  error: number,
+  type: number,
+  nbytes: bigint,
+  hangup: boolean,
+): void {
+  views.range(outAt, 32).fill(0);
+  const view = views.view();
+  view.setBigUint64(outAt, userdata, true);
+  view.setUint16(outAt + 8, error, true);
+  view.setUint8(outAt + 10, type);
+  view.setBigUint64(outAt + 16, nbytes, true);
+  view.setUint16(outAt + 24, hangup ? 1 : 0, true);
+}
+
+function evaluateMixedClock(views: ReturnType<typeof memoryViews>, ptr: number, outAt: number, userdata: bigint): number {
+  const view = views.view();
+  const clock = view.getUint32(ptr + 16, true);
+  if (clock > 3) {
+    emitPollRecord(views, outAt, userdata, 28, 0, 0n, false);
+    return 1;
+  }
+  const delay = Number(view.getBigUint64(ptr + 24, true)) / 1e6;
+  const absolute = (view.getUint16(ptr + 40, true) & 1) !== 0;
+  const now = clock === 0 ? Date.now() : performance.now();
+  const remaining = absolute ? delay - now : delay;
+  if (remaining > 0) return 0;
+  emitPollRecord(views, outAt, userdata, 0, 0, 0n, false);
+  return 1;
+}
+
+function evaluateMixedSubscription(
+  views: ReturnType<typeof memoryViews>,
+  descriptors: DescriptorTable,
+  origPoll: (...args: number[]) => number,
+  ptr: number,
+  outAt: number,
+  resultPtr: number,
+): number {
+  const view = views.view();
+  const userdata = view.getBigUint64(ptr, true);
+  const type = view.getUint8(ptr + 8);
+  if (type === 0) return evaluateMixedClock(views, ptr, outAt, userdata);
+  const entry = descriptors.get(view.getUint32(ptr + 16, true));
+  if (!entry) { emitPollRecord(views, outAt, userdata, 8, type, 0n, false); return 1; }
+  if ((entry.rightsBase & POLL) === 0n) { emitPollRecord(views, outAt, userdata, 76, type, 0n, false); return 1; }
+  if (entry.resource.kind === "device") { emitPollRecord(views, outAt, userdata, 0, type, 0n, false); return 1; }
+  if (entry.resource.kind === "pipe" || entry.resource.kind === "terminal") {
+    const state = entry.resource.readiness();
+    const ready = type === 1 ? (state.readable || state.hangup) : (state.writable || state.hangup);
+    if (!ready) return 0;
+    emitPollRecord(views, outAt, userdata, state.error ?? 0, type, type === 1 ? BigInt(state.nbytes ?? 0) : 0n, state.hangup);
+    return 1;
+  }
+  if (nodeWasiDescriptor(entry) !== undefined) {
+    const errno = origPoll(ptr, outAt, 1, resultPtr);
+    if (errno !== 0) return -errno;
+    return views.view().getUint32(resultPtr, true);
+  }
+  emitPollRecord(views, outAt, userdata, 8, type, 0n, false);
+  return 1;
+}
+
+function pollMixedWithDevices(
+  views: ReturnType<typeof memoryViews>,
+  descriptors: DescriptorTable,
+  origPoll: (...args: number[]) => number,
+  input: number,
+  output: number,
+  count: number,
+  result: number,
+): number {
+  views.range(output, count * 32);
+  views.range(result, 4);
+  let emitted = 0;
+  for (let i = 0; i < count; i++) {
+    const added = evaluateMixedSubscription(views, descriptors, origPoll, input + i * 48, output + emitted * 32, result);
+    if (added < 0) return -added;
+    emitted += added;
+  }
+  views.view().setUint32(result, emitted, true);
+  return 0;
 }
 
 /** Preview1 regular-file adoption and operations for shared regular files and virtual devices across workers. */
@@ -839,6 +1063,7 @@ function installSharedFileWasi(
   wasi: NodeWasiImports["wasi_snapshot_preview1"],
   memory: () => WebAssembly.Memory,
   descriptors: DescriptorTable,
+  isSignalPending: () => boolean,
   guard: <Args extends readonly (number | bigint)[]>(fn: (...args: Args) => number) => (...args: Args) => number,
   adoptFile: (guestFd: number) => void,
 ): void {
@@ -1007,11 +1232,12 @@ function installSharedFileWasi(
   if (origPoll) {
     wasi.poll_oneoff = guard((input, output, count, result) => {
       if (!count) return 28;
-      const emitted = pollDeviceSubscriptions(views(), descriptors, input! >>> 0, output! >>> 0, count! >>> 0);
-      if (emitted === 0) return origPoll(input!, output!, count!, result!);
-      if (emitted < 0) return -emitted;
-      views().view().setUint32(result! >>> 0, emitted, true);
-      return 0;
+      if (isSignalPending()) return 27;
+      const v = views();
+      const mixed = hasDeviceSubscription(v, descriptors, input! >>> 0, count! >>> 0);
+      if (typeof mixed === "number") return mixed;
+      if (!mixed) return origPoll(input!, output!, count!, result!);
+      return pollMixedWithDevices(v, descriptors, origPoll, input! >>> 0, output! >>> 0, count! >>> 0, result! >>> 0);
     });
   }
 }
@@ -1208,7 +1434,7 @@ function reopenAliasImport(
 /** `runtime_fs.path_realpath` (Waffle docs/host-abi.md, "Canonical path query") over Node WASI
  * descriptors: the pathname's exact UTF-8 bytes, disjoint outputs, ENOBUFS with the needed length. */
 function realpathImport(memory: () => WebAssembly.Memory, descriptors: DescriptorTable, realpath: NodeRealpath | undefined) {
-  const EBADF = 8, EFAULT = 21, EINVAL = 28, ENOBUFS = 42, ENOTSUP = 58;
+  const EBADF = 8, EFAULT = 21, EINVAL = 28, ENOBUFS = 42, ENOTDIR = 54, ENOTSUP = 58, ENOTCAPABLE = 76;
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   return (fd: number, pathPtr: number, pathLen: number, bufPtr: number, bufLen: number, usedPtr: number): number => {
     const ptr = pathPtr >>> 0, len = pathLen >>> 0, buf = bufPtr >>> 0, capacity = bufLen >>> 0, used = usedPtr >>> 0;
@@ -1218,7 +1444,11 @@ function realpathImport(memory: () => WebAssembly.Memory, descriptors: Descripto
     let path: string;
     try { path = decoder.decode(new Uint8Array(memory().buffer, ptr, len)); } catch { return EINVAL; }
     if (path.includes("\0")) return EINVAL;
-    const nodeFd = nodeWasiDescriptor(descriptors.get(fd >>> 0));
+    const entry = descriptors.get(fd >>> 0);
+    if (!entry) return EBADF;
+    if (entry.resource.kind !== "directory") return ENOTDIR;
+    if ((entry.rightsBase & RIGHT_PATH_FILESTAT_GET) === 0n) return ENOTCAPABLE;
+    const nodeFd = nodeWasiDescriptor(entry);
     if (nodeFd === undefined) return EBADF;
     if (!realpath) return ENOTSUP;
     const real = realpath(nodeFd, path);

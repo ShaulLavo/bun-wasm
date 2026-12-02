@@ -16,7 +16,7 @@ type Call = (...args: unknown[]) => number;
 
 const ACCES = 2, BADF = 8, EXIST = 20, FAULT = 21, ILSEQ = 25, INVAL = 28, LOOP = 32, NAMETOOLONG = 37, NOENT = 44, NOTDIR = 54, PERM = 63, NOTCAPABLE = 76;
 const O_CREAT = 1, O_DIRECTORY = 2, O_EXCL = 4;
-const FD_READ = 1n << 1n, FD_WRITE = 1n << 6n, FD_APPEND = 1;
+const FD_READ = 1n << 1n, FD_WRITE = 1n << 6n, FD_FILESTAT_GET = 1n << 21n, FD_APPEND = 1;
 const UVWASI_INHERITING_RIGHTS = (1n << 28n) - 1n;
 const MAX_LINKS = 40;
 const PATH_LIMIT = 32 << 10;
@@ -363,7 +363,7 @@ function permissions(
   const start = paths.get(fd);
   if (start === undefined) return BADF;
   if (namespace.kind(joinGuest(start, ".")).kind !== "directory") return NOTDIR;
-  const resolved = namespace.resolve(start, path, follow || path.endsWith("/"));
+  const resolved = namespace.resolve(start, path, follow || namesDirectory(path), true);
   if (typeof resolved === "number") return resolved;
   const host = resolved.relative === "." ? resolved.mount.host : `${resolved.mount.host}/${resolved.relative}`;
   let stat;
@@ -748,6 +748,17 @@ function resolveCooperativePath(
   return finishInode(namespace, current.guest, pending[pending.length - 1] === "", null);
 }
 
+function hostFileIdentity(host: string | undefined): { dev: bigint; ino: bigint; filetype: number } | undefined {
+  if (host === undefined) return undefined;
+  let stat;
+  try { stat = lstatSync(host, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; }
+  if (!stat) return undefined;
+  let filetype = 0;
+  if (stat.isDirectory()) filetype = 3;
+  else if (stat.isFile()) filetype = 4;
+  return { dev: stat.dev, ino: stat.ino, filetype };
+}
+
 function recordCooperativeFile(
   files: Map<number, NodeOpenedFile>,
   nodeFd: number,
@@ -759,7 +770,6 @@ function recordCooperativeFile(
   if (!identity || identity.filetype !== 4 || host === undefined) return;
   const readable = (rightsBase & FD_READ) !== 0n;
   const writable = (rightsBase & FD_WRITE) !== 0n;
-  if (!readable && !writable) return;
   const maskedFlags = fdflags & 0b11111;
   files.set(nodeFd, {
     host,
@@ -770,6 +780,26 @@ function recordCooperativeFile(
     append: writable && (maskedFlags & FD_APPEND) !== 0,
     fdflags: maskedFlags,
   });
+}
+
+function openWithInternalStatRight(
+  rawOpen: Call,
+  mountFd: number,
+  dirflags: number,
+  pathPtr: number,
+  pathLen: number,
+  oflags: number,
+  rightsBase: bigint,
+  rightsInheriting: bigint,
+  fdflags: number,
+  outAt: number,
+): number {
+  const maskedBase = rightsBase & UVWASI_INHERITING_RIGHTS;
+  const maskedInheriting = rightsInheriting & UVWASI_INHERITING_RIGHTS;
+  const withStat = (maskedBase | FD_FILESTAT_GET) & UVWASI_INHERITING_RIGHTS;
+  const errno = rawOpen(mountFd, dirflags, pathPtr, pathLen, oflags, withStat, maskedInheriting, fdflags, outAt);
+  if (errno !== NOTCAPABLE || withStat === maskedBase) return errno;
+  return rawOpen(mountFd, dirflags, pathPtr, pathLen, oflags, maskedBase, maskedInheriting, fdflags, outAt);
 }
 
 function openResolvedInode(
@@ -802,27 +832,29 @@ function openResolvedInode(
   const relPath = trailingSlash && resolved.relative !== "." ? `${resolved.relative}/` : resolved.relative;
   const relLen = encoder.encode(relPath).length;
   const effectiveDirflags = follow ? (dirflags | 1) : (dirflags & ~1);
+  const host = namespace.host(resolved.guest);
   const result = guest.scratch<OpenedNodeDescriptor | number>(4, [], outAt => {
     const errno = guest.borrow([relPath], [[outAt, 4]], ptrs =>
-      rawOpen(
+      openWithInternalStatRight(
+        rawOpen,
         resolved.mount.fd,
         effectiveDirflags,
-        ptrs[0],
+        ptrs[0]!,
         relLen,
         oflags,
-        rightsBase & UVWASI_INHERITING_RIGHTS,
-        rightsInheriting & UVWASI_INHERITING_RIGHTS,
+        rightsBase,
+        rightsInheriting,
         fdflags,
         outAt,
       ),
     );
     if (errno !== 0) return errno;
     const nodeFd = new DataView(guest.bytes().buffer, outAt, 4).getUint32(0, true);
-    const identity = fileIdentity(guest, rawFilestat, nodeFd, [[outAt, 4]]);
+    const identity = fileIdentity(guest, rawFilestat, nodeFd, [[outAt, 4]]) ?? hostFileIdentity(host);
     const isDirectory = identity ? identity.filetype === 3 : (oflags & O_DIRECTORY) !== 0;
     paths.set(nodeFd, resolved.guest);
     files.delete(nodeFd);
-    if (!isDirectory) recordCooperativeFile(files, nodeFd, namespace.host(resolved.guest), identity, rightsBase, fdflags);
+    if (!isDirectory) recordCooperativeFile(files, nodeFd, host, identity, rightsBase, fdflags);
     return { nodeFd, isDirectory };
   });
   return result ?? FAULT;
