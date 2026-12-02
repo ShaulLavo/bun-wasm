@@ -1,13 +1,13 @@
 {
   "hostInterface": 4,
-  "url": "https://registry.npmjs.org/@waffle-os/runtime/-/runtime-0.0.166.tgz",
-  "sha256": "1fb5a7a0526234f703df86c26d2b6caba12a74ea39b93da7f8cd83da51306e80",
-  "bytes": 2215438,
-  "version": "0.0.166",
-  "sourceCommit": "15ed4f021486e5edd6810e06aebc01501af51b9d",
+  "url": "https://registry.npmjs.org/@waffle-os/runtime/-/runtime-0.0.167.tgz",
+  "sha256": "e3889edfda6d8f424a2555cfb072a4df47019e2401922f2c96616de53458eb96",
+  "bytes": 2215816,
+  "version": "0.0.167",
+  "sourceCommit": "7a0177d53e7ae07fb5e81dc7ecf7271384539120",
   "packagePath": "packages/waffle",
   "files": {
-    "package.json": "5734bcd7b51f4928b2acf4652a1085eac33d5f80e8a3792ca5a1c9e92bdfc4fe",
+    "package.json": "93c7744f4ba9745d85aa167a36eb11d8b38edba8385662241d967027d8a7d916",
     "scripts/build-wasi-libc.sh": "ca434a0cd312f42128cac86ea6a2c5cf8d1fa6600f52aa7d7810151847c7044c",
     "patches/wasi-libc/preopen-scan.patch": "856730a158d7fdaa08a787c572883a57baaf09a4d967b366c9d198a9c98de302",
     "patches/wasi-libc/command-cwd-startup.patch": "fdbb43dea7b7a6accdb4269269323dd2f58734a40d037bb3d5f0c1080664c9fd"
@@ -32,12 +32,12 @@
     "toolCommit": "6b27558d10a1870b9ae76fad99dbafd69222c62b"
   },
   "relay": {
-    "url": "https://registry.npmjs.org/@waffle-os/relay/-/relay-0.0.166.tgz",
-    "version": "0.0.166",
-    "sourceCommit": "15ed4f021486e5edd6810e06aebc01501af51b9d",
-    "sha256": "aafddcbdab7eeb4ef870d9457477f4885d06c19fda445c5e4252e38bc0631ac8",
-    "bytes": 110740,
+    "url": "https://registry.npmjs.org/@waffle-os/relay/-/relay-0.0.167.tgz",
+    "version": "0.0.167",
+    "sourceCommit": "7a0177d53e7ae07fb5e81dc7ecf7271384539120",
+    "sha256": "1321a3946b226737aa597a73a2fe7ac35daf082c9f6f0ae1f8039ed17710c4ed",
+    "bytes": 110741,
     "hostInterface": 4
   },
-  "packageManifestSha256": "8c77449007b623e8adb62ea450f6a730ec9efacd17ab268cbeb95af03352552c"
+  "packageManifestSha256": "a8d2161c5b63cfbe341a2b30749bfe51effea2ea6ab17b069246fa98c9b37c65"
 }

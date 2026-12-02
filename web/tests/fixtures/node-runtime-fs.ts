@@ -291,8 +291,8 @@ try {
   const dirName = new TextEncoder().encode("real/dir");
   new Uint8Array(namedMemory.buffer).set(dirName, 256);
   const dirRights = (1n << 13n) | (1n << 18n) | (1n << 21n);
-  const noSeekInheriting = (1n << 0n) | (1n << 1n) | (1n << 6n) | (1n << 21n);
-  assert.equal(namedWasi.path_open!(3, 1, 256, dirName.length, 0, dirRights, noSeekInheriting, 0, 160), 0);
+  const fullChildRights = (1n << 0n) | (1n << 1n) | (1n << 2n) | (1n << 6n) | (1n << 21n);
+  assert.equal(namedWasi.path_open!(3, 1, 256, dirName.length, 0, dirRights, fullChildRights, 0, 160), 0);
   const dirNoOdir = nv.getUint32(160, true);
   const childName = new TextEncoder().encode("file.txt");
   new Uint8Array(namedMemory.buffer).set(childName, 256);
@@ -300,10 +300,13 @@ try {
     (named.imports.runtime_fs!.path_realpath as (...args: number[]) => number)(dirNoOdir, 256, childName.length, 512, 64, 128),
     0,
   );
-  // Implied RIGHT_FD_SEEK is enforced on non-append non-truncating writable and datasync opens, while FDFLAG_APPEND succeeds.
-  assert.equal(namedWasi.path_open!(dirNoOdir, 1, 256, childName.length, 0, 1n << 6n, 0n, 0, 164), 76);
-  assert.equal(namedWasi.path_open!(dirNoOdir, 1, 256, childName.length, 0, 1n << 0n, 0n, 0, 164), 76);
-  assert.equal(namedWasi.path_open!(dirNoOdir, 1, 256, childName.length, 0, 1n << 6n, 0n, 1, 164), 0);
+  // Narrow a shared directory binding's inheriting rights to drop FD_SEEK (uvwasi's shared fd still has FD_SEEK).
+  const dupDir = named.created.descriptors.dup(dirNoOdir);
+  assert.equal(namedWasi.fd_fdstat_set_rights!(dupDir, dirRights, fullChildRights & ~(1n << 2n)), 0);
+  assert.equal(namedWasi.path_open!(dupDir, 1, 256, childName.length, 0, 1n << 6n, 0n, 0, 164), 76);
+  assert.equal(namedWasi.path_open!(dupDir, 1, 256, childName.length, 0, 1n << 0n, 0n, 0, 164), 76);
+  assert.equal(namedWasi.path_open!(dupDir, 1, 256, childName.length, 0, 1n << 6n, 0n, 1, 164), 0);
+  assert.equal(namedWasi.path_open!(dirNoOdir, 1, 256, childName.length, 0, 1n << 6n, 0n, 0, 164), 0);
 
   // Resize-only cooperative open (FD_FILESTAT_SET_SIZE without FD_WRITE) resizes and still rejects fd_write.
   writeFileSync(join(scratch, "resize.txt"), "hello");

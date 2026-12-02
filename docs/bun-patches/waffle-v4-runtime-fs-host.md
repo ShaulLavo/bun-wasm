@@ -4,12 +4,12 @@ Class **Host feature**, **original adapter** in `crates/bunwasm-host/src/process
 
 | Area | Class | Summary |
 | --- | --- | --- |
-| [`crates/bunwasm-host/src/process/{wasi.rs,wasi/links.rs,descriptors.rs,mod.rs}`](#native-wasmtime-adapter-original) | Host feature (original) | Original Wasmtime host adapter for `runtime_fs.path_open_cooperative`, `runtime_fs.fd_reopen_alias`, and `runtime_fs.path_permissions_get` (`LOOKUPFLAGS_SYMLINK_FOLLOW`) matching Waffle `@waffle-os/runtime@0.0.166`. |
+| [`crates/bunwasm-host/src/process/{wasi.rs,wasi/links.rs,descriptors.rs,mod.rs}`](#native-wasmtime-adapter-original) | Host feature (original) | Original Wasmtime host adapter for `runtime_fs.path_open_cooperative`, `runtime_fs.fd_reopen_alias`, and `runtime_fs.path_permissions_get` (`LOOKUPFLAGS_SYMLINK_FOLLOW`) matching Waffle `@waffle-os/runtime@0.0.167`. |
 | [`web/scripts/{node-process.ts,node-links.ts}`](#node-wasi-host-adapter-adapted--original) | Host feature (adapted + original) | Adapted Waffle cooperative alias walk, reserved-parent fixpoint, and validation rules paired with original Node WASI descriptor rights enforcement, `/dev/null` cross-worker codec, and OS-fd inode reopen. |
 
 ## Upstream contract reference
 
-- Package: `@waffle-os/runtime@0.0.166` (`ShaulLavo/waffle`).
+- Package: `@waffle-os/runtime@0.0.167` (`ShaulLavo/waffle`).
 - Reference modules:
   - `packages/waffle/core/wasi/paths.ts` (`pathOpenCooperative`, `reopenAlias`, `pathPermissions`)
   - `packages/waffle/core/fd-reopen.ts` (`reopenDescriptor`, `openInode`)
@@ -27,7 +27,7 @@ Class **Host feature**, **original adapter** in `crates/bunwasm-host/src/process
 
 ## Node WASI host adapter (adapted + original)
 
-- **Adapted from `@waffle-os/runtime@0.0.166`:**
+- **Adapted from `@waffle-os/runtime@0.0.167`:**
   - `web/scripts/node-links.ts` adapts `directLogicalAlias`, `CooperativeWalk`'s monotone reserved-parent fixpoint (`classifyReservedParents` / `discoverReservedDir`), `matchEndpoint`, and `confirmEndpoint` from `packages/waffle/fs/traversal/virtual-paths.ts` onto `GuestNamespace` + `node:fs` (`lstatSync` `(dev, ino)` keys and `X_OK` search checks instead of `MemFS` `DirNode` pointers, omitting `/etc/machine-id` because the Node fixture host does not configure a virtual machine ID).
   - `web/scripts/node-process.ts` adapts `descriptorFlagError` from `packages/waffle/core/fd-flags.ts` and the capability/oflag validation order of `pathOpenCooperative` / `reopenAlias` from `packages/waffle/core/wasi/paths.ts` and `packages/waffle/core/fd-reopen.ts`.
 - **Original Node host glue and reasons:**

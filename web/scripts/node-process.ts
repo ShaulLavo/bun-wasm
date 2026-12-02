@@ -685,10 +685,6 @@ export function createNodeProcess(options: NodeProcessOptions) {
     const entry = descriptors.get(guestFd);
     const nodeFd = nodeWasiDescriptor(entry);
     if (!entry || nodeFd === undefined) return;
-    if (entry.resource.kind === "file" && links?.isOpenedDirectory(nodeFd)) {
-      (entry.resource as { kind: "file" | "directory" }).kind = "directory";
-      return;
-    }
     const file = links?.openedFile(nodeFd);
     if (!file) return;
     const osFd = openVerifiedNodeFile(file);
@@ -1018,30 +1014,23 @@ function emitPollRecord(
   view.setUint16(outAt + 24, hangup ? 1 : 0, true);
 }
 
-function findDisjointScratch(size: number, needed: number, reserved: readonly (readonly [number, number])[]): number | undefined {
-  const candidates = [(size - needed) & ~7].concat(reserved.map(([at]) => (at - needed) & ~7));
-  return candidates.find(start =>
-    start >= 0 && start + needed <= size && reserved.every(([at, len]) => at + len <= start || at >= start + needed));
-}
-
 function readWasiClockNs(
   views: ReturnType<typeof memoryViews>,
   clockTimeGet: ((...args: (number | bigint)[]) => number) | undefined,
-  scratchAt: number,
+  outAt: number,
   clock: number,
 ): bigint | undefined {
-  if (clockTimeGet && clockTimeGet(clock, 0n, scratchAt) === 0) {
-    return views.view().getBigUint64(scratchAt, true);
-  }
   if (clock === 0) return BigInt(Date.now()) * 1_000_000n;
   if (clock === 1) return process.hrtime.bigint();
+  if (clockTimeGet && clockTimeGet(clock, 0n, outAt) === 0) {
+    return views.view().getBigUint64(outAt, true);
+  }
   return undefined;
 }
 
 function evaluateMixedClock(
   views: ReturnType<typeof memoryViews>,
   clockTimeGet: ((...args: (number | bigint)[]) => number) | undefined,
-  scratchAt: number,
   ptr: number,
   outAt: number,
   userdata: bigint,
@@ -1056,7 +1045,7 @@ function evaluateMixedClock(
   const absolute = (view.getUint16(ptr + 40, true) & 1) !== 0;
   let remaining = timeoutNs;
   if (absolute) {
-    const nowNs = readWasiClockNs(views, clockTimeGet, scratchAt, clock);
+    const nowNs = readWasiClockNs(views, clockTimeGet, outAt, clock);
     if (nowNs === undefined) return 0;
     remaining = timeoutNs - nowNs;
   }
@@ -1069,14 +1058,13 @@ function evaluateMixedSubscription(
   views: ReturnType<typeof memoryViews>,
   descriptors: DescriptorTable,
   clockTimeGet: ((...args: (number | bigint)[]) => number) | undefined,
-  scratchAt: number,
   ptr: number,
   outAt: number,
 ): number {
   const view = views.view();
   const userdata = view.getBigUint64(ptr, true);
   const type = view.getUint8(ptr + 8);
-  if (type === 0) return evaluateMixedClock(views, clockTimeGet, scratchAt, ptr, outAt, userdata);
+  if (type === 0) return evaluateMixedClock(views, clockTimeGet, ptr, outAt, userdata);
   const entry = descriptors.get(view.getUint32(ptr + 16, true));
   if (!entry) { emitPollRecord(views, outAt, userdata, 8, type, 0n, false); return 1; }
   if ((entry.rightsBase & POLL) === 0n) { emitPollRecord(views, outAt, userdata, 76, type, 0n, false); return 1; }
@@ -1107,22 +1095,14 @@ function pollMixedWithDevices(
 ): number {
   views.range(output, count * 32);
   views.range(result, 4);
-  const bytes = views.bytes();
-  const scratchAt = findDisjointScratch(bytes.length, 8, [[input, count * 48], [output, count * 32], [result, 4]]);
-  if (scratchAt === undefined) return 21;
-  const saved = bytes.slice(scratchAt, scratchAt + 8);
-  try {
-    let emitted = 0;
-    for (let i = 0; i < count; i++) {
-      const added = evaluateMixedSubscription(views, descriptors, clockTimeGet, scratchAt, input + i * 48, output + emitted * 32);
-      if (added < 0) return -added;
-      emitted += added;
-    }
-    views.view().setUint32(result, emitted, true);
-    return 0;
-  } finally {
-    views.bytes().set(saved, scratchAt);
+  let emitted = 0;
+  for (let i = 0; i < count; i++) {
+    const added = evaluateMixedSubscription(views, descriptors, clockTimeGet, input + i * 48, output + emitted * 32);
+    if (added < 0) return -added;
+    emitted += added;
   }
+  views.view().setUint32(result, emitted, true);
+  return 0;
 }
 
 /** Preview1 regular-file adoption and operations for shared regular files and virtual devices across workers. */
