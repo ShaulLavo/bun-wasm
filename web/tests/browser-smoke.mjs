@@ -1,6 +1,6 @@
 // Headless, artifact-free browser gate. Run with `bun run test:browser` in web/.
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -10,7 +10,8 @@ const run = browserTestRun("Browser smoke");
 
 try {
   // All generated files and the browser profile are task-owned and removed in finally.
-  const scratch = run.scratch = await mkdtemp(fileURLToPath(new URL("../node_modules/.browser-smoke-", import.meta.url)));
+  // Created synchronously, so no signal can arrive between creation and registration.
+  const scratch = run.scratch = mkdtempSync(fileURLToPath(new URL("../node_modules/.browser-smoke-", import.meta.url)));
   const bundle = await Bun.build({
     entrypoints: [fileURLToPath(new URL("./browser-smoke-worker.ts", import.meta.url))],
     target: "browser", format: "esm", write: false,

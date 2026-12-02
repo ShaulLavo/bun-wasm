@@ -1,7 +1,7 @@
 // Real scoped module-worker regression; no Rust, WASM artifacts, app dist, or template install.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { chromium } from "playwright";
 import { buildBrowserEntries, buildClassicWorker } from "../../scripts/browser-build.ts";
@@ -13,7 +13,8 @@ try {
   const port = Number(process.env.SPLIT_SMOKE_PORT ?? 4180);
   assert.equal(execFileSync("ss", ["-H", "-ltn", `sport = :${port}`], { encoding: "utf8" }).trim(), "", `Port ${port} is already in use`);
   // Only this directory, server, browser and profile belong to this test.
-  const scratch = run.scratch = await mkdtemp(resolve(import.meta.dir, "../node_modules/.browser-splitting-"));
+  // Created synchronously, so no signal can arrive between creation and registration.
+  const scratch = run.scratch = mkdtempSync(resolve(import.meta.dir, "../node_modules/.browser-splitting-"));
   const out = join(scratch, "dist");
   const fsSource = JSON.stringify(resolve(import.meta.dir, "../src/fs.ts"));
   await Bun.write(join(scratch, "shared.ts"), `

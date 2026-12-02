@@ -3,7 +3,9 @@ import { rm } from "node:fs/promises";
 // One standalone browser test's server, browser launch and scratch directory.
 // Cleanup runs once, closes the browser before stopping the server, and always
 // removes the scratch directory. SIGINT exits 130, SIGTERM 143, and the
-// deadline exits 1, each after cleanup.
+// deadline exits 1, each after cleanup. The first of these picks the status;
+// the signal handlers stay installed, so a repeated signal never interrupts
+// the teardown already in flight.
 
 export interface TestServer {
   stop(closeActiveConnections?: boolean): void;
@@ -14,7 +16,7 @@ export interface TestBrowser {
 }
 
 export interface TestProcess {
-  once(signal: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+  on(signal: "SIGINT" | "SIGTERM", listener: () => void): unknown;
   exit(code: number): void;
 }
 
@@ -40,9 +42,14 @@ export function browserTestRun<B extends TestBrowser>(label: string, deadlineMs 
       return run.cleanup();
     },
   };
-  const exitAfterCleanup = (code: number) => { void run.cleanup().finally(() => host.exit(code)); };
-  host.once("SIGINT", () => exitAfterCleanup(130));
-  host.once("SIGTERM", () => exitAfterCleanup(143));
+  let exiting = false;
+  const exitAfterCleanup = (code: number) => {
+    if (exiting) return;
+    exiting = true;
+    void run.cleanup().finally(() => host.exit(code));
+  };
+  host.on("SIGINT", () => exitAfterCleanup(130));
+  host.on("SIGTERM", () => exitAfterCleanup(143));
   const deadline = setTimeout(() => {
     console.error(`${label} exceeded ${deadlineMs / 1000} seconds`);
     exitAfterCleanup(1);

@@ -163,6 +163,7 @@
     "web/tests/navigate-test-page.ts",
     "web/tests/playground-cleanup.ts",
     "web/tests/playground.mjs",
+    "web/tests/start-bun-child.ts",
     "src/bun-adapter.ts",
     "src/executable-marker.ts",
     "src/package-continuation-installation.ts",
