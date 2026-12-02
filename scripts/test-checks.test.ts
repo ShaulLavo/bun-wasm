@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { automaticChecks, checkCommand, checkId, discoverChecks, parseCheckId, selectChecks, runCheck, checkBatches, namedCheckBatches, selectCheckBatch, checkArguments, parseCheck, nativeEngineGroups, nativeProducerEngines, shardTestFiles, testJobs } from "./test-checks";
+import { automaticChecks, checkCommand, checkId, discoverChecks, parseCheckId, selectChecks, runCheck, checkBatches, namedCheckBatches, selectCheckBatch, checkArguments, parseCheck, nativeEngineGroups, nativeProducerEngines, shardTestFiles, splitCheckoutWriters, testJobs } from "./test-checks";
 import { migrationBase } from "./migrations/split-bun-patches";
 import { oldSelections, proveCheckMigration } from "./migrations/discover-checks";
 import { needsJsc, needsRust } from "./ci-changes";
@@ -164,7 +164,7 @@ test("testJobs validates bounds and shardTestFiles distributes every path once a
   expect(testJobs(undefined)).toBe(1);
   for (const value of ["1", "2", "3", "4"]) expect(testJobs(value)).toBe(Number(value));
   for (const value of ["", "0", "5", "2.5", "-1", "abc"]) expect(() => testJobs(value)).toThrow("Invalid BUN_WASM_TEST_JOBS");
-  const files = selectChecks("quality");
+  const files = splitCheckoutWriters(selectChecks("quality")).shared;
   const relativeShards = shardTestFiles(files, 4);
   const absoluteFiles = files.map(path => join(root, path));
   const absoluteShards = shardTestFiles(absoluteFiles, 4);
@@ -173,11 +173,21 @@ test("testJobs validates bounds and shardTestFiles distributes every path once a
     expect(shards.flat().toSorted()).toEqual(expected.toSorted());
     expect(new Set(shards.flat()).size).toBe(expected.length);
   }
-  const heavyPrefix = ["scripts/ci-changes.test.ts", "scripts/ci-check-inputs.test.ts", "scripts/goals-matrix/playground.test.ts", "scripts/quality-probes.test.ts"];
+  const heavyPrefix = ["scripts/ci-changes.test.ts", "scripts/ci-check-inputs.test.ts", "scripts/goals-matrix/playground.test.ts", "scripts/goals-matrix/iphone-load.test.ts"];
   heavyPrefix.forEach((file, index) => {
     expect(relativeShards[index]?.[0]).toBe(file);
     expect(absoluteShards[index]?.[0]).toBe(join(root, file));
   });
+});
+
+test("checkout writers never share a shard with another test file", () => {
+  const quality = selectChecks("quality");
+  for (const paths of [quality, quality.map(path => join(root, path))]) {
+    const { shared, alone } = splitCheckoutWriters(paths);
+    expect(alone.map(path => relative(root, resolve(root, path)))).toEqual(["scripts/quality-probes.test.ts"]);
+    expect(shared.concat(alone).toSorted()).toEqual(paths.toSorted());
+  }
+  expect(splitCheckoutWriters(["scripts/quality-probes.test.ts"])).toEqual({ shared: [], alone: ["scripts/quality-probes.test.ts"] });
 });
 
 test("runShardedFiles preserves sibling and signaled child diagnostics instead of discarding buffered output", () => {
