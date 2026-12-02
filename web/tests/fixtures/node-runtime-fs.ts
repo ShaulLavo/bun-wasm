@@ -261,19 +261,51 @@ try {
   assert.equal(perms("real/dir/file.txt", 0, restrictedDir)[0], 76);
   assert.equal(perms("real/dir/file.txt", 0, 3)[0], 0, "reducing alias rights leaves source directory intact");
 
-  // Mixed poll_oneoff with /dev/null and an invalid fd emits both events in subscription order.
+  // Mixed poll_oneoff with /dev/null, an invalid fd, and an expired absolute monotonic clock from clock_time_get.
+  assert.equal(namedWasi.clock_time_get!(1, 0n, 1936), 0);
+  const expiredMono = nv.getBigUint64(1936, true) - 1_000_000n;
   const pollIn = 1024, pollOut = 1536, pollCountOut = 1920;
-  new Uint8Array(namedMemory.buffer, pollIn, 96).fill(0);
+  new Uint8Array(namedMemory.buffer, pollIn, 144).fill(0);
   nv.setBigUint64(pollIn, 11n, true);
   nv.setUint8(pollIn + 8, 1);
   nv.setUint32(pollIn + 16, nullFd!, true);
   nv.setBigUint64(pollIn + 48, 22n, true);
   nv.setUint8(pollIn + 56, 1);
   nv.setUint32(pollIn + 64, 99, true);
-  assert.equal(namedWasi.poll_oneoff!(pollIn, pollOut, 2, pollCountOut), 0);
-  assert.equal(nv.getUint32(pollCountOut, true), 2);
+  nv.setBigUint64(pollIn + 96, 33n, true);
+  nv.setUint8(pollIn + 104, 0);
+  nv.setUint32(pollIn + 112, 1, true);
+  nv.setBigUint64(pollIn + 120, expiredMono, true);
+  nv.setUint16(pollIn + 136, 1, true);
+  assert.equal(namedWasi.poll_oneoff!(pollIn, pollOut, 3, pollCountOut), 0);
+  assert.equal(nv.getUint32(pollCountOut, true), 3);
   assert.deepEqual([nv.getBigUint64(pollOut, true), nv.getUint16(pollOut + 8, true)], [11n, 0]);
   assert.deepEqual([nv.getBigUint64(pollOut + 32, true), nv.getUint16(pollOut + 40, true)], [22n, EBADF]);
+  assert.deepEqual([nv.getBigUint64(pollOut + 64, true), nv.getUint16(pollOut + 72, true)], [33n, 0]);
+
+  // Ordinary preview1 path_open of a directory without O_DIRECTORY stays a directory for child path_open and path_realpath.
+  const dirName = new TextEncoder().encode("real/dir");
+  new Uint8Array(namedMemory.buffer).set(dirName, 256);
+  const dirRights = (1n << 13n) | (1n << 18n) | (1n << 21n);
+  const noSeekInheriting = (1n << 1n) | (1n << 6n) | (1n << 21n);
+  assert.equal(namedWasi.path_open!(3, 1, 256, dirName.length, 0, dirRights, noSeekInheriting, 0, 160), 0);
+  const dirNoOdir = nv.getUint32(160, true);
+  const childName = new TextEncoder().encode("file.txt");
+  new Uint8Array(namedMemory.buffer).set(childName, 256);
+  assert.equal(
+    (named.imports.runtime_fs!.path_realpath as (...args: number[]) => number)(dirNoOdir, 256, childName.length, 512, 64, 128),
+    0,
+  );
+  // Implied RIGHT_FD_SEEK is enforced on non-append non-truncating writable opens, while FDFLAG_APPEND succeeds.
+  assert.equal(namedWasi.path_open!(dirNoOdir, 1, 256, childName.length, 0, 1n << 6n, 0n, 0, 164), 76);
+  assert.equal(namedWasi.path_open!(dirNoOdir, 1, 256, childName.length, 0, 1n << 6n, 0n, 1, 164), 0);
+
+  // Resize-only cooperative open (FD_FILESTAT_SET_SIZE without FD_WRITE) resizes and still rejects fd_write.
+  writeFileSync(join(scratch, "resize.txt"), "hello");
+  const [resizeErr, , resizeFd] = openCoop("resize.txt", -1n, { base: 1n << 22n });
+  assert.equal(resizeErr, 0);
+  assert.equal(namedWasi.fd_filestat_set_size!(resizeFd!, 2n), 0);
+  assert.equal(namedWasi.fd_write!(resizeFd!, 300, 1, 312), 76);
 
   // A guest that fails before wasi.start() still releases its process host; the unstarted Node
   // WASI keeps its preopen, so release must not surface ERR_WASI_NOT_STARTED.

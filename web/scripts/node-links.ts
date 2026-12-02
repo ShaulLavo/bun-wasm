@@ -16,7 +16,7 @@ type Call = (...args: unknown[]) => number;
 
 const ACCES = 2, BADF = 8, EXIST = 20, FAULT = 21, ILSEQ = 25, INVAL = 28, LOOP = 32, NAMETOOLONG = 37, NOENT = 44, NOTDIR = 54, PERM = 63, NOTCAPABLE = 76;
 const O_CREAT = 1, O_DIRECTORY = 2, O_EXCL = 4;
-const FD_READ = 1n << 1n, FD_WRITE = 1n << 6n, FD_FILESTAT_GET = 1n << 21n, FD_APPEND = 1;
+const FD_READ = 1n << 1n, FD_WRITE = 1n << 6n, FD_FILESTAT_GET = 1n << 21n, FD_FILESTAT_SET_SIZE = 1n << 22n, FD_APPEND = 1;
 const UVWASI_INHERITING_RIGHTS = (1n << 28n) - 1n;
 const MAX_LINKS = 40;
 const PATH_LIMIT = 32 << 10;
@@ -245,6 +245,7 @@ export interface NodeOpenedFile {
   ino: bigint;
   readable: boolean;
   writable: boolean;
+  resizable?: boolean;
   append: boolean;
   fdflags: number;
 }
@@ -263,6 +264,7 @@ export interface NodeLinks {
   realpath: NodeRealpath;
   permissions: NodePermissions;
   preopenPath(fd: number): string | undefined;
+  isOpenedDirectory(fd: number): boolean;
   resolveCooperative(path: string, follow: boolean, expectedAlias: number | null): CooperativeResolution | number;
   openResolved(
     resolved: Resolved,
@@ -283,6 +285,7 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   const guest = new Memory(memory);
   const paths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
   const preopenPaths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
+  const dirs = new Set<number>(namespace.mounts.map(mount => mount.fd));
   const files = new Map<number, NodeOpenedFile>();
   const original = wasi as unknown as Record<string, Call>;
   const rawOpen = original.path_open;
@@ -295,7 +298,7 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
     original[name] = (...args: unknown[]) => {
       const result = resolvedCall(namespace, guest, paths, op, call, args);
       if (typeof result === "number") return result;
-      if (name === "path_open") return recordOpen(namespace, guest, paths, files, rawFilestat, args, result);
+      if (name === "path_open") return recordOpen(namespace, guest, paths, dirs, files, rawFilestat, args, result);
       if (name === "path_rename") return recordRename(namespace, paths, files, result);
       return result.errno;
     };
@@ -308,6 +311,7 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
     if (result === 0) {
       const fd = args[0] as number;
       paths.delete(fd);
+      dirs.delete(fd);
       files.delete(fd);
     }
     return result;
@@ -316,9 +320,10 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
     realpath: (fd, path) => realpath(namespace, paths, fd, path),
     permissions: (fd, path, follow = true) => permissions(namespace, paths, fd, path, follow),
     preopenPath: fd => preopenPaths.get(fd),
+    isOpenedDirectory: fd => dirs.has(fd),
     resolveCooperative: (path, follow, expectedAlias) => resolveCooperativePath(namespace, path, follow, expectedAlias),
     openResolved: (resolved, trailingSlash, dirflags, oflags, rightsBase, rightsInheriting, fdflags) =>
-      openResolvedInode(namespace, guest, paths, files, rawOpen, rawFilestat, resolved, trailingSlash, dirflags, oflags, rightsBase, rightsInheriting, fdflags),
+      openResolvedInode(namespace, guest, paths, dirs, files, rawOpen, rawFilestat, resolved, trailingSlash, dirflags, oflags, rightsBase, rightsInheriting, fdflags),
     openedFile: fd => files.get(fd),
     fileIo: (fd, ptr, len, write) => ioDescriptor(guest, write ? rawWrite : rawRead, fd, ptr, len),
   };
@@ -440,30 +445,28 @@ function fileIdentity(
 }
 
 function recordOpenedFile(
-  guest: Memory,
-  rawFilestat: Call | undefined,
   files: Map<number, NodeOpenedFile>,
   fd: number,
   host: string,
-  out: number,
+  identity: { dev: bigint; ino: bigint; filetype: number } | undefined,
   args: unknown[],
 ): void {
-  if ((Number(args[4]) & O_DIRECTORY) !== 0) return;
+  if (!identity || identity.filetype !== 4) return;
   const rights = BigInt(args[5] as bigint | number);
   const readable = (rights & FD_READ) !== 0n;
   const writable = (rights & FD_WRITE) !== 0n;
-  if (!readable && !writable) return;
-  const identity = fileIdentity(guest, rawFilestat, fd, [[out, 4]]);
-  if (!identity || identity.filetype !== 4) return;
+  const resizable = (rights & FD_FILESTAT_SET_SIZE) !== 0n;
+  if (!readable && !writable && !resizable) return;
   const fdflags = Number(args[7]) & 0b11111;
   const append = writable && (fdflags & FD_APPEND) !== 0;
-  files.set(fd, { host, dev: identity.dev, ino: identity.ino, readable, writable, append, fdflags });
+  files.set(fd, { host, dev: identity.dev, ino: identity.ino, readable, writable, resizable, append, fdflags });
 }
 
 function recordOpen(
   namespace: GuestNamespace,
   guest: Memory,
   paths: Map<number, string>,
+  dirs: Set<number>,
   files: Map<number, NodeOpenedFile>,
   rawFilestat: Call | undefined,
   args: unknown[],
@@ -474,9 +477,15 @@ function recordOpen(
   const out = args[8] as number;
   const fd = new DataView(guest.bytes().buffer, out, 4).getUint32(0, true);
   paths.set(fd, opened);
+  dirs.delete(fd);
   files.delete(fd);
+  const identity = fileIdentity(guest, rawFilestat, fd, [[out, 4]]);
+  const isDirectory = (Number(args[4]) & O_DIRECTORY) !== 0
+    || identity?.filetype === 3
+    || (identity === undefined && namespace.kind(opened).kind === "directory");
+  if (isDirectory) { dirs.add(fd); return 0; }
   const host = namespace.host(opened);
-  if (host !== undefined) recordOpenedFile(guest, rawFilestat, files, fd, host, out, args);
+  if (host !== undefined) recordOpenedFile(files, fd, host, identity, args);
   return 0;
 }
 
@@ -770,6 +779,7 @@ function recordCooperativeFile(
   if (!identity || identity.filetype !== 4 || host === undefined) return;
   const readable = (rightsBase & FD_READ) !== 0n;
   const writable = (rightsBase & FD_WRITE) !== 0n;
+  const resizable = (rightsBase & FD_FILESTAT_SET_SIZE) !== 0n;
   const maskedFlags = fdflags & 0b11111;
   files.set(nodeFd, {
     host,
@@ -777,6 +787,7 @@ function recordCooperativeFile(
     ino: identity.ino,
     readable,
     writable,
+    resizable,
     append: writable && (maskedFlags & FD_APPEND) !== 0,
     fdflags: maskedFlags,
   });
@@ -806,6 +817,7 @@ function openResolvedInode(
   namespace: GuestNamespace,
   guest: Memory,
   paths: Map<number, string>,
+  dirs: Set<number>,
   files: Map<number, NodeOpenedFile>,
   rawOpen: Call | undefined,
   rawFilestat: Call | undefined,
@@ -850,11 +862,15 @@ function openResolvedInode(
     );
     if (errno !== 0) return errno;
     const nodeFd = new DataView(guest.bytes().buffer, outAt, 4).getUint32(0, true);
-    const identity = fileIdentity(guest, rawFilestat, nodeFd, [[outAt, 4]]) ?? hostFileIdentity(host);
-    const isDirectory = identity ? identity.filetype === 3 : (oflags & O_DIRECTORY) !== 0;
+    const rawIdentity = fileIdentity(guest, rawFilestat, nodeFd, [[outAt, 4]]);
+    const isDirectory = rawIdentity
+      ? rawIdentity.filetype === 3
+      : (hostFileIdentity(host)?.filetype === 3 || (oflags & O_DIRECTORY) !== 0);
     paths.set(nodeFd, resolved.guest);
+    dirs.delete(nodeFd);
     files.delete(nodeFd);
-    if (!isDirectory) recordCooperativeFile(files, nodeFd, host, identity, rightsBase, fdflags);
+    if (isDirectory) dirs.add(nodeFd);
+    else recordCooperativeFile(files, nodeFd, host, rawIdentity, rightsBase, fdflags);
     return { nodeFd, isDirectory };
   });
   return result ?? FAULT;

@@ -112,6 +112,7 @@ export interface NodeFileToken {
   state: SharedArrayBuffer;
   readable: boolean;
   writable: boolean;
+  resizable?: boolean;
   append: boolean;
   host?: string;
   dev?: bigint;
@@ -175,10 +176,11 @@ export function isNodeFileToken(value: unknown): value is NodeFileToken {
     && typeof token.append === "boolean";
 }
 
-function nodeFileFlags(file: Pick<NodeOpenedFile, "readable" | "writable" | "append"> & { fdflags?: number }): number {
+function nodeFileFlags(file: Pick<NodeOpenedFile, "readable" | "writable" | "resizable" | "append"> & { fdflags?: number }): number {
+  const openWritable = file.writable || file.resizable === true;
   let flags = constants.O_RDONLY;
-  if (file.readable && file.writable) flags = constants.O_RDWR;
-  else if (file.writable) flags = constants.O_WRONLY;
+  if (file.readable && openWritable) flags = constants.O_RDWR;
+  else if (openWritable) flags = constants.O_WRONLY;
   if (file.append) flags |= constants.O_APPEND;
   const fdflags = file.fdflags ?? 0;
   if ((fdflags & 2) !== 0) flags |= constants.O_DSYNC ?? 0;
@@ -321,12 +323,14 @@ function reopenFallbackPath(token: NodeFileToken, openFlags: number): number | {
   let live: { dev: bigint; ino: bigint };
   try { live = fstatSync(token.osFd, { bigint: true }); }
   catch (error) { return { errno: nodeFsErrno(error) }; }
+  let staleResult: { errno: number } = { errno: 44 };
   if (token.host !== undefined) {
     const direct = openVerifiedPath(token.host, openFlags, live.dev, live.ino);
-    if (typeof direct === "number" || direct.errno !== 44) return direct;
+    if (typeof direct === "number") return direct;
+    staleResult = direct;
   }
   const livePath = darwinLiveFdPath(token.osFd);
-  if (livePath === undefined) return { errno: 44 };
+  if (livePath === undefined || livePath === token.host) return staleResult;
   return openVerifiedPath(livePath, openFlags, live.dev, live.ino);
 }
 
@@ -339,12 +343,17 @@ function reopenNativeFileFd(
   token: NodeFileToken,
   wantRead: boolean,
   wantWrite: boolean,
+  wantResize: boolean,
   oflags: number,
   fdflags: number,
 ): number | { errno: number } {
-  const needWrite = wantWrite || (oflags & O_TRUNC) !== 0;
-  const openFlags = nodeFileFlags({ readable: wantRead, writable: needWrite, append: wantWrite && (fdflags & FDFLAG_APPEND) !== 0, fdflags })
-    | ((fdflags & FDFLAG_NONBLOCK) !== 0 ? (constants.O_NONBLOCK ?? 0) : 0);
+  const needWrite = wantWrite || wantResize || (oflags & O_TRUNC) !== 0;
+  const openFlags = nodeFileFlags({
+    readable: wantRead,
+    writable: needWrite,
+    append: wantWrite && (fdflags & FDFLAG_APPEND) !== 0,
+    fdflags,
+  }) | ((fdflags & FDFLAG_NONBLOCK) !== 0 ? (constants.O_NONBLOCK ?? 0) : 0);
   let reopened: number;
   try {
     reopened = openSync(`/proc/self/fd/${token.osFd}`, openFlags);
@@ -495,7 +504,7 @@ function sharedNodeFile(token: NodeFileToken, onRelease?: () => void): OpenDescr
       } catch { return 29; }
     },
     setSize(size) {
-      if (!token.writable) return 76;
+      if (!token.writable && !token.resizable) return 76;
       if (closed()) return 8;
       try { ftruncateSync(token.osFd, Number(size)); return 0; }
       catch { return 29; }
@@ -643,7 +652,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
   const descriptors = new DescriptorTable();
   const createTrackedNativeFile = (
     osFd: number,
-    meta: { readable: boolean; writable: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
+    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
   ): OpenDescription => {
     const slot = claimPendingFdSlot(pendingFds, osFd);
     const state = new SharedArrayBuffer(32);
@@ -657,6 +666,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
       state,
       readable: meta.readable,
       writable: meta.writable,
+      resizable: meta.resizable,
       append: meta.append,
       host: meta.host,
       dev: meta.dev,
@@ -675,6 +685,10 @@ export function createNodeProcess(options: NodeProcessOptions) {
     const entry = descriptors.get(guestFd);
     const nodeFd = nodeWasiDescriptor(entry);
     if (!entry || nodeFd === undefined) return;
+    if (entry.resource.kind === "file" && links?.isOpenedDirectory(nodeFd)) {
+      (entry.resource as { kind: "file" | "directory" }).kind = "directory";
+      return;
+    }
     const file = links?.openedFile(nodeFd);
     if (!file) return;
     const osFd = openVerifiedNodeFile(file);
@@ -894,8 +908,33 @@ function checkNativePathOpenRights(descriptors: DescriptorTable, args: readonly 
   if ((oflags & O_TRUNC) !== 0 && (entry.rightsBase & RIGHT_PATH_FILESTAT_SET_SIZE) === 0n) return 76;
   const reqBase = BigInt.asUintN(64, BigInt(args[5]!));
   const reqInheriting = BigInt.asUintN(64, BigInt(args[6]!));
-  if ((reqBase & entry.rightsInheriting) !== reqBase) return 76;
-  if ((reqInheriting & entry.rightsInheriting) !== reqInheriting) return 76;
+  const fdflags = Number(args[7]!) >>> 0;
+  const writeRights = RIGHT_FD_WRITE | RIGHT_FD_ALLOCATE | RIGHT_FD_FILESTAT_SET_SIZE;
+  let neededInheriting = reqBase | reqInheriting;
+  if ((fdflags & 2) !== 0) neededInheriting |= RIGHT_FD_DATASYNC;
+  if ((fdflags & (8 | 16)) !== 0) neededInheriting |= RIGHT_FD_SYNC;
+  if ((reqBase & writeRights) !== 0n && (fdflags & FDFLAG_APPEND) === 0 && (oflags & O_TRUNC) === 0) {
+    neededInheriting |= RIGHT_FD_SEEK;
+  }
+  return (neededInheriting & entry.rightsInheriting) === neededInheriting ? 0 : 76;
+}
+
+function setSharedNativeRights(
+  descriptors: DescriptorTable,
+  origSetRights: (...args: number[]) => number,
+  fd: number,
+  base: number | bigint,
+  inheriting: number | bigint,
+): number {
+  const entry = descriptors.get(fd >>> 0);
+  if (!entry || nodeWasiDescriptor(entry) === undefined || entry.description.references <= 1) {
+    return origSetRights(fd, base as number, inheriting as number);
+  }
+  const nextBase = BigInt.asUintN(64, BigInt(base));
+  const nextInheriting = BigInt.asUintN(64, BigInt(inheriting));
+  if ((entry.rightsBase & nextBase) !== nextBase || (entry.rightsInheriting & nextInheriting) !== nextInheriting) return 76;
+  entry.rightsBase = nextBase;
+  entry.rightsInheriting = nextInheriting;
   return 0;
 }
 
@@ -936,18 +975,8 @@ function installNativeRightsWasi(
   }
   const origSetRights = wasi.fd_fdstat_set_rights;
   if (origSetRights) {
-    wasi.fd_fdstat_set_rights = guard((fd, base, inheriting) => {
-      const entry = descriptors.get(fd! >>> 0);
-      if (!entry || nodeWasiDescriptor(entry) === undefined || entry.description.references <= 1) {
-        return origSetRights(fd!, base!, inheriting!);
-      }
-      const nextBase = BigInt.asUintN(64, BigInt(base!));
-      const nextInheriting = BigInt.asUintN(64, BigInt(inheriting!));
-      if ((entry.rightsBase & nextBase) !== nextBase || (entry.rightsInheriting & nextInheriting) !== nextInheriting) return 76;
-      entry.rightsBase = nextBase;
-      entry.rightsInheriting = nextInheriting;
-      return 0;
-    });
+    wasi.fd_fdstat_set_rights = guard((fd, base, inheriting) =>
+      setSharedNativeRights(descriptors, origSetRights, fd!, base!, inheriting!));
   }
 }
 
@@ -989,34 +1018,93 @@ function emitPollRecord(
   view.setUint16(outAt + 24, hangup ? 1 : 0, true);
 }
 
-function evaluateMixedClock(views: ReturnType<typeof memoryViews>, ptr: number, outAt: number, userdata: bigint): number {
+function findDisjointScratch(size: number, needed: number, reserved: readonly (readonly [number, number])[]): number | undefined {
+  const candidates = [(size - needed) & ~7].concat(reserved.map(([at]) => (at - needed) & ~7));
+  return candidates.find(start =>
+    start >= 0 && start + needed <= size && reserved.every(([at, len]) => at + len <= start || at >= start + needed));
+}
+
+function readWasiClockNs(
+  views: ReturnType<typeof memoryViews>,
+  clockTimeGet: ((...args: (number | bigint)[]) => number) | undefined,
+  scratchAt: number,
+  clock: number,
+): bigint | undefined {
+  if (clockTimeGet && clockTimeGet(clock, 0n, scratchAt + 160) === 0) {
+    return views.view().getBigUint64(scratchAt + 160, true);
+  }
+  if (clock === 0) return BigInt(Date.now()) * 1_000_000n;
+  if (clock === 1) return process.hrtime.bigint();
+  return undefined;
+}
+
+function evaluateMixedClock(
+  views: ReturnType<typeof memoryViews>,
+  clockTimeGet: ((...args: (number | bigint)[]) => number) | undefined,
+  scratchAt: number,
+  ptr: number,
+  outAt: number,
+  userdata: bigint,
+): number {
   const view = views.view();
   const clock = view.getUint32(ptr + 16, true);
   if (clock > 3) {
     emitPollRecord(views, outAt, userdata, 28, 0, 0n, false);
     return 1;
   }
-  const delay = Number(view.getBigUint64(ptr + 24, true)) / 1e6;
+  const timeoutNs = view.getBigUint64(ptr + 24, true);
   const absolute = (view.getUint16(ptr + 40, true) & 1) !== 0;
-  const now = clock === 0 ? Date.now() : performance.now();
-  const remaining = absolute ? delay - now : delay;
-  if (remaining > 0) return 0;
+  let remaining = timeoutNs;
+  if (absolute) {
+    const nowNs = readWasiClockNs(views, clockTimeGet, scratchAt, clock);
+    if (nowNs === undefined) return 0;
+    remaining = timeoutNs - nowNs;
+  }
+  if (remaining > 0n) return 0;
   emitPollRecord(views, outAt, userdata, 0, 0, 0n, false);
   return 1;
+}
+
+function pollSingleNativeNonBlocking(
+  views: ReturnType<typeof memoryViews>,
+  origPoll: (...args: number[]) => number,
+  subPtr: number,
+  outAt: number,
+  scratchAt: number,
+): number {
+  const bytes = views.bytes();
+  bytes.copyWithin(scratchAt, subPtr, subPtr + 48);
+  bytes.fill(0, scratchAt + 48, scratchAt + 168);
+  const view = views.view();
+  // Pair the native FD subscription with a 0ns relative monotonic clock so uvwasi never blocks.
+  view.setUint32(scratchAt + 48 + 16, 1, true);
+  const errno = origPoll(scratchAt, scratchAt + 96, 2, scratchAt + 160);
+  if (errno !== 0) return -errno;
+  const nevents = views.view().getUint32(scratchAt + 160, true);
+  const outBytes = views.bytes();
+  const outView = views.view();
+  for (let i = 0; i < nevents; i++) {
+    const eventPtr = scratchAt + 96 + i * 32;
+    if (outView.getUint8(eventPtr + 10) === 0) continue;
+    outBytes.copyWithin(outAt, eventPtr, eventPtr + 32);
+    return 1;
+  }
+  return 0;
 }
 
 function evaluateMixedSubscription(
   views: ReturnType<typeof memoryViews>,
   descriptors: DescriptorTable,
   origPoll: (...args: number[]) => number,
+  clockTimeGet: ((...args: (number | bigint)[]) => number) | undefined,
+  scratchAt: number,
   ptr: number,
   outAt: number,
-  resultPtr: number,
 ): number {
   const view = views.view();
   const userdata = view.getBigUint64(ptr, true);
   const type = view.getUint8(ptr + 8);
-  if (type === 0) return evaluateMixedClock(views, ptr, outAt, userdata);
+  if (type === 0) return evaluateMixedClock(views, clockTimeGet, scratchAt, ptr, outAt, userdata);
   const entry = descriptors.get(view.getUint32(ptr + 16, true));
   if (!entry) { emitPollRecord(views, outAt, userdata, 8, type, 0n, false); return 1; }
   if ((entry.rightsBase & POLL) === 0n) { emitPollRecord(views, outAt, userdata, 76, type, 0n, false); return 1; }
@@ -1029,9 +1117,7 @@ function evaluateMixedSubscription(
     return 1;
   }
   if (nodeWasiDescriptor(entry) !== undefined) {
-    const errno = origPoll(ptr, outAt, 1, resultPtr);
-    if (errno !== 0) return -errno;
-    return views.view().getUint32(resultPtr, true);
+    return pollSingleNativeNonBlocking(views, origPoll, ptr, outAt, scratchAt);
   }
   emitPollRecord(views, outAt, userdata, 8, type, 0n, false);
   return 1;
@@ -1041,6 +1127,7 @@ function pollMixedWithDevices(
   views: ReturnType<typeof memoryViews>,
   descriptors: DescriptorTable,
   origPoll: (...args: number[]) => number,
+  clockTimeGet: ((...args: (number | bigint)[]) => number) | undefined,
   input: number,
   output: number,
   count: number,
@@ -1048,14 +1135,22 @@ function pollMixedWithDevices(
 ): number {
   views.range(output, count * 32);
   views.range(result, 4);
-  let emitted = 0;
-  for (let i = 0; i < count; i++) {
-    const added = evaluateMixedSubscription(views, descriptors, origPoll, input + i * 48, output + emitted * 32, result);
-    if (added < 0) return -added;
-    emitted += added;
+  const bytes = views.bytes();
+  const scratchAt = findDisjointScratch(bytes.length, 168, [[input, count * 48], [output, count * 32], [result, 4]]);
+  if (scratchAt === undefined) return 21;
+  const saved = bytes.slice(scratchAt, scratchAt + 168);
+  try {
+    let emitted = 0;
+    for (let i = 0; i < count; i++) {
+      const added = evaluateMixedSubscription(views, descriptors, origPoll, clockTimeGet, scratchAt, input + i * 48, output + emitted * 32);
+      if (added < 0) return -added;
+      emitted += added;
+    }
+    views.view().setUint32(result, emitted, true);
+    return 0;
+  } finally {
+    views.bytes().set(saved, scratchAt);
   }
-  views.view().setUint32(result, emitted, true);
-  return 0;
 }
 
 /** Preview1 regular-file adoption and operations for shared regular files and virtual devices across workers. */
@@ -1229,6 +1324,7 @@ function installSharedFileWasi(
     });
   }
   const origPoll = wasi.poll_oneoff;
+  const clockTimeGet = wasi.clock_time_get as ((...args: (number | bigint)[]) => number) | undefined;
   if (origPoll) {
     wasi.poll_oneoff = guard((input, output, count, result) => {
       if (!count) return 28;
@@ -1237,7 +1333,7 @@ function installSharedFileWasi(
       const mixed = hasDeviceSubscription(v, descriptors, input! >>> 0, count! >>> 0);
       if (typeof mixed === "number") return mixed;
       if (!mixed) return origPoll(input!, output!, count!, result!);
-      return pollMixedWithDevices(v, descriptors, origPoll, input! >>> 0, output! >>> 0, count! >>> 0, result! >>> 0);
+      return pollMixedWithDevices(v, descriptors, origPoll, clockTimeGet, input! >>> 0, output! >>> 0, count! >>> 0, result! >>> 0);
     });
   }
 }
@@ -1363,17 +1459,19 @@ function reopenNativeFileDescriptor(
   base: bigint,
   createTrackedNativeFile: (
     osFd: number,
-    meta: { readable: boolean; writable: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
+    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
   ) => OpenDescription,
 ): { fd: number } | { errno: number } {
   if ((oflags & O_DIRECTORY) !== 0) return { errno: 54 };
   const wantRead = (base & RIGHT_FD_READ) !== 0n;
   const wantWrite = (base & RIGHT_FD_WRITE) !== 0n;
-  const reopened = reopenNativeFileFd(file.nodeFile, wantRead, wantWrite, oflags, fdflags);
+  const wantResize = (base & RIGHT_FD_FILESTAT_SET_SIZE) !== 0n;
+  const reopened = reopenNativeFileFd(file.nodeFile, wantRead, wantWrite, wantResize, oflags, fdflags);
   if (typeof reopened !== "number") return reopened;
   const description = createTrackedNativeFile(reopened, {
     readable: wantRead,
     writable: wantWrite,
+    resizable: wantResize,
     append: wantWrite && (fdflags & FDFLAG_APPEND) !== 0,
     fdflags,
     host: file.nodeFile.host,
@@ -1394,7 +1492,7 @@ function reopenAliasImport(
   descriptors: DescriptorTable,
   createTrackedNativeFile: (
     osFd: number,
-    meta: { readable: boolean; writable: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
+    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
   ) => OpenDescription,
 ) {
   const EACCES = 2, EBADF = 8, EFAULT = 21, EINVAL = 28, EISDIR = 31, ENOTDIR = 54, ENOTCAPABLE = 76;
