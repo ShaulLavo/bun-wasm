@@ -19,7 +19,7 @@ const runtime = join(root, "crates/bunwasm-runtime/src/js");
 const originals = {
   assert: "3fcd0a57b8341b22a7f703598728643f4b3570ea672e450d43585524bb3ee44d",
   // Re-pinned for isFunctionWithTag asking function_brands for the native placeholder (docs/bun-patches/node-utility-fragments.md).
-  util: "ea5639a8a10ce22712a48d8f13c71965cac8db59f94194e2b7f901415082c5e4",
+  util: "ec70f540ac29d584e47d77c7f39ef47834f211160a399b0b6415600d32b3719c",
 };
 
 function restoreCallTrackerDelta(text: string): string {

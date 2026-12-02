@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { inspect } from "node:util";
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext } from "node:vm";
 
 // Characterizes the "Received ..." suffix of ERR_INVALID_ARG_TYPE in the
 // assert, util and events polyfills. They share one formatter; each module
@@ -14,27 +14,31 @@ type Outcome = { kind: "received"; text: string } | { kind: "thrown"; value: unk
 const directory = new URL("../crates/bunwasm-runtime/src/js/", import.meta.url);
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 
-function evaluate(name: string): Factory {
+type Realm = { factory?: unknown; process: NodeJS.Process };
+
+function evaluate(realm: Realm, name: string): Factory {
   const source = readFileSync(new URL(`${name}.ts`, directory), "utf8");
-  const context: { factory?: unknown; process: NodeJS.Process } = { process };
-  runInNewContext(transpiler.transformSync(`globalThis.factory = ${source}`), context);
-  if (typeof context.factory !== "function") throw new Error(`Missing factory in ${name}.ts`);
-  return context.factory as Factory;
+  runInContext(transpiler.transformSync(`globalThis.factory = ${source}`), realm);
+  if (typeof realm.factory !== "function") throw new Error(`Missing factory in ${name}.ts`);
+  return realm.factory as Factory;
 }
 
+// All polyfills share one guest realm, as in the runtime; `setup` runs there first.
 // Polyfills not named in `modules` load from source, so the shared formatter is the real one.
-function load(name: string, nodeInspect: Inspector, modules: Record<string, unknown> = {}): unknown {
+function load(name: string, nodeInspect: Inspector, modules: Record<string, unknown> = {}, setup = ""): unknown {
+  const realm = createContext({ process }) as Realm;
+  runInContext(setup, realm);
   const loaded = new Map<string, unknown>();
   const internal = {
     eventTargets: { isTarget: () => false },
     require(dependency: string): unknown {
       if (dependency === "inspect") return { nodeInspect };
       if (Object.hasOwn(modules, dependency)) return modules[dependency];
-      if (!loaded.has(dependency)) loaded.set(dependency, evaluate(dependency)(internal));
+      if (!loaded.has(dependency)) loaded.set(dependency, evaluate(realm, dependency)(internal));
       return loaded.get(dependency);
     },
   };
-  return evaluate(name)(internal);
+  return evaluate(realm, name)(internal);
 }
 
 // Returns the text after "Received ", or the non-ERR_INVALID_ARG_TYPE value thrown.
@@ -54,26 +58,32 @@ function received(subject: string, fn: () => unknown): Outcome {
 
 type Describe = (value: unknown) => Outcome;
 
-function assertModule(nodeInspect: Inspector): Describe {
-  const util = load("util", nodeInspect);
-  const assert = load("assert", nodeInspect, { util, partial_assert: { create: () => () => {} } }) as { match(text: string, pattern: unknown): void };
+function assertModule(nodeInspect: Inspector, setup = ""): Describe {
+  const util = load("util", nodeInspect, {}, setup);
+  const assert = load("assert", nodeInspect, { util, partial_assert: { create: () => () => {} } }, setup) as { match(text: string, pattern: unknown): void };
   return value => received('The "regexp" argument must be an instance of RegExp. Received ', () => assert.match("", value));
 }
 
-function utilModule(nodeInspect: Inspector): Describe {
-  const util = load("util", nodeInspect) as { callbackify(value: unknown): unknown; stripVTControlCharacters(value: unknown): string };
+function utilModule(nodeInspect: Inspector, setup = ""): Describe {
+  const util = load("util", nodeInspect, {}, setup) as { callbackify(value: unknown): unknown; stripVTControlCharacters(value: unknown): string };
   return value => {
     if (typeof value === "function") return received('The "str" argument must be of type string. Received ', () => util.stripVTControlCharacters(value));
     return received('The "original" argument must be of type function. Received ', () => util.callbackify(value));
   };
 }
 
-function eventsModule(nodeInspect: Inspector): Describe {
-  const EventEmitter = load("events", nodeInspect) as { listenerCount(emitter: unknown, name: string): number };
+function eventsModule(nodeInspect: Inspector, setup = ""): Describe {
+  const EventEmitter = load("events", nodeInspect, {}, setup) as { listenerCount(emitter: unknown, name: string): number };
   return value => received('The "emitter" argument must be an instance of EventEmitter or EventTarget. Received ', () => EventEmitter.listenerCount(value, "event"));
 }
 
-const modules: Record<string, (nodeInspect: Inspector) => Describe> = { assert: assertModule, util: utilModule, events: eventsModule };
+// A thrown value must reach the test as the same object, not an equal copy.
+function expectThrown(outcome: Outcome, failure: unknown): void {
+  expect(outcome.kind).toBe("thrown");
+  if (outcome.kind === "thrown") expect(outcome.value).toBe(failure);
+}
+
+const modules: Record<string, (nodeInspect: Inspector, setup?: string) => Describe> = { assert: assertModule, util: utilModule, events: eventsModule };
 
 function named() {}
 class Widget {}
@@ -111,7 +121,7 @@ for (const [name, create] of Object.entries(modules)) {
 
   test(`${name} preserves a thrown constructor getter's identity`, () => {
     const failure = new Error("constructor getter");
-    expect(describe({ get constructor() { throw failure; } })).toEqual({ kind: "thrown", value: failure });
+    expectThrown(describe({ get constructor() { throw failure; } }), failure);
   });
 }
 
@@ -143,7 +153,23 @@ test("inspector failure propagates in assert and util and falls back to String i
   const failure = new Error("inspector");
   const failing: Inspector = () => { throw failure; };
   const shown = Object.assign(Object.create(null), { toString: () => "shown" });
-  expect(assertModule(failing)(shown)).toEqual({ kind: "thrown", value: failure });
-  expect(utilModule(failing)(shown)).toEqual({ kind: "thrown", value: failure });
+  expectThrown(assertModule(failing)(shown), failure);
+  expectThrown(utilModule(failing)(shown), failure);
   expect(eventsModule(failing)(shown)).toEqual({ kind: "received", text: "shown" });
 });
+
+// The guest can replace Object.is; the negative-zero check must only consult it for numbers.
+const numbersOnlyObjectIs = `{
+  const is = Object.is;
+  Object.is = (left, right) => {
+    if (typeof left !== "number") throw new Error("Object.is saw a non-number");
+    return is(left, right);
+  };
+}`;
+
+for (const [name, create] of Object.entries(modules)) {
+  test(`${name} consults a replaced Object.is only for numbers`, () => {
+    const describe = create(inspect, numbersOnlyObjectIs);
+    for (const [, value, text] of shared) expect(describe(value)).toEqual({ kind: "received", text });
+  });
+}

@@ -38,7 +38,7 @@
   }
 
   function describeReceived(value: unknown) {
-    if (Object.is(value, -0)) return "type number (-0)";
+    if (typeof value === "number" && Object.is(value, -0)) return "type number (-0)";
     return internal.require("received_value").describeReceived(value, inspect);
   }
 
