@@ -285,6 +285,7 @@ const heavyTestFiles = [
   "scripts/ci-changes.test.ts",
   "scripts/ci-check-inputs.test.ts",
   "scripts/goals-matrix/playground.test.ts",
+  "scripts/quality-probes.test.ts",
   "scripts/runtime-js-controls.test.ts",
   "scripts/goals-matrix/iphone-load.test.ts",
   "scripts/goals-matrix/iphone.test.ts",
@@ -296,22 +297,10 @@ const heavyTestFiles = [
   "scripts/c1/subreaper-isolation.test.ts",
 ];
 
-// These files rewrite tracked sources and gate configs in the checkout while they run
-// (quality-probes mutates src/engine-kind.ts, .oxlintrc.json and baselines), so another
-// test file running beside them would read the mutated copies.
-const checkoutWriterFiles = new Set(["scripts/quality-probes.test.ts"]);
-
-const keyOf = (path: string) => isAbsolute(path) ? relative(root, path) : path;
-
-/** Splits test files into those that may share the checkout and those that must run alone. */
-export function splitCheckoutWriters(paths: readonly string[]): { shared: string[]; alone: string[] } {
-  const writes = (path: string) => checkoutWriterFiles.has(keyOf(path));
-  return { shared: paths.filter(path => !writes(path)), alone: paths.filter(writes) };
-}
-
 export function shardTestFiles(paths: readonly string[], jobs: number): string[][] {
   if (jobs <= 1 || paths.length <= 1) return [paths.slice()];
   const heavyRank = new Map(heavyTestFiles.map((path, index) => [path, index]));
+  const keyOf = (path: string) => isAbsolute(path) ? relative(root, path) : path;
   const heavy = paths
     .filter(path => heavyRank.has(keyOf(path)))
     .toSorted((a, b) => heavyRank.get(keyOf(a))! - heavyRank.get(keyOf(b))!);
@@ -326,22 +315,12 @@ export function shardTestFiles(paths: readonly string[], jobs: number): string[]
 // Bun's 5 second default is a speed judgment on a busy machine. This only catches a hang.
 const hangCap = ["--timeout", "60000"];
 
-async function runParallelShards(files: readonly string[], jobs: number, env: NodeJS.ProcessEnv): Promise<number> {
-  // `bun test` with no paths would run every test in the repository.
-  if (files.length === 0) return 0;
+export async function runShardedFiles(files: readonly string[], jobs: number, env = process.env): Promise<number> {
+  if (jobs <= 1 || files.length <= 1) return runCheck(["bun", "test"].concat(hangCap, files), env);
   const shards = shardTestFiles(files, jobs);
   const results = await Promise.all(shards.map(shard => runBuffered(["bun", "test"].concat(hangCap, shard), env)));
   for (const result of results) process.stdout.write(result.output);
   return results.find(result => result.status !== 0)?.status ?? 0;
-}
-
-/** Runs shareable files in parallel shards, then each checkout writer with nothing beside it. */
-export async function runShardedFiles(files: readonly string[], jobs: number, env = process.env): Promise<number> {
-  if (jobs <= 1 || files.length <= 1) return runCheck(["bun", "test"].concat(hangCap, files), env);
-  const { shared, alone } = splitCheckoutWriters(files);
-  const sharedStatus = await runParallelShards(shared, jobs, env);
-  const aloneStatus = alone.length === 0 ? 0 : runCheck(["bun", "test"].concat(hangCap, alone), env);
-  return sharedStatus || aloneStatus;
 }
 
 function warmWasmtimeCache(producers: readonly NativeEngine[], env: NodeJS.ProcessEnv): void {

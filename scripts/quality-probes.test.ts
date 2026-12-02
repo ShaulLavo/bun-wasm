@@ -1,12 +1,66 @@
-import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, resolve } from "node:path";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
 
-const root = resolve(import.meta.dir, "..");
+// The probes inject broken sources and weakened gate configs, then run the real gates.
+// They do that in a disposable copy of the checkout, so no other process ever reads an
+// injected file and a killed run cannot leave the checkout modified.
+const checkout = resolve(import.meta.dir, "..");
+
+function git(cwd: string, args: readonly string[], input?: string): string {
+  // GIT_OPTIONAL_LOCKS=0 keeps `git status` from refreshing the real checkout's index.
+  return execFileSync("git", args, { cwd, encoding: "utf8", input, maxBuffer: 256 << 20, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+}
+
+function checkoutPaths(args: readonly string[]): string[] {
+  return git(checkout, ["ls-files", "-z"].concat(args)).split("\0").filter(Boolean);
+}
+
+function copyEntry(copy: string, path: string): void {
+  const from = resolve(checkout, path);
+  const stat = lstatSync(from, { throwIfNoEntry: false });
+  // Tracked files deleted in the working tree stay deleted in the copy.
+  if (!stat) return;
+  const to = resolve(copy, path);
+  mkdirSync(dirname(to), { recursive: true });
+  if (stat.isSymbolicLink()) symlinkSync(readlinkSync(from), to);
+  else copyFileSync(from, to);
+}
+
+/** Current sources and configs (tracked and untracked), installed dependencies, and the Git refs gates compare against. */
+function disposableCheckout(sources: readonly string[]): string {
+  const copy = mkdtempSync(resolve(tmpdir(), "bun-wasm-quality-probes-"));
+  for (const path of sources) copyEntry(copy, path);
+  // Dependencies are only read, so each installed node_modules is linked rather than copied.
+  const ignored = checkoutPaths(["--others", "--ignored", "--exclude-standard", "--directory"]);
+  for (const directory of ignored.filter(path => /(^|\/)node_modules\/$/.test(path))) {
+    mkdirSync(dirname(resolve(copy, directory)), { recursive: true });
+    symlinkSync(resolve(checkout, directory), resolve(copy, directory.slice(0, -1)));
+  }
+  git(copy, ["init", "-q"]);
+  const objects = resolve(checkout, git(checkout, ["rev-parse", "--git-common-dir"]).trim(), "objects");
+  writeFileSync(resolve(copy, ".git/objects/info/alternates"), `${objects}\n`);
+  git(copy, ["update-ref", "--stdin"], git(checkout, ["for-each-ref", "--format=update %(refname) %(objectname)"]));
+  git(copy, ["update-ref", "--no-deref", "HEAD", git(checkout, ["rev-parse", "HEAD"]).trim()]);
+  git(copy, ["read-tree", "HEAD"]);
+  return copy;
+}
+
+const sources = checkoutPaths(["--cached", "--others", "--exclude-standard"]);
+
+function checkoutState(): string {
+  const times = sources.map(path => `${path} ${lstatSync(resolve(checkout, path), { throwIfNoEntry: false })?.mtimeMs}`);
+  return [git(checkout, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])].concat(times).join("\n");
+}
+
+const before = checkoutState();
+const root = disposableCheckout(sources);
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 function withProbe(file: string, source: string, check: () => void): void {
   const path = resolve(root, file);
   if (existsSync(path)) throw new Error(`Refusing to overwrite ${path}`);
@@ -308,4 +362,9 @@ test("structural Rust clones also fail the same baseline", () => {
   withProbe("crates/bunwasm-runtime/src/quality_clone_probe.rs", source, () => {
     expect(rejectsGate("duplicates", "new clone", ["--kind", "ast"])).toContain("quality_clone_probe.rs");
   });
+});
+
+test("probes edit only the disposable copy and leave the real checkout untouched", () => {
+  expect(root.startsWith(checkout)).toBe(false);
+  expect(checkoutState()).toBe(before);
 });
