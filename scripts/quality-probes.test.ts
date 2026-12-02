@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { checkoutPaths, disposableCheckout, git } from "./disposable-checkout.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -11,47 +11,7 @@ setDefaultTimeout(120_000);
 // They do that in a disposable copy of the checkout, so no other process ever reads an
 // injected file and a killed run cannot leave the checkout modified.
 const checkout = resolve(import.meta.dir, "..");
-
-function git(cwd: string, args: readonly string[], input?: string): string {
-  // GIT_OPTIONAL_LOCKS=0 keeps `git status` from refreshing the real checkout's index.
-  return execFileSync("git", args, { cwd, encoding: "utf8", input, maxBuffer: 256 << 20, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
-}
-
-function checkoutPaths(args: readonly string[]): string[] {
-  return git(checkout, ["ls-files", "-z"].concat(args)).split("\0").filter(Boolean);
-}
-
-function copyEntry(copy: string, path: string): void {
-  const from = resolve(checkout, path);
-  const stat = lstatSync(from, { throwIfNoEntry: false });
-  // Tracked files deleted in the working tree stay deleted in the copy.
-  if (!stat) return;
-  const to = resolve(copy, path);
-  mkdirSync(dirname(to), { recursive: true });
-  if (stat.isSymbolicLink()) symlinkSync(readlinkSync(from), to);
-  else copyFileSync(from, to);
-}
-
-/** Current sources and configs (tracked and untracked), installed dependencies, and the Git refs gates compare against. */
-function disposableCheckout(sources: readonly string[]): string {
-  const copy = mkdtempSync(resolve(tmpdir(), "bun-wasm-quality-probes-"));
-  for (const path of sources) copyEntry(copy, path);
-  // Dependencies are only read, so each installed node_modules is linked rather than copied.
-  const ignored = checkoutPaths(["--others", "--ignored", "--exclude-standard", "--directory"]);
-  for (const directory of ignored.filter(path => /(^|\/)node_modules\/$/.test(path))) {
-    mkdirSync(dirname(resolve(copy, directory)), { recursive: true });
-    symlinkSync(resolve(checkout, directory), resolve(copy, directory.slice(0, -1)));
-  }
-  git(copy, ["init", "-q"]);
-  const objects = resolve(checkout, git(checkout, ["rev-parse", "--git-common-dir"]).trim(), "objects");
-  writeFileSync(resolve(copy, ".git/objects/info/alternates"), `${objects}\n`);
-  git(copy, ["update-ref", "--stdin"], git(checkout, ["for-each-ref", "--format=update %(refname) %(objectname)"]));
-  git(copy, ["update-ref", "--no-deref", "HEAD", git(checkout, ["rev-parse", "HEAD"]).trim()]);
-  git(copy, ["read-tree", "HEAD"]);
-  return copy;
-}
-
-const sources = checkoutPaths(["--cached", "--others", "--exclude-standard"]);
+const sources = checkoutPaths(checkout, ["--cached", "--others", "--exclude-standard"]);
 
 function checkoutState(): string {
   const times = sources.map(path => `${path} ${lstatSync(resolve(checkout, path), { throwIfNoEntry: false })?.mtimeMs}`);
@@ -59,7 +19,7 @@ function checkoutState(): string {
 }
 
 const before = checkoutState();
-const root = disposableCheckout(sources);
+const root = disposableCheckout(checkout, sources);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 function withProbe(file: string, source: string, check: () => void): void {
   const path = resolve(root, file);
