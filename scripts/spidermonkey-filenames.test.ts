@@ -15,7 +15,8 @@ test("SpiderMonkey diagnostic filenames and host replies preserve virtual IDs", 
       resolve("crates/bunwasm-spidermonkey/tests/filename.cpp")]);
     execFileSync(boundary, [], { stdio: "inherit" });
     const replies = join(scratch, "reply-buffer");
-    execFileSync("rustc", ["--edition=2024", "--test", "-o", replies,
+    // Stable: see spidermonkey-panic-reporting.test.ts.
+    execFileSync("rustup", ["run", "stable", "rustc", "--edition=2024", "--test", "-o", replies,
       resolve("crates/bunwasm-engine-spidermonkey/src/reply_buffer.rs")]);
     execFileSync(replies, [], { stdio: "inherit" });
   } finally {
