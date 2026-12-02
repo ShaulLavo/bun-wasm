@@ -53,7 +53,9 @@ function isAssertModule(value: unknown): value is AssertModule {
 }
 
 function loadCurrent(): AssertModule {
-  const receivedValue = evaluate(new URL("crates/bunwasm-runtime/src/js/received_value.ts", root))({});
+  // The originals bootstrap.js captures before user code runs.
+  const stringIntrinsics = { slice: Function.prototype.call.bind(String.prototype.slice), indexOf: Function.prototype.call.bind(String.prototype.indexOf) };
+  const receivedValue = evaluate(new URL("crates/bunwasm-runtime/src/js/received_value.ts", root))({ stringIntrinsics });
   const util = evaluate(new URL("crates/bunwasm-runtime/src/js/util.ts", root))({
     require(name: string) {
       if (name === "inspect") return { nodeInspect: inspect };

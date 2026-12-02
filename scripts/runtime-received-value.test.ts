@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { inspect } from "node:util";
 import { createContext, runInContext } from "node:vm";
+import { bootstrapFixture } from "./fixtures/whole-bootstrap";
 
 // Characterizes the "Received ..." suffix of ERR_INVALID_ARG_TYPE in the
 // assert, util and events polyfills. They share one formatter; each module
@@ -27,10 +28,13 @@ function evaluate(realm: Realm, name: string): Factory {
 // Polyfills not named in `modules` load from source, so the shared formatter is the real one.
 function load(name: string, nodeInspect: Inspector, modules: Record<string, unknown> = {}, setup = ""): unknown {
   const realm = createContext({ process }) as Realm;
+  // The originals bootstrap.js captures before user code runs.
+  const stringIntrinsics = runInContext("({ slice: Function.prototype.call.bind(String.prototype.slice), indexOf: Function.prototype.call.bind(String.prototype.indexOf) })", realm) as unknown;
   runInContext(setup, realm);
   const loaded = new Map<string, unknown>();
   const internal = {
     eventTargets: { isTarget: () => false },
+    stringIntrinsics,
     require(dependency: string): unknown {
       if (dependency === "inspect") return { nodeInspect };
       if (Object.hasOwn(modules, dependency)) return modules[dependency];
@@ -173,3 +177,38 @@ for (const [name, create] of Object.entries(modules)) {
     for (const [, value, text] of shared) expect(describe(value)).toEqual({ kind: "received", text });
   });
 }
+
+// Through the real bootstrap loader: user code that replaces the Map methods behind lazy
+// polyfill loading, or the String methods the formatter uses, still gets the Node error.
+test("replaced Map and String prototype methods cannot replace ERR_INVALID_ARG_TYPE", () => {
+  const state = bootstrapFixture();
+  const quoted = `'${"q".repeat(30)}`;
+  const outcomes = state.evaluate(`(() => {
+    const util = runtime.builtin("node:util");
+    const EventEmitter = runtime.builtin("node:events");
+    const assert = runtime.builtin("node:assert");
+    const originals = [Map.prototype.has, Map.prototype.get, Map.prototype.set, String.prototype.slice, String.prototype.indexOf];
+    const sentinel = name => function () { throw new Error("replaced " + name); };
+    Map.prototype.has = sentinel("Map.prototype.has");
+    Map.prototype.get = sentinel("Map.prototype.get");
+    Map.prototype.set = sentinel("Map.prototype.set");
+    String.prototype.slice = sentinel("String.prototype.slice");
+    String.prototype.indexOf = sentinel("String.prototype.indexOf");
+    const outcome = fn => { try { fn(); return "no error"; } catch (error) { return [error.code, error.message]; } };
+    try {
+      return [
+        outcome(() => util.callbackify(${JSON.stringify(quoted)})),
+        outcome(() => EventEmitter.listenerCount(${JSON.stringify(quoted)}, "event")),
+        outcome(() => assert.match("", ${JSON.stringify(quoted)})),
+      ];
+    } finally {
+      [Map.prototype.has, Map.prototype.get, Map.prototype.set, String.prototype.slice, String.prototype.indexOf] = originals;
+    }
+  })()`);
+  const shown = `type string ("'${"q".repeat(24)}...")`;
+  expect(outcomes).toEqual([
+    ["ERR_INVALID_ARG_TYPE", `The "original" argument must be of type function. Received ${shown}`],
+    ["ERR_INVALID_ARG_TYPE", `The "emitter" argument must be an instance of EventEmitter or EventTarget. Received ${shown}`],
+    ["ERR_INVALID_ARG_TYPE", `The "regexp" argument must be an instance of RegExp. Received ${shown}`],
+  ]);
+});

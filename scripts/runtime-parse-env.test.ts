@@ -20,7 +20,9 @@ const factory = transpile("util", output);
 if (typeof factory !== "function") throw new TypeError("Expected utility factory");
 const receivedValueFactory = transpile("received_value", join(scratch, "received_value.js"));
 if (typeof receivedValueFactory !== "function") throw new TypeError("Expected received-value factory");
-const receivedValue: unknown = receivedValueFactory();
+// The originals bootstrap.js captures before user code runs.
+const stringIntrinsics = { slice: Function.prototype.call.bind(String.prototype.slice), indexOf: Function.prototype.call.bind(String.prototype.indexOf) };
+const receivedValue: unknown = receivedValueFactory({ stringIntrinsics });
 // Invalid-argument errors load the shared received-value formatter.
 function require(name: string): unknown {
   if (name === "received_value") return receivedValue;

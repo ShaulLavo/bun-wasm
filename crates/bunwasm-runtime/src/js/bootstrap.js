@@ -36,14 +36,16 @@
     isESMNamespace: isModuleNamespace,
     isModuleNamespaceObject: isModuleNamespace,
   });
-  const polyfills = new Map();
+  // A null-prototype record, not a Map: polyfills load lazily, often on an error path
+  // after user code runs, and user code can replace Map.prototype methods.
+  const polyfills = Object.create(null);
 
   // Lazily evaluate src/js/<name>.js; every file is a factory taking `internal`.
   internal.require = function requirePolyfill(name) {
-    if (polyfills.has(name)) return polyfills.get(name);
+    if (name in polyfills) return polyfills[name];
     const factory = native.loadPolyfill(name);
     const exports = factory(internal);
-    polyfills.set(name, exports);
+    polyfills[name] = exports;
     return exports;
   };
 
