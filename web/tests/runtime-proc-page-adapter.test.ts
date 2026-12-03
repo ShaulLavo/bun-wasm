@@ -56,6 +56,11 @@ for (const row of runtimeProcRows) {
       .toThrow("runtime_proc case failed: Error: guest exit (read pong); : 58 !== 0");
     expect(() => check({ ...valid, ok: false, teardownError: "Error: dispose failed" })).toThrow("runtime_proc case failed: Error: dispose failed");
     expect(() => check({})).toThrow("runtime_proc case failed: ok is undefined");
+    // A report JSON cannot carry never passes, and a failed one still names its status.
+    const circular: Record<string, unknown> = { ...valid };
+    circular.self = circular;
+    for (const result of [{ ...valid, terminalDiagnostics: { count: 1n } }, circular]) expect(() => check(result)).toThrow("runtime_proc result must be JSON-serializable");
+    expect(() => check({ terminalDiagnostics: { count: 1n } })).toThrow("runtime_proc case failed: ok is undefined");
     const id = `runtime-proc: ${row.scenario}/${row.mode}`;
     expect(() => runtimeProcAdapter.policy.check(id, { result: valid, errors: [] })).not.toThrow();
     expect(() => runtimeProcAdapter.policy.check(id, { result: valid })).toThrow();
