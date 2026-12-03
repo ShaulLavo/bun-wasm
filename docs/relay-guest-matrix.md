@@ -57,16 +57,34 @@ The driver starts a disposable Docker lab on the first free /24 in 172.31.200.0 
 | .20 | `relay-bw-<run>-canary` | Denied destination: logs any accepted connection on 443 and 5432 |
 | .30 | `relay-bw-<run>-fixture` | HTTP 80, HTTPS 443, HTTPS 8443 with a certificate for another name, sink 9, silent 13, control 16 |
 
-Every container and the network carry the label `dev.bun-wasm.relay-matrix.run=<run>`. Each
-Docker CLI runs in its own process group, so Ctrl+C in the terminal reaches only the driver and
-never cuts a create off from the Engine's answer. Once the run is interrupted or finishing, no new
-Docker create starts. Teardown first waits for creates already in flight, then removes the
-containers (with their anonymous volumes), network and volumes that carry the run's label, and
-checks that no container, network or volume of the run is left. It removes no volume by mount, so
-a named volume that is not the run's survives. A create that timed out or was killed before the
-Engine answered makes the teardown report unconfirmed. The certificates, PostgreSQL password and
-token secret are generated per run
-in the run's scratch directory, which is removed at the end.
+Every container and the network carry two labels: `dev.bun-wasm.relay-matrix.run=<run>` and
+`dev.bun-wasm.relay-matrix.owner=<host>:<driver pid>`. Each Docker CLI runs in its own process
+group, so Ctrl+C in the terminal reaches only the driver and never cuts a create off from the
+Engine's answer. Once the run is interrupted or finishing, no new Docker create starts. Teardown
+first waits for creates already in flight, then removes the containers (with their anonymous
+volumes), network and volumes that carry the run's label, and checks that no container, network
+or volume of the run is left. It removes no volume by mount, so a named volume that is not the
+run's survives.
+
+Cleanup is confirmed only when every create exited 0 and teardown then removed everything with
+the run's label. A create that exited non-zero, was killed or gave no answer in time may still be
+committed by the Engine (Docker exits 125 both when the Engine rejects a request and when its
+response is lost), so teardown reports cleanup as unconfirmed and the run fails. A timed-out CLI is
+not killed; it finishes on its own.
+
+Before it creates anything, the driver removes the resources of earlier drivers on the same host
+whose PID is no longer running, by their exact owner label and never by prune. Resources of a
+live driver, of another host, or without an owner label are left alone.
+
+The certificates, PostgreSQL password and token secret are generated per run in the run's scratch
+directory, which is removed at the end.
+
+### Non-goals
+
+- Teardown after the driver is killed outright (SIGKILL, a crash of the host): no in-process
+  cleanup can run then, and a detached Docker CLI may still complete its create. Those resources
+  carry the dead driver's owner label, and the next driver on the host removes them at startup.
+- Telling an Engine rejection from a lost response. Both are reported as unconfirmed.
 
 The server listens on loopback and reaches the lab by address through `connect` overrides. The
 config raises the admission limits (`maxConnections`, `maxConnectionsPerSubject`,

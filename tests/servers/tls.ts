@@ -64,7 +64,12 @@ class RedactedTail {
       text = text.slice(match.index + match.form.length);
     }
   }
-  read(): string { return this.secrets.redact(this.committed + this.pending).slice(-this.limit); }
+  /** Reads as if the stream ended here: trailing text that could start a secret is masked, since its end may never come. */
+  read(): string {
+    const text = this.secrets.redact(this.committed + this.pending);
+    const overlap = this.secrets.renderings().reduce((most, form) => Math.max(most, prefixOverlap(text, form)), 0);
+    return (overlap ? `${text.slice(0, -overlap)}[redacted run secret]` : text).slice(-this.limit);
+  }
   private commit(text: string): void { this.committed = (this.committed + text).slice(-this.limit); }
 }
 
