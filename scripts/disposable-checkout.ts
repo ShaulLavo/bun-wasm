@@ -101,7 +101,9 @@ function track(checkout: string, path: string): DisposableCheckout {
       if (registered(checkout, path)) git(checkout, ["worktree", "remove", "--force", path]);
       else if (existsSync(path)) throw new Error(`${path} is not a worktree of ${checkout}; not removing it`);
       live.delete(tree);
-      if (live.size === 0) watchSignals(false);
+      // A signal that arrived during a synchronous gate is still pending here: unhook only after
+      // it has been dispatched, so the handler (finding no trees) re-raises it instead of losing it.
+      if (live.size === 0) setTimeout(() => { if (live.size === 0) watchSignals(false); }, 0).unref();
     },
   };
   live.add(tree);

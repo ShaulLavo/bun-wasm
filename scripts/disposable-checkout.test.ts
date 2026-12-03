@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,7 +57,7 @@ function fixture() {
   return { checkout, cache, parent: directory() };
 }
 
-async function firstLine(stream: ReadableStream<Uint8Array>): Promise<string> {
+async function firstLine(stream: AsyncIterable<Uint8Array>): Promise<string> {
   const decoder = new TextDecoder();
   let text = "";
   for await (const chunk of stream) {
@@ -123,6 +123,32 @@ test("SIGTERM to a process holding a disposable tree removes the tree and its re
   expect(await new Response(child.stderr).text()).toBe("");
   expect(existsSync(worktree)).toBe(false);
   expect(readdirSync(parent)).toEqual([]);
+  expect(git(checkout, "worktree", "list", "--porcelain")).not.toContain(worktree);
+});
+
+// A process blocked in a synchronous gate gets the signal only after the gate returns and its teardown removes the tree.
+for (const target of ["process", "group"] as const) test(`SIGTERM to the ${target} during a synchronous gate still terminates it, without leaving the tree`, async () => {
+  const { checkout, cache, parent } = fixture();
+  const holder = `
+    import { spawnSync } from "node:child_process";
+    import { disposableCheckout } from ${JSON.stringify(join(import.meta.dir, "disposable-checkout.ts"))};
+    const tree = disposableCheckout(${JSON.stringify(checkout)}, { parent: ${JSON.stringify(parent)}, installs: [] });
+    console.log(tree.path);
+    spawnSync("sleep", ["2"]);
+    tree.remove();
+  `;
+  // Its own process group, so the group signal reaches the gate's child as well.
+  const child = spawn(process.execPath, ["-e", holder], { cwd: parent, env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const exited = new Promise<NodeJS.Signals | null>(done => child.once("exit", (_code, signal) => done(signal)));
+  let stderr = "";
+  child.stderr.on("data", chunk => { stderr += chunk; });
+  const worktree = (await firstLine(child.stdout)).trim();
+  // Wait until the gate is in flight.
+  while (Bun.spawnSync(["pgrep", "-P", String(child.pid), "sleep"]).exitCode !== 0) await Bun.sleep(10);
+  process.kill(target === "group" ? -child.pid! : child.pid!, "SIGTERM");
+  expect(await exited).toBe("SIGTERM");
+  expect(stderr).toBe("");
+  expect(existsSync(worktree)).toBe(false);
   expect(git(checkout, "worktree", "list", "--porcelain")).not.toContain(worktree);
 });
 
