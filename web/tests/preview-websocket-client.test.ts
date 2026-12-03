@@ -29,6 +29,7 @@ class Tunnel {
   private readonly opening = Promise.withResolvers<RootOpen>();
   private readonly ended = Promise.withResolvers<void>();
   private readonly pinged = new Set<() => void>();
+  private ponged: (() => void) | null = null;
   /** Pings received on a preview origin's socket, where this end plays the IDE tab. */
   pings = 0;
   answersPings = true;
@@ -78,6 +79,14 @@ class Tunnel {
 
   reject(): void { this.port.postMessage({ type: "error" }); }
 
+  /** Resolves once the page has handled every message posted to it before this call. */
+  async flush(): Promise<void> {
+    const pong = Promise.withResolvers<void>();
+    this.ponged = pong.resolve;
+    this.port.postMessage({ type: "ping" });
+    await pong.promise;
+  }
+
   private receive(message: unknown): void {
     if (!message || typeof message !== "object" || !("type" in message)) return;
     if (message.type === "data" && "chunk" in message && message.chunk instanceof Uint8Array) {
@@ -85,6 +94,7 @@ class Tunnel {
     }
     if (message.type === "open") this.opening.resolve(message as RootOpen);
     if (message.type === "ping") this.ping();
+    if (message.type === "pong") this.ponged?.();
     if (message.type !== "end") return;
     this.ended.resolve();
     this.port.close();
@@ -99,6 +109,22 @@ class PreviewFixture {
   private pagehide: (() => void) | null = null;
   /** The interval timers the script started, run by hand: `null` once cleared. */
   readonly intervals: ((() => void) | null)[] = [];
+  /** Handshake deadlines the script set, run by hand. Shorter timers run as usual. */
+  readonly deadlines: { run: () => void; cleared: boolean }[] = [];
+  /** The page's service worker; `controller` is null on a page it does not control. */
+  readonly serviceWorker: { controller: { postMessage(message: unknown, transfer: MessagePort[]): void } | null } = { controller: { postMessage: (message: unknown, transfer: MessagePort[]) => {
+    if (this.refuseRoutes) throw new DOMException("The tunnel port could not be transferred", "DataCloneError");
+    this.routes.push(message);
+    const port = transfer[0];
+    if (!port) throw new Error("Missing fixture tunnel port");
+    this.tunnels.push(new Tunnel(port));
+  } } };
+  /** When set, the service worker refuses each route the way a failed transfer throws. */
+  refuseRoutes = false;
+  /** Every tunnel port the script closed. */
+  readonly closedPorts = new Set<MessagePort>();
+  /** Every channel the script made, in order. */
+  readonly channels: MessageChannel[] = [];
 
   /** `root`: the script runs as the page shim of a preview origin (preview-origin/page-shim.ts). */
   constructor(origin: string, previewPort: number, root = false) {
@@ -123,23 +149,46 @@ class PreviewFixture {
       WebSocket: NativeWebSocket,
       location: new URL(origin),
       document: { currentScript: { getAttribute: (name: string) => attributes[name] ?? null } },
-      navigator: { serviceWorker: { controller: { postMessage: (message: unknown, transfer: MessagePort[]) => {
-        this.routes.push(message);
-        const port = transfer[0];
-        if (!port) throw new Error("Missing fixture tunnel port");
-        this.tunnels.push(new Tunnel(port));
-      } } } },
+      navigator: { serviceWorker: this.serviceWorker },
       addEventListener: (type: string, listener: () => void) => { if (type === "pagehide") this.pagehide = listener; },
       URL, Headers, EventTarget, Event, MessageEvent, CloseEvent, ErrorEvent, DOMException, Blob,
-      TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, MessageChannel,
-      crypto, btoa, setTimeout, clearTimeout, queueMicrotask,
-    };
-    // Only a preview origin's socket watches its peer. A mounted preview's script finds no interval timer at all.
-    if (root) Object.assign(this.context, {
+      TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, MessageChannel: this.recordingChannel(),
+      crypto, btoa, queueMicrotask,
+      setTimeout: (run: () => void, ms = 0) => {
+        if (ms < 1_000) return setTimeout(run, ms);
+        return { deadline: this.deadlines.push({ run, cleared: false }) - 1 };
+      },
+      clearTimeout: (id: unknown) => {
+        if (id && typeof id === "object" && "deadline" in id && typeof id.deadline === "number") this.deadlines[id.deadline]!.cleared = true;
+        else clearTimeout(id as ReturnType<typeof setTimeout>);
+      },
       setInterval: (run: () => void) => this.intervals.push(run),
       clearInterval: (id: number | undefined) => { if (id !== undefined) this.intervals[id - 1] = null; },
-    });
+    };
     runInNewContext(script, this.context);
+  }
+
+  private recordingChannel(): typeof MessageChannel {
+    const { channels, closedPorts } = this;
+    return class extends MessageChannel {
+      constructor() {
+        super();
+        channels.push(this);
+        for (const port of [this.port1, this.port2]) {
+          const close = port.close.bind(port);
+          port.close = () => { closedPorts.add(port); close(); };
+        }
+      }
+    };
+  }
+
+  /** Runs every handshake deadline that is still pending. */
+  expireDeadlines(): void {
+    for (const deadline of this.deadlines.slice()) {
+      if (deadline.cleared) continue;
+      deadline.cleared = true;
+      deadline.run();
+    }
   }
 
   /** Lets every running interval timer fire once. */
@@ -294,6 +343,37 @@ test("a refused preview connection settles its socket and tunnel port", async ()
   expect(socket.readyState).toBe(3);
 });
 
+test("a tunnel the service worker cannot take fails the socket and closes both ends of its channel", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  preview.refuseRoutes = true;
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const events: string[] = [];
+  socket.onerror = () => events.push("error");
+  await closed(socket);
+  events.push("close");
+  expect(events).toEqual(["error", "close"]);
+  expect(socket.readyState).toBe(3);
+  const channel = preview.channels[0]!;
+  expect(Array.from(preview.closedPorts)).toEqual([channel.port1, channel.port2]);
+  // The refusal leaves the page able to open the next socket.
+  preview.refuseRoutes = false;
+  const next = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const open = opened(next);
+  await preview.tunnels[0]!.accept();
+  await open;
+});
+
+test("a page without a service worker fails a preview socket at once", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  preview.serviceWorker.controller = null;
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  let failed = false;
+  socket.onerror = () => { failed = true; };
+  await closed(socket);
+  expect(failed).toBe(true);
+  expect(preview.channels).toHaveLength(0);
+});
+
 test("closing during an upgrade disposes the tunnel port", async () => {
   const preview = fixture("https://fxj6.sprockt.dev/", 5173);
   const socket = new preview.context.WebSocket("wss://fxj6.sprockt.dev/");
@@ -371,6 +451,113 @@ test("a socket whose IDE tab closed its port fails at once where the browser rep
   const { socket, tunnel } = await openRootSocket(preview);
   const close = closed(socket);
   tunnel.port.close();
+  await close;
+  expect(socket.readyState).toBe(3);
+  expect(preview.intervals).toEqual([null]);
+});
+
+/** The 101 response the fixture tunnel sends for its request, as bytes. */
+async function switchingProtocols(tunnel: Tunnel): Promise<Uint8Array> {
+  const key = /^sec-websocket-key:\s*(\S+)\r?$/im.exec(await tunnel.request)?.[1];
+  if (!key) throw new Error("Missing fixture handshake key");
+  const accept = createHash("sha1").update(key + websocketGuid).digest("base64");
+  return encoder.encode(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
+}
+
+test("an upgrade a tab accepted and then dropped without a word fails at the handshake deadline", async () => {
+  const preview = fixture("http://localhost:4179/sandbox/__preview/r/ws-fixture/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/sandbox/__preview/r/ws-fixture/5173/?token=fixture", ["vite-hmr"]);
+  const tunnel = preview.tunnels[0]!;
+  await tunnel.request;
+  // The serving tab took the tunnel, then its dev server stopped while ownership moved. Firefox and
+  // Safari report nothing on the port, so only the deadline settles the attempt for Vite to retry.
+  tunnel.port.postMessage({ type: "accepted" });
+  await Bun.sleep(0);
+  expect(socket.readyState).toBe(0);
+  const close = closed(socket);
+  preview.expireDeadlines();
+  await close;
+  await tunnel.end;
+  expect(preview.tunnels).toHaveLength(1);
+  expect(socket.readyState).toBe(3);
+});
+
+test("a response whose header stalls fails at the handshake deadline", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  const response = await switchingProtocols(tunnel);
+  tunnel.port.postMessage({ type: "data", chunk: response.slice(0, 12) });
+  await tunnel.flush();
+  expect(socket.readyState).toBe(0);
+  expect(preview.intervals).toEqual([]);
+  const close = closed(socket);
+  preview.expireDeadlines();
+  await close;
+  expect(socket.readyState).toBe(3);
+});
+
+test("a complete response with a malformed header fails the socket instead of leaving it connecting", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  await tunnel.request;
+  const failed = new Promise<void>(resolve => { socket.onerror = () => resolve(); });
+  const close = closed(socket);
+  tunnel.port.postMessage({ type: "data", chunk: encoder.encode("HTTP/1.1 101 Switching Protocols\r\nBad Name: x\r\n\r\n") });
+  await failed;
+  await close;
+  await tunnel.end;
+  expect(socket.readyState).toBe(3);
+});
+
+test("a response header split across chunks opens the socket and ends the deadline", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  const response = await switchingProtocols(tunnel);
+  const open = opened(socket);
+  // The split falls inside the blank line that ends the header.
+  tunnel.port.postMessage({ type: "data", chunk: response.slice(0, response.length - 2) });
+  await Bun.sleep(0);
+  expect(socket.readyState).toBe(0);
+  tunnel.port.postMessage({ type: "data", chunk: response.slice(response.length - 2) });
+  await open;
+  preview.expireDeadlines();
+  await delivered(socket, tunnel);
+  expect(socket.readyState).toBe(1);
+});
+
+test("the server's answer, not the tab's acceptance, ends the handshake deadline", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  const open = opened(socket);
+  tunnel.port.postMessage({ type: "accepted" });
+  await tunnel.accept();
+  await open;
+  preview.expireDeadlines();
+  await delivered(socket, tunnel);
+  expect(socket.readyState).toBe(1);
+});
+
+test("a mounted preview socket answers its tab's pings and fails once the tab stops answering its own", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  const open = opened(socket);
+  await tunnel.accept();
+  await open;
+  expect(preview.intervals.length).toBe(1);
+  const pong = new Promise<unknown>(resolve => { tunnel.port.onmessage = event => resolve(event.data); });
+  tunnel.port.postMessage({ type: "ping" });
+  expect(await pong).toEqual({ type: "pong" });
+  // The tab went away and its port stays silent, as it does in Firefox and Safari.
+  const close = closed(socket);
+  preview.tick();
+  preview.tick();
+  expect(socket.readyState).toBe(1);
+  preview.tick();
   await close;
   expect(socket.readyState).toBe(3);
   expect(preview.intervals).toEqual([null]);

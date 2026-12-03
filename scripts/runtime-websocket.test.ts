@@ -42,8 +42,9 @@ test("WebSocket rejects unsupported TLS options before native connection or head
   expect(() => new Socket("ws://127.0.0.1/", { proxy: "fixture" })).toThrow("WebSocket proxy and TLS options are not supported by this networking host");
 });
 
-// Updated when close() without a code began sending no status (docs/bun-patches/typed-websocket-byte-stream-adapter.md).
-const originalHash = "52130e8a4f609bbc951ec9dea899c5259a836ac5fe8512a4d6ddf24c96c521c4";
+// Updated when close() without a code began sending no status, and when a malformed handshake header began failing the
+// handshake (docs/bun-patches/typed-websocket-byte-stream-adapter.md).
+const originalHash = "bcee84ebd1d4a8ffcf9391203e2282ee72ac3a1e68f2199de36813dab6ac97ef";
 const sourcePath = join(root, "crates/bunwasm-runtime/src/js/websocket.ts");
 
 function emittedSource() {
@@ -342,6 +343,15 @@ test("WebSocket state checks reject missing peer and handshake input rather than
   expect(() => call(socket, "send", [new Uint8Array([1])])).toThrow(TypeError);
   setField(socket, "_head", null);
   expect(() => call(socket, "_handshake", [new Uint8Array([1])])).toThrow(TypeError);
+});
+
+test("WebSocket fails a complete handshake response with a malformed header instead of staying connecting", () => {
+  const socket = client(emittedSource());
+  const events: unknown[] = [];
+  for (const type of ["open", "error", "close"]) call(socket, "addEventListener", [type, (event: Event) => events.push([type, field(event, "code") ?? field(event, "message")])]);
+  call(socket, "_handshake", [new TextEncoder().encode("HTTP/1.1 101 Switching Protocols\r\nBad Name: x\r\n\r\n")]);
+  expect(events).toEqual([["error", "Invalid WebSocket handshake"], ["close", 1002]]);
+  expect(field(socket, "readyState")).toBe(3);
 });
 
 test("WebSocket retains only the three explicit dynamic-boundary assertion exceptions", () => {

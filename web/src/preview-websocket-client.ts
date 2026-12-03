@@ -11,11 +11,21 @@ const previewRoute = script?.getAttribute("data-bun-route") || undefined;
 // (preview-origin/port-session.ts), so this side sends them instead of raw upgrade bytes.
 const rootOrigin = script?.getAttribute("data-bunwasm-preview") === "shim";
 const encoder = new TextEncoder();
+const latin1 = new TextDecoder("iso-8859-1");
 const accepts = new Map<string, string>();
 const connections = new Set<Connection>();
 const streams = new Map<number, { port: MessagePort; authority: string }>();
 let constructingAuthority: string | undefined;
 let nextStream = 1;
+/**
+ * How long an upgrade may wait for the server's complete response header. A tab can take a tunnel and
+ * then drop it without a word (its dev server stopped while ownership moved, or the tab went away), and
+ * only Chromium reports that port as closed. Vite never retries an attempt that does not settle, so it
+ * fails here and Vite opens its fallback socket, which reaches whichever tab serves the port now.
+ */
+const HANDSHAKE_MS = 10_000;
+/** The runtime rejects a longer response header (crates/bunwasm-runtime/src/js/websocket.ts). */
+const MAX_RESPONSE_HEAD = 16_384;
 
 function concatBytes(chunks: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(chunks.reduce((size, bytes) => size + bytes.length, 0));
@@ -49,6 +59,8 @@ class Connection {
   private acceptInput: string | null = null;
   private upgrading = true;
   private answered = false;
+  /** The response so far, until its header ends and the runtime accepts or rejects the handshake. */
+  private responseHead: string | null = "";
   private missedPings = 0;
   private pinger: ReturnType<typeof setInterval> | undefined;
   private readonly peerGone = () => this.fail("The IDE tab serving this preview went away");
@@ -61,7 +73,7 @@ class Connection {
     this.port = port;
     this.authority = authority;
     connections.add(this);
-    this.timer = setTimeout(() => this.fail("Preview WebSocket connection timed out"), 10000);
+    this.timer = setTimeout(() => this.fail("Preview WebSocket handshake timed out"), HANDSHAKE_MS);
     port.onmessage = (event: MessageEvent<unknown>) => this.receive(event.data);
     // Chromium reports a port whose other end's tab is gone. watchPeer() covers the other browsers.
     port.addEventListener("close", this.peerGone);
@@ -72,8 +84,10 @@ class Connection {
     this.answered = true;
     this.missedPings = 0;
     if (this.closed) { this.port.close(); return; }
-    if (message.type === "accepted") { clearTimeout(this.timer); this.watchPeer(); return; }
-    if (message.type === "data" && "chunk" in message && message.chunk instanceof Uint8Array) { this.onData?.(message.chunk); return; }
+    // "accepted" only says a tab took the tunnel. The server's complete response header settles the handshake.
+    if (message.type === "accepted") return;
+    if (message.type === "ping") { this.port.postMessage({ type: "pong" }); return; }
+    if (message.type === "data" && "chunk" in message && message.chunk instanceof Uint8Array) { this.readHead(message.chunk); this.onData?.(message.chunk); return; }
     if (message.type === "end") { this.onEnd?.(); this.destroy(); return; }
     if (message.type === "error") this.fail("Preview server stopped or refused the connection");
   }
@@ -83,12 +97,21 @@ class Connection {
     this.destroy();
   }
 
+  private readHead(chunk: Uint8Array): void {
+    if (this.responseHead === null) return;
+    this.responseHead += latin1.decode(chunk);
+    if (!this.responseHead.includes("\r\n\r\n") && this.responseHead.length <= MAX_RESPONSE_HEAD) return;
+    this.responseHead = null;
+    clearTimeout(this.timer);
+    this.watchPeer();
+  }
+
   /**
-   * On a preview origin the other end is the IDE tab itself, and a port gives no sign when that tab
-   * crashed or closed. An open socket asks it now and then, and fails once it stops answering.
+   * The other end is the IDE tab serving this preview, and only Chromium reports when that tab
+   * crashed, closed or dropped the tunnel. An open socket asks it now and then, and fails once it
+   * stops answering.
    */
   private watchPeer(): void {
-    if (!rootOrigin || this.pinger !== undefined) return;
     this.pinger = setInterval(() => {
       if (this.missedPings >= SOCKET_MISSED_PINGS) { this.fail("The IDE tab serving this preview stopped answering"); return; }
       this.missedPings++;
@@ -158,18 +181,28 @@ function rootOpen(request: string): { type: "open"; url: string; method: string;
   return { type: "open", url: new URL(target, location.origin).href, method, headers };
 }
 
+function socketRoute(): object {
+  if (rootOrigin) return { type: SW_SOCKET };
+  if (previewRoute) return { type: "preview-socket", port: previewPort, route: previewRoute };
+  return { type: "preview-socket", port: previewPort };
+}
+
+/** A tunnel the page cannot hand to its service worker fails at once: the runtime reports error and close for -1. */
 function connect(): number {
   if (constructingAuthority === undefined) throw new Error("Missing preview request authority");
+  const controller = navigator.serviceWorker.controller;
+  if (!controller) return -1;
   const channel = new MessageChannel();
+  try {
+    controller.postMessage(socketRoute(), [channel.port2]);
+  } catch {
+    // A failed postMessage transfers nothing, so neither end is in transit.
+    channel.port1.close();
+    channel.port2.close();
+    return -1;
+  }
   const handle = nextStream++;
   streams.set(handle, { port: channel.port1, authority: constructingAuthority });
-  const controller = navigator.serviceWorker.controller;
-  if (!controller) { channel.port2.close(); return handle; }
-  if (rootOrigin) { controller.postMessage({ type: SW_SOCKET }, [channel.port2]); return handle; }
-  controller.postMessage(
-    previewRoute ? { type: "preview-socket", port: previewPort, route: previewRoute } : { type: "preview-socket", port: previewPort },
-    [channel.port2],
-  );
   return handle;
 }
 
