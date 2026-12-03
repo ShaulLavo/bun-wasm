@@ -26,8 +26,10 @@ interface CaseResources {
 }
 let currentCase: CaseResources | undefined;
 let currentIdentity: FunctionalCaseIdentity | undefined;
+/** What runs outside a case: setup, the case matrix, a benchmark or teardown. */
+let activePhase = "setup";
 const functional = new FunctionalCases();
-Object.assign(globalThis, { engineInterruptionProgress: () => ({ currentIdentity, outcomes: functional.outcomes }) });
+Object.assign(globalThis, { engineInterruptionProgress: () => ({ currentIdentity, activePhase, outcomes: functional.outcomes }) });
 function captureContext(read: () => unknown): unknown {
   try { return read(); } catch (error) { return { diagnosticError: String(error) }; }
 }
@@ -125,7 +127,25 @@ function destroy(): Promise<void> {
 }
 addEventListener("pagehide", () => { void destroy(); }, { once: true });
 Object.assign(globalThis, { engineInterruptionHarness: { destroy } });
-const watchdog = setTimeout(() => { watchdogExpired = true; void destroy(); }, new URLSearchParams(location.search).has("benchmark") ? 480_000 : 600_000);
+// The host waits 530 s (benchmark) or 600 s (functional) for a result. The watchdog fires
+// first and publishes every completed outcome, so a hung case is named instead of lost.
+const watchdogMs = new URLSearchParams(location.search).has("benchmark") ? 480_000 : 540_000;
+const teardownBoundMs = 20_000;
+/** WebKit's Error.stack omits the message; keep both. */
+function errorWithStack(error: unknown): string | undefined {
+  if (!error) return undefined;
+  if (!(error instanceof Error)) return String(error);
+  const stack = error.stack ?? "";
+  return stack.includes(error.message) ? stack : `${String(error)}\n${stack}`;
+}
+/** Teardown that never settles is recorded as unsafe instead of withholding the result. */
+async function boundedDestroy(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<boolean>(resolve => { timer = setTimeout(resolve, teardownBoundMs, false); });
+  const settled = await Promise.race([destroy().then(() => true, (error: unknown) => { destroyErrors.push(String(error)); return true; }), expired]);
+  clearTimeout(timer);
+  if (!settled) destroyErrors.push(`owned teardown did not settle within ${teardownBoundMs} ms`);
+}
 async function fixtureRuntime(): Promise<Runtime> {
   if (destroyed) throw new Error("engine interruption harness was destroyed");
   const owner = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
@@ -259,7 +279,7 @@ async function runCase(identity: FunctionalCaseIdentity, body: () => Promise<unk
         evidence: snapshotProbe(worker.probe),
       })));
     });
-  } finally { currentCase = undefined; }
+  } finally { currentCase = undefined; currentIdentity = undefined; }
 }
 async function testDefault(module: WebAssembly.Module, engine: Engine, signal: 2 | 15, nestedHandler = false, route: EngineInterruptionRoute = "legacy"): Promise<void> {
   const owned = await scope(module, engine, route);
@@ -772,8 +792,41 @@ void (async () => {
   // Busy-guest stops run last, in their own fresh page: a busy guest that ever outlived its
   // proof would spin on in this page's process and starve every case after it.
   const busyPhase = new URLSearchParams(location.search).get("phase") === "busy";
+  const publish = (error: unknown) => {
+    const safe = functional.safe && destroyErrors.length === 0 && activeWorkers.size === 0 && !watchdogExpired;
+    Object.assign(globalThis, { engineInterruptionResult: {
+      ok: !error && functional.ok && safe,
+      artifacts, checks, outcomes: functional.outcomes, benchmarks, functionalComplete,
+      incomplete: !functionalComplete,
+      incompleteReason: functionalComplete ? undefined : "Remaining independent cases were not run after a safety, setup or deadline abort; outcomes retain every completed case.",
+      error: errorWithStack(error),
+      cleanup: { activeWorkers: activeWorkers.size, safe, errors: destroyErrors, watchdogExpired },
+      unsafeCleanup: safe ? undefined : "case execution quiescence or owned resource cleanup is unproved",
+    } });
+  };
+  let timeoutError: Error | undefined;
+  let finalizing: Promise<void> | undefined;
+  const deadline = performance.now() + watchdogMs;
+  // Latches the deadline error once, from the timer or from a late finalizer.
+  const expire = () => {
+    if (timeoutError) return;
+    watchdogExpired = true;
+    const running = currentIdentity ? `${currentIdentity.engine}/${currentIdentity.route}/${currentIdentity.name}` : activePhase;
+    timeoutError = new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}`);
+  };
+  // One bounded teardown and one publication for both the normal and the watchdog path.
+  const finalize = () => finalizing ??= (async () => {
+    activePhase = "teardown";
+    await boundedDestroy();
+    clearTimeout(watchdog);
+    // A timer callback can run late; the monotonic deadline decides.
+    if (performance.now() >= deadline) expire();
+    publish(timeoutError ?? fatalError);
+  })();
+  const watchdog = setTimeout(() => { expire(); void finalize(); }, watchdogMs);
   try {
     const runEngineMatrix = async () => {
+      activePhase = "functional matrix";
       truth(crossOriginIsolated, "engine interruption requires cross-origin isolation");
     const selected = selectInterruptionEngines(new URLSearchParams(location.search).get("engines") ?? undefined);
     const candidates: { engine: Engine; name: string }[] = selected.map(engine => ({ engine, name: interruptionCore(engine) }));
@@ -823,6 +876,7 @@ void (async () => {
     if (functional.ok && query.has("benchmark") && !busyPhase) {
       for (const { engine, name, hash, module } of modules) {
         if (engine === "browser") continue;
+        activePhase = `benchmark ${engine}`;
         let pristine: WebAssembly.Module | undefined, pristineSha256: string | undefined;
         let pristineArtifacts: Awaited<ReturnType<typeof loadCandidate>>["artifacts"] | undefined;
         if (query.has("baseline")) {
@@ -839,16 +893,6 @@ void (async () => {
       await runEngineMatrix();
   } catch (error) { fatalError = error; }
   finally {
-    await destroy(); clearTimeout(watchdog);
-    const safe = functional.safe && destroyErrors.length === 0 && activeWorkers.size === 0 && !watchdogExpired;
-    Object.assign(globalThis, { engineInterruptionResult: {
-      ok: !fatalError && functional.ok && safe,
-      artifacts, checks, outcomes: functional.outcomes, benchmarks, functionalComplete,
-      incomplete: !functionalComplete,
-      incompleteReason: functionalComplete ? undefined : "Remaining independent cases were not run after a safety, setup or deadline abort; outcomes retain every completed case.",
-      error: fatalError instanceof Error ? fatalError.stack : fatalError ? String(fatalError) : undefined,
-      cleanup: { activeWorkers: activeWorkers.size, safe, errors: destroyErrors, watchdogExpired },
-      unsafeCleanup: safe ? undefined : "case execution quiescence or owned resource cleanup is unproved",
-    } });
+    await finalize();
   }
 })();
