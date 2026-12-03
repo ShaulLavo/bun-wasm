@@ -215,15 +215,16 @@ jobs:
           BUN_WASM_TEST_JOBS: "3"
           C1_WEBKIT_FAILURE_DIRECTORY: ${{ runner.temp }}/c1-webkit-failures
         run: bash ../scripts/test-web-host.sh --unit
-      - name: Cache exact bundle size baseline
-        uses: actions/cache@v4
+      - name: Restore exact bundle size baseline
+        id: bundle-size-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/bun-wasm-artifact-size-base.json
           key: bun-wasm-artifact-sizes-${{ runner.os }}-${{ runner.arch }}-bun1.4.4-${{ hashFiles('scripts/runtime-size.ts') }}-${{ needs.selection.outputs.size-base || github.sha }}
       - name: Report bundle size changes
         env:
           BASE: ${{ needs.selection.outputs.size-base || github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD: ${{ github.event_name == 'pull_request' && needs.selection.outputs.head || '' }}
         run: |
           cd "$GITHUB_WORKSPACE"
           current="$RUNNER_TEMP/bun-wasm-artifact-size-current.json"
@@ -260,6 +261,12 @@ jobs:
             printf 'Merge base: %s. PR head: %s.\n\n' "$BASE" "$PR_HEAD" >> "$GITHUB_STEP_SUMMARY"
             bun scripts/ci-artifact-sizes.ts "$head" "$baseline" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Save exact bundle size baseline from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle-size-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/bun-wasm-artifact-size-base.json
+          key: ${{ steps.bundle-size-cache.outputs.cache-primary-key }}
       - name: Retain first C1 WebKit admission failure
         if: failure()
         uses: actions/upload-artifact@v4
