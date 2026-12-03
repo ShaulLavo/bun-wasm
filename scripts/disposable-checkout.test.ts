@@ -159,6 +159,12 @@ test("two sweepers holding the same stale candidates both finish", () => {
   expect(registrations(checkout)).not.toContain(stale);
 }, HANG_CAP);
 
+test("a sweep whose listing fails sweeps nothing and does not throw", () => {
+  const notACheckout = directory();
+  expect(() => staleTrees(notACheckout)).toThrow();
+  expect(() => sweepStaleTrees(notACheckout)).not.toThrow();
+}, HANG_CAP);
+
 test("a main checkout named like a stale tree is never swept", () => {
   const { checkout, cache, parent } = fixture();
   const main = join(dirname(checkout), `bun-wasm-disposable-checkout-${deadPid()}-main`);

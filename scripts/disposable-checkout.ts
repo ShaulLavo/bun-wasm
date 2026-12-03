@@ -97,11 +97,17 @@ export function staleTrees(checkout: string): string[] {
 
 /**
  * Removes the given stale trees and their registrations (a missing directory included). The sweep is
- * opportunistic cleanup that never aborts a create: a tree another sweeper removed first, or any
- * other failed removal, is skipped.
+ * opportunistic cleanup that never aborts a create: a failed listing sweeps nothing, and a tree
+ * another sweeper removed first, or any other failed removal, is skipped.
  */
-export function sweepStaleTrees(checkout: string, stale: readonly string[] = staleTrees(checkout)): void {
-  for (const path of stale) {
+export function sweepStaleTrees(checkout: string, stale?: readonly string[]): void {
+  let candidates: readonly string[];
+  try {
+    candidates = stale ?? staleTrees(checkout);
+  } catch {
+    return;
+  }
+  for (const path of candidates) {
     try {
       git(checkout, ["worktree", "remove", "--force", path]);
     } catch {
