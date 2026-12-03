@@ -20,5 +20,19 @@ export async function runtimeProcFailure(
     }
   }
   diagnostics ??= { diagnosticsError: "live diagnostics unavailable" };
-  return JSON.stringify({ ...metadata, ...diagnostics, ok: false, assertionError: String(error) }, null, 2);
+  return JSON.stringify({ ...metadata, ...diagnostics, ok: false, assertionError: String(error) }, jsonSafe(), 2);
+}
+
+// A rejected payload may hold values JSON cannot represent; the report must still reach the log.
+// BigInts print with their suffix and a value inside itself prints as "[Circular]".
+function jsonSafe(): (this: unknown, key: string, value: unknown) => unknown {
+  const ancestors: unknown[] = [];
+  return function (this: unknown, _key: string, value: unknown): unknown {
+    if (typeof value === "bigint") return `${value}n`;
+    if (typeof value !== "object" || value === null) return value;
+    while (ancestors.length > 0 && ancestors.at(-1) !== this) ancestors.pop();
+    if (ancestors.includes(value)) return "[Circular]";
+    ancestors.push(value);
+    return value;
+  };
 }
