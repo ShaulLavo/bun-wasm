@@ -297,7 +297,8 @@ for (const browserName of browsers) {
       const browser404s: string[] = [];
       const browserResponses: { path: string; search: string; status: number }[] = [];
       page.on("pageerror", error => {
-        if (!isCancelledLoadingStatusPoll(error)) errors.push(`pageerror: ${error.message}`);
+        if (browserName === "webkit" && isCancelledLoadingStatusPoll(error, new URL(server!.url).origin)) return;
+        errors.push(`pageerror: ${error.message}`);
       });
       page.on("response", response => {
         const parsed = new URL(response.url());

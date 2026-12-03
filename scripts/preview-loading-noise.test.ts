@@ -37,3 +37,9 @@ test("rejects an id that is not a UUID", () => {
   expect(isCancelledLoadingStatusPoll(pageError(`Fetch API cannot load http://127.0.0.1:1/__preview/.loading/${hyphens}/status due to access control checks.`))).toBe(false);
   expect(isCancelledLoadingStatusPoll(pageError(`Fetch API cannot load http://127.0.0.1:1/__preview/.loading/${id.toUpperCase().replace("0", "g")}/status due to access control checks.`))).toBe(false);
 });
+
+test("with an origin, rejects a status poll on any other origin", () => {
+  const message = `/127.0.0.1:42377/__preview/.loading/${id}/status due to access control checks.`;
+  expect(isCancelledLoadingStatusPoll({ name: "Fetch API cannot load http", message }, "http://127.0.0.1:42377")).toBe(true);
+  expect(isCancelledLoadingStatusPoll({ name: "Fetch API cannot load http", message }, "http://127.0.0.1:42378")).toBe(false);
+});
