@@ -60,7 +60,7 @@ const signed = (value: number) => value > 0 ? `+${value}` : String(value);
 
 async function print(headPath: string, basePath?: string): Promise<void> {
   const head = await readSizes(headPath);
-  console.log("### Browser bundle sizes\n\nMinified / gzip-9 bytes.\n");
+  console.log("### Browser bundle sizes\n\nMinified / gzip-9 bytes. Bundles omit source maps and normalize generated chunk hashes for compression.\n");
   if (!basePath) {
     console.log("| Bundle | Size (B) |\n| --- | ---: |");
     for (const [name, after] of head) console.log(`| ${name} | ${pair(after)} |`);
