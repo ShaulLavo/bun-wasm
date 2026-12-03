@@ -8,11 +8,14 @@ const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 export function busyPhaseUrl(url: string): string { return `${url}${url.includes("?") ? "&" : "?"}phase=busy`; }
 
 /**
- * Runs the main page, then the busy-stop page only after a safe main page. A busy page that
- * never returns keeps the main page's outcomes and fails the gate with its error.
+ * Runs the main page, then the busy-stop page only after a safe main page. `received` keeps the
+ * main result in the live report before the busy page starts. A busy page that never returns
+ * keeps the main page's outcomes and fails the gate with its error.
  */
-export async function runPhasePages(url: string, run: (target: string) => Promise<PageResult>, beforeBusy: () => void): Promise<PageResult> {
+export async function runPhasePages(url: string, run: (target: string) => Promise<PageResult>, beforeBusy: () => void,
+  received: (main: PageResult) => void): Promise<PageResult> {
   const main = await run(url);
+  received(main);
   if (main.cleanup?.safe !== true) return main;
   beforeBusy();
   try { return mergePhaseResults(main, await run(busyPhaseUrl(url))); }

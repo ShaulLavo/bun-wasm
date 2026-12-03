@@ -810,6 +810,8 @@ void (async () => {
   const finalize = () => finalizing ??= (async () => {
     activePhase = "teardown";
     await boundedDestroy();
+    // Armed through teardown: a deadline that passes while it runs still latches its error.
+    clearTimeout(watchdog);
     publish(timeoutError ?? fatalError);
   })();
   const watchdog = setTimeout(() => {
@@ -887,7 +889,6 @@ void (async () => {
       await runEngineMatrix();
   } catch (error) { fatalError = error; }
   finally {
-    clearTimeout(watchdog);
     await finalize();
   }
 })();

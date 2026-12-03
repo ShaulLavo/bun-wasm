@@ -359,7 +359,7 @@ async function main(): Promise<boolean> {
             return safariScript(`const end=Date.now()+${benchmark ? 525_000 : functionalPageTimeoutMs}; while(!globalThis.engineInterruptionResult){if(Date.now()>end)throw Error('engine interruption page timed out');await new Promise(r=>setTimeout(r,25));} return globalThis.engineInterruptionResult;`);
           };
           // Navigating away ends the main page before the busy-guest stops load.
-          result = await runPhasePages(url, runSafariPage, assertRunning);
+          result = await runPhasePages(url, runSafariPage, assertRunning, main => { report.mainPage = main; });
 
           return String(opened.capabilities.browserVersion);
           };
@@ -384,16 +384,18 @@ async function main(): Promise<boolean> {
                 await page.waitForFunction(() => (globalThis as any).engineInterruptionResult, undefined, { timeout: benchmark ? 530_000 : functionalPageTimeoutMs });
               } catch (error) {
                 // A page that never publishes its result still names the case it was running.
+                let timer: ReturnType<typeof setTimeout> | undefined;
                 report.progress = await Promise.race([
                   page.evaluate(() => (globalThis as any).engineInterruptionProgress?.() ?? null, undefined).catch(errorText),
-                  Bun.sleep(5_000).then(() => "progress read did not return within 5 s"),
+                  new Promise<string>(resolve => { timer = setTimeout(resolve, 5_000, "progress read did not return within 5 s"); }),
                 ]);
+                clearTimeout(timer);
                 throw error;
               }
               return await page.evaluate(() => (globalThis as any).engineInterruptionResult);
             } finally { await context.close(); }
           };
-          result = await runPhasePages(url, runPage, assertRunning);
+          result = await runPhasePages(url, runPage, assertRunning, main => { report.mainPage = main; });
           result.pageErrors = pageErrors;
         }
         return { version, ...result };
