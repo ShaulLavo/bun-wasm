@@ -114,8 +114,11 @@ const defaultIO: SmokeIO = {
     timeoutMs: phaseTimeoutMs, cleanupTimeoutMs, beforeNative, tabJournal: safariTabJournal(),
     saveNative: orderedAppender(join(config.matrix.output, "logs", "sandbox-root.native.jsonl")) }), signal),
 };
-/** A report turns green only once the run has finished, final verification included. */
-async function save(report: SmokeReport): Promise<void> {
+/**
+ * A report turns green only once the run has finished, final verification included, and never
+ * when the run was cancelled before the file is in place.
+ */
+async function save(report: SmokeReport, signal?: AbortSignal): Promise<void> {
   const sandboxOk = report.sandboxRoot?.status === "pass";
   report.status = report.finishedAt !== null && report.failures.length === 0 && sandboxOk && report.cases.every(result => result.status === "pass") ? "green" : "red";
   report.failedPhase = report.cases.flatMap(result => result.failures)[0]?.phase
@@ -124,6 +127,10 @@ async function save(report: SmokeReport): Promise<void> {
     ?? null;
   const temporary = report.reportPath + ".tmp";
   await Bun.write(temporary, JSON.stringify(report, null, 2) + "\n");
+  if (report.status === "green" && signal?.aborted) {
+    report.failures.push({ phase: "interruption", error: String(signal.reason) });
+    return save(report, signal);
+  }
   await rename(temporary, report.reportPath);
 }
 export async function runSmoke(config: SmokeOptions, overrides: Partial<SmokeIO> = {}, signal?: AbortSignal): Promise<SmokeReport> {
@@ -164,12 +171,7 @@ export async function runSmoke(config: SmokeOptions, overrides: Partial<SmokeIO>
     // A cancellation that lands after the last step still keeps the final report red.
     if (signal?.aborted && !report.failures.some(failure => failure.phase === "interruption")) report.failures.push({ phase: "interruption", error: String(signal.reason) });
     report.finishedAt = new Date().toISOString();
-    await save(report);
-    // A cancellation during that write turns the saved result red again.
-    if (signal?.aborted && report.status === "green") {
-      report.failures.push({ phase: "interruption", error: String(signal.reason) });
-      await save(report);
-    }
+    await save(report, signal);
   }
   return report;
 }

@@ -233,24 +233,34 @@ function sameTail(seen: readonly string[], recorded: readonly string[]): boolean
  */
 async function closeCaseTab(command: NativeCommand, before: Recorded | undefined, admission: Admission, pollMs: number): Promise<unknown> {
   const safari = iphoneSafari(command, admission);
-  let nodes: Node[] = [];
+  // A native command can outlast its timeout (FIFO admission and execution each get it, then
+  // reaping), so waiting for a late tab gets a quarter of cleanup and leaving the overview keeps the rest.
+  const waiting = iphoneSafari(command, within(admission, admit(admission) / 4, new Error("cleanup's wait for the case tab ran out")));
+  const errors: unknown[] = [];
+  let nodes: Node[] | undefined;
   let closed: string | null = null;
   try {
     nodes = await safari.ordinary(await safari.overview());
-    // Waiting for a late tab may use only half of cleanup, so leaving the overview always has time.
-    const waiting = iphoneSafari(command, within(admission, admit(admission) / 2, new Error("cleanup's wait for the case tab ran out")));
-    if (before) ({ nodes, closed } = await closeNewest(safari, waiting, nodes, before, pollMs));
+    if (before?.opening) nodes = await awaitCaseTab(waiting, nodes, before, pollMs);
   } catch (error) {
-    await safari.snapshot().then(safari.finish).catch(exit => { throw new AggregateError([error, exit], "Case tab cleanup and Safari overview exit failed"); });
-    throw error;
+    errors.push(error);
+    // A tab that landed after the wait still closes when this read shows it.
+    nodes = await safari.ordinary(await safari.overview()).catch(read => { errors.push(read); return undefined; });
   }
-  await safari.finish(nodes);
+  if (nodes && before?.opening) {
+    try { ({ nodes, closed } = await closeIdentified(safari, nodes, before)); }
+    catch (error) { errors.push(error); }
+  }
+  try { await safari.finish(nodes ?? await safari.snapshot()); }
+  catch (error) { errors.push(error); }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, `Case tab cleanup failed: ${errors.map(String).join("; ")}`);
   return { browserClosed: true, foregroundStopped: true, previewClosed: true, tabClosed: closed };
 }
 
 /**
  * Once the case dispatched `open`, Safari may add the tab after the command returned or failed,
- * so cleanup waits for it until its own deadline. Only a case that never dispatched `open` has no tab.
+ * so cleanup waits for it. Only a case that never dispatched `open` has no tab.
  */
 async function awaitCaseTab(safari: ReturnType<typeof iphoneSafari>, nodes: Node[], before: Recorded, pollMs: number): Promise<Node[]> {
   const unchanged = (seen: Node[]) => {
@@ -268,9 +278,8 @@ async function awaitCaseTab(safari: ReturnType<typeof iphoneSafari>, nodes: Node
   return nodes;
 }
 
-async function closeNewest(safari: ReturnType<typeof iphoneSafari>, waiting: ReturnType<typeof iphoneSafari>, nodes: Node[], before: Recorded, pollMs: number): Promise<{ nodes: Node[]; closed: string | null }> {
-  if (!before.opening) return { nodes, closed: null };
-  const opened = ordinaryTabs(await awaitCaseTab(waiting, nodes, before, pollMs));
+async function closeIdentified(safari: ReturnType<typeof iphoneSafari>, nodes: Node[], before: Recorded): Promise<{ nodes: Node[]; closed: string }> {
+  const opened = ordinaryTabs(nodes);
   const last = opened.cards.at(-1);
   if (opened.count !== before.count + 1 || !last || last.label === before.labels.at(-1) || !sameTail(opened.labels.slice(0, -1), before.labels)) {
     throw new Error(`Cannot identify the case's Safari tab: ${before.count} tabs before, ${opened.count} now, newest ${JSON.stringify(before.labels.at(-1))} before and ${JSON.stringify(last?.label)} now`);

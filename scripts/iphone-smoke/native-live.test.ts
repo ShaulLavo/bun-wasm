@@ -43,13 +43,15 @@ type FakeOptions = {
   lateOpen?: boolean;
   /** `open` fails and Safari never adds the tab. */
   lostOpen?: boolean;
+  /** `open` fails, and Safari adds the tab at the first read this long after it. */
+  landAfterMs?: number;
   /** After `open`, the ordinary group never shows as selected. */
   unselectedAfterOpen?: boolean;
 };
 function fakeSafari(id: string, page: Page, options: FakeOptions = {}) {
   const tabs = (options.tabs ?? ["Unrelated"]).slice();
   const commands: string[][] = [];
-  let overview = false, menu = false, step = 0, pending = false, opened = false;
+  let overview = false, menu = false, step = 0, pending = false, opened = false, landAt = Infinity;
   const overviewSnapshot = () => {
     if (menu) return tabMoreMenu();
     if (!overview) return tabPage();
@@ -78,12 +80,14 @@ function fakeSafari(id: string, page: Page, options: FakeOptions = {}) {
       opened = true;
       overview = false;
       if (options.lostOpen) throw new Error("open failed");
+      if (options.landAfterMs !== undefined) { landAt = Date.now() + options.landAfterMs; throw new Error("open interrupted"); }
       if (options.lateOpen) { pending = true; throw new Error("open interrupted"); }
       addCaseTab();
       return "Opened";
     }
     if (args[0] === "open") return "Opened";
     if (args[0] === "batch" && pending) { pending = false; addCaseTab(); }
+    if (args[0] === "batch" && Date.now() >= landAt) { landAt = Infinity; addCaseTab(); }
     if (args[0] === "batch") {
       const steps = (JSON.parse(args[2]!) as unknown[]).map(object);
       for (const row of steps) if (row.command === "press") press(object(row.input));
@@ -215,6 +219,15 @@ test("the owner note counts only in the sandbox's bar, never inside the app's fr
 test("a dispatched open that never adds a tab fails cleanup but still leaves the overview", async () => {
   const safari = fakeSafari("hono", served("browser"), { lostOpen: true });
   const result = await runNativeLiveCase(safari.command, { box: box("hono"), framework: framework("hono"), url: site }, { ...limits, pollMs: 50 });
+  expect(result.cleanup).toMatchObject({ status: "fail", error: expect.stringContaining("never appeared") });
+  expect(safari.tabs).toEqual(["Unrelated"]);
+  expect(safari.inOverview()).toBe(false);
+});
+
+test("a tab that lands after cleanup stopped waiting is still closed when the next read shows it", async () => {
+  // Cleanup waits a quarter of its 8 s (2 s), polling each second; the tab lands at 1.5 s, between the last poll and the recovery read.
+  const safari = fakeSafari("hono", served("browser"), { landAfterMs: 1500 });
+  const result = await runNativeLiveCase(safari.command, { box: box("hono"), framework: framework("hono"), url: site }, { ...limits, cleanupMs: 8000, pollMs: 1000 });
   expect(result.cleanup).toMatchObject({ status: "fail", error: expect.stringContaining("never appeared") });
   expect(safari.tabs).toEqual(["Unrelated"]);
   expect(safari.inOverview()).toBe(false);
