@@ -432,7 +432,7 @@ process.exit(await main(argv, { startLab: (options, owner) => startLab({ ...opti
 `);
   const output = join(engine.dir, "out");
   const child = spawn(process.execPath, [driver, engine.stub, marker, "--wasm", "/nonexistent/bun.wasm", "--pg-modules", modules, "--output", output, "--", "server", "{config}"],
-    { detached: true, stdio: "ignore", env: { ...process.env, STUB_STATE: engine.state, STUB_MODE: "hold" } });
+    { detached: true, stdio: "ignore", env: { ...process.env, STUB_STATE: engine.state, STUB_MODE: "hold", RELAY_MATRIX_SCRATCH: engine.dir } });
   const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
   return { child, exited, marker, output };
 }

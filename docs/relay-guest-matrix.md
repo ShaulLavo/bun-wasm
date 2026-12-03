@@ -77,7 +77,8 @@ whose PID is no longer running, by their exact owner label and never by prune. R
 live driver, of another host, or without an owner label are left alone.
 
 The certificates, PostgreSQL password and token secret are generated per run in the run's scratch
-directory, which is removed at the end.
+directory, which is removed at the end. It is created under `RELAY_MATRIX_SCRATCH` when set,
+otherwise `/work/tmp` or the system temporary directory.
 
 ### Non-goals
 

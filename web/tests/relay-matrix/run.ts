@@ -246,7 +246,8 @@ async function matrix(state: Run) {
   const { options, owner, secrets, signal } = state;
   const pg: unknown = JSON.parse(await readFile(join(options.pgModules, "pg/package.json"), "utf8"));
   if (Reflect.get(Object(pg), "version") !== "8.16.3") throw new Error("--pg-modules must hold pg 8.16.3");
-  const scratchRoot = existsSync("/work/tmp") ? "/work/tmp" : tmpdir();
+  // A driver killed outright cannot remove its scratch, so whoever kills it can choose where it goes.
+  const scratchRoot = process.env.RELAY_MATRIX_SCRATCH ?? (existsSync("/work/tmp") ? "/work/tmp" : tmpdir());
   const scratch = await mkdtemp(join(scratchRoot, "bun-wasm-relay-matrix-"));
   owner.add(() => rm(scratch, { recursive: true, force: true }));
   const labStarted = new Date().toISOString();
