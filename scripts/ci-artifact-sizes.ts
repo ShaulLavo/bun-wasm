@@ -1,3 +1,5 @@
+export {};
+
 type Bytes = { readonly minified: number; readonly gzip: number };
 
 function record(value: unknown): Record<string, unknown> {

@@ -219,7 +219,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/bun-wasm-artifact-size-base.json
-          key: bun-wasm-artifact-sizes-${{ runner.os }}-${{ runner.arch }}-bun1.4.4-v2-${{ needs.selection.outputs.size-base || github.sha }}
+          key: bun-wasm-artifact-sizes-${{ runner.os }}-${{ runner.arch }}-bun1.4.4-${{ hashFiles('scripts/runtime-size.ts') }}-${{ needs.selection.outputs.size-base || github.sha }}
       - name: Report bundle size changes
         env:
           BASE: ${{ needs.selection.outputs.size-base || github.sha }}
@@ -248,10 +248,7 @@ jobs:
             (
               cd "$scratch/tree"
               bash scripts/test-web-host.sh --setup
-              local reporter="./scripts/runtime-size.ts"
-              # Use the new measurement recipe for commits predating the size report.
-              if [[ ! -f scripts/ci-artifact-sizes.ts ]]; then reporter="$GITHUB_WORKSPACE/scripts/runtime-size.ts"; fi
-              bun "$reporter" --json > "$output"
+              bun "$GITHUB_WORKSPACE/scripts/runtime-size.ts" --json > "$output"
             )
             git worktree remove --force "$scratch/tree"
           }
