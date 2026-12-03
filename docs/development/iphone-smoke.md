@@ -49,10 +49,12 @@ check alongside a native Safari campaign.
 
 Use a fresh output directory whose parent already exists. All value options use
 `--name=value`. List the supported cases with `bun scripts/iphone-smoke.ts --list`.
+The job reaches the forwarded control port and the Mac, so it passes `--net host` instead of
+the runner's loopback-only browser default.
 
 ```sh
 source env.sh
-bun /work/heavy-runner/current/run.js --host local --class browser iphone-smoke -- \
+bun /work/heavy-runner/current/run.js --host local --class browser --net host iphone-smoke -- \
 	bun scripts/iphone-smoke.ts \
 	--root=/absolute/prepared-site \
 	--output=/absolute/results/new-iphone-smoke \

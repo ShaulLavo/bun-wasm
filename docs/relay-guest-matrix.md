@@ -13,10 +13,11 @@ starts the command, mints tokens with `@waffle-os/relay/token`, and never import
 
 Inputs: a browser guest (`dist/bun-browser.wasm`), `pg` 8.16.3 installed with
 `--linker hoisted`, and the server command. `{config}` is replaced with the config path.
+The Docker lab is outside the job's network namespace, so the job passes `--net host`.
 
 ```sh
 source env.sh
-bun /work/heavy-runner/current/run.js --host local --class browser relay-bw-matrix -- \
+bun /work/heavy-runner/current/run.js --host local --class browser --net host relay-bw-matrix -- \
   bun web/tests/relay-matrix/run.ts \
     --wasm /abs/bun-browser.wasm \
     --pg-modules /abs/pg-project/node_modules \
