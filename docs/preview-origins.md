@@ -117,6 +117,10 @@ the `url` query parameter, as `showPreviewFrame` does.
 | a top-level navigation | `403`, telling you to open the preview from the IDE |
 | anything else | `503` |
 
+Every answer is `no-store`. The pages also carry `no-transform`, which stops a CDN from rewriting them:
+Cloudflare's Web Analytics, for one, would otherwise inject a beacon that reports to a path the preview
+host doesn't serve.
+
 Locally, `web/serve.ts` serves preview hosts on its own port. On Cloudflare,
 `site/preview-worker.ts` and `site/wrangler.preview.jsonc` run as a separate Worker, `bun-wasm-preview`,
 on `*-pv.waffleos.dev/*`, so preview hosts never serve IDE files. `bun run deploy` deploys it before the

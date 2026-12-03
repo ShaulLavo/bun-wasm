@@ -24,7 +24,12 @@ function headers(config: PreviewOriginHostConfig, contentType: string): Headers 
     "cross-origin-embedder-policy": "require-corp",
     "cross-origin-resource-policy": "cross-origin",
   });
-  if (contentType.startsWith("text/html")) result.set("content-security-policy", `frame-ancestors ${config.ideOrigins.join(" ") || "'none'"}`);
+  if (contentType.startsWith("text/html")) {
+    result.set("content-security-policy", `frame-ancestors ${config.ideOrigins.join(" ") || "'none'"}`);
+    // The host's CDN may rewrite HTML it serves, for example to add an analytics beacon that then
+    // reports to a path only the preview Worker answers. A preview origin's pages stay as built.
+    result.set("cache-control", "no-store, no-transform");
+  }
   return result;
 }
 

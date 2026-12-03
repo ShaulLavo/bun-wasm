@@ -29,6 +29,7 @@ test("the relay page names the IDE origins and only they may frame it", async ()
   const response = await get(`https://${HOST}${RELAY_PATH}`)!;
   expect(response.headers.get("content-security-policy")).toBe("frame-ancestors https://bun.shaulavo.dev https://ide.example.dev");
   expect(response.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
+  expect(response.headers.get("cache-control")).toBe("no-store, no-transform");
   expect(await response.text()).toBe('asset:relay.html origins=["https://bun.shaulavo.dev","https://ide.example.dev"];');
 });
 
@@ -37,9 +38,12 @@ test("a framed navigation boots the worker, a top-level one is told to use the I
   expect(await framed.text()).toBe("asset:bootstrap.html");
   expect(framed.headers.get("content-security-policy")).toStartWith("frame-ancestors https://bun.shaulavo.dev");
   expect(framed.status).toBe(200);
+  // Pages stay as built: a CDN must not inject scripts such as an analytics beacon.
+  expect(framed.headers.get("cache-control")).toBe("no-store, no-transform");
   // The same answer the installed service worker gives a top-level visit (preview-origin-sw.test.ts).
   const top = await get(`https://${HOST}/account/secret`, { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" })!;
   expect(top.status).toBe(403);
+  expect(top.headers.get("cache-control")).toBe("no-store, no-transform");
   expect(await top.text()).toBe("asset:top.html");
   const legacy = await get(`https://${HOST}/`, { accept: "text/html,application/xhtml+xml" })!;
   expect(await legacy.text()).toBe("asset:bootstrap.html");
