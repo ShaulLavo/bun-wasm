@@ -41,6 +41,8 @@ type FakeOptions = {
   tabs?: string[]; openedElsewhere?: string; insertAt?: number; title?: string;
   /** `open` fails, and Safari adds the tab only at the next overview read. */
   lateOpen?: boolean;
+  /** `open` fails and Safari never adds the tab. */
+  lostOpen?: boolean;
   /** After `open`, the ordinary group never shows as selected. */
   unselectedAfterOpen?: boolean;
 };
@@ -75,6 +77,7 @@ function fakeSafari(id: string, page: Page, options: FakeOptions = {}) {
     if (args[0] === "open" && args.length === 3) {
       opened = true;
       overview = false;
+      if (options.lostOpen) throw new Error("open failed");
       if (options.lateOpen) { pending = true; throw new Error("open interrupted"); }
       addCaseTab();
       return "Opened";
@@ -207,4 +210,12 @@ test("the owner note counts only in the sandbox's bar, never inside the app's fr
   const command = async (args: string[]) => args[0] === "snapshot" ? JSON.stringify({ success: true, data: { appBundleId: "com.apple.mobilesafari", nodes } }) : safari.command(args);
   const result = await runNativeLiveCase(command, { box: box("vite-react", "quickjs"), framework: framework("vite-react"), url: site }, limits);
   expect(result.failures[0]?.phase).toBe("dev");
+});
+
+test("a dispatched open that never adds a tab fails cleanup but still leaves the overview", async () => {
+  const safari = fakeSafari("hono", served("browser"), { lostOpen: true });
+  const result = await runNativeLiveCase(safari.command, { box: box("hono"), framework: framework("hono"), url: site }, { ...limits, pollMs: 50 });
+  expect(result.cleanup).toMatchObject({ status: "fail", error: expect.stringContaining("never appeared") });
+  expect(safari.tabs).toEqual(["Unrelated"]);
+  expect(safari.inOverview()).toBe(false);
 });

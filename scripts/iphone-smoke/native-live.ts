@@ -13,7 +13,7 @@ import { object } from "../goals-matrix/evidence";
 import { iphoneSafari } from "../goals-matrix/iphone-setup";
 import { ordinarySnapshot } from "../goals-matrix/iphone-tab-snapshot";
 import type { NativeCommand } from "../goals-matrix/iphone-cleanup";
-import { admit, Scope, type Admission } from "../goals-matrix/scope";
+import { admit, Scope, within, type Admission } from "../goals-matrix/scope";
 import { deviceUDID } from "./options";
 import { smokePhases } from "./cases";
 import type { SmokeCase } from "./model";
@@ -237,7 +237,9 @@ async function closeCaseTab(command: NativeCommand, before: Recorded | undefined
   let closed: string | null = null;
   try {
     nodes = await safari.ordinary(await safari.overview());
-    if (before) ({ nodes, closed } = await closeNewest(safari, nodes, before, pollMs));
+    // Waiting for a late tab may use only half of cleanup, so leaving the overview always has time.
+    const waiting = iphoneSafari(command, within(admission, admit(admission) / 2, new Error("cleanup's wait for the case tab ran out")));
+    if (before) ({ nodes, closed } = await closeNewest(safari, waiting, nodes, before, pollMs));
   } catch (error) {
     await safari.snapshot().then(safari.finish).catch(exit => { throw new AggregateError([error, exit], "Case tab cleanup and Safari overview exit failed"); });
     throw error;
@@ -266,9 +268,9 @@ async function awaitCaseTab(safari: ReturnType<typeof iphoneSafari>, nodes: Node
   return nodes;
 }
 
-async function closeNewest(safari: ReturnType<typeof iphoneSafari>, nodes: Node[], before: Recorded, pollMs: number): Promise<{ nodes: Node[]; closed: string | null }> {
+async function closeNewest(safari: ReturnType<typeof iphoneSafari>, waiting: ReturnType<typeof iphoneSafari>, nodes: Node[], before: Recorded, pollMs: number): Promise<{ nodes: Node[]; closed: string | null }> {
   if (!before.opening) return { nodes, closed: null };
-  const opened = ordinaryTabs(await awaitCaseTab(safari, nodes, before, pollMs));
+  const opened = ordinaryTabs(await awaitCaseTab(waiting, nodes, before, pollMs));
   const last = opened.cards.at(-1);
   if (opened.count !== before.count + 1 || !last || last.label === before.labels.at(-1) || !sameTail(opened.labels.slice(0, -1), before.labels)) {
     throw new Error(`Cannot identify the case's Safari tab: ${before.count} tabs before, ${opened.count} now, newest ${JSON.stringify(before.labels.at(-1))} before and ${JSON.stringify(last?.label)} now`);

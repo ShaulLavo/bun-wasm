@@ -165,6 +165,11 @@ export async function runSmoke(config: SmokeOptions, overrides: Partial<SmokeIO>
     if (signal?.aborted && !report.failures.some(failure => failure.phase === "interruption")) report.failures.push({ phase: "interruption", error: String(signal.reason) });
     report.finishedAt = new Date().toISOString();
     await save(report);
+    // A cancellation during that write turns the saved result red again.
+    if (signal?.aborted && report.status === "green") {
+      report.failures.push({ phase: "interruption", error: String(signal.reason) });
+      await save(report);
+    }
   }
   return report;
 }
