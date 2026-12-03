@@ -46,3 +46,14 @@ test("an unresponsive page cannot hold diagnostic cleanup indefinitely", async (
   const output = await runtimeProcFailure(metadata, new Error("result timeout"), undefined, () => new Promise(() => {}));
   expect(JSON.parse(output)).toEqual({ ...metadata, diagnosticsError: "Error: live diagnostics snapshot timed out", ok: false, assertionError: "Error: result timeout" });
 }, 4000);
+
+test("a payload JSON cannot carry still reports its assertion", async () => {
+  const shared = { worker: 2 };
+  const unserializable: Record<string, unknown> = { terminalDiagnostics: { count: 1n }, first: shared, second: shared };
+  unserializable.self = unserializable;
+  const output = await runtimeProcFailure(metadata, new Error("runtime_proc case failed: ok is undefined"), unserializable, async () => undefined);
+  // The report spreads the payload, so `self` is the payload itself, whose own `self` closes the cycle.
+  const printed = { terminalDiagnostics: { count: "1n" }, first: shared, second: shared };
+  expect(JSON.parse(output)).toEqual({ ...metadata, ...printed, self: { ...printed, self: "[Circular]" }, ok: false,
+    assertionError: "Error: runtime_proc case failed: ok is undefined" });
+});
