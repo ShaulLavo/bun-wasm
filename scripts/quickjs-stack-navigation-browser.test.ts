@@ -12,7 +12,7 @@ setDefaultTimeout(120_000);
 
 const consumers = [
   { name: "quickjs", prefix: "quickjs-stack-navigation", open: openQuickjsStackPage },
-  { name: "browser", prefix: "playground-navigation", open: (page: Page, url: string) => openPlaygroundPage(page, `${url}?engine=browser&prompt=off`) },
+  { name: "browser", prefix: "playground-navigation", open: (page: Page, url: string, options: { reportDirectory?: string } = {}) => openPlaygroundPage(page, `${url}?engine=browser&prompt=off`, options) },
 ];
 
 test("tools navigation retains its explicit load condition", async () => {
@@ -73,11 +73,10 @@ async function heldResource(engine: BrowserType, consumer: Consumer): Promise<vo
 
 async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: "timeout" | "connection" | "sink" | "publication"): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-stack-navigation-"));
-  const previous = process.env.BUN_WASM_BROWSER_REPORT_DIR;
   const occupied = join(directory, "occupied");
   writeFileSync(occupied, "occupied");
+  // Each case owns its report destination, so a case still unwinding cannot write into or remove another's.
   const reportDirectory = mode === "sink" ? occupied : join(directory, "reports");
-  process.env.BUN_WASM_BROWSER_REPORT_DIR = reportDirectory;
   let documents = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -94,12 +93,14 @@ async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: 
     const timeout = new errors.TimeoutError("fixture navigation timeout");
     const realGoto = page.goto.bind(page);
     if (mode === "timeout") page.goto = async () => { navigations++; throw timeout; };
-    if (mode === "connection") await page.route("**/*", route => route.abort());
+    const handling = new Set<Promise<void>>();
+    const fixture = fixtureRoute(mode, held, handling);
+    if (fixture) await page.route("**/*", fixture);
+    const removeFixtureRoute = page.unroute.bind(page);
     if (mode === "sink") await page.close();
-    if (mode === "publication") await page.route("**/*", route => serveFixture(route, held, false));
     const routes = mode === "sink" ? undefined : spyRoutes(page);
     let failure: unknown;
-    try { await consumer.open(page, String(server.url)); }
+    try { await consumer.open(page, String(server.url), { reportDirectory }); }
     catch (error) { failure = error; }
     expect(failure).toBeInstanceOf(Error);
     // The WebKit route is removed even when goto fails before it fires (timeout) or the request is aborted.
@@ -139,28 +140,41 @@ async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: 
       expect(navigations).toBe(1);
       expect(report).toMatchObject({ pageState: { outcome: "ok", value: { readyState: "complete", status: null, published: false } } });
     }
-    // The route is really gone: navigating to the same URL again runs none of the recorded handlers.
-    // Commit is enough: the publication fixture holds a resource, so load never fires. The cap stays well under the
-    // test's 30 s limit: when this navigation never commits (seen once on WebKit in CI), Playwright's default 30 s
-    // goto timeout would let the body outlive the test and run into the next one.
-    await realGoto(target, { waitUntil: "commit", timeout: 10_000 }).catch(() => {});
+    // The route is really gone: with this test's own fixture released and removed, navigating to the same URL
+    // again reaches the server and runs none of the recorded handlers. The cap stays well under the test's limit,
+    // so a navigation that never arrives fails here instead of outliving the test.
+    release();
+    await Promise.all(handling);
+    if (fixture) await removeFixtureRoute("**/*", fixture);
+    await realGoto(target, { waitUntil: "commit", timeout: 10_000 });
+    expect(documents).toBe(2);
     expect(routes?.handled()).toBe(handledBefore);
   } finally {
     release();
     const stopped = await Promise.allSettled([browser?.close(), server.stop(true)]);
-    // A body that outlived its timeout must not take the report directory from the test now running.
-    if (process.env.BUN_WASM_BROWSER_REPORT_DIR === reportDirectory) restoreReportDirectory(previous);
     rmSync(directory, { recursive: true, force: true });
     expect(stopped.filter(result => result.status === "rejected")).toEqual([]);
   }
 }
 
-function restoreReportDirectory(previous: string | undefined): void {
-  if (previous === undefined) delete process.env.BUN_WASM_BROWSER_REPORT_DIR;
-  else process.env.BUN_WASM_BROWSER_REPORT_DIR = previous;
+type RouteHandler = Parameters<Page["route"]>[1];
+
+/** The test's own route for a mode, registered before route spying begins. `handling` holds its unsettled calls. */
+function fixtureRoute(mode: string, held: Promise<void>, handling: Set<Promise<void>>): RouteHandler | undefined {
+  const serve = fixtureServer(mode, held);
+  if (!serve) return undefined;
+  return route => {
+    const done = serve(route);
+    handling.add(done);
+    return done.finally(() => handling.delete(done));
+  };
 }
 
-type RouteHandler = Parameters<Page["route"]>[1];
+function fixtureServer(mode: string, held: Promise<void>): ((route: Route) => Promise<void>) | undefined {
+  if (mode === "connection") return route => route.abort();
+  if (mode === "publication") return route => serveFixture(route, held, false);
+  return undefined;
+}
 
 /**
  * Records route registrations and removals made after this call, and counts how often their handlers run,

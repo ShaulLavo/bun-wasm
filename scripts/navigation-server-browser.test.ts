@@ -29,13 +29,18 @@ function heldHost(mode: Boundary) {
   return { server, arrival, release };
 }
 
+/** The original server's logged events for each boundary the navigation stops at. */
+function serverEvents(mode: Boundary): unknown[] {
+  if (mode === "returned") return [expect.objectContaining({ event: "arrival" }), expect.objectContaining({ event: "response-return", detail: { status: 200 } })];
+  if (mode === "in-handler") return [expect.objectContaining({ event: "arrival" })];
+  return [];
+}
+
 async function boundary(mode: Boundary) {
   const task = session("bw-nav-control-");
   const previous = process.env.BUN_WASM_NAVIGATION_LOG;
   process.env.BUN_WASM_NAVIGATION_LOG = join(task.scratch, "requests.jsonl");
   const reports = join(task.scratch, "reports");
-  const previousReports = process.env.BUN_WASM_BROWSER_REPORT_DIR;
-  process.env.BUN_WASM_BROWSER_REPORT_DIR = reports;
   const host = heldHost(mode);
   let pending: ReturnType<Page["goto"]> | undefined;
   try {
@@ -56,7 +61,7 @@ async function boundary(mode: Boundary) {
       throw held;
     };
     let failure: unknown;
-    try { await openPlaygroundPage(page, String(host.server.url)); }
+    try { await openPlaygroundPage(page, String(host.server.url), { reportDirectory: reports }); }
     catch (error) { failure = error; }
     expect(failure).toBeInstanceOf(Error);
     if (mode === "in-handler") expect(failure).toBe(held);
@@ -71,9 +76,7 @@ async function boundary(mode: Boundary) {
       originalServerRequest: { outcome: "ok", value: {
         enabled: true, availability: "observed", id: expect.any(String),
         listening: [expect.objectContaining({ event: "listening", url: String(host.server.url) })],
-        events: mode === "returned"
-          ? [expect.objectContaining({ event: "arrival" }), expect.objectContaining({ event: "response-return", detail: { status: 200 } })]
-          : mode === "in-handler" ? [expect.objectContaining({ event: "arrival" })] : [],
+        events: serverEvents(mode),
       } },
       server: { outcome: "ok", value: { status: 200 } },
     });
@@ -92,8 +95,6 @@ async function boundary(mode: Boundary) {
     await host.server.stop(true);
     if (previous === undefined) delete process.env.BUN_WASM_NAVIGATION_LOG;
     else process.env.BUN_WASM_NAVIGATION_LOG = previous;
-    if (previousReports === undefined) delete process.env.BUN_WASM_BROWSER_REPORT_DIR;
-    else process.env.BUN_WASM_BROWSER_REPORT_DIR = previousReports;
   }
 }
 
