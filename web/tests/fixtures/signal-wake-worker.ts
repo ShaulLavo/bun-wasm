@@ -18,7 +18,7 @@ Atomics.wait = ((word: Int32Array, index: number, expected: number, milliseconds
 // Install this fixture's native-wait observer before Waffle captures its intrinsics.
 // The production modules remain unchanged and expose no mutable instrumentation hook.
 const { controlLoad, DescriptorTable, ProcessABI } = await import("waffle/adapter/worker");
-const { noFilesystem } = await import("../../../tests/helpers/no-filesystem.ts");
+const { noFilesystem } = await import("../../scripts/no-filesystem.ts");
 const { workerProcessState } = await import("waffle/adapter/host");
 const state = workerProcessState((workerData as { transport: WorkerProcessTransport }).transport);
 const { signals } = state;

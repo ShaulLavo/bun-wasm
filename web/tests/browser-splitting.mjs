@@ -17,22 +17,20 @@ try {
   const scratch = run.scratch = mkdtempSync(resolve(import.meta.dir, "../node_modules/.browser-splitting-"));
   const out = join(scratch, "dist");
   const fsSource = JSON.stringify(resolve(import.meta.dir, "../src/fs.ts"));
+  const noFilesystemSource = JSON.stringify(resolve(import.meta.dir, "../scripts/no-filesystem.ts"));
   await Bun.write(join(scratch, "shared.ts"), `
-    import { MemFS, decode } from ${fsSource};
-    export { MemFS };
-    export const shared = (value: string) => {
-      const fs = new MemFS(); fs.writeFile('/result', value);
-      return decode(fs.readFile('/result')!).toUpperCase();
-    };
+    import { decode, normalize } from ${fsSource};
+    export const shared = (value: string) => decode(new TextEncoder().encode(normalize('/' + value).slice(1))).toUpperCase();
   `);
   await Bun.write(join(scratch, "lazy.ts"), "import { shared } from './shared'; export const lazy = shared('dynamic chunk');\n");
   await Bun.write(join(scratch, "main.ts"), "import { shared } from './shared'; globalThis.pageResult = shared('page');");
   await Bun.write(join(scratch, "worker.ts"), `
     import { Wasi, memoryViews } from 'waffle/adapter/worker';
-    import { MemFS, shared } from './shared';
+    import { shared } from './shared';
+    import { noFilesystem } from ${noFilesystemSource};
     // Tiny real guest: one memory and a no-op _start, assembled without a toolchain.
     const module = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,7,19,2,6,109,101,109,111,114,121,2,0,6,95,115,116,97,114,116,0,0,10,4,1,2,0,11]));
-    const wasi = new Wasi({ args: [], env: {}, fs: new MemFS(), preopens: {}, stdout() {}, stderr() {}, sleep() {} });
+    const wasi = new Wasi({ args: [], env: {}, fs: noFilesystem, preopens: {}, stdout() {}, stderr() {}, sleep() {} });
     const instance = new WebAssembly.Instance(module, wasi.imports(module));
     const code = wasi.start(instance);
     const memoryBytes = memoryViews(instance.exports.memory as WebAssembly.Memory).bytes().length;
@@ -104,7 +102,7 @@ try {
   }
   assert.deepEqual(errors, []);
   assert.ok(!requests.some((path) => path.endsWith(".map")));
-  console.log(`Chromium ${browser.version()}: runtime core/MemFS in split page+worker, static/dynamic chunks, direct/production classic SW, root/nested hosting passed`);
+  console.log(`Chromium ${browser.version()}: runtime core in split page+worker, static/dynamic chunks, direct/production classic SW, root/nested hosting passed`);
 } finally {
   await run.finish();
 }

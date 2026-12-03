@@ -52,7 +52,8 @@ export function createProcessPageSuite(runCases: (databaseName: string) => Promi
   return {
     list: async () => ({ ids: [processCommandId] }),
     async run(request, allocate) {
-      await allocate({ kind: "indexeddb", name: request.databaseName });
+      // Waffle keeps a workspace named N in the IndexedDB database waffle-diskfs-N.
+      await allocate({ kind: "indexeddb", name: `waffle-diskfs-${request.databaseName}` });
       const result = await runCases(request.databaseName);
       const processResult = processResultForTransport({ ...result, pageErrors: errors });
       if (!diagnostic || processResult === undefined) return processResult;

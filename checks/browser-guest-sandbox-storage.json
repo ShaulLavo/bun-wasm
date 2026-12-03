@@ -43,6 +43,8 @@
     "web/src/engine-loader.ts",
     "web/src/engine-stack-budget.ts",
     "web/src/fs.ts",
+    "web/src/settle.ts",
+    "web/src/page-mode.ts",
     "web/src/host-memory-policy.ts",
     "web/src/install-cache.ts",
     "web/src/install-staging.ts",

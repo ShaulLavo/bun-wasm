@@ -1,5 +1,5 @@
 import { Wasi } from "waffle/adapter/worker";
-import { noFilesystem } from "../helpers/no-filesystem.ts";
+import { noFilesystem } from "../../web/scripts/no-filesystem.ts";
 import { adoptLinkPlan, instantiateLinkPlan, type SharedLinkPlan } from "waffle/adapter/host";
 
 export function linkedFixtureValue(shared: SharedLinkPlan | undefined): number {

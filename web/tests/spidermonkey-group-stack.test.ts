@@ -4,7 +4,7 @@ import { Wasi } from "waffle/adapter/worker";
 import { prepareLinkPlan } from "waffle/adapter/host";
 import { FilesystemClient } from "waffle/adapter/host";
 import { createTestFilesystemConnection as createFilesystemConnection } from "../../tests/helpers/filesystem-identity.ts";
-import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
+import { noFilesystem } from "../scripts/no-filesystem.ts";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";
 import { initializationPair } from "../../tests/package/engine-initialization-fixture.ts";

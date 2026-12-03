@@ -48,7 +48,7 @@ const bundledControl = `
 import { prepareQuickjsProgram, programMetadata } from ${JSON.stringify(new URL("../../src/assets.ts", import.meta.url).pathname)};
 import { quickjsPair } from ${JSON.stringify(new URL("../../tests/package/quickjs-plan-fixture.ts", import.meta.url).pathname)};
 import { Wasi } from "waffle/adapter/worker";
-import { createFilesystemConnection, FilesystemClient } from "waffle/adapter/host";
+import { noFilesystem } from ${JSON.stringify(new URL("../scripts/no-filesystem.ts", import.meta.url).pathname)};
 ${javascript}
 export async function control() {
   const { adoptLinkPlan } = await import("waffle/adapter/host");
@@ -61,8 +61,7 @@ export async function control() {
   const request = { module: structuredClone(pageModule), linkPlan: received };
   const { linkedWorkerHooks } = await import("waffle/adapter/host");
   const hooks = linkedWorkerHooks();
-  const connection = createFilesystemConnection();
-  const wasi = new Wasi({ args: [], env: {}, preopens: {}, fs: new FilesystemClient(connection.client), stdout() {}, stderr() {}, sleep() {} });
+  const wasi = new Wasi({ args: [], env: {}, preopens: {}, fs: noFilesystem, stdout() {}, stderr() {}, sleep() {} });
   const context = { request, wasi, checkActive() {}, bindMemory() {} };
   const original = WebAssembly.Instance;
   const instantiated = [];
@@ -88,7 +87,7 @@ export async function control() {
     hooks.beforeFinish();
     result.released = instance.exports.__indirect_function_table.get(1) === null;
     return result;
-  } finally { hooks.beforeFinish(); WebAssembly.Instance = original; connection.client.port.close(); connection.server.port.close(); }
+  } finally { hooks.beforeFinish(); WebAssembly.Instance = original; }
 }
 `;
 

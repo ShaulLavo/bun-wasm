@@ -290,9 +290,10 @@ function originalBodyFingerprints() {
 
 test("the original case bodies, assertions and awaited finalizers remain unchanged", () => {
   // TypeScript printer hashes updated for Waffle v4 adapter/options migration
-  // (including optional artifact bodies). CI needs no historical Git objects.
+  // (including optional artifact bodies), then for the kernel filesystem cutover: revocation checks
+  // read the child identity through isRevoked. CI needs no historical Git objects.
   expect(originalBodyFingerprints()).toEqual({
-    callbacks: 16, callbackHash: "02c51e0b3e2b56f6dc13e651915571f35695b9fb4f83b176e38b771d711396a9",
+    callbacks: 16, callbackHash: "b8264ae8c4b590a63e6ca825e4245d24f506d5cd6026fe8e721c5ad9f622a616",
     scopeFinalizers: 17, scopeFinalizerHash: "ae3ab78b586f0d36ac1bdefad3d9cce789f421deb9da774a622f0c812ec664a7",
     commandFinallyHash: "0696b53c2746ea07ddba78ea7d30f4c24ad69b3bdc0b4e9999efc975e739dc07",
   });

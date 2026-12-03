@@ -2,7 +2,7 @@ import { controlLoad, controlWait } from "waffle/adapter/host";
 import { expect, test } from "bun:test";
 import { Wasi } from "waffle/adapter/worker";
 import type { Stream } from "waffle/adapter/worker";
-import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
+import { noFilesystem } from "../scripts/no-filesystem.ts";
 import { outcomeWord } from "waffle/adapter/host";
 import { ProcessABI } from "waffle/adapter/worker";
 import { createSignalState, requestSignal, signalPending } from "waffle/adapter/host";

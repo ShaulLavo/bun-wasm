@@ -168,6 +168,7 @@ function preservedSource(): string {
 }
 
 test("the complete original fixture, diagnostics, guest assertions and finalizer are frozen", () => {
-  // Printer hash updated for Waffle v4 adapter/options migration.
-  expect(new Bun.CryptoHasher("sha256").update(preservedSource()).digest("hex")).toBe("05d37763f107f71fe7e7242f0403986c11a005bcdcd9b476ed692681d70c5b00");
+  // Printer hash updated for Waffle v4 adapter/options migration, then for the kernel filesystem
+  // cutover's storage option.
+  expect(new Bun.CryptoHasher("sha256").update(preservedSource()).digest("hex")).toBe("40866d032582e85697c819d76429a2ceb8d327136f800b17b8c9ee78ef9b74f6");
 });

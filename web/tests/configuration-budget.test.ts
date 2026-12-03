@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DescriptorTable, type Stream } from "waffle/adapter/worker";
-import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
+import { noFilesystem } from "../scripts/no-filesystem.ts";
 import { ProcessABI } from "waffle/adapter/worker";
 import { ExecutableRegistry } from "waffle/adapter/host";
 import { ProcessSupervisor } from "waffle/adapter/node";

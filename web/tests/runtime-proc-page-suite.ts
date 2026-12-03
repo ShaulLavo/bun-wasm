@@ -5,7 +5,8 @@ export function createRuntimeProcPageSuite(runCase: (databaseName: string) => Pr
   return {
     list: async () => ({ ids: runtimeProcIds }),
     async run(request, allocate) {
-      await allocate({ kind: "indexeddb", name: request.databaseName });
+      // Waffle keeps a workspace named N in the IndexedDB database waffle-diskfs-N.
+      await allocate({ kind: "indexeddb", name: `waffle-diskfs-${request.databaseName}` });
       const result = await runCase(request.databaseName);
       return { result, errors: errors.slice() };
     },

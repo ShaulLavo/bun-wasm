@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DescriptorTable } from "waffle/adapter/worker";
-import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
+import { noFilesystem } from "../scripts/no-filesystem.ts";
 import { ProcessABI } from "waffle/adapter/worker";
 import { outcomeWord } from "waffle/adapter/host";
 import { createSignalState } from "waffle/adapter/host";

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Wasi } from "waffle/adapter/worker";
-import { noFilesystem } from "../helpers/no-filesystem.ts";
+import { noFilesystem } from "../../web/scripts/no-filesystem.ts";
 import { adoptLinkPlan, instantiateLinkPlan, prepareLinkPlan, type LinkHost } from "waffle/adapter/host";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";

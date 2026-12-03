@@ -30,7 +30,7 @@ function observePipe(data: unknown) {
 }
 const admissions: ProcessAdmissionEvent[] = [];
 const runtime = createRuntime({
-  filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) },
+  filesystem: { storage: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) },
   onProcessAdmission(event) { if (admissions.length < 1024) admissions.push(event); },
 });
 const router = new PreviewRouter({ baseURL: location.href, prefix: "__preview" });

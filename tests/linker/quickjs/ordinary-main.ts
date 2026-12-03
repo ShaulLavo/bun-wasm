@@ -51,7 +51,7 @@ async function run() {
   check(crossOriginIsolated, "cross-origin isolated fixture");
   let stdout = "", stderr = "";
   const decoder = new TextDecoder();
-  runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
+  runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
   try {
     const asset = { url: new URL("./bun.wasm", location.href).href, bytes: 15398503,
       sha256: "24bd79657c033294298565597ce1d60b4640d77756b53bae84abd1bf908add56",

@@ -5,7 +5,7 @@ import { threadId } from "node:worker_threads";
 import { DescriptorTable, OpenDescription, type Stream } from "waffle/adapter/worker";
 import { installNodeWasiDescriptors, nodeWasiDescriptor, type NodeWasiImports } from "waffle/adapter/node";
 import { ProcessErrno, ProcessError } from "waffle/adapter/host";
-import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
+import { noFilesystem } from "./no-filesystem.ts";
 import { memoryViews } from "waffle/adapter/worker";
 import { ProcessABI, ProcessSignalExit } from "waffle/adapter/worker";
 import { WorkerProcessClient, type WorkerDescriptorCodec } from "waffle/adapter/worker";

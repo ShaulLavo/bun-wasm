@@ -12,7 +12,7 @@ const [corePath, sidePath, smCorePath, smSidePath] = process.argv.slice(2);
 // imports no path call, so any filesystem use is a fixture bug.
 const noFilesystem = new Proxy({} as FileSystem, {
   get(_target, property) {
-    if (property === "locks" || property === "watches" || property === "machineId" || property === "then") return undefined;
+    if (property === "locks" || property === "watches" || property === "machineId" || property === "signal" || property === "then") return undefined;
     return () => { throw new Error(`fixture guest touched the filesystem (${String(property)})`); };
   },
 });

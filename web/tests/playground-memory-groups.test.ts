@@ -20,7 +20,10 @@ test("playground boot admits Bun group cores with their declared memory and stac
     assert.equal(requests.length, 3);
     for (const options of requests) {
       assert.deepEqual(options.memoryGroups, { maximumPages: 32768, memberPages: 16384, stackBytes: 8 << 20 });
-      assert.deepEqual(options.filesystem, { mode: "fast", name: "bun-wasm-workspace-nuxt" });
+      const { workspaceOwnership, ...filesystem } = options.filesystem;
+      assert.deepEqual(filesystem, { storage: "indexeddb", name: "bun-wasm-workspace-nuxt", onBusy: "error" });
+      assert.equal(workspaceOwnership.reloadGraceMs, 3000);
+      assert.ok(workspaceOwnership.signal instanceof AbortSignal);
     }
     process.exit(0);
   `;

@@ -1,7 +1,7 @@
 import { controlLoad, controlStore } from "waffle/adapter/host";
 import { expect, test } from "bun:test";
 import { Wasi } from "waffle/adapter/worker";
-import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
+import { noFilesystem } from "../scripts/no-filesystem.ts";
 import { createSignalState, setSignalDisposition, takeSignal } from "waffle/adapter/host";
 import { createNodeSignalController } from "../scripts/node-signals";
 

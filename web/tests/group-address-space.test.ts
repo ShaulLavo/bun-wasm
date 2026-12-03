@@ -4,7 +4,7 @@
 // The last valid byte is 0x7fffffff. 0x80000000 is a legal one-past-end address and nothing more.
 import { describe, expect, test } from "bun:test";
 import { Wasi } from "waffle/adapter/worker";
-import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
+import { noFilesystem } from "../scripts/no-filesystem.ts";
 import { GroupErrno, GroupOp } from "../node_modules/waffle/group/protocol.ts";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { PAGE, counters, errorText, group, handle, type Member, type Owner, type ReplyOf } from "./nested-host-owner";
