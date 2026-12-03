@@ -92,9 +92,9 @@ bun scripts/iphone-smoke.ts --base-url=https://bun.shaulavo.dev/ \
 Live mode refuses `--root`, `--source-file`, `--asset-source` and
 `--iphone-control-url`. The runner reads the commit from the site's
 `deployment.json` and records it, with the Waffle version, as the result's source.
-Before the first case and after the last, it downloads the deployed playground's
-host page, manifest and selected engine files and runs the same fingerprint
-preflight. The playground page must send `Cross-Origin-Opener-Policy: same-origin`
+Before the first case and after the last, it downloads the host page, manifest and
+selected engine files of the root sandbox, which every case runs, and runs the same
+fingerprint preflight. The sandbox page must send `Cross-Origin-Opener-Policy: same-origin`
 and `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`), or the
 result is red at the `isolation` step. A deployment that changes during the run
 makes the result red.

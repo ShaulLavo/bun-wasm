@@ -37,13 +37,27 @@ function sandboxPage(id: string, page: Page, step: number): Node[] {
 }
 
 /** A scripted Safari: tab overview, More menu, and pages for tabs opened with a URL. */
-function fakeSafari(id: string, page: Page, options: { tabs?: string[]; openedElsewhere?: string; insertAt?: number; title?: string } = {}) {
+type FakeOptions = {
+  tabs?: string[]; openedElsewhere?: string; insertAt?: number; title?: string;
+  /** `open` fails, and Safari adds the tab only at the next overview read. */
+  lateOpen?: boolean;
+  /** After `open`, the ordinary group never shows as selected. */
+  unselectedAfterOpen?: boolean;
+};
+function fakeSafari(id: string, page: Page, options: FakeOptions = {}) {
   const tabs = (options.tabs ?? ["Unrelated"]).slice();
   const commands: string[][] = [];
-  let overview = false, menu = false, step = 0;
+  let overview = false, menu = false, step = 0, pending = false, opened = false;
   const overviewSnapshot = () => {
     if (menu) return tabMoreMenu();
-    return overview ? tabOverview(tabs) : tabPage();
+    if (!overview) return tabPage();
+    const snapshot = tabOverview(tabs);
+    if (opened && options.unselectedAfterOpen) for (const node of snapshot.nodes) if (node.identifier === "CapsuleTabGroup") node.selected = false;
+    return snapshot;
+  };
+  const addCaseTab = () => {
+    tabs.splice(options.insertAt ?? tabs.length, 0, options.title ?? sandboxTitle);
+    if (options.openedElsewhere) tabs.push(options.openedElsewhere);
   };
   function press(input: Record<string, unknown>) {
     const ref = input.ref;
@@ -59,12 +73,14 @@ function fakeSafari(id: string, page: Page, options: { tabs?: string[]; openedEl
   const command = async (args: string[]): Promise<string> => {
     commands.push(args);
     if (args[0] === "open" && args.length === 3) {
-      tabs.splice(options.insertAt ?? tabs.length, 0, options.title ?? sandboxTitle);
-      if (options.openedElsewhere) tabs.push(options.openedElsewhere);
+      opened = true;
       overview = false;
+      if (options.lateOpen) { pending = true; throw new Error("open interrupted"); }
+      addCaseTab();
       return "Opened";
     }
     if (args[0] === "open") return "Opened";
+    if (args[0] === "batch" && pending) { pending = false; addCaseTab(); }
     if (args[0] === "batch") {
       const steps = (JSON.parse(args[2]!) as unknown[]).map(object);
       for (const row of steps) if (row.command === "press") press(object(row.input));
@@ -165,4 +181,30 @@ test("a case tab whose page failed to load still closes", async () => {
   expect(result.failures[0]?.phase).toBe("startup");
   expect(result.cleanup).toMatchObject({ status: "pass", evidence: { tabClosed: "Failed to open page" } });
   expect(safari.tabs).toEqual([sandboxTitle, "Unrelated"]);
+});
+
+test("cleanup waits for a tab whose interrupted open lands late, then closes it", async () => {
+  const safari = fakeSafari("hono", served("browser"), { tabs: [sandboxTitle, "Unrelated"], lateOpen: true });
+  const result = await runNativeLiveCase(safari.command, { box: box("hono"), framework: framework("hono"), url: site }, limits);
+  expect(result.failures[0]?.phase).toBe("startup");
+  expect(result.cleanup).toMatchObject({ status: "pass", evidence: { tabClosed: sandboxTitle } });
+  expect(safari.tabs).toEqual([sandboxTitle, "Unrelated"]);
+});
+
+test("a tab group that cannot be selected at cleanup still leaves the overview", async () => {
+  const safari = fakeSafari("hono", served("browser"), { unselectedAfterOpen: true });
+  const result = await runNativeLiveCase(safari.command, { box: box("hono"), framework: framework("hono"), url: site }, limits);
+  expect(result.cleanup?.status).toBe("fail");
+  expect(safari.inOverview()).toBe(false);
+});
+
+test("the owner note counts only in the sandbox's bar, never inside the app's frame", async () => {
+  const page = { ...served("quickjs"), owner: "served by another tab" };
+  const nodes = sandboxPage("vite-react", page, 2);
+  nodes.push({ kind: "text", index: 20, parentIndex: 11, label: ownerNote("quickjs"), ref: "e20" });
+  expect(previewTexts(nodes)).toContain(ownerNote("quickjs"));
+  const safari = fakeSafari("vite-react", page);
+  const command = async (args: string[]) => args[0] === "snapshot" ? JSON.stringify({ success: true, data: { appBundleId: "com.apple.mobilesafari", nodes } }) : safari.command(args);
+  const result = await runNativeLiveCase(command, { box: box("vite-react", "quickjs"), framework: framework("vite-react"), url: site }, limits);
+  expect(result.failures[0]?.phase).toBe("dev");
 });

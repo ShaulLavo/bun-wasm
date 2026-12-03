@@ -161,6 +161,8 @@ export async function runSmoke(config: SmokeOptions, overrides: Partial<SmokeIO>
     report.failures.push({ phase, error: String(error) });
     report.cases = report.cases.map(result => result.status === "pending" ? blocked(result, String(error), phase === "interruption" ? "prerequisite" : phase) : result);
   } finally {
+    // A cancellation that lands after the last step still keeps the final report red.
+    if (signal?.aborted && !report.failures.some(failure => failure.phase === "interruption")) report.failures.push({ phase: "interruption", error: String(signal.reason) });
     report.finishedAt = new Date().toISOString();
     await save(report);
   }

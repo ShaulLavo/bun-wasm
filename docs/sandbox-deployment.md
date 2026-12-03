@@ -63,12 +63,13 @@ With Cloudflare authentication available to the pinned Wrangler, publish:
 ```
 
 This command builds both apps and the pinned shell guests, then runs `site/deploy.ts`.
-That script records the version each Worker is serving, deploys the preview Worker,
-and waits until a preview host answers exactly as this build would: the service
-worker, the relay, the framed bootstrap and the top-level refusal. Only then does it
-deploy the site Worker and wait for the ordinary live URLs to match the local build,
+That script records the version each Worker is serving and uploads this build as a new
+version of each. It moves the preview Worker's traffic to its new version and waits
+until a preview host answers exactly as this build would: the service worker, the
+relay, the framed bootstrap and the top-level refusal. Only then does it move the site
+Worker's traffic and wait for the ordinary live URLs to match the local build,
 including both template catalogs and engine manifests as well as the page and worker
-files. If any step fails, it rolls both Workers back to the recorded versions and
+files. If any step fails, it moves both Workers back to the recorded versions and
 exits non-zero. Run builds through the execution host's normal build scheduler.
 
 The sandbox picker and template payload build use
@@ -138,6 +139,18 @@ To inspect the current deployment or restore a previous version:
 
 `site/deploy.ts` prints both recorded versions before it deploys. Roll the two Workers back
 together when a release changed the preview protocol.
+
+Routes and custom domains are not versioned, and a rollback does not restore them, so
+`bun run deploy` never changes them. Change them on their own, then check both hosts:
+
+```sh
+(cd site && bun run wrangler triggers deploy)
+(cd site && bun run wrangler triggers deploy --config wrangler.preview.jsonc)
+```
+
+A Worker's first deploy, which creates it and its routes, is
+`(cd site && bun run wrangler deploy)`, with `--config wrangler.preview.jsonc` for the
+preview Worker.
 
 ## Preview origins
 

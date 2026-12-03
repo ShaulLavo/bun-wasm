@@ -72,9 +72,10 @@ export function serverText(nodes: readonly Node[]): string | undefined {
   return typeof bar?.label === "string" ? bar.label : undefined;
 }
 
-/** Every text in the preview bar: the server text, then who serves the preview. */
+/** Every text in the sandbox's own preview bar: the server text, then who serves the preview. Never the app's. */
 function barTexts(nodes: readonly Node[]): string[] {
-  return nodeTexts(subtree(nodes, "Preview, region").filter(node => node.kind === "text"));
+  const app = new Set(subtree(nodes, "App preview").map(node => node.index).concat(nodes.filter(node => node.label === "App preview").map(node => node.index)));
+  return nodeTexts(subtree(nodes, "Preview, region").filter(node => node.kind === "text" && !app.has(node.index)));
 }
 
 /** The note a tab serving its own preview on `engine` gives assistive technology. */
@@ -140,6 +141,8 @@ async function phase(name: Phase, timeoutMs: number, signal: AbortSignal | undef
 }
 
 type Tabs = { count: number; labels: string[] };
+/** The group before the case, and whether the case dispatched its `open`. */
+type Recorded = Tabs & { opening: boolean };
 
 function ordinaryTabs(nodes: readonly Node[]): Tabs & { cards: ReturnType<typeof ordinarySnapshot>["buttons"]; buttons: ReturnType<typeof ordinarySnapshot>["buttons"] } {
   const overview = ordinarySnapshot(nodes.slice());
@@ -166,9 +169,12 @@ export async function runNativeLiveCase(command: NativeCommand, item: NativeLive
     return text !== undefined && accept(text) ? text : undefined;
   };
   let before: Tabs | undefined;
+  /** Set before `open` is dispatched: from then on Safari may add the case's tab, even if the command fails. */
+  let opening = false;
   const steps: [Phase, number, (admission: Admission) => Promise<unknown>][] = [
     ["startup", limits.phaseMs, async admission => {
       before = await prepareOrdinary(command, admission);
+      opening = true;
       await command(["open", "com.apple.mobilesafari", url], admit(admission), admission.signal);
       return { url, server: await until(read, server(() => true), admission, pollMs, describe) };
     }],
@@ -191,7 +197,7 @@ export async function runNativeLiveCase(command: NativeCommand, item: NativeLive
     phases.push(result);
     if (result.status === "fail") break;
   }
-  phases.push(await phase("cleanup", limits.cleanupMs, undefined, admission => closeCaseTab(command, before, admission)));
+  phases.push(await phase("cleanup", limits.cleanupMs, undefined, admission => closeCaseTab(command, before && { ...before, opening }, admission, pollMs)));
   return nativeCase(box, phases, startedAt);
 }
 
@@ -225,12 +231,13 @@ function sameTail(seen: readonly string[], recorded: readonly string[]): boolean
  * newest one (an insertion anywhere else would leave that title last). Its title does not matter,
  * so a tab whose page failed to load closes the same way. The overview is closed even when this fails.
  */
-async function closeCaseTab(command: NativeCommand, before: Tabs | undefined, admission: Admission): Promise<unknown> {
+async function closeCaseTab(command: NativeCommand, before: Recorded | undefined, admission: Admission, pollMs: number): Promise<unknown> {
   const safari = iphoneSafari(command, admission);
-  let nodes = await safari.ordinary(await safari.overview());
+  let nodes: Node[] = [];
   let closed: string | null = null;
   try {
-    if (before) ({ nodes, closed } = await closeNewest(safari, nodes, before));
+    nodes = await safari.ordinary(await safari.overview());
+    if (before) ({ nodes, closed } = await closeNewest(safari, nodes, before, pollMs));
   } catch (error) {
     await safari.snapshot().then(safari.finish).catch(exit => { throw new AggregateError([error, exit], "Case tab cleanup and Safari overview exit failed"); });
     throw error;
@@ -239,10 +246,29 @@ async function closeCaseTab(command: NativeCommand, before: Tabs | undefined, ad
   return { browserClosed: true, foregroundStopped: true, previewClosed: true, tabClosed: closed };
 }
 
-async function closeNewest(safari: ReturnType<typeof iphoneSafari>, nodes: Node[], before: Tabs): Promise<{ nodes: Node[]; closed: string | null }> {
-  const opened = ordinaryTabs(nodes);
-  // The case failed before Safari added its tab.
-  if (opened.count === before.count && sameTail(opened.labels, before.labels)) return { nodes, closed: null };
+/**
+ * Once the case dispatched `open`, Safari may add the tab after the command returned or failed,
+ * so cleanup waits for it until its own deadline. Only a case that never dispatched `open` has no tab.
+ */
+async function awaitCaseTab(safari: ReturnType<typeof iphoneSafari>, nodes: Node[], before: Recorded, pollMs: number): Promise<Node[]> {
+  const unchanged = (seen: Node[]) => {
+    const tabs = ordinaryTabs(seen);
+    return tabs.count === before.count && sameTail(tabs.labels, before.labels);
+  };
+  try {
+    while (unchanged(nodes)) {
+      await Bun.sleep(pollMs);
+      nodes = await safari.ordinary(await safari.overview());
+    }
+  } catch (error) {
+    throw new Error(`The case's Safari tab never appeared after its open, which may still add it: ${String(error)}`, { cause: error });
+  }
+  return nodes;
+}
+
+async function closeNewest(safari: ReturnType<typeof iphoneSafari>, nodes: Node[], before: Recorded, pollMs: number): Promise<{ nodes: Node[]; closed: string | null }> {
+  if (!before.opening) return { nodes, closed: null };
+  const opened = ordinaryTabs(await awaitCaseTab(safari, nodes, before, pollMs));
   const last = opened.cards.at(-1);
   if (opened.count !== before.count + 1 || !last || last.label === before.labels.at(-1) || !sameTail(opened.labels.slice(0, -1), before.labels)) {
     throw new Error(`Cannot identify the case's Safari tab: ${before.count} tabs before, ${opened.count} now, newest ${JSON.stringify(before.labels.at(-1))} before and ${JSON.stringify(last?.label)} now`);

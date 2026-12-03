@@ -428,8 +428,11 @@ test("local mode still requires its prepared root, recorded commit and observer"
   expect(() => smokeOptions(argumentsFor("/prepared").filter(value => !value.startsWith("--iphone-control-url=")))).toThrow("Missing --iphone-control-url");
 });
 const isolated = { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" };
-/** Serves a prepared root as the deployed site would: the sandbox at /, the playground under /playground/. */
-function deployedSite(root: string, commits: string[], requests: string[], pageHeaders: Record<string, string> = isolated): (url: string) => Promise<Response> {
+/**
+ * Serves a prepared root as the deployed site would: the sandbox at /, the playground under
+ * /playground/. `sandboxRoot` serves the sandbox from another build.
+ */
+function deployedSite(root: string, commits: string[], requests: string[], pageHeaders: Record<string, string> = isolated, sandboxRoot = root): (url: string) => Promise<Response> {
   return async url => {
     requests.push(url);
     const path = new URL(url).pathname;
@@ -437,7 +440,7 @@ function deployedSite(root: string, commits: string[], requests: string[], pageH
     if (path === "/deployment.json") return Response.json({ sourceCommit: commits.length > 1 ? commits.shift() : commits[0], waffleVersion: "0.0.0-test" });
     const isHtml = path === "/" || path === "/playground/";
     const name = isHtml ? "index.html" : path.replace(/^\/playground\//, "").replace(/^\//, "");
-    const file = Bun.file(join(root, name));
+    const file = Bun.file(join(path.startsWith("/playground/") ? root : sandboxRoot, name));
     if (!await file.exists()) return new Response(null, { status: 404 });
     return new Response(file, { headers: isHtml ? { "content-type": "text/html", "cache-control": "no-store", ...pageHeaders } : { "content-type": "application/octet-stream" } });
   };
@@ -470,9 +473,10 @@ test("live mode opens each case's sandbox URL on the deployed site, then the sit
     expect(opened.map(item => item.root === true)).toEqual([false, false, false, true]);
     expect(result.cases.map(value => value.source)).toEqual(smokeCases.map(() => result.source));
     expect(result.sandboxRoot).toMatchObject({ url: site, status: "pass" });
-    // Qualification and final verification read the deployed playground page and its engine bytes.
-    expect(requests.filter(url => url === site + "playground/")).toHaveLength(2);
-    expect(requests).toContain(site + "playground/" + profileEngineFiles("quickjs", "shared-group")[0]! + ".gz");
+    // Qualification and final verification read the root sandbox's page and engine bytes, which Safari runs.
+    expect(requests.filter(url => url === site)).toHaveLength(2);
+    expect(requests).toContain(site + profileEngineFiles("quickjs", "shared-group")[0]! + ".gz");
+    expect(requests.some(url => url.startsWith(site + "playground/"))).toBe(false);
     expect(result.resources.external).toEqual([`deployed site ${site}`, "Mac FIFO admission", "T3 device session and retained simulator"]);
   });
 });
@@ -488,6 +492,17 @@ test("live mode fails before native work when the deployed bytes disagree with t
     expect(result.failures[0]?.error).toContain("embedded host, manifest, and staged bytes disagree");
   });
 });
+test("live mode qualifies the root sandbox Safari runs, not the playground", async () => {
+  await scratch(async root => {
+    await preparedRoot(join(root, "deployed"));
+    await preparedRoot(join(root, "stale"));
+    await Bun.write(join(root, "stale", profileEngineFiles("browser", "split")[0]!), "older root build");
+    let admitted = false;
+    const result = await runSmoke(smokeOptions(liveArguments(root)), { fetch: deployedSite(join(root, "deployed"), [source.commit], [], isolated, join(root, "stale")), admission: async () => { admitted = true; return "ticket"; } });
+    expect(admitted).toBe(false);
+    expect(result.failures[0]?.error).toContain("embedded host, manifest, and staged bytes disagree");
+  });
+});
 test("live mode reports red when the site redeploys during the smoke", async () => {
   await scratch(async root => {
     await preparedRoot(join(root, "deployed"));
@@ -497,7 +512,7 @@ test("live mode reports red when the site redeploys during the smoke", async () 
     expect(result.failures[0]?.error).toContain(`Live site changed deployment during smoke: ${source.commit} became ${"b".repeat(40)}`);
   });
 });
-test("a deployed playground without COEP fails the isolation check before native work", async () => {
+test("a deployed sandbox without COEP fails the isolation check before native work", async () => {
   await scratch(async root => {
     await preparedRoot(join(root, "deployed"));
     let admitted = false;
