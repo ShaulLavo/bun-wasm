@@ -83,10 +83,11 @@ It removes every lab resource on this host whose owner is dead and prints what i
 ## Lab
 
 The driver starts a disposable Docker lab on the first free /24 in 172.31.200.0 to
-172.31.249.0 that overlaps no Docker network, host address, or route of any type in any IPv4
-routing table (policy and local tables included, broadcast and local routes too; a bare host route
-counts as its /32). Only the default route is ignored; any other prefix, however wide, blocks the
-candidates it covers:
+172.31.249.0 that overlaps no Docker network, host address, or route in any IPv4 routing table.
+Routes come from `ip -j -4 route show table all`, and only each entry's `dst` is read, never its
+type, so policy-table, local-table and any other route counts. `dst: "default"` is ignored, a bare
+address counts as its /32, and any other prefix, however wide, blocks the candidates it covers. An
+entry with a missing or unparseable `dst` stops the lab from starting:
 
 | Address | Container | Role |
 | --- | --- | --- |

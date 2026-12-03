@@ -512,37 +512,48 @@ describe("relay matrix evidence boundaries", () => {
     expect(settled).toEqual({ fixtureOpen: 0, pgSessions: 0 });
   });
 
-  test("a bare-address host route blocks the /24 that contains it; default routes do not", () => {
-    const routes = "default via 192.168.1.1 dev eth0 proto dhcp\n172.31.200.30 dev br-x scope link\nblackhole 172.31.201.0/24\n10.0.0.0/8 via 10.1.1.1 dev wg0\n";
-    expect(routedSubnets(routes)).toEqual(["172.31.200.30/32", "172.31.201.0/24", "10.0.0.0/8"]);
-    expect(freeSubnet(routedSubnets(routes))).toBe("172.31.202.0/24");
-    expect(freeSubnet([])).toBe("172.31.200.0/24");
+  test("an xresolve host route blocks the /24 that holds it", () => {
+    const routes = JSON.stringify([{ type: "xresolve", dst: "172.31.200.5", dev: "wg0", table: "9", flags: [] }]);
+    expect(routedSubnets(routes)).toEqual(["172.31.200.5/32"]);
+    expect(freeSubnet(routedSubnets(routes))).toBe("172.31.201.0/24");
   });
 
-  test("subnet selection reads every IPv4 routing table, so a route held only in a policy table blocks its /24", async () => {
-    const main = "default via 192.168.1.1 dev eth0\n10.0.0.0/8 via 10.1.1.1 dev wg0\n";
-    // As the kernel answers: policy-table routes appear only when every table is asked for.
-    const policy = "172.31.200.0/24 dev wg1 table 51820 proto static\n172.31.201.7 dev wg1 table 51820\nbroadcast 172.31.202.255 dev br0 table local proto kernel scope link src 172.31.202.1\nlocal 172.31.203.1 dev br1 table local proto kernel scope host src 172.31.203.1\n";
+  test("subnet selection reads ip's JSON routes from every table and counts each dst, whatever its type", async () => {
+    const routes = [
+      { dst: "default", gateway: "192.168.1.1", dev: "eth0", protocol: "dhcp", flags: [] },
+      { type: "xresolve", dst: "172.31.200.5", dev: "wg0", table: "9", flags: [] },
+      { type: "broadcast", dst: "172.31.201.255", dev: "br0", table: "local", protocol: "kernel", scope: "link", prefsrc: "172.31.201.1", flags: [] },
+      { type: "local", dst: "172.31.202.1", dev: "br1", table: "local", protocol: "kernel", scope: "host", prefsrc: "172.31.202.1", flags: [] },
+      // A route type iproute2 does not print today still names its destination in dst.
+      { type: "some-future-type", dst: "172.31.203.0/25", table: "77", flags: [] },
+      { dst: "172.31.204.9", dev: "wg1", table: "51820", flags: [] },
+      { dst: "10.0.0.0/8", gateway: "10.1.1.1", dev: "wg0", flags: [] },
+    ];
     const asked: string[][] = [];
-    const ip = async (args: readonly string[]) => { asked.push(args.slice()); return args.includes("all") ? main + policy : main; };
+    const ip = async (args: readonly string[]) => { asked.push(args.slice()); return JSON.stringify(routes); };
     const routed = await hostRoutedSubnets(ip);
-    expect(asked).toEqual([["-4", "route", "show", "table", "all"]]);
-    expect(routed).toEqual(["10.0.0.0/8", "172.31.200.0/24", "172.31.201.7/32", "172.31.202.255/32", "172.31.203.1/32"]);
-    expect(freeSubnet(routed)).toBe("172.31.204.0/24");
+    expect(asked).toEqual([["-j", "-4", "route", "show", "table", "all"]]);
+    expect(routed).toEqual(["172.31.200.5/32", "172.31.201.255/32", "172.31.202.1/32", "172.31.203.0/25", "172.31.204.9/32", "10.0.0.0/8"]);
+    expect(freeSubnet(routed)).toBe("172.31.205.0/24");
+    expect(freeSubnet([])).toBe("172.31.200.0/24");
+    // Only dst "default" is ignored; any other prefix, however wide, blocks every candidate it covers.
+    expect(freeSubnet(routedSubnets(JSON.stringify([{ dst: "default" }, { dst: "172.16.0.0/12", dev: "wg0" }])))).toBeUndefined();
   });
 
-  test("a local-table broadcast or local route inside a candidate /24 blocks it, since it would take precedence over the lab's route", () => {
-    const routes = (line: string) => `default via 192.168.1.1 dev eth0\n${line}\n`;
-    for (const line of [
-      "broadcast 172.31.200.255 dev br0 table local proto kernel scope link src 172.31.200.1",
-      "local 172.31.200.1 dev br0 table local proto kernel scope host src 172.31.200.1",
-      "blackhole 172.31.200.0/25 table 7",
-      "unreachable 172.31.200.128/25",
-      "prohibit 172.31.200.9",
-    ]) expect(freeSubnet(routedSubnets(routes(line)))).toBe("172.31.201.0/24");
-    // Only `default` is left out; any other prefix, however wide, blocks every candidate it covers.
-    expect(routedSubnets(routes("172.16.0.0/12 via 10.1.1.1 dev wg0"))).toEqual(["172.16.0.0/12"]);
-    expect(freeSubnet(routedSubnets(routes("172.16.0.0/12 via 10.1.1.1 dev wg0")))).toBeUndefined();
+  test("a route entry without a usable dst fails instead of being skipped", () => {
+    for (const routes of [[{ type: "unicast", dev: "eth0", flags: [] }], [{ dst: "172.31.300.0/24" }], [{ dst: "172.31.200.0/33" }], [{ dst: 7 }], { dst: "default" }]) {
+      expect(() => routedSubnets(JSON.stringify(routes))).toThrow(/route/);
+    }
+    expect(() => routedSubnets("172.31.200.0/24 dev br0")).toThrow(/route/);
+  });
+
+  test("the lab does not start when a host route has no dst", async () => {
+    const docker = new FakeDocker();
+    const owner = new Owner();
+    const ip = async (args: readonly string[]) => args.includes("route") ? JSON.stringify([{ dst: "default" }, { type: "unicast", dev: "eth0", flags: [] }]) : "";
+    await expect(startLab({ ...(await labOptions(docker)), ip }, owner)).rejects.toThrow(/route entry 1 has no usable dst/);
+    expect(docker.calls.some(call => call[0] === "network" && call[1] === "create")).toBe(false);
+    expect(await owner.close()).toEqual([]);
   });
 
   test("the final canary count runs after the relay stops and before the lab is removed, so a late accept fails the run", async () => {

@@ -57,6 +57,7 @@ export interface LabOptions {
   readonly matrixDir: string;
   readonly secrets: RunSecrets;
   readonly docker?: DockerCommand;
+  readonly ip?: IpCommand;
 }
 
 export interface Lab {
@@ -99,19 +100,29 @@ function lines(text: string): string[] {
   return text.split("\n").map(line => line.trim()).filter(Boolean);
 }
 
-const ROUTE_TYPES = new Set(["unicast", "local", "broadcast", "multicast", "throw", "unreachable", "prohibit", "blackhole", "nat", "anycast"]);
+/** An a.b.c.d or a.b.c.d/n destination with every octet at most 255 and n at most 32, as a prefix. */
+function destinationPrefix(dst: string): string | undefined {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(dst);
+  if (!match || match.slice(1, 5).some(octet => Number(octet) > 255)) return undefined;
+  const bits = match[5] ?? "32";
+  return Number(bits) > 32 ? undefined : `${match.slice(1, 5).join(".")}/${bits}`;
+}
 
 /**
- * Destinations in `ip -4 route show table all` output, of every route type: a local or broadcast
- * route inside the lab's /24 would take precedence over the lab's own route. A bare address is a
- * /32 host route. Only `default` is left out; any other prefix, however wide, counts.
+ * Destinations in `ip -j -4 route show table all` output. Only each entry's dst is read, never
+ * its type, so any route the kernel holds counts. dst "default" is ignored, a bare address is a
+ * /32, and an entry without a usable dst fails the lab start rather than being skipped.
  */
-export function routedSubnets(routes: string): string[] {
-  return lines(routes).flatMap(line => {
-    const words = line.split(/\s+/);
-    const destination = (ROUTE_TYPES.has(words[0] ?? "") ? words[1] : words[0]) ?? "";
-    if (/^\d+\.\d+\.\d+\.\d+\/\d+$/.test(destination)) return [destination];
-    return /^\d+\.\d+\.\d+\.\d+$/.test(destination) ? [`${destination}/32`] : [];
+export function routedSubnets(json: string): string[] {
+  let routes: unknown;
+  try { routes = JSON.parse(json); } catch { throw new Error("ip -j route output is not JSON"); }
+  if (!Array.isArray(routes)) throw new Error("ip -j route output is not a list of route entries");
+  return routes.flatMap((route: unknown, index) => {
+    const dst = typeof route === "object" && route !== null ? (route as { dst?: unknown }).dst : undefined;
+    if (dst === "default") return [];
+    const prefix = typeof dst === "string" ? destinationPrefix(dst) : undefined;
+    if (!prefix) throw new Error(`ip -j route entry ${index} has no usable dst: ${JSON.stringify(route)}`);
+    return [prefix];
   });
 }
 
@@ -121,20 +132,20 @@ export function freeSubnet(used: readonly string[]): string | undefined {
   return octet === undefined ? undefined : `172.31.${octet}.0/24`;
 }
 
-type IpCommand = (args: readonly string[]) => Promise<string>;
+export type IpCommand = (args: readonly string[]) => Promise<string>;
 const ip: IpCommand = async args => (await run("ip", args.slice(), { timeout: 10_000 })).stdout;
 
 /** Destinations routed on this host, from every IPv4 table: a policy-table route counts as much as a main one. */
 export async function hostRoutedSubnets(read: IpCommand = ip): Promise<string[]> {
-  return routedSubnets(await read(["-4", "route", "show", "table", "all"]));
+  return routedSubnets(await read(["-j", "-4", "route", "show", "table", "all"]));
 }
 
-async function usedSubnets(command: DockerCommand): Promise<string[]> {
+async function usedSubnets(command: DockerCommand, ip: IpCommand): Promise<string[]> {
   const networks = lines((await command(["network", "ls", "-q"])).stdout);
   const docked = networks.length ? (await command(["network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"].concat(networks))).stdout : "";
   const addresses = await ip(["-4", "-o", "addr", "show"]);
   const assigned = Array.from(addresses.matchAll(/inet (\d+\.\d+\.\d+\.\d+\/\d+)/g), match => match[1] ?? "");
-  return docked.split(/\s+/).filter(Boolean).concat(await hostRoutedSubnets(), assigned);
+  return docked.split(/\s+/).filter(Boolean).concat(await hostRoutedSubnets(ip), assigned);
 }
 
 async function certificates(dir: string): Promise<void> {
@@ -220,8 +231,8 @@ export async function removeDeadOwners(command: DockerCommand): Promise<string[]
 }
 
 /** Creates the lab network on the first candidate /24 that overlaps no docker network, route or address. */
-async function createNetwork(command: DockerCommand, labels: readonly string[], name: string): Promise<string> {
-  const subnet = freeSubnet(await usedSubnets(command));
+async function createNetwork(command: DockerCommand, ip: IpCommand, labels: readonly string[], name: string): Promise<string> {
+  const subnet = freeSubnet(await usedSubnets(command, ip));
   if (!subnet) throw new Error("No free /24 in 172.31.200.0-172.31.249.0 for the relay matrix lab");
   const gateway = subnet.replace(/\.0\/24$/, ".1");
   await command(["network", "create", "--subnet", subnet, "--gateway", gateway].concat(labels, [name]));
@@ -283,7 +294,7 @@ export async function startLab(options: LabOptions, owner: { add(close: () => Pr
   await writeFile(join(dir, "pg-password"), pgPassword, { mode: 0o600 });
   await writeFile(join(dir, "pg_hba.conf"), "local all all trust\nhostssl all all 0.0.0.0/0 scram-sha-256\nhost all all 0.0.0.0/0 reject\n", { mode: 0o644 });
 
-  const subnet = await createNetwork(command, labels, network);
+  const subnet = await createNetwork(command, options.ip ?? ip, labels, network);
   const base = subnet.slice(0, subnet.lastIndexOf(".") + 1);
   const addresses: LabAddresses = { pg: `${base}10`, canary: `${base}20`, fixture: `${base}30` };
   const container = (role: Role, args: readonly string[]) =>
