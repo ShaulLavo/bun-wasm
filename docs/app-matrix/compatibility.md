@@ -22,7 +22,7 @@ bun install --cwd web --frozen-lockfile
 (cd web && bun run build)
 
 # First recording only. Missing npm metadata and tarballs may reach registry.npmjs.org.
-bash /work/tmp/wave-heavy/run.sh --class browser "app matrix recording" -- \
+bash /work/tmp/wave-heavy/run.sh --class browser --net host "app matrix recording" -- \
   env PATH="$PATH" scripts/app-matrix.sh --record --reference \
   --cache=/work/cache/bun-wasm-app-matrix \
   --output=/work/reports/bun-wasm-app-matrix/recording

@@ -35,7 +35,8 @@ bun /work/heavy-runner/current/run.js --host local --class build lifecycle-host 
   /work/tmp/bun-wasm-chrome-firefox-guests-20261111 "$scratch" \
   /work/reports/goals/spidermonkey-frameworks/native-performance/pair-split \
   /work/reports/goals/spidermonkey-frameworks/native-performance/pair-split/bun-spidermonkey.wasm.spidermonkey.json
-bun /work/heavy-runner/current/run.js --host local --class browser lifecycle-matrix -- \
+# Fresh browser guests can install packages from npm, so this job passes --net host.
+bun /work/heavy-runner/current/run.js --host local --class browser --net host lifecycle-matrix -- \
   bun scripts/performance/lifecycle.ts \
   --host="$scratch/host" --scratch="$scratch" \
   --prepared=/work/tmp/bun-wasm-perf-native-SMxcNK \

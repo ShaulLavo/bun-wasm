@@ -44,15 +44,16 @@ maintained shell builder's `bash-web-guests.json`, `bash-web-shell.wasm`, and
 `bash-web-env.wasm`. Preparation verifies the receipt against the current
 consumer's shell pin and file hashes, stages those guests, and records the receipt.
 Without `--shell`, preparation uses `BASH_WEB_GUESTS_DIR` or the checkout's `dist` directory. Its receipt and bytes must still match the current host pin. The verified builder stages them; preparation never overwrites them with donor programs after the build. `goals-site-inventory.json` records every prepared file and is checked before campaigns start.
-For a bounded
+Guest installs fetch real npm packages and the fleet controller reaches the Mac, so these
+browser jobs pass `--net host` instead of the runner's loopback-only default. For a bounded
 Chrome campaign, run Hono first, then append Vite React with the same clean source:
 
 ```sh
-bun /work/heavy-runner/current/run.js --class browser goals-sm-hono -- \
+bun /work/heavy-runner/current/run.js --class browser --net host goals-sm-hono -- \
 	bun scripts/goals-matrix/run.ts --browsers=chrome --engines=spidermonkey \
 	--frameworks=hono --asset-source="$PWD/web/dist/goals-asset-sources.json" \
 	--output=/absolute/campaign
-bun /work/heavy-runner/current/run.js --class browser goals-sm-vite -- \
+bun /work/heavy-runner/current/run.js --class browser --net host goals-sm-vite -- \
 	bun scripts/goals-matrix/run.ts --browsers=chrome --engines=spidermonkey \
 	--frameworks=vite-react --asset-source="$PWD/web/dist/goals-asset-sources.json" \
 	--output=/absolute/campaign --resume
@@ -65,7 +66,7 @@ Run all 208 boxes. Hermes is parked and excluded from this matrix:
 
 ```sh
 source env.sh
-bun /work/heavy-runner/current/run.js --class browser goals-matrix -- \
+bun /work/heavy-runner/current/run.js --class browser --net host goals-matrix -- \
   bun scripts/goals-matrix/fleet.ts --asset-source=/absolute/delivery-manifest.json \
   --device-udid=CLAIMED_SIMULATOR_UDID \
   --mac-lane=YOUR-LANE --mac-thread=YOUR-T3-THREAD-ID
@@ -236,7 +237,7 @@ build cap, use a new report directory:
 
 ```sh
 source env.sh
-bun /work/heavy-runner/current/run.js --class browser goals-install-policy -- \
+bun /work/heavy-runner/current/run.js --class browser --net host goals-install-policy -- \
 	bun scripts/goals-matrix/fleet.ts --root=/absolute/prepared-site \
 	--asset-source=/absolute/delivery-manifest.json \
 	--output=/absolute/new-campaign --browsers=chrome,safari --engines=browser \
