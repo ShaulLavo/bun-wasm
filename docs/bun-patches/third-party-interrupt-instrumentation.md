@@ -46,10 +46,17 @@ copy in `web/tests/fixtures/interrupt/`, taken from Waffle revision
 `interrupt-browser.ts` moves its per-repetition shape and signal loops into
 `cancelEveryShape()` to meet our three-level nesting limit; the cancellation order and results
 are unchanged. The other changes are imports. Relative Waffle source imports (`../proc/*`, `../interrupt/*`,
-`../../core/wasi`, `../../fs/memory`) became the package's public `waffle/*` exports, the two
-inline `import("../../proc/*.js")` types became type imports, and the six files sit in one
-directory, so `./fixtures/` prefixes were dropped. `web/scripts/ci-process-bundles.ts` bundles
-`interrupt-browser.ts` and `interrupt-browser-worker.ts` from this directory.
+`../../core/wasi`, `../../vfs/runtime-bridge`, `../browser/shared-fs`) became the package's
+public `waffle/*` exports (`VfsRuntimeClient` and `VfsConnection` are exported as
+`FilesystemClient` and `FilesystemConnection`), the two inline `import("../../proc/*.js")` types
+became type imports, and the six files sit in one directory, so `./fixtures/` prefixes were
+dropped. `web/scripts/ci-process-bundles.ts` bundles `interrupt-browser.ts`,
+`interrupt-browser-worker.ts` and the kernel worker (`web/src/fs-worker.ts`) from this directory.
+
+`interrupt-browser-worker.ts` and `interrupt-browser-benchmark.ts` were refreshed from Waffle
+revision `b70f98df37532c8a3cc9a5c437efa5c379a6898f`, where Waffle removed its in-process memory
+filesystem. The page now seeds a memory-root kernel filesystem, hands the worker one connection
+for the Bun build and reads the output back itself.
 
 
 
