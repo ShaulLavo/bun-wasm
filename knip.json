@@ -195,6 +195,7 @@
     "mkfifo",
     "unshare",
     "rustc",
+    "rustup",
     "ss",
     "build.mjs",
     "^c\\+\\+$",
