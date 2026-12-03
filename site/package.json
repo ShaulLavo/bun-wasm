@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "build": "bun build.ts",
-    "deploy": "bun build.ts && wrangler deploy && bun wait-live.ts"
+    "deploy": "bun build.ts && bun deploy.ts",
+    "wrangler": "wrangler"
   },
   "devDependencies": {
     "wrangler": "^4.151.0"

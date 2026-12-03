@@ -21,6 +21,9 @@ class NativeDispatchCancelled extends Error {
 export function validateIphoneControl(control: string, agent: string): void {
   const url = new URL(control);
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !/^\/__goals_iphone\/[a-f0-9]{64}$/.test(url.pathname) || url.search || url.hash || url.username || url.password) throw new Error("Expected forwarded loopback iPhone control URL");
+  validateAgentCommand(agent);
+}
+export function validateAgentCommand(agent: string): void {
   if (!isAbsolute(agent) || !agent.endsWith("/agent-device")) throw new Error("Use the exact absolute command returned by T3 device_open");
 }
 export function nativeButtonRef(snapshot: string, label: string): string {

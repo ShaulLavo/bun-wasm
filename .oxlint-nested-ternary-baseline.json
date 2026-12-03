@@ -387,9 +387,6 @@
     "scripts/iphone-smoke/run.ts": [
       "5755501d5ab3603b"
     ],
-    "scripts/iphone-smoke/smoke.test.ts": [
-      "9f6cfbc49efe6d48"
-    ],
     "scripts/jsc-parser-reserve.test.ts": [
       "81d559a49b543c95"
     ],

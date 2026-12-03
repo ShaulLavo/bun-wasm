@@ -12,42 +12,22 @@ interface SandboxProbe {
   ready: boolean;
   error?: string;
   status?: string;
-  serverState?: string | null;
-  buttonText?: string | null;
   databases?: string[];
 }
 
-/** Evaluated inside the host window; avoids cross-realm `instanceof` checks on iframe elements. */
+/**
+ * Evaluated in the sandbox page. The preview runs on its own origin, so readiness is the page's own
+ * status line and server dot; the live cases check the preview's render and click natively.
+ */
 export const probeSandboxSource = `(async () => {
   const status = document.querySelector("#status");
   const kind = status?.getAttribute("data-kind") ?? "";
   const text = status?.textContent ?? "";
   if (kind === "error") return { ready: false, error: text || "sandbox error", status: text };
   const dot = document.querySelector("#server-dot")?.getAttribute("data-state") ?? null;
-  const frame = document.querySelector("#preview");
-  const doc = frame && "contentDocument" in frame ? frame.contentDocument : null;
-  const button = doc?.querySelector("button.counter:not([disabled])") ?? null;
-  const ready = kind === "ok" && /dev server ready/.test(text) && dot === "up" && Boolean(button);
-  if (!ready) return { ready: false, status: text, serverState: dot };
+  if (kind !== "ok" || !/dev server ready/.test(text) || dot !== "up") return { ready: false, status: text };
   const databases = (await indexedDB.databases()).map(db => db.name).filter(name => typeof name === "string");
-  return { ready: true, status: text, serverState: dot, buttonText: button?.textContent ?? null, databases };
-})()`;
-
-/** Clicks the preview iframe's counter button without relying on host-realm `HTMLElement`. */
-export const clickCounterSource = `(async () => {
-  const frame = document.querySelector("#preview");
-  const doc = frame && "contentDocument" in frame ? frame.contentDocument : null;
-  const button = doc?.querySelector("button.counter:not([disabled])") ?? null;
-  if (!button || typeof button.click !== "function") return { clicked: false, text: null };
-  const before = button.textContent ?? "";
-  button.click();
-  const deadline = performance.now() + 5000;
-  while (performance.now() < deadline) {
-    const after = button.textContent ?? "";
-    if (after !== before && /count is 1/.test(after)) return { clicked: true, text: after };
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  return { clicked: false, text: button.textContent ?? null };
+  return { ready: true, status: text, databases };
 })()`;
 
 const writeMarkerSource = (marker: string) => `(async () => {
@@ -87,10 +67,10 @@ async function runVisit(
   timeoutMs: number,
   marker: { write?: string; expect?: string },
   signal?: AbortSignal,
-): Promise<{ durationMs: number; databases: string[]; buttonText: string | null }> {
+): Promise<{ durationMs: number; databases: string[] }> {
   const transport = await createTransport();
   const started = performance.now();
-  let result: { durationMs: number; databases: string[]; buttonText: string | null } | undefined;
+  let result: { durationMs: number; databases: string[] } | undefined;
   let runError: unknown;
   let cleanupError: unknown;
   const scope = Scope.open(timeoutMs, signal);
@@ -108,13 +88,9 @@ async function runVisit(
           throw new Error(`Root sandbox marker did not persist across revisit: expected ${JSON.stringify(marker.expect)}, got ${JSON.stringify(persisted)}`);
         }
       }
-      const clicked = await transport.evaluate<{ clicked: boolean; text: string | null }>(clickCounterSource, admission);
-      if (!clicked.clicked) {
-        throw new Error(`Root sandbox counter did not increment after click; saw ${JSON.stringify(clicked.text)}`);
-      }
       if (marker.write !== undefined) await transport.evaluate(writeMarkerSource(marker.write), admission);
       await transport.evaluate(flushAndDisposeSource, admission);
-      return { durationMs: Math.round(performance.now() - started), databases, buttonText: clicked.text };
+      return { durationMs: Math.round(performance.now() - started), databases };
     });
   } catch (error) {
     runError = error;
@@ -138,8 +114,9 @@ async function runVisit(
 }
 
 /**
- * Verifies the live `/` root sandbox on default persistent IndexedDB storage (not `mode=memory`),
+ * Local mode: opens the prepared root `/` on default persistent IndexedDB storage (not `mode=memory`),
  * writes a flushed workspace marker, then reopens `/` on the same Safari profile and reads it back.
+ * Live mode cannot inject this; its root case checks render and a native tap instead.
  */
 export async function runIphoneSandboxRoot(
   createTransport: () => Promise<Transport>,

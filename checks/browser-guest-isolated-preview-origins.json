@@ -5,6 +5,7 @@
   "inputs": [
     "sandbox/src/sandbox.ts",
     "sandbox/src/dev-server-coordinator.ts",
+    "sandbox/src/preview-owner.ts",
     "sandbox/src/preview-pane.tsx",
     "sandbox/src/app.tsx",
     "sandbox/src/template.ts",

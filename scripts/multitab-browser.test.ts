@@ -444,6 +444,9 @@ for (const browserName of browsers) {
       expect(await tab1.evaluate(() => Reflect.get(globalThis, "sandbox").fs.ownershipLost)).toBe(false);
       expect(await tab2.evaluate(() => Reflect.get(globalThis, "sandbox").fs.ownershipLost)).toBe(false);
       expect(await tab2.evaluate(() => Reflect.get(globalThis, "sandbox").role())).toBe("follower");
+      // Assistive technology hears which tab serves each preview (the iPhone smoke reads this).
+      expect(await tab1.locator("#preview-owner").textContent()).toMatch(/^served by this tab on /);
+      expect(await tab2.locator("#preview-owner").textContent()).toBe("served by another tab");
 
       // Wait until both previews finish initial load and connect Vite HMR before clicking counters,
       // so neither click lands on a document that startup replaces and resets to "count is 0".
