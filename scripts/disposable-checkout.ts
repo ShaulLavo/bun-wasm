@@ -1,16 +1,35 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 // A private copy of a Git checkout for tests that must edit tracked sources and configs:
-// the current tracked and untracked (non-ignored) files, each installed node_modules linked
-// read-only, and the checkout's refs over its object store. Nothing written inside the copy
-// can reach the checkout.
+// the current tracked and untracked (non-ignored) files, a private install of each package
+// root the checkout has installed, and the checkout's refs over its object store. Nothing
+// written inside the copy can reach the checkout.
+
+// Variables that point Git at a repository other than the one found from the working directory.
+const REPOSITORY_ENV = new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"]);
+
+function ownRepositoryEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined && !REPOSITORY_ENV.has(entry[0])));
+}
 
 export function git(cwd: string, args: readonly string[], input?: string): string {
   // GIT_OPTIONAL_LOCKS=0 keeps read-only commands such as `git status` from refreshing an index.
-  return execFileSync("git", args, { cwd, encoding: "utf8", input, maxBuffer: 256 << 20, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  return execFileSync("git", args, { cwd, encoding: "utf8", input, maxBuffer: 256 << 20, env: { ...ownRepositoryEnv(process.env), GIT_OPTIONAL_LOCKS: "0" } });
+}
+
+/**
+ * The environment for commands run in `copy`: `bun run` and the caller's shell leave paths to
+ * the checkout in PATH, PWD and npm_* variables, and Git variables can redirect Git to its
+ * repository. Each occurrence of the checkout's path is moved to the copy and the Git
+ * variables are dropped.
+ */
+export function disposableEnv(checkout: string, copy: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const paths = Array.from(new Set([checkout, realpathSync(checkout)]), path => path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const inCheckout = new RegExp(`(${paths.join("|")})(?=$|[/:\\s"'])`, "g");
+  return Object.fromEntries(Object.entries(ownRepositoryEnv(env)).map(([key, value]) => [key, value.replace(inCheckout, () => copy)]));
 }
 
 export function checkoutPaths(checkout: string, args: readonly string[]): string[] {
@@ -43,15 +62,23 @@ function copyEntry(checkout: string, copy: string, path: string): void {
   copyFileSync(from, to);
 }
 
+// Installs each package root the checkout has installed from its frozen lockfile. The copyfile
+// backend gives the copy its own files: hardlinks would share inodes with Bun's cache and with
+// every checkout installed from it. BUN_INSTALL_GLOBAL_STORE=0 keeps packages out of a shared
+// store, and --ignore-scripts keeps lifecycle builds from adding files the checkout lacks.
+function installDependencies(checkout: string, copy: string): void {
+  // Git lists a linked node_modules without the trailing slash.
+  const ignored = checkoutPaths(checkout, ["--others", "--ignored", "--exclude-standard", "--directory"]);
+  const env = { ...disposableEnv(checkout, copy), BUN_INSTALL_GLOBAL_STORE: "0" };
+  for (const entry of ignored.filter(path => /(^|\/)node_modules\/?$/.test(path))) {
+    const root = resolve(copy, dirname(entry.replace(/\/$/, "")));
+    execFileSync(process.execPath, ["install", "--frozen-lockfile", "--ignore-scripts", "--backend=copyfile"], { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  }
+}
+
 function populate(checkout: string, copy: string, sources: readonly string[]): void {
   for (const path of sources) copyEntry(checkout, copy, path);
-  // Dependencies are only read. Git lists a linked node_modules without the trailing slash.
-  const ignored = checkoutPaths(checkout, ["--others", "--ignored", "--exclude-standard", "--directory"]);
-  for (const entry of ignored.filter(path => /(^|\/)node_modules\/?$/.test(path))) {
-    const directory = entry.replace(/\/$/, "");
-    mkdirSync(dirname(resolve(copy, directory)), { recursive: true });
-    symlinkSync(resolve(checkout, directory), resolve(copy, directory));
-  }
+  installDependencies(checkout, copy);
   git(copy, ["init", "-q"]);
   const objects = resolve(checkout, git(checkout, ["rev-parse", "--git-common-dir"]).trim(), "objects");
   writeFileSync(resolve(copy, ".git/objects/info/alternates"), `${objects}\n`);

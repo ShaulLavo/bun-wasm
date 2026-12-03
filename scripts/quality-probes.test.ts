@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { checkoutPaths, disposableCheckout, git } from "./disposable-checkout.ts";
+import { checkoutPaths, disposableCheckout, disposableEnv, git } from "./disposable-checkout.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -20,6 +20,7 @@ function checkoutState(): string {
 
 const before = checkoutState();
 const root = disposableCheckout(checkout, sources);
+const env = disposableEnv(checkout, root);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 function withProbe(file: string, source: string, check: () => void): void {
   const path = resolve(root, file);
@@ -32,12 +33,12 @@ function withProbe(file: string, source: string, check: () => void): void {
   }
 }
 beforeAll(() => {
-  const result = spawnSync("bun", ["run", "quality:duplicates"], { cwd: root, encoding: "utf8" });
+  const result = spawnSync("bun", ["run", "quality:duplicates"], { cwd: root, encoding: "utf8", env });
   if (result.status !== 0) throw new Error(`Duplicate baseline must pass before failure probes:\n${result.stdout}${result.stderr}`);
 });
 
 function rejectsGate(gate: string, diagnostic: string, args: string[] = []): string {
-  const result = spawnSync("bun", ["run", `quality:${gate}`].concat(args), { cwd: root, encoding: "utf8" });
+  const result = spawnSync("bun", ["run", `quality:${gate}`].concat(args), { cwd: root, encoding: "utf8", env });
   expect(result.status).not.toBe(0);
   const output = result.stdout + result.stderr;
   expect(output).toContain(diagnostic);
@@ -81,7 +82,7 @@ test("lint rejects new nested ternaries, component violations, ignore overrides,
     "sandbox/template-vite-vue/src/QualityVueSafeTemplateProbe.vue",
     '<script setup lang="ts">\nconst s = `/* oxlint-disable no-nested-ternary */`;\nglobalThis.console.log(s);\n</script>\n',
     () => {
-      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
+      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8", env });
       expect(ok.status, ok.stdout + ok.stderr).toBe(0);
     },
   );
@@ -104,7 +105,7 @@ test("lint rejects new nested ternaries, component violations, ignore overrides,
     "src/quality-inline-single-hyphen-probe.ts",
     "// oxlint-disable-next-line no-unused-vars - fixture rationale\nconst reviewUnused = 1;\n// oxlint-disable-next-line no-unused-vars-- The text no-nested-ternary is in the description.\nconst reviewUnused2 = 2;\n/* eslint-disable no-unused-vars */\nconst reviewUnused3 = 3;\n/* eslint-enable no-unused-vars, no-console, no-nested-ternary */\nexport const reviewUsed = 4;\n",
     () => {
-      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
+      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8", env });
       expect(ok.status, ok.stdout + ok.stderr).toBe(0);
     },
   );
@@ -179,7 +180,7 @@ test("lint pins grandfathered nested ternaries against moves, wrappers, stale en
     rejectsGate("lint", "stale nested-ternary baseline entry src/engine-kind.ts:");
     // Adding multi-byte UTF-8 text or an adjacent statement before an unchanged baseline ternary must not invalidate it.
     writeFileSync(baselineFile, `// Café 🚀 non-ASCII comment\n${original.replace("    const limits =", "    void size;\n    const limits =")}`);
-    const unicodeResult = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8" });
+    const unicodeResult = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8", env });
     expect(unicodeResult.status, unicodeResult.stdout + unicodeResult.stderr).toBe(0);
   } finally {
     writeFileSync(baselineFile, original);
