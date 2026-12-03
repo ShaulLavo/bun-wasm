@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseProgramReceipt, record } from "../../scripts/guest-core-receipt.ts";
 import { hash } from "../../scripts/guest-source-manifest.ts";
@@ -11,7 +11,7 @@ async function executable(path: string, source: string) {
   await chmod(path, 0o700);
 }
 
-async function producer(fetchStatus: number) {
+async function producer(fetchStatus: number, interrupt?: "TERM") {
   return withCliReceiptFixture(async fixture => {
     const { root } = fixture;
     const bin = join(root, "sdk/bin");
@@ -29,6 +29,7 @@ case "$1" in
   --version|-Vv) echo 'fixture tool 1'; exit 0;;
   fetch)
     printf 'cargo %s\\n' "$*" >> "$TRACE"
+    if [ -n "$INTERRUPT" ]; then kill -s "$INTERRUPT" "$PPID"; fi
     [ "$FETCH_STATUS" = 0 ] || exit "$FETCH_STATUS"
     touch "$PREPARED"; exit 0;;
   build)
@@ -59,13 +60,25 @@ cp private/quickjs.wasm "$4"
     fixtureGit(root, "commit", "-m", "captured QuickJS producer with real receipt CLIs");
     const output = join(root, "private/out");
     const result = Bun.spawnSync(["bash", join(root, "scripts/build-engine-quickjs.sh")], {
-      cwd: root, env: { ...fixture.env, QUICKJS_BUILD_DIR: output, QUICKJS_SMOKE_EXPORTS: "0", CARGO_BUILD_JOBS: "2", TRACE: trace, PREPARED: join(root, "private/prepared"), FETCH_STATUS: String(fetchStatus) }, stdin: "ignore",
+      cwd: root, stdin: "ignore",
+      env: {
+        ...fixture.env,
+        TMPDIR: join(root, "private/missing-tmpdir"),
+        QUICKJS_BUILD_DIR: output,
+        QUICKJS_SMOKE_EXPORTS: "0",
+        CARGO_BUILD_JOBS: "2",
+        TRACE: trace,
+        PREPARED: join(root, "private/prepared"),
+        FETCH_STATUS: String(fetchStatus),
+        INTERRUPT: interrupt ?? "",
+      },
     });
+    const scratchEntries = (await readdir(output)).filter(name => name.startsWith("bun-quickjs-build-"));
     const calls = (await readFile(trace, "utf8")).trim().split("\n");
     const receiptPath = `${output}/engine.wasm.engine.json`;
     const receipt = await Bun.file(receiptPath).exists() ? parseProgramReceipt(await Bun.file(receiptPath).json()) : undefined;
     const identities = await Promise.all(([ ["rustc", fixture.rustc], ["cargo", join(root, "fake-tool")], ["node", fixture.node] ] as const).map(async ([name, path]) => ({ name, path, sha256: hash(await readFile(path)) })));
-    return { exitCode: result.exitCode, stderr: result.stderr.toString(), calls, sysroot, receipt, identities, libc: fixture.env.BUN_WASM_SYSROOT };
+    return { scratchEntries, exitCode: result.exitCode, stderr: result.stderr.toString(), calls, sysroot, receipt, identities, libc: fixture.env.BUN_WASM_SYSROOT };
   });
 }
 
@@ -76,6 +89,7 @@ function producerCommands(calls: readonly string[]): string[] {
 test("QuickJS producer prepares the selected compiler's locked std before the offline PIC build", async () => {
   const result = await producer(0);
   expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.scratchEntries).toEqual([]);
   expect(result.stderr).toBe("");
   const calls = producerCommands(result.calls);
   const fetch = `cargo fetch --locked --offline --manifest-path ${result.sysroot}/lib/rustlib/src/rust/library/Cargo.toml --target wasm32-wasip1`;
@@ -92,8 +106,16 @@ test("QuickJS producer prepares the selected compiler's locked std before the of
 test("failed pinned std preparation stops before compilation, linking or validation", async () => {
   const result = await producer(23);
   expect(result.exitCode, result.stderr).toBe(23);
+  expect(result.scratchEntries).toEqual([]);
   const fetch = `cargo fetch --locked --offline --manifest-path ${result.sysroot}/lib/rustlib/src/rust/library/Cargo.toml --target wasm32-wasip1`;
   expect(result.calls[result.calls.indexOf(fetch) - 1]).toBe("compiler --print sysroot");
   expect(producerCommands(result.calls)).toEqual([fetch]);
+  expect(result.receipt).toBeUndefined();
+});
+
+test("termination during pinned std preparation removes QuickJS build scratch", async () => {
+  const result = await producer(0, "TERM");
+  expect(result.exitCode, result.stderr).toBe(143);
+  expect(result.scratchEntries).toEqual([]);
   expect(result.receipt).toBeUndefined();
 });

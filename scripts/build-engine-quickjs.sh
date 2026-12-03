@@ -5,12 +5,22 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 source env.sh
-guest_environment=$(bun "$root/scripts/guest-build-receipt.ts" environment)
-eval "$guest_environment"
 out=${QUICKJS_BUILD_DIR:?Set QUICKJS_BUILD_DIR to a lane-private build directory}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 export CARGO_TARGET_DIR="$out/target"
+scratch=''
+trap 'if [[ -n "$scratch" ]]; then rm -rf -- "$scratch"; fi' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Keep receipt inputs in the build directory and give tools a fallback when TMPDIR is unusable.
+scratch=$(mktemp -d "$out/bun-quickjs-build-XXXXXX")
+if [[ ! -d "${TMPDIR:-}" || ! -w "$TMPDIR" || ! -x "$TMPDIR" ]]; then
+  export TMPDIR="$scratch"
+fi
+guest_environment=$(bun "$root/scripts/guest-build-receipt.ts" environment)
+eval "$guest_environment"
 # QUICKJS_PROFILE=shared-group: the opt-in memory-group side (docs/shared-group-profile.md).
 profile=${QUICKJS_PROFILE:-split}
 link_profile=()
@@ -37,9 +47,6 @@ profile_argument=()
 engine_environment=$(bun "$root/scripts/guest-engine-receipt.ts" environment quickjs "${profile_argument[@]}")
 eval "$engine_environment"
 inputs=''
-trap 'if [[ -n "$inputs" ]]; then rm -f -- "$inputs"; fi' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 # QUICKJS_TRANSFER_FAULT=1: a validation side that refuses every allocation from a transfer's
 # first detach on (crates/bunwasm-engine-quickjs/src/transfer_fault.rs). Never a release: like
 # a smoke side it gets no receipt, so no program can be staged from it.
@@ -55,7 +62,7 @@ if [[ -n "$unreceipted" ]]; then
     exit 1
   fi
 else
-  inputs=$(mktemp "$TMPDIR/bun-quickjs-engine-inputs-XXXXXX")
+  inputs="$scratch/inputs.json"
   bun "$root/scripts/guest-engine-receipt.ts" inputs quickjs "${profile_argument[@]}" > "$inputs"
   if [[ -e "$out/engine.wasm" || -e "$out/engine.wasm.engine.json" ]]; then
     bun "$root/scripts/guest-engine-receipt.ts" verify "$out/engine.wasm" "$inputs"
