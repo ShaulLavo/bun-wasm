@@ -382,7 +382,13 @@ async function main(): Promise<boolean> {
               const page = await context.newPage();
               page.on("pageerror", error => pageErrors.push(error.message));
               await navigateTestPage(page, target);
-              await page.waitForFunction(() => (globalThis as any).engineInterruptionResult, undefined, { timeout: benchmark ? 530_000 : functionalPageTimeoutMs });
+              try {
+                await page.waitForFunction(() => (globalThis as any).engineInterruptionResult, undefined, { timeout: benchmark ? 530_000 : functionalPageTimeoutMs });
+              } catch (error) {
+                // A page that never publishes its result still names the case it was running.
+                report.progress = await page.evaluate(() => (globalThis as any).engineInterruptionProgress?.() ?? null, undefined).catch(errorText);
+                throw error;
+              }
               return await page.evaluate(() => (globalThis as any).engineInterruptionResult);
             } finally { await context.close(); }
           };

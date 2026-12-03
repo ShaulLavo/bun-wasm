@@ -125,7 +125,25 @@ function destroy(): Promise<void> {
 }
 addEventListener("pagehide", () => { void destroy(); }, { once: true });
 Object.assign(globalThis, { engineInterruptionHarness: { destroy } });
-const watchdog = setTimeout(() => { watchdogExpired = true; void destroy(); }, new URLSearchParams(location.search).has("benchmark") ? 480_000 : 600_000);
+// The host waits 530 s (benchmark) or 600 s (functional) for a result. The watchdog fires
+// first and publishes every completed outcome, so a hung case is named instead of lost.
+const watchdogMs = new URLSearchParams(location.search).has("benchmark") ? 480_000 : 540_000;
+const teardownBoundMs = 20_000;
+/** WebKit's Error.stack omits the message; keep both. */
+function errorWithStack(error: unknown): string | undefined {
+  if (!error) return undefined;
+  if (!(error instanceof Error)) return String(error);
+  const stack = error.stack ?? "";
+  return stack.includes(error.message) ? stack : `${String(error)}\n${stack}`;
+}
+/** Teardown that never settles is recorded as unsafe instead of withholding the result. */
+async function boundedDestroy(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<boolean>(resolve => { timer = setTimeout(resolve, teardownBoundMs, false); });
+  const settled = await Promise.race([destroy().then(() => true, () => true), expired]);
+  clearTimeout(timer);
+  if (!settled) destroyErrors.push(`owned teardown did not settle within ${teardownBoundMs} ms`);
+}
 async function fixtureRuntime(): Promise<Runtime> {
   if (destroyed) throw new Error("engine interruption harness was destroyed");
   const owner = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
@@ -772,6 +790,26 @@ void (async () => {
   // Busy-guest stops run last, in their own fresh page: a busy guest that ever outlived its
   // proof would spin on in this page's process and starve every case after it.
   const busyPhase = new URLSearchParams(location.search).get("phase") === "busy";
+  let published = false;
+  const publish = (error: unknown) => {
+    if (published) return;
+    published = true;
+    const safe = functional.safe && destroyErrors.length === 0 && activeWorkers.size === 0 && !watchdogExpired;
+    Object.assign(globalThis, { engineInterruptionResult: {
+      ok: !error && functional.ok && safe,
+      artifacts, checks, outcomes: functional.outcomes, benchmarks, functionalComplete,
+      incomplete: !functionalComplete,
+      incompleteReason: functionalComplete ? undefined : "Remaining independent cases were not run after a safety, setup or deadline abort; outcomes retain every completed case.",
+      error: errorWithStack(error),
+      cleanup: { activeWorkers: activeWorkers.size, safe, errors: destroyErrors, watchdogExpired },
+      unsafeCleanup: safe ? undefined : "case execution quiescence or owned resource cleanup is unproved",
+    } });
+  };
+  const watchdog = setTimeout(() => {
+    watchdogExpired = true;
+    const running = currentIdentity ? `${currentIdentity.engine}/${currentIdentity.route}/${currentIdentity.name}` : "no case";
+    void boundedDestroy().then(() => publish(new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}`)));
+  }, watchdogMs);
   try {
     const runEngineMatrix = async () => {
       truth(crossOriginIsolated, "engine interruption requires cross-origin isolation");
@@ -839,16 +877,7 @@ void (async () => {
       await runEngineMatrix();
   } catch (error) { fatalError = error; }
   finally {
-    await destroy(); clearTimeout(watchdog);
-    const safe = functional.safe && destroyErrors.length === 0 && activeWorkers.size === 0 && !watchdogExpired;
-    Object.assign(globalThis, { engineInterruptionResult: {
-      ok: !fatalError && functional.ok && safe,
-      artifacts, checks, outcomes: functional.outcomes, benchmarks, functionalComplete,
-      incomplete: !functionalComplete,
-      incompleteReason: functionalComplete ? undefined : "Remaining independent cases were not run after a safety, setup or deadline abort; outcomes retain every completed case.",
-      error: fatalError instanceof Error ? fatalError.stack : fatalError ? String(fatalError) : undefined,
-      cleanup: { activeWorkers: activeWorkers.size, safe, errors: destroyErrors, watchdogExpired },
-      unsafeCleanup: safe ? undefined : "case execution quiescence or owned resource cleanup is unproved",
-    } });
+    await boundedDestroy(); clearTimeout(watchdog);
+    publish(fatalError);
   }
 })();
