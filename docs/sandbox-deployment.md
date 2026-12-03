@@ -62,10 +62,11 @@ With Cloudflare authentication available to the pinned Wrangler, publish:
 (cd site && bun run deploy)
 ```
 
-This command builds both apps and the pinned shell guests, deploys the existing
-Worker and domain, and waits for the ordinary live URLs to match the local build.
-It checks both template catalogs and engine manifests as well as the page and
-worker files. Run builds through the execution host's normal build scheduler.
+This command builds both apps and the pinned shell guests, deploys the preview
+Worker and then the site Worker, and waits for the ordinary live URLs to match the
+local build. It checks both template catalogs and engine manifests as well as the
+page and worker files, and that a preview host serves this build's preview service
+worker. Run builds through the execution host's normal build scheduler.
 
 The sandbox picker and template payload build use
 `sandbox/src/template-catalog.ts`, which includes every entry from
@@ -122,4 +123,23 @@ To inspect the current deployment or restore a previous version:
 ```sh
 (cd site && bun run wrangler deployments list)
 (cd site && bun run wrangler rollback <previous-version-id>)
+(cd site && bun run wrangler deployments list --config wrangler.preview.jsonc)
+(cd site && bun run wrangler rollback <previous-version-id> --config wrangler.preview.jsonc)
 ```
+
+Roll the two Workers back together when a release changed the preview protocol.
+
+## Preview origins
+
+Each running dev server gets its own origin, `https://<id>-<port>-pv.waffleos.dev/`
+([preview origins](preview-origins.md)). The site sets `BUN_WASM_PREVIEW_ORIGIN`
+itself: `site/build.ts` reads `PREVIEW_DOMAIN` (`waffleos.dev`) from
+`site/wrangler.preview.jsonc` and overwrites any value in the environment, so don't
+export it for a site build. Only the playground and sandbox builds on their own
+(`bun web/build.ts`, `bun sandbox/build.ts`) read it from the environment.
+
+The `bun-wasm-preview` Worker (`site/wrangler.preview.jsonc`) answers every
+`*-pv.waffleos.dev/*` request and accepts frames only from `https://bun.shaulavo.dev`.
+Its route depends on the proxied wildcard record `AAAA *.waffleos.dev 100::`.
+Previews don't use `shaulavo.dev` because `*.shaulavo.dev` is a DNS-only wildcard for
+private Mesh apps.

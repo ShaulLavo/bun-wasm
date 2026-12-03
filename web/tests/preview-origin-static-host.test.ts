@@ -6,7 +6,7 @@ import { OWN_PAGE_ATTRIBUTE, RELAY_INSPECT_QUERY, RELAY_PATH, SW_PATH } from "..
 const HOST = `${"a".repeat(52)}-5173-pv.shaulavo.dev`;
 const config: PreviewOriginHostConfig = {
   domain: "shaulavo.dev",
-  ideOrigins: ["https://bun.shaulavo.dev", "https://sprockt.dev"],
+  ideOrigins: ["https://bun.shaulavo.dev", "https://ide.example.dev"],
   asset: name => `asset:${name}${name === "relay.html" ? ` origins=${IDE_ORIGINS_PLACEHOLDER};` : ""}`,
 };
 const get = (url: string, headers: Record<string, string> = {}, method = "GET") => handlePreviewOriginRequest(new Request(url, { method, headers }), config);
@@ -22,14 +22,14 @@ test("the worker script is served for the whole origin with the allowed IDE orig
   expect(response.headers.get("service-worker-allowed")).toBe("/");
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(response.headers.get("cross-origin-embedder-policy")).toBe("require-corp");
-  expect(await response.text()).toBe('self.__bunwasmPreviewIdeOrigins=["https://bun.shaulavo.dev","https://sprockt.dev"];\nasset:sw.js');
+  expect(await response.text()).toBe('self.__bunwasmPreviewIdeOrigins=["https://bun.shaulavo.dev","https://ide.example.dev"];\nasset:sw.js');
 });
 
 test("the relay page names the IDE origins and only they may frame it", async () => {
   const response = await get(`https://${HOST}${RELAY_PATH}`)!;
-  expect(response.headers.get("content-security-policy")).toBe("frame-ancestors https://bun.shaulavo.dev https://sprockt.dev");
+  expect(response.headers.get("content-security-policy")).toBe("frame-ancestors https://bun.shaulavo.dev https://ide.example.dev");
   expect(response.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
-  expect(await response.text()).toBe('asset:relay.html origins=["https://bun.shaulavo.dev","https://sprockt.dev"];');
+  expect(await response.text()).toBe('asset:relay.html origins=["https://bun.shaulavo.dev","https://ide.example.dev"];');
 });
 
 test("a framed navigation boots the worker, a top-level one is told to use the IDE, and nothing else is answered", async () => {

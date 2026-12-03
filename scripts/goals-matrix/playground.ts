@@ -7,7 +7,7 @@ interface Playground {
   profile: PlaygroundProfile;
   runtime: { dispose(): Promise<void> };
   shell: { running: boolean; lastExit: number; submit(text: string): Promise<void>; input(text: string): void; dispose(): Promise<void>; runtimeSnapshot?(): unknown };
-  previews: { readonly ready: Promise<"ready" | "unsupported" | "failed">; serves(port: number): boolean; url(port: number): string };
+  previews: { readonly ready: Promise<"ready" | "unsupported" | "failed">; serves(port: number): boolean; url(port: number): string; linkFor(url: string): string };
   editor: { open(path: string): Promise<void>; save(): Promise<void>; view: { state: { doc: { toString(): string; length: number } }; dispatch(change: { changes: { from: number; to: number; insert: string } }): void } };
   term: { write(text: string, callback: () => void): void; buffer: { active: { length: number; getLine(index: number): { isWrapped: boolean; translateToString(trim: boolean): string } | undefined } } };
 }
@@ -161,7 +161,9 @@ export async function openPreview(transport: ScopedTransport, timeoutMs: number,
   while (true) {
     const url = await currentPreview(transport, deadline, port);
     let navigation: PreviewAttempt = { status: "pass" };
-    try { await transport.openPreview(url); }
+    // A preview on its own origin opens inside the IDE's wrapper page; a mounted preview opens as itself.
+    const link = await transport.evaluate<string>(`playground.previews.linkFor(${JSON.stringify(url)})`);
+    try { await transport.openPreview(link); }
     catch (error) { navigation = { status: "fail", error }; }
     await transport.useHost();
     const after = await transport.evaluate<ReturnType<typeof listener>>(expression(listener, port));
