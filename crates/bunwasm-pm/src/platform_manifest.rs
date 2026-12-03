@@ -394,32 +394,44 @@ fn sanitize_dist_tarball(meta: &mut Map<String, Value>) -> Result<bool, ()> {
     Ok(true)
 }
 
-/// Checks URL specifiers in the groups upstream installs from a registry release.
-/// `devDependencies` stays in the metadata for `bun pm view` and the credential
-/// scan, but a registry release's dev tooling never decides whether it resolves.
+/// Dependency groups whose URL specifiers decide whether a registry release stays
+/// eligible, and whether a fragment is allowed. Upstream never installs a registry
+/// release's `devDependencies`, so their Git commit refs (`#<commit>`) are fine, but
+/// `bun pm view` prints them, so credential-bearing URLs still drop the release.
+const DEP_URL_FIELDS: [(&str, bool); 4] = [
+    ("dependencies", false),
+    ("optionalDependencies", false),
+    ("peerDependencies", false),
+    ("devDependencies", true),
+];
+
+fn unsupported_dependency_url(value: &str, allow_fragment: bool) -> bool {
+    if !value.starts_with("http://") && !value.starts_with("https://") {
+        return false;
+    }
+    if contains_embedded_npm_auth(value) {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(value) else {
+        return true;
+    };
+    !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || (parsed.fragment().is_some() && !allow_fragment)
+}
+
 fn validate_dependency_urls(meta: &Map<String, Value>) -> Result<(), ()> {
-    const DEP_FIELDS: [&str; 3] = ["dependencies", "optionalDependencies", "peerDependencies"];
-    for field in DEP_FIELDS {
+    for (field, allow_fragment) in DEP_URL_FIELDS {
         let Some(map) = meta.get(field).and_then(Value::as_object) else {
             continue;
         };
-        for value in map.values().filter_map(Value::as_str) {
-            if !value.starts_with("http://") && !value.starts_with("https://") {
-                continue;
-            }
-            if contains_embedded_npm_auth(value) {
-                return Err(());
-            }
-            let Ok(parsed) = url::Url::parse(value) else {
-                return Err(());
-            };
-            if !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.query().is_some()
-                || parsed.fragment().is_some()
-            {
-                return Err(());
-            }
+        if map
+            .values()
+            .filter_map(Value::as_str)
+            .any(|value| unsupported_dependency_url(value, allow_fragment))
+        {
+            return Err(());
         }
     }
     Ok(())
@@ -905,6 +917,8 @@ mod tests {
         for dev_url in [
             "https://packages.example/test262.tgz#fixture-secret",
             "https://packages.example/:_authToken=other/test262.tgz",
+            "https://fixture-user:fixture-password@packages.example/test262.tgz",
+            "https://packages.example/test262.tgz?token=fixture-password",
         ] {
             let raw = serde_json::to_vec(&acorn_import_attributes(dev_url)).unwrap();
             assert!(

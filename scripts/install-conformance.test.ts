@@ -2184,15 +2184,15 @@ async function devDependencyGitUrlsKeepReleasesEligible(target: InstallFixtureTa
 // A manifest cache entry written by an earlier packument adapter generation may lack
 // releases the current adapter keeps. It must be refetched, not revalidated with a 304.
 async function olderAdapterManifestCacheIsRefetched(target: InstallFixtureTarget) {
-  const scratch = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-cache-generation-"));
+  const project = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-cache-generation-"));
   const releases = [packageFixture("cache-generation", "1.0.0"), packageFixture("cache-generation", "1.1.0")];
   let published = 1;
-  const revalidations: (string | undefined)[] = [];
+  const ifNoneMatch: (string | undefined)[] = [];
   const server = createServer((req, res) => {
     const release = releases.find(item => req.url === `/tarballs/${item.manifest.version}.tgz`);
     if (release) return res.end(release.archive);
     if (req.url !== "/cache-generation") return res.writeHead(404).end();
-    revalidations.push(req.headers["if-none-match"]);
+    ifNoneMatch.push(req.headers["if-none-match"]);
     // The registry document is unchanged, so a conditional request gets a 304.
     const headers = { etag: "\"cache-generation\"", "cache-control": "public, max-age=0" };
     if (req.headers["if-none-match"] === headers.etag) return res.writeHead(304, headers).end();
@@ -2204,29 +2204,32 @@ async function olderAdapterManifestCacheIsRefetched(target: InstallFixtureTarget
   await once(server, "listening");
   const registry = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   try {
-    const project = join(scratch, "project");
-    mkdirSync(project);
     writeFileSync(join(project, "package.json"), JSON.stringify({ name: "cache-generation-app", dependencies: { "cache-generation": "^1.0.0" } }));
     await runPm(target, project, ["install"], { NPM_CONFIG_REGISTRY: registry });
     assert.equal(readVersion(join(project, "node_modules/cache-generation/package.json")), "1.0.0");
-    // Stand in for an entry the previous adapter wrote: same bytes, upstream header.
-    const upstreamHeader = "#!/usr/bin/env bun\nbun-npm-manifest-cache-v0.0.8\n";
     const entries = readdirSync(join(project, "cache")).filter(name => name.endsWith(".npm"));
     assert.equal(entries.length, 1, "expected one cached manifest");
-    const entry = readFileSync(join(project, "cache", entries[0]!));
-    entry.write(upstreamHeader, 0, "latin1");
-    writeFileSync(join(project, "cache", entries[0]!), entry);
+    const entryPath = join(project, "cache", entries[0]!);
+    const entry = readFileSync(entryPath);
+    const wasiHeader = "#!/usr/bin/env bun\nbun-npm-manifest-v0.0.8-wasi2\n";
+    assert.equal(entry.subarray(0, wasiHeader.length).toString("latin1"), wasiHeader);
+    // Stand in for an entry an older adapter wrote: same bytes, the header it used.
+    entry.write("#!/usr/bin/env bun\nbun-npm-manifest-cache-v0.0.8\n", 0, "latin1");
+    writeFileSync(entryPath, entry);
 
     published = 2;
     rmSync(join(project, "node_modules"), { recursive: true, force: true });
     rmSync(join(project, "bun.lock"), { force: true });
+    const before = ifNoneMatch.length;
     await runPm(target, project, ["install"], { NPM_CONFIG_REGISTRY: registry });
     assert.equal(readVersion(join(project, "node_modules/cache-generation/package.json")), "1.1.0");
-    assert.equal(revalidations.at(-1), undefined, "older-generation cache entry was revalidated");
+    const requests = ifNoneMatch.slice(before);
+    assert.ok(requests.length > 0, "older-generation cache entry was used without a request");
+    assert.deepEqual(requests.filter(value => value !== undefined), [], "older-generation cache entry was revalidated");
   } finally {
     server.closeAllConnections();
     server.close();
-    rmSync(scratch, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
   }
 }
 
