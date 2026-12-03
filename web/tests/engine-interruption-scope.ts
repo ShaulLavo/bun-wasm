@@ -35,6 +35,9 @@ export interface EngineInterruptionScope {
   drain(child: EngineInterruptionChild): void;
   wait(child: EngineInterruptionChild): number;
   outcome(child: EngineInterruptionChild): Promise<ProcessExit>;
+  /** Revoke the guest's filesystem identity and wait for its open sections to close. Required
+   * before any native stop: a worker killed inside a section leaves runtime.dispose() waiting. */
+  quiesceFilesystem(child: EngineInterruptionChild): Promise<void>;
   kill(child: EngineInterruptionChild, signal: EngineSignal, delivery?: EngineSignalDelivery): Promise<number>;
   dispose(): Promise<void>;
 }
@@ -49,6 +52,7 @@ export async function createRuntimeEngineScope(module: WebAssembly.Module, engin
   const descriptors = new DescriptorTable();
   const identities: FilesystemIdentity[] = [];
   const children = new Map<number, EngineInterruptionChild>();
+  const childFilesystems = new Map<number, FilesystemIdentity>();
   const outcomes = new Map<number, OutcomeWord>();
   let service: ProcessService | undefined;
   let rootPid: number | undefined;
@@ -103,6 +107,7 @@ export async function createRuntimeEngineScope(module: WebAssembly.Module, engin
     const client = new WorkerProcessClient({ transport: root, descriptors, codec,
       prepareSpawn(pid) {
         const filesystemIdentity = createProcessFilesystemIdentity(identity); identities.push(filesystemIdentity);
+        childFilesystems.set(pid, filesystemIdentity);
         pipeRegistry.registerProcess(pid);
         return { cancel: pipeRegistry.collectProcess.bind(pipeRegistry, pid),
           data: { filesystem: filesystemIdentity, pipeRegistry: pipeRegistry.handle() } };
@@ -139,6 +144,10 @@ export async function createRuntimeEngineScope(module: WebAssembly.Module, engin
       drain(_child: EngineInterruptionChild) { if (failure) throw failure; },
       wait(child: EngineInterruptionChild) { return readOutcome(outcomes.get(child.pid)!)?.status ?? -2; },
       async outcome(child: EngineInterruptionChild) { return (await pageService.ready()).waitForExit(client.pid, child.pid); },
+      async quiesceFilesystem(child: EngineInterruptionChild) {
+        const guestFilesystem = childFilesystems.get(child.pid);
+        if (guestFilesystem) await trackCall(`filesystem.quiesce(guest ${child.pid})`, () => filesystem.quiesce(guestFilesystem));
+      },
       async kill(child: EngineInterruptionChild, signal: EngineSignal, delivery: EngineSignalDelivery = "host") {
         if (delivery === "host") return abi.imports.kill!(child.pid, signal);
         if (delivery === "page-killJob") await pageService.killJob(child.jobId, signal);

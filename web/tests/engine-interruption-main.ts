@@ -122,7 +122,8 @@ function destroy(): Promise<void> {
     for (const owned of Array.from(scopes)) {
       try { await owned.dispose(); } catch (error) { destroyErrors.push(String(error)); }
     }
-    try { if (runtime) { const owner = runtime; await trackCall("runtime.dispose (destroy)", () => owner.dispose()); } } catch (error) { destroyErrors.push(String(error)); }
+    const owner = runtime;
+    if (owner) await trackCall("runtime.dispose (destroy)", () => owner.dispose()).catch((error: unknown) => { destroyErrors.push(String(error)); });
     globalThis.Worker = NativeWorker;
   })();
 }
@@ -230,15 +231,12 @@ async function scope(
       context.final ??= captureContext(context.read);
       const children = Array.from(base.children.values());
       const errors: unknown[] = [];
-      // A guest publishes its status before it finishes exiting, and its own cleanup may still
-      // hold filesystem sections. Its "exit" message is Waffle's acknowledgement and reap. A
-      // native stop before that message leaves a section Waffle never sees close, and
-      // runtime.dispose() waits for it forever. Let every settled guest finish exiting first.
+      // A guest publishes its status before it finishes exiting, and a busy or signaled guest
+      // may never post its "exit" acknowledgement at all. Its own cleanup can still hold
+      // filesystem sections. A native stop inside one leaves a section Waffle never sees close,
+      // and runtime.dispose() waits for it forever. Revoke and drain first, as Waffle does.
       for (const child of children) {
-        const worker = guestWorkers.get(child.pid);
-        if (!worker || worker.exitObserved || base.wait(child) === -2) continue;
-        try { await until(() => worker.exitObserved, `guest ${child.pid} exit message after status ${base.wait(child)}`); }
-        catch (error) { errors.push(error); }
+        try { await base.quiesceFilesystem(child); } catch (error) { errors.push(error); }
       }
       for (const child of children) {
         try { guestWorkers.get(child.pid)?.forceTerminate(); } catch (error) { errors.push(error); }
@@ -764,8 +762,8 @@ async function loadCandidate(engine: Engine, name: string, prefix = "/") {
 async function testBrowserPmInstall(browserModule: WebAssembly.Module, pmModule: WebAssembly.Module): Promise<void> {
   const owned = await scope(browserModule, "browser", "legacy", "bun", async () => pmModule);
   try {
-    await owned.filesystem.writeFile("/home/user/package.json", JSON.stringify({ name: "pm-acceptance", dependencies: {} }));
-    await owned.filesystem.flush();
+    await trackCall("filesystem.writeFile(package.json)", () => owned.filesystem.writeFile("/home/user/package.json", JSON.stringify({ name: "pm-acceptance", dependencies: {} })));
+    await trackCall("filesystem.flush", () => owned.filesystem.flush());
     const child = owned.spawnArgs(["bun", "install"]);
     await owned.exit(child, 0);
     const worker = guestWorkers.get(child.pid);
