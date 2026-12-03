@@ -1,17 +1,11 @@
 import { TypedEventTarget } from "@remix-run/component";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import {
-  createRuntime,
-  type FilesystemWatchHandle,
-  type Runtime,
-  type WatchResyncReason,
-} from "waffle";
-import { openIdleWorkspace, storedWorkspaces } from "waffle/workspaces";
-import { FilesystemClient } from "waffle/adapter/host";
+import { createRuntime, type FilesystemWatchBatch, type FilesystemWatchHandle, type Runtime } from "waffle";
 import { memoryGroupPolicy } from "../../web/src/host-memory-policy";
 import { PAGE_INSTALL_ENV } from "../../web/src/install-cache";
 import { clearEarlyStaging } from "../../web/src/install-staging";
+import { clearInstallCache } from "../../web/src/net/install-cache";
 import { parseMemoryProfile, type ProgramMemoryProfile } from "../../web/src/program-profile";
 import { templateProfile } from "../../web/src/playground/program-profile";
 import { installBunSharedObjects } from "../../src/shared-objects";
@@ -25,59 +19,18 @@ import { previewHostEnv, resolvePreviewOriginConfig, type PreviewOriginConfig } 
 import { RootPreviews } from "../../web/src/preview-origin/root-previews";
 import { createPreviewIdentity, readPreviewIdentity } from "../../web/src/preview-origin/workspace-identity";
 import type { Run, RunHooks, RunOptions, RunResult } from "../../web/src/runner";
-import { getVfsDescriptor, UNSAVED_CHANGES_LOST, WORKSPACE_TAKEN_OVER } from "../../web/src/shared-fs";
-import { DEFAULT_QUEUED_DELETION_TIMEOUT_MS, START_FRESH_BUSY, settleQueuedDeletion, startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
+import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy, type PageMode } from "../../web/src/page-mode";
+import { raceAbort, trackUnsettledPromise, withDeadline } from "../../web/src/settle";
+import { START_FRESH_BUSY, startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
 import { errorText, measureStartup } from "../../web/src/startup";
 import { entryAssetUrl } from "../../web/src/entry-assets";
 import { openTerminal } from "../../web/src/terminal-mount";
 import { linkLocalUrls } from "../../web/src/terminal-links";
-import { copy } from "../../web/src/playground/showcase-copy";
-import {
-  acquireLockHandle,
-  acquireWriterClaim,
-  createWorkerIdentityObserver,
-  liveWritersLockName,
-  pageAliveLockName,
-  presenceLockName,
-  probeFilesystemReady,
-  raceAbort,
-  trackUnsettledPromise,
-  verifyWorkerLocksReleased,
-  withDeadline,
-  withWriterClaim,
-  type LockHandle,
-  type PartialWorkerIdentity,
-  type PeerWorkerIdentity,
-  type WorkerIdentityObserver,
-  type WriterClaimHandle,
-} from "../../web/src/workspace-claims";
-import {
-  upgradeReactRouterPreviewMount,
-  withExclusiveLiveWriters,
-  withProvisionBinsLock,
-  withProvisionSeedLock,
-} from "../../web/src/workspace-provision";
-import {
-  coordinatorLocks,
-  DevServerCoordinator,
-  LaunchCancelledError,
-  ResetGenerationMismatchError,
-  ResetInProgressError,
-  type CoordinatorWorkspace,
-  type OwnerBroadcastState,
-  type ResetGateLease,
-  type RetireOptions,
-  type RetireResult,
-} from "./dev-server-coordinator";
 import { Editor } from "./editor";
 import { StartupOutput } from "./startup-output";
 import { fetchTemplateSources, loadTemplate, writeTemplateSources, type TemplateSources } from "./template";
 import { defaultTemplate, selectTemplate, type Template } from "./template-catalog";
-import { isStorageFull, workspaceName } from "./workspace-policy";
-import { restoreSource } from "./workspace-restore";
-import { PreservationRefused } from "./workspace-source";
-import { WorkspaceStorage } from "./workspace-storage";
-import type { EvictionReport } from "./workspace-eviction";
+import { isStorageFull, StorageRecovery, workspaceName } from "./workspace-policy";
 
 type Filesystem = Runtime["filesystem"];
 export type Status = { text: string; kind: "" | "ok" | "error" };
@@ -92,18 +45,33 @@ const PORT = 5173;
 const DEFAULT_ENGINE: Engine = "browser";
 const STOP_WAIT_MS = 30_000;
 
-interface WorkspaceRuntime extends CoordinatorWorkspace {
+interface WorkspaceRuntime {
   readonly runtime: Runtime;
   readonly fs: Filesystem;
   readonly sharedObjects: ReturnType<typeof installBunSharedObjects>;
   readonly browserPrograms: BrowserPrograms;
   readonly moduleScope: Promise<boolean>;
-  readonly workerInstanceId: string;
-  readonly identityReady: Promise<PeerWorkerIdentity> | null;
-  getIdentity(): PeerWorkerIdentity | null;
-  getPartialWorkerIdentity(): PartialWorkerIdentity;
-  disposeIdentityObserver(): void;
   launchInvalidated: boolean;
+}
+
+/** A save made against a template that a Reset has since replaced. */
+class ResetInProgressError extends Error {
+  constructor(message = "Workspace reset is in progress") {
+    super(message);
+    this.name = "ResetInProgressError";
+  }
+}
+
+type RetireResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: "pending-settlement"; readonly pending: Promise<unknown> }
+  | { readonly ok: false; readonly reason: "other" };
+
+interface RetireOptions {
+  readonly mode: "teardown" | "reopen";
+  /** What the terminal says ended a command this retirement stops, such as "resetting the template". */
+  readonly stopReason: string;
+  readonly timeoutMs: number;
 }
 
 interface Server {
@@ -135,7 +103,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   resetting = false;
   navigating = false;
   workspaceInitialized = false;
-  storageNotice = "";
   files: string[] = [];
   serverState: ServerState = { text: "starting dev server…" };
   previewLink = "#";
@@ -148,20 +115,19 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private message: Status = { text: "", kind: "" };
   private started = false;
   private disposed = false;
-  /** A follower tab says once where its dev server's output is. */
-  private followerNoticeShown = false;
   private teardownRequested = false;
   private ownershipLostFlag = false;
   private editorMounted = false;
   private localResetting = false;
-  private attachEnabled = false;
   private runtimeRetiredCleanly = false;
+  private readonly mode: PageMode | "invalid";
 
   private workspace: WorkspaceRuntime | null = null;
   private provisionalReopen: WorkspaceRuntime | null = null;
   private editorInstance: Editor | undefined;
   private termInstance: Terminal | undefined;
-  private storage?: WorkspaceStorage;
+  /** Persistent workspaces retry an operation that ran out of space once the install cache is cleared. */
+  private recovery?: StorageRecovery;
   private storageError = "";
   private startup?: Promise<void>;
   private frame?: HTMLIFrameElement;
@@ -169,7 +135,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private previews!: Previews;
   private previewOrigins: PreviewOriginConfig | null = null;
   private stopFrameReports?: () => void;
-  private coordinator: DevServerCoordinator | null = null;
   private watch: FilesystemWatchHandle | null = null;
   private watchController: AbortController | null = null;
   private readonly watchCallbacks = new Set<Promise<void>>();
@@ -199,21 +164,9 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private serverTiming = { started: 0, visibleStart: 0 };
   private refreshFilesThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Coordination, lifecycle, claim, and teardown tracking.
-  private presenceLock: LockHandle | null = null;
-  private pageAliveLock: LockHandle | null = null;
-  private releaseLiveWriters: (() => void) | null = null;
-  private readonly ownClaimIds = new Set<string>();
-  private devClaimHandle: WriterClaimHandle | null = null;
-  private runtimeUsedForDev = false;
-  private activeDevLaunch: { attemptId: string; workspace: WorkspaceRuntime; revision: number } | null = null;
-  private activeLaunchReservation: { attemptId: string; revision: number } | null = null;
-  private pendingDevClaim: Promise<void> | null = null;
-
+  // Lifecycle and teardown tracking.
   private readonly admittedPageReads = new Set<Promise<void>>();
   private readonly admittedPageWrites = new Set<Promise<void>>();
-  private readonly activePageResetLeases = new Set<ResetGateLease>();
-  private readonly ownGateIdleWaiters = new Set<() => void>();
   private readonly localStartupPhases = new Set<{ controller: AbortController; done: Promise<void> }>();
   private readonly uncommittedProvisions = new Set<{ controller: AbortController; settled: Promise<void> }>();
   private readonly provisioningState = new Map<"base" | "bun", ProvisioningStatus>();
@@ -253,7 +206,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       if (this.server?.helper !== helper) return;
       this.server = null;
       this.setServerState("down", "dev server stopped · press Restart");
-      this.coordinator?.broadcastOwnerState("down", "dev server stopped · press Restart");
     },
   };
 
@@ -267,12 +219,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     const profile = this.params.get("profile");
     this.profile = templateProfile(this.engine, this.project.id, profile === null ? undefined : parseMemoryProfile(profile));
 
-    const mode = this.safeMode();
-    const hasWebLocks = typeof navigator !== "undefined" && Boolean(navigator.locks);
-    const hasBroadcastChannel = typeof BroadcastChannel === "function";
-    this.attachEnabled = mode === "fast" && hasWebLocks && hasBroadcastChannel;
-    const wsName = workspaceName(this.template);
-    const previewRoute = this.attachEnabled ? `ws-${wsName}` : `mem-${this.tabId}`;
+    this.mode = this.safeMode();
+    const previewRoute = this.persistent ? `ws-${workspaceName(this.template)}` : `mem-${this.tabId}`;
     this.previewOrigins = resolvePreviewOriginConfig(location, Reflect.get(globalThis, "__bunwasmPreviewOrigin"));
     this.previews = this.createPreviews(previewRoute);
 
@@ -293,50 +241,45 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       }, location.href, { managePageHide: false, deferBind: true });
     }
     if (!this.previewOrigins) return new Previews({ baseURL: location.href, prefix: "__preview", route });
-    return new RootPreviews({ config: this.previewOrigins, identity: () => this.previewIdentity(), persistCookies: this.attachEnabled });
+    return new RootPreviews({ config: this.previewOrigins, identity: () => this.previewIdentity(), persistCookies: this.persistent });
   }
 
   /**
-   * What this workspace's preview hostnames derive from. A shared workspace keeps it in a file, so
-   * its tabs agree and a recreated workspace starts over; a memory workspace is its own tab.
+   * What this workspace's preview hostnames derive from. A persistent workspace keeps it in a
+   * file, so a reload keeps its origins and a recreated workspace starts over; a memory workspace
+   * is its own tab.
    */
   private previewIdentity(): Promise<string> {
-    if (!this.attachEnabled) return Promise.resolve(`mem-${this.tabId}`);
+    if (!this.persistent) return Promise.resolve(`mem-${this.tabId}`);
     return this.withAdmittedPageOp(async (ws) => {
-      const stored = await readPreviewIdentity(ws.fs, HOME);
-      if (stored) return stored;
-      const identity = ws.getIdentity();
-      if (!identity) throw new Error("Worker identity missing for the preview identity");
-      const claim = await acquireWriterClaim(workspaceName(this.template), identity, this.ownClaimIds);
-      try {
-        return await createPreviewIdentity(ws.fs, HOME);
-      } finally {
-        await claim.release(performance.now() + 1_000).catch(() => {});
-      }
+      return await readPreviewIdentity(ws.fs, HOME) ?? await createPreviewIdentity(ws.fs, HOME);
     }, { write: true });
   }
 
-  private safeMode(): ReturnType<typeof getVfsDescriptor>["mode"] | "invalid" {
-    try { return getVfsDescriptor(this.params.get("mode") ?? "fast").mode; } catch { return "invalid"; }
+  private safeMode(): PageMode | "invalid" {
+    try { return pageMode(this.params); } catch { return "invalid"; }
+  }
+
+  private get persistent(): boolean {
+    return this.mode === "fast";
   }
 
   get term(): Terminal | undefined { return this.termInstance; }
   get editor(): Editor | undefined { return this.editorMounted || this.workspace || this.ownershipLostFlag ? this.editorInstance : undefined; }
 
   get status(): Status {
-    if (this.ownershipLostFlag || this.workspace?.fs.ownershipLost) return { text: `${WORKSPACE_TAKEN_OVER} ${UNSAVED_CHANGES_LOST}`, kind: "error" };
+    if (this.ownershipLostFlag || this.workspace?.fs.ownershipLost) return { text: OWNERSHIP_LOST_MESSAGE, kind: "error" };
     if (this.storageError) return { text: this.storageError, kind: "error" };
     return this.message;
   }
 
-  private isWorkspaceUsable(ws: CoordinatorWorkspace | null): ws is WorkspaceRuntime {
+  private isWorkspaceUsable(ws: WorkspaceRuntime | null): ws is WorkspaceRuntime {
     return (
       ws !== null &&
       !ws.runtime.disposed &&
       !ws.fs.ownershipLost &&
       ws.fs.state.status !== "failed" &&
-      ws.fs.state.status !== "disposed" &&
-      (!this.attachEnabled || ws.getIdentity() !== null)
+      ws.fs.state.status !== "disposed"
     );
   }
 
@@ -370,13 +313,12 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     if (!this.editorInstance) {
       this.editorInstance = new Editor({
         app: APP,
-        readFile: (path, existingLease, signal) => this.readEditorFile(path, existingLease as ResetGateLease | undefined, signal),
-        listFiles: (existingLease, signal) => this.listProjectFiles(existingLease as ResetGateLease | undefined, signal),
+        readFile: (path, signal) => this.readEditorFile(path, signal),
+        listFiles: (signal) => this.listProjectFiles(signal),
         deferListing: () => this.deferListing(),
-        save: (path, text, revision, editResetGen, options) => this.save(path, text, revision, editResetGen, options),
+        save: (path, text, revision) => this.save(path, text, revision),
         checkpoint: (signal) => this.checkpointWorkspace(signal),
-        currentResetGeneration: () => this.coordinator?.currentResetGeneration ?? 0,
-        isResetting: () => this.resetting || this.localResetting || Boolean(this.coordinator?.hasActiveResetIntent()),
+        isResetting: () => this.resetting || this.localResetting,
         changed: () => this.changed(),
       });
     }
@@ -390,7 +332,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       preview: () => this.preview,
       status: () => this.status,
       started: () => this.started,
-      role: () => this.coordinator?.role ?? "local",
       engine: this.engine,
       profile: this.profile,
       template: this.template,
@@ -407,35 +348,19 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   }
 
   private createWorkspaceRuntime(): WorkspaceRuntime {
-    const mode = getVfsDescriptor(this.params.get("mode") ?? "fast").mode;
-    const wsName = workspaceName(this.template);
-    const workerInstanceId = crypto.randomUUID();
-    const pageAlive = pageAliveLockName(wsName, this.tabId);
-
-    let observer: WorkerIdentityObserver | null = null;
     let runtime: Runtime | null = null;
     let sharedObjects: ReturnType<typeof installBunSharedObjects> | null = null;
     let browserPrograms: BrowserPrograms | null = null;
 
     try {
-      if (this.attachEnabled) {
-        observer = createWorkerIdentityObserver(workerInstanceId, this.tabId, pageAlive);
-      }
-      const baseWorkerUrl = entryAssetUrl("./fs-worker.js");
-      const fsWorkerUrl = this.attachEnabled
-        ? new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`)
-        : baseWorkerUrl;
-
-      const filesystem = mode === "memory"
-        ? { mode: "memory" as const, name: wsName }
-        : {
-          mode,
-          name: wsName,
-          ...(this.attachEnabled ? { whenBusy: "attach" as const } : {}),
-        };
       runtime = createRuntime({
-        filesystem,
-        workers: { fs: fsWorkerUrl },
+        filesystem: {
+          storage: pageStorage(pageMode(this.params)),
+          name: workspaceName(this.template),
+          onBusy: "error",
+          workspaceOwnership: { reloadGraceMs: RELOAD_GRACE_MS },
+        },
+        workers: { fs: entryAssetUrl("./fs-worker.js") },
         memoryGroups: memoryGroupPolicy(this.engine, navigator.userAgent),
       });
       sharedObjects = installBunSharedObjects(runtime);
@@ -467,50 +392,35 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
         }
       };
 
-      const moduleScope = registerModuleScope();
-      const capturedObserver = observer;
-      return {
-        runtime: createdRuntime,
-        fs,
-        sharedObjects,
-        browserPrograms,
-        moduleScope,
-        workerInstanceId,
-        identityReady: capturedObserver?.identityReady ?? null,
-        getIdentity: () => capturedObserver?.getIdentity() ?? null,
-        getPartialWorkerIdentity: () => capturedObserver?.getPartialWorkerIdentity() ?? { workerClientId: null, peerAliveLock: null },
-        disposeIdentityObserver: () => { try { capturedObserver?.dispose(); } catch {} },
-        launchInvalidated: false,
-      };
+      return { runtime: createdRuntime, fs, sharedObjects, browserPrograms, moduleScope: registerModuleScope(), launchInvalidated: false };
     } catch (error) {
-      try { observer?.dispose(); } catch {}
       if (runtime === null && sharedObjects === null && browserPrograms === null) {
         if (this.workspace === null && this.provisionalReopen === null && this.unsettledDisposals.size === 0 && this.terminalDisposalFailures.length === 0) {
           this.runtimeRetiredCleanly = true;
         }
-      } else {
-        if (runtime) this.intentionallyDisposedRuntimes.add(runtime);
-        this.runtimeRetiredCleanly = false;
-        const r = runtime;
-        const s = sharedObjects;
-        const b = browserPrograms;
-        const partialCleanup = Promise.allSettled([
-          runCleanup(() => { s?.close(); }),
-          runCleanup(() => r ? r.dispose() : Promise.resolve()),
-          runCleanup(() => b ? b.dispose() : Promise.resolve()),
-        ]).then((results) => {
-          const errs = results
-            .filter((res): res is PromiseRejectedResult => res.status === "rejected")
-            .map((res) => res.reason);
-          if (errs.length > 0) {
-            throw errs.length === 1 ? errs[0] : new AggregateError(errs, "Partial workspace runtime cleanup failed");
-          }
-          if (this.workspace === null && this.provisionalReopen === null && this.terminalDisposalFailures.length === 0) {
-            this.runtimeRetiredCleanly = true;
-          }
-        });
-        this.trackUnsettled(partialCleanup);
+        throw error;
       }
+      if (runtime) this.intentionallyDisposedRuntimes.add(runtime);
+      this.runtimeRetiredCleanly = false;
+      const r = runtime;
+      const s = sharedObjects;
+      const b = browserPrograms;
+      const partialCleanup = Promise.allSettled([
+        runCleanup(() => { s?.close(); }),
+        runCleanup(() => r ? r.dispose() : Promise.resolve()),
+        runCleanup(() => b ? b.dispose() : Promise.resolve()),
+      ]).then((results) => {
+        const errs = results
+          .filter((res): res is PromiseRejectedResult => res.status === "rejected")
+          .map((res) => res.reason);
+        if (errs.length > 0) {
+          throw errs.length === 1 ? errs[0] : new AggregateError(errs, "Partial workspace runtime cleanup failed");
+        }
+        if (this.workspace === null && this.provisionalReopen === null && this.terminalDisposalFailures.length === 0) {
+          this.runtimeRetiredCleanly = true;
+        }
+      });
+      this.trackUnsettled(partialCleanup);
       throw error;
     }
   }
@@ -531,29 +441,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     const settled = new Promise<void>((res) => { resolveSettled = res; });
     const entry = { controller, settled };
     this.uncommittedProvisions.add(entry);
-    const wsName = workspaceName(this.template);
     return (async () => {
       try {
-        if (this.attachEnabled) {
-          const ws = this.workspace;
-          const identity = ws?.getIdentity() ?? null;
-          if (!ws || ws.runtime !== runtime || !identity) {
-            throw new ProvisionAbortedError("Worker identity unavailable");
-          }
-          return await withProvisionBinsLock(
-            wsName,
-            ws.fs,
-            this.ownClaimIds,
-            () => withWriterClaim(
-              wsName,
-              identity,
-              this.ownClaimIds,
-              () => fn(controller.signal),
-              { signal: controller.signal },
-            ),
-            { signal: controller.signal },
-          );
-        }
         return await fn(controller.signal);
       } finally {
         this.uncommittedProvisions.delete(entry);
@@ -563,131 +452,53 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   }
 
   private async withAdmittedPageOp<T>(
-    fn: (ws: WorkspaceRuntime, lease: ResetGateLease | undefined) => Promise<T>,
-    options: { write: boolean; existingLease?: ResetGateLease; signal?: AbortSignal },
+    fn: (ws: WorkspaceRuntime) => Promise<T>,
+    options: { write: boolean; signal?: AbortSignal },
   ): Promise<T> {
     options.signal?.throwIfAborted();
     if (this.disposed || this.teardownRequested) throw new Error("Sandbox is disposed");
     if (options.write && this.localResetting) throw new ResetInProgressError();
-
-    let lease = options.existingLease;
-    let ownsLease = false;
-    if (this.coordinator && !lease) {
-      lease = await this.coordinator.enterResetGate({ forWrite: options.write, signal: options.signal });
-      ownsLease = true;
-      this.activePageResetLeases.add(lease);
+    if (this.runtimeRecycling) {
+      await raceAbort(this.runtimeRecycling.promise, options.signal);
     }
+    options.signal?.throwIfAborted();
+    const ws = this.workspace;
+    if (!ws || this.disposed || this.teardownRequested || ws.runtime.disposed) {
+      throw new Error("Workspace runtime is unavailable");
+    }
+    if (options.write && this.localResetting) throw new ResetInProgressError();
 
+    const set = options.write ? this.admittedPageWrites : this.admittedPageReads;
+    let done!: () => void;
+    const marker = new Promise<void>((res) => { done = res; });
+    set.add(marker);
     try {
-      if (this.runtimeRecycling) {
-        await raceAbort(this.runtimeRecycling.promise, options.signal);
-      }
-      options.signal?.throwIfAborted();
-      const ws = this.workspace;
-      if (!ws || this.disposed || this.teardownRequested || ws.runtime.disposed) {
-        throw new Error("Workspace runtime is unavailable");
-      }
-      if (options.write && this.localResetting) throw new ResetInProgressError();
-
-      const set = options.write ? this.admittedPageWrites : this.admittedPageReads;
-      let done!: () => void;
-      const marker = new Promise<void>((res) => { done = res; });
-      set.add(marker);
-      try {
-        return await fn(ws, lease);
-      } finally {
-        set.delete(marker);
-        done();
-      }
+      return await fn(ws);
     } finally {
-      if (ownsLease && lease) this.releasePageResetLease(lease);
+      set.delete(marker);
+      done();
     }
   }
 
-  private releasePageResetLease(lease: ResetGateLease): void {
-    this.activePageResetLeases.delete(lease);
-    lease.release();
-    if (this.activePageResetLeases.size > 0) return;
-    const waiters = Array.from(this.ownGateIdleWaiters);
-    this.ownGateIdleWaiters.clear();
-    for (const cb of waiters) cb();
-  }
-
-  private waitForOwnResetGateIdle(): Promise<void> {
-    if (this.activePageResetLeases.size === 0) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      this.ownGateIdleWaiters.add(resolve);
-    });
-  }
-
-  private async ensureTmpDir(ws: WorkspaceRuntime, lease: ResetGateLease | undefined, signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted();
-    await this.withAdmittedPageOp(
-      async (liveWs) => {
-        signal?.throwIfAborted();
-        if (this.attachEnabled) {
-          const identity = liveWs.getIdentity();
-          if (!identity) throw new Error("Worker identity missing for ensureTmpDir");
-          // Cancelable ONLY before acquiring claim / dispatching write; once dispatched, hold claim + lease until settled!
-          const claim = await acquireWriterClaim(workspaceName(this.template), identity, this.ownClaimIds, { signal });
-          try {
-            await liveWs.fs.mkdirp("/tmp");
-            await liveWs.fs.flush();
-          } finally {
-            await claim.release(performance.now() + 1_000).catch(() => {});
-          }
-        } else {
-          await liveWs.fs.mkdirp("/tmp");
-          await liveWs.fs.flush();
-        }
-      },
-      { write: true, existingLease: lease, signal },
-    );
-  }
-
-  private async readEditorFile(
-    relPath: string,
-    existingLease?: ResetGateLease,
-    signal?: AbortSignal,
-  ): Promise<{ text: string | null; resetGeneration: number }> {
-    return this.withAdmittedPageOp(
-      async (ws, lease) => {
-        const gen = lease?.resetGeneration ?? this.coordinator?.currentResetGeneration ?? 0;
-        const absPath = abs(relPath);
-        if (signal) {
-          signal.throwIfAborted();
-          const client = new FilesystemClient(ws.fs.fork());
-          const onAbort = () => { try { client.dispose(); } catch {} };
-          signal.addEventListener("abort", onAbort, { once: true });
-          try {
-            signal.throwIfAborted();
-            const data = await client.asyncCall("readFile", [absPath]);
-            signal.throwIfAborted();
-            return { text: data ? decode(data) : null, resetGeneration: gen };
-          } finally {
-            signal.removeEventListener("abort", onAbort);
-            try { client.dispose(); } catch {}
-          }
-        }
-        const data = await ws.fs.readFile(absPath);
-        return { text: data ? decode(data) : null, resetGeneration: gen };
-      },
-      { write: false, existingLease, signal },
-    );
-  }
-
-  private async listProjectFiles(existingLease?: ResetGateLease, signal?: AbortSignal): Promise<string[]> {
+  private async readEditorFile(relPath: string, signal?: AbortSignal): Promise<string | null> {
     return this.withAdmittedPageOp(
       async (ws) => {
-        if (signal) {
-          signal.throwIfAborted();
-          const paths = await raceAbort(ws.fs.listFiles(APP), signal);
-          signal.throwIfAborted();
-          return paths.map(rel).filter((p) => !p.split("/").some((part) => part.startsWith(".")));
-        }
-        return (await ws.fs.listFiles(APP)).map(rel).filter((p) => !p.split("/").some((part) => part.startsWith(".")));
+        const data = await raceAbort(ws.fs.readFile(abs(relPath)), signal);
+        signal?.throwIfAborted();
+        return data ? decode(data) : null;
       },
-      { write: false, existingLease, signal },
+      { write: false, signal },
+    );
+  }
+
+  private async listProjectFiles(signal?: AbortSignal): Promise<string[]> {
+    return this.withAdmittedPageOp(
+      async (ws) => {
+        const paths = await raceAbort(ws.fs.listFiles(APP), signal);
+        signal?.throwIfAborted();
+        return paths.map(rel).filter((p) => !p.split("/").some((part) => part.startsWith(".")));
+      },
+      { write: false, signal },
     );
   }
 
@@ -706,15 +517,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.refreshFilesThrottleTimer = null;
   }
 
-  private rotateWatchEpoch(): AbortSignal {
-    this.workspaceEpoch++;
-    this.clearRefreshFilesThrottle();
-    this.watchController?.abort();
-    const controller = new AbortController();
-    this.watchController = controller;
-    return controller.signal;
-  }
-
   private trackWatchCallback(work: Promise<void>): Promise<void> {
     this.watchCallbacks.add(work);
     return work.finally(() => {
@@ -729,7 +531,10 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.watchController = null;
     if (watch && this.watch === watch) this.watch = null;
     const pending: Promise<unknown>[] = Array.from(this.watchCallbacks);
-    if (watch) pending.push(watch.dispose().catch(() => {}));
+    if (watch) {
+      watch.close();
+      pending.push(watch.closed);
+    }
     if (pending.length === 0) return Promise.resolve();
     const disposal = Promise.allSettled(pending).then(() => {});
     this.watchDisposals.add(disposal);
@@ -739,41 +544,33 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     return disposal;
   }
 
+  /** Keeps the file tree and open editor buffers in step with writes guests make under the app. */
   private startWorkspaceWatcher(ws: WorkspaceRuntime): FilesystemWatchHandle {
     void this.stopWatch(this.watch);
     const controller = new AbortController();
     this.watchController = controller;
-    const watch = ws.fs.watch(APP, {
+    const watch: FilesystemWatchHandle = ws.fs.watch(APP, {
       recursive: true,
-      onEvents: (events) => {
-        if (this.watch !== watch) return;
-        const epoch = this.workspaceEpoch;
+      onBatch: (batch) => {
+        if (this.watch !== watch || batch.kind === "closed") return;
         const signal = this.watchController?.signal;
         if (!signal || signal.aborted) return;
-        return this.trackWatchCallback(
-          this.handleWatchedPaths(
-            Array.from(new Set(events.map((event) => event.name))),
-            epoch,
-            signal,
-          ),
-        );
-      },
-      onResync: (reason) => {
-        if (this.watch !== watch) return;
-        const epoch = this.workspaceEpoch;
-        const signal = this.watchController?.signal;
-        if (!signal || signal.aborted) return;
-        return this.trackWatchCallback(this.handleWatchReconcile(reason, epoch, signal));
+        void this.trackWatchCallback(this.handleWatchBatch(batch, this.workspaceEpoch, signal)).catch(this.report);
       },
       onError: (error) => {
-        if (!this.disposed && !this.teardownRequested && !ws.fs.ownershipLost) this.report(error);
-      },
-      onTerminal: (error) => {
         if (!this.disposed && !this.teardownRequested && !ws.fs.ownershipLost) this.report(error);
       },
     });
     this.watch = watch;
     return watch;
+  }
+
+  /** A batch naming every changed path syncs those paths; an overflow or an unnamed event rereads all. */
+  private handleWatchBatch(batch: FilesystemWatchBatch, epoch: number, signal: AbortSignal): Promise<void> {
+    const names = batch.events.map((event) => event.name);
+    if (batch.kind === "overflow" || names.includes(null)) return this.handleWatchReconcile("overflow", epoch, signal);
+    const paths = Array.from(new Set(names.filter((name): name is string => name !== null)));
+    return this.handleWatchedPaths(paths, epoch, signal);
   }
 
   private async handleWatchedPaths(
@@ -786,8 +583,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       signal?.aborted ||
       epoch !== this.workspaceEpoch ||
       this.resetting ||
-      this.localResetting ||
-      this.coordinator?.hasActiveResetIntent()
+      this.localResetting
     ) {
       return;
     }
@@ -795,7 +591,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       (p) => !p.startsWith("node_modules/") && !p.split("/").some((part) => part.startsWith(".")),
     );
     if (meaningful.length === 0) return;
-    await this.editorInstance?.syncPaths(meaningful, undefined, signal).catch(() => {});
+    await this.editorInstance?.syncPaths(meaningful, signal).catch(() => {});
     if (this.disposed || signal?.aborted || epoch !== this.workspaceEpoch) return;
     if (this.refreshFilesThrottleTimer !== null) return;
     this.refreshFilesThrottleTimer = setTimeout(() => {
@@ -830,7 +626,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   /** A command is installing or starting, a successful install is handing off to dev, a reset is
    * replacing the workspace, or a retirement has none usable yet. */
   private listingBlocked(): boolean {
-    if (this.resetting || this.localResetting || this.coordinator?.hasActiveResetIntent()) return true;
+    if (this.resetting || this.localResetting) return true;
     if (this.runtimeRecycling !== null || !this.isWorkspaceUsable(this.workspace)) return true;
     if (this.devHandoffRevision !== null && this.devHandoffRevision === this.serverRevision) return true;
     return this.run !== null && this.restartableRun() === null;
@@ -867,40 +663,20 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     void this.editorInstance?.chooseFallbackFile().catch(retryIfBlocked);
   }
 
+  /** Rereads the file list and every open buffer after a watch overflow or a retirement that kept the workspace. */
   private async handleWatchReconcile(
-    reason: WatchResyncReason | "ui-reconcile",
+    reason: "overflow" | "ui-reconcile",
     epoch = this.workspaceEpoch,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (
-      this.disposed ||
-      signal?.aborted ||
-      epoch !== this.workspaceEpoch ||
-      this.resetting ||
-      this.localResetting ||
-      this.coordinator?.hasActiveResetIntent()
-    ) {
-      return;
-    }
-    // Captured before any await: only this serving run may be restarted, never a later one.
-    const target = reason === "ui-reconcile" ? null : this.restartableRun();
-    if (reason === "ui-reconcile") await this.performRefreshFiles(undefined, signal).catch(() => {});
+    if (this.disposed || signal?.aborted || epoch !== this.workspaceEpoch || this.resetting || this.localResetting) return;
+    if (reason === "ui-reconcile") await this.performRefreshFiles(signal).catch(() => {});
     else await this.refreshFiles(signal).catch(() => {});
     if (this.disposed || signal?.aborted || epoch !== this.workspaceEpoch) return;
-    await this.editorInstance?.syncFromFs(undefined, signal).catch(() => {});
+    await this.editorInstance?.syncFromFs(signal).catch(() => {});
     if (this.disposed || signal?.aborted || epoch !== this.workspaceEpoch) return;
-    if (reason === "ui-reconcile") {
-      if (this.serverState.state === "starting" && !this.run) {
-        this.setServerState("down", "dev server stopped · press Restart");
-      }
-      return;
-    }
-    if (!target || this.run !== target || reason === "ancestor-changed") return;
-    const stillWanted = () => this.run === target;
-    if (this.coordinator && this.coordinator.role === "owner") {
-      void this.coordinator.restartOwnedDevServer(stillWanted);
-    } else if (!this.coordinator) {
-      void this.startLocalDevServer().catch(this.report);
+    if (reason === "ui-reconcile" && this.serverState.state === "starting" && !this.run) {
+      this.setServerState("down", "dev server stopped · press Restart");
     }
   }
 
@@ -911,8 +687,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       addEventListener("pagehide", this.pagehideHandler);
     }
     try {
-      const mode = getVfsDescriptor(this.params.get("mode") ?? "fast").mode;
-      if (mode === "fast") {
+      if (pageMode(this.params) === "fast") {
         this.ensurePageUI();
         this.launchPersistent();
         return;
@@ -951,20 +726,13 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       if (controller.signal.aborted || this.disposed) return;
       if (this.workspace?.fs.ownershipLost) {
         this.fail("startup", error);
-      } else {
-        this.failure = "storage";
-        this.unreadable = !this.started && unreadableWorkspace(error, this.workspace?.fs.state);
-        const action = this.canReloadStartup() ? "Retry reloads this page." : "Keep this page open and retry.";
-        this.storageError = this.unreadable
-          ? `This browser's saved copy of the workspace cannot be opened. Start fresh deletes it and opens the template again. ${errorText(error)}`
-          : `Browser storage could not be opened or saved. Your workspace was kept. ${action} ${errorText(error)}`;
-        if (!this.started || !this.server) {
-          this.serverState = {
-            state: "down",
-            text: this.unreadable ? "saved workspace unreadable · press Start fresh" : "storage unavailable · press Retry",
-          };
-        }
+      } else if (workspaceBusy(error) || workspaceBusy(this.workspace?.fs.state.error)) {
+        this.failure = "startup";
+        this.storageError = WORKSPACE_BUSY_MESSAGE;
+        this.serverState = { state: "down", text: "workspace open in another tab · press Reload" };
         this.changed();
+      } else {
+        this.persistentStartupFailed(error);
       }
       this.term?.write(`\x1b[31m${String(error)}\x1b[0m\r\n`);
     }).finally(() => {
@@ -975,194 +743,25 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.provisionalBoot = { controller, promise: pending };
   }
 
-  private initCoordinator(): DevServerCoordinator {
-    if (this.coordinator) return this.coordinator;
-    const scope = workspaceName(this.template);
-    const coordinator = new DevServerCoordinator({
-      scope,
-      tabId: this.tabId,
-      engine: this.engine,
-      ownClaimIds: this.ownClaimIds,
-      stopWaitMs: STOP_WAIT_MS,
-      getWorkspace: () => this.workspace,
-      isWorkspaceUsable: (ws) => this.isWorkspaceUsable(ws),
-      isDisposed: () => this.disposed,
-      isTeardownRequested: () => this.teardownRequested,
-      hasActiveDevLaunchForCurrentWorkspace: () =>
-        this.activeDevLaunch !== null &&
-        this.workspace !== null &&
-        this.activeDevLaunch.workspace === this.workspace &&
-        this.activeDevLaunch.revision === this.serverRevision &&
-        this.devClaimHandle !== null &&
-        this.runtimeUsedForDev,
-      getActiveDevWorkspace: () =>
-        this.activeDevLaunch?.workspace ?? (this.devClaimHandle !== null || this.runtimeUsedForDev ? this.workspace : null),
-      hasDevState: () => this.runtimeUsedForDev || this.devClaimHandle !== null || this.run !== null,
-      hasRollbackFailure: () => this.hasRollbackFailure(),
-      hasTerminalDisposalFailures: () => this.terminalDisposalFailures.length > 0,
-      hasUnsettledDisposals: () => this.unsettledDisposals.size > 0,
-      hasProvisionalReopen: () => this.provisionalReopen !== null,
-      hasPendingDevClaim: () => this.pendingDevClaim !== null,
-      hasActiveLaunchReservation: () => this.activeLaunchReservation !== null,
-      hasUncommittedProvisions: () => this.uncommittedProvisions.size > 0,
-      hasLifecycleTransition: () => this.lifecycleTransition !== null,
-      joinPendingDevClaim: (sig) => this.pendingDevClaim ? raceAbort(this.pendingDevClaim.catch(() => {}), sig) : Promise.resolve(),
-      joinUncommittedProvisions: (sig) =>
-        this.uncommittedProvisions.size > 0
-          ? raceAbort(Promise.allSettled(Array.from(this.uncommittedProvisions, (p) => p.settled)).then(() => {}), sig)
-          : Promise.resolve(),
-      joinLifecycleTransition: (sig) =>
-        this.lifecycleTransition ? raceAbort(this.lifecycleTransition.catch(() => {}), sig) : Promise.resolve(),
-      waitForOwnResetGateIdle: () => this.waitForOwnResetGateIdle(),
-      retireRuntime: (opts) => this.retireRuntime(opts),
-      launchDevServerAdmission: (attemptId, sig, onCommit) => this.launchDevServerAdmission(attemptId, sig, onCommit),
-      repairBaseProgramsIfNeeded: async (sig) => {
-        if (this.workspace && this.provisioningState.get("base") === "rollback-failed" && !this.run) {
-          await raceAbort(this.workspace.browserPrograms.ready(), sig);
-        }
-      },
-      clearOwnedPreview: () => {
-        if (this.server?.helper && this.server.token) {
-          this.previews.unregisterListener(this.server.port, this.server.token);
-        }
-        this.server = null;
-        this.preview = null;
-      },
-      getCurrentOwnerState: () => {
-        if (!this.serverState.state) return null;
-        return {
-          state: this.serverState.state,
-          text: this.serverState.text,
-          port: this.server?.port,
-          url: this.serverState.url,
-        };
-      },
-      readResetState: () => this.storage ? this.storage.readResetState() : Promise.resolve({ resetGeneration: 0, resetInProgress: false }),
-      beginResetTransaction: () => this.storage ? this.storage.beginResetTransaction() : Promise.resolve(0),
-      completeResetTransaction: () => this.storage ? this.storage.completeResetTransaction() : Promise.resolve(),
-      fetchTemplateSources: (sig) => fetchTemplateSources(this.project.file, { signal: sig }),
-      recoverInterruptedResetMutation: async (ws, sig, beforeFirstMutation) => {
-        if (this.storage) {
-          await restoreSource(ws.fs, this.storage.index, this.template, {
-            signal: sig,
-            beforeFirstMutation,
-            createClient: (f) => new FilesystemClient(f.fork()),
-          });
-        }
-        const files = await fetchTemplateSources(this.project.file, { signal: sig });
-        await writeTemplateSources(ws.fs, APP, files, true, { beforeFirstMutation });
-      },
-      runCoordinatedResetMutation: async (ws, files) => {
-        const replace = async () => {
-          await ws.fs.mkdirp("/tmp");
-          await writeTemplateSources(ws.fs, APP, files, true);
-        };
-        if (this.storage) await this.storage.reset(replace);
-        else await replace();
-      },
-      trackDurableWrite: (fn) => this.trackDurableWrite(fn),
-      ensureTmpDir: (ws, lease, sig) => this.ensureTmpDir(ws as WorkspaceRuntime, lease, sig),
-      onWatchRebind: async (opts) => {
-        if (this.disposed || this.teardownRequested) return;
-        const previousCallbacks = Array.from(this.watchCallbacks);
-        this.rotateWatchEpoch();
-        if (this.watch) {
-          const drain = Promise.allSettled(previousCallbacks);
-          try {
-            await this.watch.rebind(opts);
-          } finally {
-            await drain;
-          }
-          return;
-        }
-        if (previousCallbacks.length > 0) await Promise.allSettled(previousCallbacks);
-        const ws = this.workspace;
-        if (!ws || ws.runtime.disposed || ws.fs.ownershipLost) return;
-        const fresh = this.startWorkspaceWatcher(ws);
-        await raceAbort(fresh.ready, opts?.signal);
-        if (opts?.reconcile && !opts.signal?.aborted && !this.disposed && !this.teardownRequested) {
-          await this.handleWatchReconcile("reconnected", this.workspaceEpoch);
-        }
-      },
-      onWatchAbort: () => {
-        void this.stopWatch(this.watch);
-      },
-      onRefreshAndSync: async (lease, sig) => {
-        await this.performRefreshFiles(lease, sig);
-        await this.editorInstance?.syncFromFs(lease, sig);
-      },
-      onEditorSuspendAutosave: () => { this.editorInstance?.suspendAutosaveForReset(); },
-      onEditorResumeAfterReset: () => { this.editorInstance?.resumeAfterReset(); },
-      onEditorDiscard: () => { this.editorInstance?.discard(); },
-      onResetCommittedReload: () => { location.reload(); },
-      onObservedOwnerState: (state) => this.handleObservedOwnerState(state),
-      onObservedOwnerStopping: () => {
-        this.preview = null;
-        this.server = null;
-        this.setServerState("starting", "switching dev server owner…");
-      },
-      onFrozenOwnerDetected: () => {
-        this.preview = null;
-        this.server = null;
-        this.setServerState("down", "dev server tab paused · waiting for it to resume or close");
-        this.setStatus("shared workspace live · dev server tab is paused (edits still sync)");
-      },
-      onRoleChange: () => { this.changed(); },
-      onReport: (msg, err) => {
-        if (err) this.report(err);
-        else this.setStatus(msg, "error");
-      },
-    });
-    this.coordinator = coordinator;
-    return coordinator;
-  }
-
-  private async openIdleForStorage(name: string, signal?: AbortSignal) {
-    const opened = await openIdleWorkspace({ mode: "fast", name }, { signal });
-    if (opened === "busy" || opened === "missing") return opened;
-    if (opened === "exists") throw new Error(`Unexpected exists status opening idle workspace ${name}`);
-    if (opened.status === "unreadable") throw opened.error;
-    let evictionQueued = false;
-    const evict = async () => {
-      const removed = await opened.evict();
-      if (typeof removed !== "object") return;
-      evictionQueued = true;
-      const outcome = await settleQueuedDeletion(removed.settled, DEFAULT_QUEUED_DELETION_TIMEOUT_MS, signal);
-      if (outcome === "busy") {
-        throw new Error("Workspace deletion is queued while another connection holds it open");
-      }
-      evictionQueued = false;
-    };
-    return {
-      walk: (path: string, options?: Parameters<typeof opened.walk>[1]) => opened.walk(path, options),
-      readFile: (path: string, options?: Parameters<typeof opened.readFile>[1]) => opened.readFile(path, options),
-      close: () => (evictionQueued ? Promise.resolve() : opened.close()),
-      delete: evict,
-    };
+  private persistentStartupFailed(error: unknown): void {
+    this.failure = "storage";
+    this.unreadable = !this.started && unreadableWorkspace(error, this.workspace?.fs.state);
+    const action = this.canReloadStartup() ? "Retry reloads this page." : "Keep this page open and retry.";
+    this.storageError = this.unreadable
+      ? `This browser's saved copy of the workspace cannot be opened. Start fresh deletes it and opens the template again. ${errorText(error)}`
+      : `Browser storage could not be opened or saved. Your workspace was kept. ${action} ${errorText(error)}`;
+    if (!this.started || !this.server) {
+      this.serverState = {
+        state: "down",
+        text: this.unreadable ? "saved workspace unreadable · press Start fresh" : "storage unavailable · press Retry",
+      };
+    }
+    this.changed();
   }
 
   private async startPersistent(signal: AbortSignal): Promise<void> {
     const engine = this.wasm ? Promise.resolve() : this.loadEngine();
-    this.setStatus("checking stored projects…");
-    this.storage ??= await WorkspaceStorage.open({
-      stored: () => storedWorkspaces("fast"),
-      openIdle: (name, sig) => this.openIdleForStorage(name, sig),
-    }, this.template, report => this.storageResult(report));
-    stage("storage-open");
-    await this.storage.prepare();
-    stage("storage-prepared");
-
-    if (this.attachEnabled) {
-      const wsName = workspaceName(this.template);
-      if (!this.presenceLock) {
-        this.presenceLock = await acquireLockHandle(presenceLockName(wsName), { mode: "shared", signal });
-      }
-      if (!this.pageAliveLock) {
-        this.pageAliveLock = await acquireLockHandle(pageAliveLockName(wsName, this.tabId), { mode: "exclusive", signal });
-      }
-      this.initCoordinator();
-    }
-
+    this.recovery ??= new StorageRecovery(async () => { await clearInstallCache(); });
     if (!this.workspace) {
       this.workspace = this.createWorkspaceRuntime();
       this.editorMounted = true;
@@ -1171,16 +770,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     }
     this.changed();
     await this.boot(signal, engine);
-  }
-
-  private storageResult(report: EvictionReport): void {
-    this.storageNotice = report.kept.map(item => {
-      const label = item.template === this.project.id ? this.project.label : item.template;
-      const reason = item.error instanceof DOMException ? `${item.error.name}${item.error.message ? `: ${item.error.message}` : ""}` : errorText(item.error);
-      return `${label}: ${reason}`;
-    }).join("; ");
-    if (this.storageNotice) this.storageNotice = `Some idle installs were kept. ${this.storageNotice}`;
-    this.changed();
   }
 
   openTerminal(term: Terminal, node: HTMLElement, signal: AbortSignal): void {
@@ -1197,7 +786,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     if (!this.workspace || this.disposed || signal?.aborted) return;
     if (this.deferListing()) return;
     try {
-      await this.performRefreshFiles(undefined, signal);
+      await this.performRefreshFiles(signal);
     } catch (error) {
       if (!this.disposed && !signal?.aborted && (this.listingBlocked() || error instanceof ResetInProgressError)) {
         this.listingDeferred = true;
@@ -1208,10 +797,10 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     }
   }
 
-  private async performRefreshFiles(existingLease?: ResetGateLease, signal?: AbortSignal): Promise<void> {
+  private async performRefreshFiles(signal?: AbortSignal): Promise<void> {
     if (!this.workspace || this.disposed) return;
     const revision = ++this.filesRevision;
-    const paths = await this.listProjectFiles(existingLease, signal);
+    const paths = await this.listProjectFiles(signal);
     if (revision !== this.filesRevision || signal?.aborted || this.disposed) return;
     this.files = paths;
     this.changed();
@@ -1255,22 +844,15 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       }
       this.failure = undefined;
       if (!this.started) this.serverState = { state: "starting", text: "starting…" };
-      if (!this.started && getVfsDescriptor(this.params.get("mode") ?? "fast").mode === "fast") this.launchPersistent();
+      if (!this.started && this.persistent) this.launchPersistent();
       else if (!this.started) this.startWorkspace();
-      else if (this.coordinator) void this.coordinator.requestRestartOrHandover();
       else void this.startLocalDevServer().catch(this.report);
       return;
     }
     if (this.failure) { location.reload(); return; }
     if (!this.started || this.resetting || this.localResetting) return;
     this.term?.write("\r\n");
-    if (this.coordinator) {
-      void this.coordinator.requestRestartOrHandover().then((res) => {
-        if (!res.ok && res.error) this.setStatus(res.error, "error");
-      });
-    } else {
-      void this.startLocalDevServer().catch(this.report);
-    }
+    void this.startLocalDevServer().catch(this.report);
   }
 
   private canReloadStartup(): boolean {
@@ -1298,20 +880,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
 
   async reset(): Promise<void> {
     if (this.disposed || this.teardownRequested) return;
-    if (this.coordinator) {
-      if (this.resetting) return;
-      this.resetting = true;
-      this.changed();
-      try {
-        await this.coordinator.resetWorkspace();
-      } finally {
-        this.resetting = false;
-        this.changed();
-      }
-      return;
-    }
-
-    // Local uncoordinated Reset template (mode=memory OR single-tab persistent fallback).
     if (!this.workspace || this.resetting || this.localResetting) return;
     this.localResetting = true;
     this.resetting = true;
@@ -1361,14 +929,10 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       if (this.disposed || this.teardownRequested || !this.workspace) return;
       const ws = this.workspace;
       try {
-        await this.trackDurableWrite(async () => {
-          const replace = async () => {
-            await ws.fs.mkdirp("/tmp");
-            await writeTemplateSources(ws.fs, APP, files, true);
-          };
-          if (this.storage) await this.storage.reset(replace);
-          else await replace();
-        });
+        await this.trackDurableWrite(() => this.retryStorage(async () => {
+          await ws.fs.mkdirp("/tmp");
+          await writeTemplateSources(ws.fs, APP, files, true);
+        }));
       } catch (error) {
         if (this.disposed || this.teardownRequested) return;
         this.editorInstance?.invalidatePendingLoads();
@@ -1386,10 +950,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
 
       if (this.disposed || this.teardownRequested) return;
       this.editorInstance?.discard();
-      if (this.storage) {
-        location.reload();
-        return;
-      }
       this.localResetting = false;
       this.resetting = false;
       this.editorInstance?.resumeAfterReset();
@@ -1405,7 +965,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   }
 
   readonly report = (error: unknown): void => {
-    if (isStorageFull(error) || error instanceof PreservationRefused) {
+    if (isStorageFull(error)) {
       this.failure = "storage";
       this.storageError = `Browser storage could not be saved. Keep this page open and copy any unsaved text. No active project was removed. ${errorText(error)}`;
     }
@@ -1438,7 +998,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       this.serverState = {
         state: "down",
         text: lost
-          ? "workspace open in another tab · press Reload"
+          ? "this tab lost the workspace · press Reload"
           : "startup failed · press Reload",
       };
     }
@@ -1458,44 +1018,25 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     const ws = this.workspace;
     if (!ws) throw new Error("Workspace runtime not constructed");
 
-    if (this.attachEnabled && ws.identityReady) {
-      await Promise.all([
-        raceAbort(ws.identityReady, signal),
-        probeFilesystemReady(ws.fs, signal),
-      ]);
-      signal.throwIfAborted();
-    }
-
     if (!this.server) this.setServerState("starting", "loading…");
     if (!globalThis.crossOriginIsolated) {
       this.setStatus("this page is not cross-origin isolated: the dev server can't serve previews", "error");
     }
 
-    if (this.attachEnabled && this.coordinator) {
-      await this.bootAttached(signal, engine);
-      return;
-    }
-
-    // Uncoordinated local boot (mode=memory OR single-tab persistent fallback).
     await this.retryStorage(() => ws.fs.mkdirp("/tmp"));
     await this.retryStorage(() => clearEarlyStaging(ws.fs));
     stage("filesystem-open");
-    const seed = () => loadTemplate(ws.fs, APP, this.project.file, false, { signal }).then(() => {});
-    const initialize = this.storage ? () => this.storage!.initialize(ws.fs, seed, { signal }) : seed;
     await Promise.all([
-      this.retryStorage(async () => {
-        await initialize();
-        await upgradeReactRouterPreviewMount(ws.fs, APP);
-      }).then(() => stage("workspace-ready")),
+      this.retryStorage(() => loadTemplate(ws.fs, APP, this.project.file, false, { signal })).then(() => stage("workspace-ready")),
       engine,
     ]);
     this.storageError = "";
     if (this.resetting || this.disposed || signal.aborted) return;
-    await this.performRefreshFiles(undefined, signal);
+    this.startWorkspaceWatcher(ws);
+    await this.performRefreshFiles(signal);
     const startFile = this.project.editorFile;
     await this.editorInstance!.open(
       (await ws.fs.lookup(abs(startFile))) ? startFile : ((await ws.fs.listFiles(APP)).map(rel)[0] ?? startFile),
-      undefined,
       signal,
     );
     stage("editor-open");
@@ -1508,12 +1049,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     await this.startLocalDevServer();
   }
 
-  private disposeWorkspaceBundle(
-    target: WorkspaceRuntime,
-    options: { releaseDevClaim: boolean; rollbackFailed: boolean },
-  ): Promise<void> {
+  private disposeWorkspaceBundle(target: WorkspaceRuntime, options: { rollbackFailed: boolean }): Promise<void> {
     this.intentionallyDisposedRuntimes.add(target.runtime);
-    target.disposeIdentityObserver();
     const p0 = runCleanup(() => { target.sharedObjects.close(); });
     const p1 = runCleanup(() => target.runtime.dispose());
     const p2 = runCleanup(() => target.browserPrograms.dispose());
@@ -1528,12 +1065,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
         this.runtimeRetiredCleanly = false;
         return;
       }
-      if (options.releaseDevClaim) {
-        const handle = this.devClaimHandle;
-        this.devClaimHandle = null;
-        await handle?.release(performance.now() + STOP_WAIT_MS);
-        this.runtimeUsedForDev = false;
-      }
       if (this.workspace === null && this.provisionalReopen === null && this.terminalDisposalFailures.length === 0) {
         this.runtimeRetiredCleanly = true;
       }
@@ -1541,182 +1072,27 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     return this.trackUnsettled(bundle);
   }
 
-  private async bootAttached(signal: AbortSignal, engine: Promise<void>): Promise<void> {
-    const coordinator = this.coordinator!;
-    const wsName = workspaceName(this.template);
-    while (true) {
-      signal.throwIfAborted();
-      let bootLease: ResetGateLease | null = null;
-      let provLiveWriters: LockHandle | null = null;
-      let provWatch: FilesystemWatchHandle | null = null;
-      try {
-        bootLease = await coordinator.enterResetGate({ signal });
-        const liveWs = this.workspace!;
-        const identity = liveWs.getIdentity()!;
-        await withProvisionSeedLock(
-          wsName,
-          liveWs.fs,
-          this.ownClaimIds,
-          async () => {
-            await this.ensureTmpDir(liveWs, bootLease!, signal);
-            stage("filesystem-open");
-            await withExclusiveLiveWriters(
-              wsName,
-              liveWs.fs,
-              this.ownClaimIds,
-              async () => {
-                await withWriterClaim(
-                  wsName,
-                  identity,
-                  this.ownClaimIds,
-                  async () => {
-                    // No guest runs in any tab while live writers are excluded.
-                    await this.retryStorage(() => clearEarlyStaging(liveWs.fs));
-                    const seed = () => loadTemplate(liveWs.fs, APP, this.project.file, false, { signal }).then(() => {});
-                    const initialize = this.storage
-                      ? () => this.storage!.initialize(liveWs.fs, seed, { signal })
-                      : seed;
-                    await this.retryStorage(initialize);
-                    await upgradeReactRouterPreviewMount(liveWs.fs, APP);
-                  },
-                  { signal },
-                );
-              },
-              { signal },
-            );
-          },
-          { signal, onWaiting: () => this.setStatus("waiting for workspace setup in another tab…") },
-        );
-        stage("workspace-ready");
-
-        provLiveWriters = await acquireLockHandle(liveWritersLockName(wsName), { mode: "shared", signal });
-        provWatch = this.startWorkspaceWatcher(liveWs);
-        await raceAbort(provWatch.ready, signal);
-
-        await this.openBootEditor(liveWs, bootLease, engine, signal);
-        if (this.disposed || this.teardownRequested || signal.aborted || coordinator.hasActiveResetIntent()) {
-          throw new ResetInProgressError();
-        }
-
-        const liveWriters = provLiveWriters;
-        this.releaseLiveWriters = liveWriters ? () => liveWriters.release() : null;
-        provLiveWriters = null;
-        provWatch = null;
-        this.storageError = "";
-        this.workspaceInitialized = true;
-        if (!this.failure) this.started = true;
-        this.startup = undefined;
-        this.changed();
-        break;
-      } catch (error) {
-        await this.stopWatch(provWatch);
-        provLiveWriters?.release();
-        bootLease?.release();
-        bootLease = null;
-        if (!(error instanceof ResetInProgressError) || signal.aborted || this.disposed || this.teardownRequested) {
-          throw error;
-        }
-        await coordinator.waitForPendingResets(signal);
-      } finally {
-        bootLease?.release();
-      }
-    }
-
-    if (!this.wasm || this.disposed) return;
-    coordinator.start();
-    if (!this.server) this.setStatus(`starting the dev server on ${ENGINES[this.engine].name}…`);
-    await coordinator.attemptElection();
-  }
-
-  private async openBootEditor(
-    liveWs: WorkspaceRuntime,
-    bootLease: ResetGateLease,
-    engine: Promise<void>,
-    signal: AbortSignal,
-  ): Promise<void> {
-    await Promise.all([this.performRefreshFiles(bootLease, signal), engine]);
-    const startFile = this.project.editorFile;
-    const openTarget = (await liveWs.fs.lookup(abs(startFile)))
-      ? startFile
-      : ((await this.listProjectFiles(bootLease, signal))[0] ?? startFile);
-    await this.editorInstance!.open(openTarget, bootLease, signal);
-    stage("editor-open");
-  }
-
-  private async awaitBoundWithSignal<T>(promise: Promise<T>, deadline: number, signal?: AbortSignal) {
-    return withDeadline(signal ? raceAbort(promise, signal) : promise, deadline);
-  }
-
-  private shouldSkipReopenOnlyIfUnusable(options: RetireOptions): boolean {
-    return (
-      options.mode === "reopen" &&
-      options.onlyIfUnusable === true &&
-      this.isWorkspaceUsable(this.workspace) &&
-      !this.workspace.launchInvalidated &&
-      !this.hasRollbackFailure() &&
-      this.unsettledDisposals.size === 0 &&
-      this.provisionalReopen === null &&
-      this.terminalDisposalFailures.length === 0
-    );
-  }
-
-  private async confirmRetireStart(options: RetireOptions, deadline: number, reopenSignal?: AbortSignal): Promise<boolean> {
-    if (options.mode !== "teardown" && (this.teardownRequested || this.disposed || (options.shouldBegin && !options.shouldBegin()))) {
-      return false;
-    }
-    if (reopenSignal?.aborted) return false;
-    if (options.mode === "teardown" || !options.confirmBegin) return true;
-    const confirmed = await this.awaitBoundWithSignal(options.confirmBegin(reopenSignal), deadline, reopenSignal);
-    return (
-      !reopenSignal?.aborted &&
-      !confirmed.timedOut &&
-      !confirmed.rejected &&
-      Boolean(confirmed.value) &&
-      !this.teardownRequested &&
-      !this.disposed &&
-      (!options.shouldBegin || options.shouldBegin())
-    );
-  }
-
   private async drainPendingActivities(
     options: RetireOptions,
     deadline: number,
-    reopenSignal?: AbortSignal,
   ): Promise<{ ok: true; cleanupFailed: boolean } | { ok: false; result: RetireResult }> {
-    const pendingDrain = Promise.allSettled([
-      ...Array.from(this.localStartupPhases, (p) => p.done),
-      ...Array.from(this.admittedPageWrites),
-    ]);
-    const drainRes = await this.awaitBoundWithSignal(pendingDrain, deadline, reopenSignal);
-    if (reopenSignal?.aborted) return { ok: false, result: { ok: false, reason: "other" } };
+    const pendingDrain = Promise.allSettled(Array.from(this.localStartupPhases, (p) => p.done).concat(Array.from(this.admittedPageWrites)));
+    const drainRes = await withDeadline(pendingDrain, deadline);
     if (drainRes.timedOut) return { ok: false, result: { ok: false, reason: "pending-settlement", pending: pendingDrain } };
 
     if (options.mode === "reopen") {
       const pendingReads = Promise.allSettled(Array.from(this.admittedPageReads));
-      const readRes = await this.awaitBoundWithSignal(pendingReads, deadline, reopenSignal);
-      if (reopenSignal?.aborted) return { ok: false, result: { ok: false, reason: "other" } };
+      const readRes = await withDeadline(pendingReads, deadline);
       if (readRes.timedOut) return { ok: false, result: { ok: false, reason: "pending-settlement", pending: pendingReads } };
     }
 
     const pendingProvisions = Promise.allSettled(Array.from(this.uncommittedProvisions, (p) => p.settled));
-    const provRes = await this.awaitBoundWithSignal(pendingProvisions, deadline, reopenSignal);
-    if (reopenSignal?.aborted) return { ok: false, result: { ok: false, reason: "other" } };
+    const provRes = await withDeadline(pendingProvisions, deadline);
     if (provRes.timedOut) return { ok: false, result: { ok: false, reason: "pending-settlement", pending: pendingProvisions } };
 
-    let cleanupFailed = false;
-    if (this.hasRollbackFailure()) {
-      if (options.mode === "reopen") return { ok: false, result: { ok: false, reason: "other" } };
-      cleanupFailed = true;
-    }
-
-    if (this.pendingDevClaim) {
-      const pendingClaim = this.pendingDevClaim.catch(() => {});
-      const claimRes = await this.awaitBoundWithSignal(pendingClaim, deadline, reopenSignal);
-      if (reopenSignal?.aborted) return { ok: false, result: { ok: false, reason: "other" } };
-      if (claimRes.timedOut) return { ok: false, result: { ok: false, reason: "pending-settlement", pending: pendingClaim } };
-    }
-
-    return { ok: true, cleanupFailed };
+    if (!this.hasRollbackFailure()) return { ok: true, cleanupFailed: false };
+    if (options.mode === "reopen") return { ok: false, result: { ok: false, reason: "other" } };
+    return { ok: true, cleanupFailed: true };
   }
 
   private async settleTeardownHostedPreviews(deadline: number): Promise<RetireResult | null> {
@@ -1733,99 +1109,68 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     return { ok: false, reason: "pending-settlement", pending: Promise.allSettled(Array.from(this.unsettledDisposals)) };
   }
 
-  private async drainUnsettledDisposals(deadline: number, reopenSignal?: AbortSignal): Promise<RetireResult | null> {
+  private async drainUnsettledDisposals(deadline: number): Promise<RetireResult | null> {
     if (this.unsettledDisposals.size === 0) return null;
-    const all = Promise.allSettled(Array.from(this.unsettledDisposals));
-    const res = await this.awaitBoundWithSignal(all, deadline, reopenSignal);
-    if (reopenSignal?.aborted) return { ok: false, reason: "other" };
+    const res = await withDeadline(Promise.allSettled(Array.from(this.unsettledDisposals)), deadline);
     if (res.timedOut || this.unsettledDisposals.size > 0) {
       return { ok: false, reason: "pending-settlement", pending: Promise.allSettled(Array.from(this.unsettledDisposals)) };
     }
     return null;
   }
 
+  private pendingDisposals(): RetireResult {
+    return { ok: false, reason: "pending-settlement", pending: Promise.allSettled(Array.from(this.unsettledDisposals)) };
+  }
+
+  /** Teardown with no workspace left: settle a stale reopen and earlier disposals, then report. */
+  private async finishWithoutWorkspace(options: RetireOptions, cleanupFailed: boolean, deadline: number): Promise<RetireResult | null> {
+    if (this.provisionalReopen !== null) {
+      const stale = this.provisionalReopen;
+      this.provisionalReopen = null;
+      const staleRes = await withDeadline(this.disposeWorkspaceBundle(stale, { rollbackFailed: false }), deadline);
+      if (staleRes.timedOut) return this.pendingDisposals();
+    }
+    if (options.mode === "reopen") return null;
+    const pending = await this.drainUnsettledDisposals(deadline) ?? await this.settleTeardownHostedPreviews(deadline);
+    if (pending) return pending;
+    const ok = !cleanupFailed && this.runtimeRetiredCleanly && this.terminalDisposalFailures.length === 0 && this.provisionalReopen === null;
+    return ok ? { ok: true } : { ok: false, reason: "other" };
+  }
+
   private async disposeCurrentOrStaleWorkspace(
     options: RetireOptions,
     cleanupFailed: boolean,
     deadline: number,
-    reopenSignal?: AbortSignal,
   ): Promise<{ done: true; result: RetireResult; disposalStarted: boolean } | { done: false; disposalStarted: boolean }> {
     if (this.workspace === null) {
-      if (this.provisionalReopen !== null) {
-        const stale = this.provisionalReopen;
-        this.provisionalReopen = null;
-        const staleRes = await this.awaitBoundWithSignal(
-          this.disposeWorkspaceBundle(stale, { releaseDevClaim: false, rollbackFailed: false }),
-          deadline,
-          reopenSignal,
-        );
-        if (reopenSignal?.aborted) return { done: true, result: { ok: false, reason: "other" }, disposalStarted: false };
-        if (staleRes.timedOut) {
-          return { done: true, result: { ok: false, reason: "pending-settlement", pending: Promise.allSettled(Array.from(this.unsettledDisposals)) }, disposalStarted: false };
-        }
-      }
-      if (options.mode === "reopen") return { done: false, disposalStarted: false };
-      const pending = await this.drainUnsettledDisposals(deadline);
-      if (pending) return { done: true, result: pending, disposalStarted: false };
-      if (options.mode === "teardown") {
-        const prevPending = await this.settleTeardownHostedPreviews(deadline);
-        if (prevPending) return { done: true, result: prevPending, disposalStarted: false };
-      }
-      const ok = !cleanupFailed && this.runtimeRetiredCleanly && this.terminalDisposalFailures.length === 0 && this.provisionalReopen === null;
-      return { done: true, result: ok ? { ok: true } : { ok: false, reason: "other" }, disposalStarted: false };
+      const result = await this.finishWithoutWorkspace(options, cleanupFailed, deadline);
+      return result ? { done: true, result, disposalStarted: false } : { done: false, disposalStarted: false };
     }
-
-    if (
-      options.mode === "reopen" &&
-      (reopenSignal?.aborted || this.teardownRequested || this.disposed || (options.shouldBegin && !options.shouldBegin()))
-    ) {
+    if (options.mode === "reopen" && (this.teardownRequested || this.disposed)) {
       return { done: true, result: { ok: false, reason: "other" }, disposalStarted: false };
     }
     const retiring = this.workspace;
     this.workspace = null;
     this.runtimeRetiredCleanly = false;
     this.editorInstance?.invalidatePendingLoads();
-    const dispRes = await this.awaitBoundWithSignal(
-      this.disposeWorkspaceBundle(retiring, { releaseDevClaim: true, rollbackFailed: cleanupFailed }),
-      deadline,
-      reopenSignal,
-    );
-    if (reopenSignal?.aborted) return { done: true, result: { ok: false, reason: "other" }, disposalStarted: true };
-    if (dispRes.timedOut) {
-      return { done: true, result: { ok: false, reason: "pending-settlement", pending: Promise.allSettled(Array.from(this.unsettledDisposals)) }, disposalStarted: true };
-    }
+    const dispRes = await withDeadline(this.disposeWorkspaceBundle(retiring, { rollbackFailed: cleanupFailed }), deadline);
+    if (dispRes.timedOut) return { done: true, result: this.pendingDisposals(), disposalStarted: true };
     if (dispRes.rejected) return { done: true, result: { ok: false, reason: "other" }, disposalStarted: true };
-
-    if (options.mode === "teardown") {
-      const prevPending = await this.settleTeardownHostedPreviews(deadline);
-      if (prevPending) return { done: true, result: prevPending, disposalStarted: true };
+    if (options.mode === "reopen") {
+      if (this.teardownRequested || this.disposed) return { done: true, result: { ok: false, reason: "other" }, disposalStarted: true };
+      return { done: false, disposalStarted: true };
     }
-    if (options.mode !== "reopen") {
-      const pending = await this.drainUnsettledDisposals(deadline);
-      if (pending) return { done: true, result: pending, disposalStarted: true };
-      const ok = !cleanupFailed && this.runtimeRetiredCleanly && this.terminalDisposalFailures.length === 0;
-      return { done: true, result: ok ? { ok: true } : { ok: false, reason: "other" }, disposalStarted: true };
-    }
-    if (this.teardownRequested || this.disposed) return { done: true, result: { ok: false, reason: "other" }, disposalStarted: true };
-    return { done: false, disposalStarted: true };
+    const pending = await this.settleTeardownHostedPreviews(deadline) ?? await this.drainUnsettledDisposals(deadline);
+    if (pending) return { done: true, result: pending, disposalStarted: true };
+    const ok = !cleanupFailed && this.runtimeRetiredCleanly && this.terminalDisposalFailures.length === 0;
+    return { done: true, result: ok ? { ok: true } : { ok: false, reason: "other" }, disposalStarted: true };
   }
 
-  private async openProvisionalWorkspace(
-    options: RetireOptions,
-    deadline: number,
-    reopenSignal?: AbortSignal,
-  ): Promise<RetireResult> {
+  private async openProvisionalWorkspace(deadline: number): Promise<RetireResult> {
     if (this.terminalDisposalFailures.length > 0) return { ok: false, reason: "other" };
-    const unsettled = await this.drainUnsettledDisposals(deadline, reopenSignal);
+    const unsettled = await this.drainUnsettledDisposals(deadline);
     if (unsettled) return unsettled;
-    if (
-      this.teardownRequested ||
-      this.disposed ||
-      reopenSignal?.aborted ||
-      (options.shouldReopen && !options.shouldReopen()) ||
-      this.terminalDisposalFailures.length > 0 ||
-      this.provisionalReopen !== null
-    ) {
+    if (this.teardownRequested || this.disposed || this.terminalDisposalFailures.length > 0 || this.provisionalReopen !== null) {
       return { ok: false, reason: "other" };
     }
 
@@ -1837,23 +1182,10 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     }
     this.provisionalReopen = provisional;
 
-    const setupPromise = Promise.all([
-      probeFilesystemReady(provisional.fs, reopenSignal),
-      this.attachEnabled && provisional.identityReady ? raceAbort(provisional.identityReady, reopenSignal) : Promise.resolve(),
-    ]);
-    const setupRes = await this.awaitBoundWithSignal(setupPromise, deadline, reopenSignal);
-
-    if (
-      setupRes.timedOut ||
-      setupRes.rejected ||
-      !this.isWorkspaceUsable(provisional) ||
-      this.teardownRequested ||
-      this.disposed ||
-      reopenSignal?.aborted ||
-      (options.shouldReopen && !options.shouldReopen())
-    ) {
+    const setupRes = await withDeadline(provisional.fs.ready(), deadline);
+    if (setupRes.timedOut || setupRes.rejected || !this.isWorkspaceUsable(provisional) || this.teardownRequested || this.disposed) {
       this.provisionalReopen = null;
-      this.disposeWorkspaceBundle(provisional, { releaseDevClaim: false, rollbackFailed: false });
+      this.disposeWorkspaceBundle(provisional, { rollbackFailed: false });
       return { ok: false, reason: "other" };
     }
 
@@ -1862,7 +1194,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.provisionalReopen = null;
     this.runtimeRetiredCleanly = false;
     if (this.previews instanceof HostedPreviews) this.previews.attachRuntime(provisional.runtime);
-    if (this.attachEnabled) this.startWorkspaceWatcher(provisional);
+    this.startWorkspaceWatcher(provisional);
     return { ok: true };
   }
 
@@ -1879,20 +1211,18 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     ) {
       return;
     }
-    if (this.attachEnabled) this.startWorkspaceWatcher(initialWorkspace);
+    this.startWorkspaceWatcher(initialWorkspace);
     void this.handleWatchReconcile("ui-reconcile");
   }
 
-  /** Serialized, pre-queue bounded runtime retirement & read-only provisional reopen (§5.2). */
+  /** Serialized, bounded runtime retirement, then for a reopen a fresh runtime on the same workspace. */
   async retireRuntime(options: RetireOptions): Promise<RetireResult> {
     const deadline = performance.now() + options.timeoutMs;
     if (options.mode === "teardown") this.teardownRequested = true;
 
     while (this.lifecycleTransition) {
       const previous = this.lifecycleTransition;
-      const reopenSig = options.mode === "reopen" ? options.signal : undefined;
-      const waited = await this.awaitBoundWithSignal(previous.catch(() => {}), deadline, reopenSig);
-      if (reopenSig?.aborted) return { ok: false, reason: "other" };
+      const waited = await withDeadline(previous.catch(() => {}), deadline);
       if (waited.timedOut) return { ok: false, reason: "pending-settlement", pending: previous.catch(() => {}) };
     }
 
@@ -1901,9 +1231,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.lifecycleTransition = slotPromise;
 
     try {
-      const reopenSignal = options.mode === "reopen" ? options.signal : undefined;
-      if (!(await this.confirmRetireStart(options, deadline, reopenSignal))) return { ok: false, reason: "other" };
-      if (this.shouldSkipReopenOnlyIfUnusable(options)) return { ok: true };
+      if (options.mode === "reopen" && (this.teardownRequested || this.disposed)) return { ok: false, reason: "other" };
 
       const initialWorkspace = this.workspace;
       let watchAborted = false;
@@ -1915,14 +1243,9 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
 
       try {
         this.serverRevision++;
-        this.activeDevLaunch = null;
         if (this.workspace) this.workspace.launchInvalidated = true;
         this.stopDevServer(options.stopReason);
         this.server = null;
-        if (this.coordinator?.restartLaunchController && this.coordinator.restartLaunchController.signal !== options.signal) {
-          this.coordinator.restartLaunchController.abort();
-        }
-        this.activeLaunchReservation = null;
         if (this.watch) {
           void this.stopWatch(this.watch);
           watchAborted = true;
@@ -1931,21 +1254,17 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
         for (const prov of this.uncommittedProvisions) prov.controller.abort();
 
         if (this.watchDisposals.size > 0) {
-          await this.awaitBoundWithSignal(
-            Promise.allSettled(Array.from(this.watchDisposals)),
-            deadline,
-            reopenSignal,
-          );
+          await withDeadline(Promise.allSettled(Array.from(this.watchDisposals)), deadline);
         }
 
-        const drained = await this.drainPendingActivities(options, deadline, reopenSignal);
+        const drained = await this.drainPendingActivities(options, deadline);
         if (!drained.ok) return drained.result;
 
-        const disposed = await this.disposeCurrentOrStaleWorkspace(options, drained.cleanupFailed, deadline, reopenSignal);
+        const disposed = await this.disposeCurrentOrStaleWorkspace(options, drained.cleanupFailed, deadline);
         disposalStarted = disposed.disposalStarted;
         if (disposed.done) return disposed.result;
 
-        const opened = await this.openProvisionalWorkspace(options, deadline, reopenSignal);
+        const opened = await this.openProvisionalWorkspace(deadline);
         if (opened.ok) adoptedFreshWorkspace = true;
         return opened;
       } finally {
@@ -1961,135 +1280,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       releaseSlot();
       // Listings that waited for a usable workspace run once retirement leaves one.
       this.runDeferredListing();
-    }
-  }
-
-  private async tryPublishDevAdmission(
-    attemptId: string,
-    revision: number,
-    reservation: { attemptId: string; revision: number },
-    workspaceRecord: WorkspaceRuntime,
-    runtime: Runtime,
-    claim: WriterClaimHandle,
-    signal: AbortSignal | undefined,
-    onCommit?: () => void,
-  ): Promise<boolean> {
-    const pendingReset = await this.coordinator!.syncPendingResetLocks(signal);
-    const canPublish =
-      !pendingReset &&
-      this.activeLaunchReservation === reservation &&
-      this.coordinator?.currentAttemptId === attemptId &&
-      this.coordinator?.role === "owner" &&
-      !signal?.aborted &&
-      !this.disposed &&
-      !this.teardownRequested &&
-      this.runtimeRecycling === null &&
-      this.workspace === workspaceRecord &&
-      this.workspace.runtime === runtime &&
-      this.isWorkspaceUsable(workspaceRecord) &&
-      !workspaceRecord.launchInvalidated &&
-      revision === this.serverRevision &&
-      !this.coordinator.hasActiveResetIntent();
-    if (!canPublish) {
-      if (this.activeLaunchReservation === reservation) this.activeLaunchReservation = null;
-      return false;
-    }
-    this.devClaimHandle = claim;
-    this.runtimeUsedForDev = true;
-    this.activeDevLaunch = { attemptId, workspace: workspaceRecord, revision };
-    this.activeLaunchReservation = null;
-    onCommit?.();
-    void this.runDevServerLoop(revision, workspaceRecord);
-    return true;
-  }
-
-  private async launchDevServerAdmission(
-    attemptId: string,
-    signal?: AbortSignal,
-    onCommit?: () => void,
-  ): Promise<void> {
-    if (this.activeLaunchReservation !== null || this.devClaimHandle !== null || this.runtimeUsedForDev) {
-      throw new LaunchCancelledError();
-    }
-    const workspaceRecord = this.workspace;
-    const runtime = workspaceRecord?.runtime;
-    const revision = this.serverRevision;
-    const reservation = { attemptId, revision };
-    this.activeLaunchReservation = reservation;
-
-    let admissionPromise!: Promise<void>;
-    admissionPromise = (async () => {
-      let claim: WriterClaimHandle | null = null;
-      let published = false;
-      const wsName = workspaceName(this.template);
-      const lockNames = coordinatorLocks(wsName);
-      try {
-        if (!workspaceRecord || !runtime) throw new LaunchCancelledError();
-        const identity = workspaceRecord.getIdentity();
-        if (!identity) throw new LaunchCancelledError();
-        claim = await acquireWriterClaim(wsName, identity, this.ownClaimIds, { signal });
-
-        const arb = await acquireLockHandle(lockNames.electionArb, { mode: "exclusive", signal });
-        if (!arb) throw new LaunchCancelledError();
-        try {
-          published = await this.tryPublishDevAdmission(attemptId, revision, reservation, workspaceRecord, runtime, claim, signal, onCommit);
-        } finally {
-          arb.release();
-        }
-        if (!published) throw new LaunchCancelledError();
-      } finally {
-        if (this.activeLaunchReservation === reservation) this.activeLaunchReservation = null;
-        if (claim && !published) {
-          try { await claim.release(performance.now() + 1_000); } catch {}
-        }
-        if (this.pendingDevClaim === admissionPromise) this.pendingDevClaim = null;
-      }
-    })();
-
-    this.pendingDevClaim = admissionPromise;
-    return admissionPromise;
-  }
-
-  private async runDevServerLoop(revision: number, ws: WorkspaceRuntime): Promise<void> {
-    if (!this.wasm || revision !== this.serverRevision || this.workspace !== ws) return;
-    const { runtime, fs, browserPrograms } = ws;
-    const term = this.termInstance!;
-    const editor = this.editorInstance!;
-    try {
-      await fs.mkdirp("/tmp");
-      if (revision !== this.serverRevision || this.workspace !== ws) return;
-      await editor.flushAll();
-      if (revision !== this.serverRevision || this.workspace !== ws) return;
-      const visibleStart = this.firstStart ? 0 : performance.now();
-      this.firstStart = false;
-      this.setStatus("waiting for module service worker…");
-      const programsInstalled = this.retryStorage(() => fs.flush())
-        .then(() => {
-          stage("flushed");
-          return this.retryStorage(() => browserPrograms.ready());
-        })
-        .then((value) => { stage("programs-ready"); return value; });
-      const [scoped, programs] = await Promise.all([
-        ws.moduleScope.then((value) => { stage("module-scope-ready"); return value; }),
-        programsInstalled,
-        runtime.processes().then(() => stage("processes-ready")),
-      ]);
-      if (revision !== this.serverRevision || this.workspace !== ws) return;
-      const env = this.buildDevEnv(programs.path, term);
-      const options = { engine: this.engine, profile: this.profile, module: this.wasm.module, env, runtime, moduleScope: scoped, network: this.network };
-      try {
-        const result = await this.retryStorage(() => this.command("install", options, visibleStart, revision, true));
-        if (!result || result.code !== 0 || result.error || revision !== this.serverRevision || this.workspace !== ws) return;
-        await this.retryStorage(() => fs.flush());
-        this.storageError = "";
-        if (revision !== this.serverRevision || this.workspace !== ws) return;
-        await this.command("dev", options, visibleStart, revision);
-      } finally {
-        this.clearDevHandoff(revision);
-      }
-    } catch (error) {
-      if (revision !== this.serverRevision || this.disposed || error instanceof ProvisionAbortedError) return;
-      this.report(error);
     }
   }
 
@@ -2214,7 +1404,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     const message = script === "install" ? "installing dependencies…" : "starting dev server…";
     this.setStatus(message);
     this.setServerState("starting", message);
-    this.coordinator?.broadcastOwnerState("starting", message);
     term.write(`\x1b[2m$\x1b[0m bun ${args.join(" ")} \x1b[2m(${ENGINES[this.engine].name})\x1b[0m\r\n`);
     this.serverTiming = { started: performance.now(), visibleStart };
     let diagnostic = "";
@@ -2269,12 +1458,11 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     if (!missingServer || result.code !== 0 || result.error) term.write(`\x1b[2m[${script} exited with code ${result.code}]\x1b[0m\r\n`);
     const downText = missingServer ? "dev server failed to start · press Restart" : `${script} stopped (exit ${result.code}) · press Restart`;
     this.setServerState("down", downText);
-    this.coordinator?.broadcastOwnerState("down", downText);
     return result;
   }
 
   private retryStorage<T>(operation: () => Promise<T>): Promise<T> {
-    return this.storage ? this.storage.recovery.retry(operation) : operation();
+    return this.recovery ? this.recovery.retry(operation) : operation();
   }
 
   private loadEngine(): Promise<void> {
@@ -2318,8 +1506,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       !this.disposed &&
       !this.workspace?.fs.ownershipLost &&
       target.token !== undefined &&
-      this.previews.hasListener(target.port, target.token) &&
-      (!this.coordinator || this.coordinator.role === "owner")
+      this.previews.hasListener(target.port, target.token)
     );
   }
 
@@ -2327,15 +1514,13 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     if (!this.isLivePreviewTarget(target)) return;
     const text = `previews need a service worker (${state} here)`;
     this.setServerState("down", text);
-    this.coordinator?.broadcastOwnerState("down", text);
   }
 
   private publishPreviewUp(target: Server, visibleStart: number): void {
     if (!this.isLivePreviewTarget(target)) return;
     const url = this.previews.url(target.port, "/");
     this.setServerState("up", `localhost:${target.port}/`, url);
-    this.coordinator?.broadcastOwnerState("up", `localhost:${target.port}/`, target.port, url);
-    this.navigatePreviewFrame(target, url, visibleStart, true);
+    this.navigatePreviewFrame(target, url, visibleStart);
   }
 
   private async showPreview(target: Server, visibleStart: number): Promise<void> {
@@ -2353,49 +1538,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     }
   }
 
-  private handleObservedOwnerState(state: OwnerBroadcastState): void {
-    if (this.disposed || this.coordinator?.role === "owner") return;
-    if (state.state === "up" && state.port !== undefined) {
-      const tupleKey = `${state.ownerId}:${state.attemptId}:${state.generation}:${state.port}:${state.url ?? ""}`;
-      if (this.server?.remoteKey === tupleKey && this.serverState.state === "up") return;
-      const remoteServer: Server = { port: state.port, remoteKey: tupleKey };
-      this.server = remoteServer;
-      let url = state.url;
-      if (!url) {
-        try {
-          url = this.previews.url(state.port, "/");
-        } catch {
-          this.setServerState("down", "preview URL unavailable from active tab");
-          return;
-        }
-      }
-      this.setServerState("up", state.text, url);
-      if (!this.followerNoticeShown) {
-        // This tab shows another tab's dev server; its output is printed in that tab.
-        this.followerNoticeShown = true;
-        this.term?.write(`\x1b[2m${copy.sandboxFollower}\x1b[0m\r\n`);
-      }
-      const crossOrigin = new URL(url, location.href).origin !== location.origin;
-      if (crossOrigin) {
-        this.navigatePreviewFrame(remoteServer, url, 0, false);
-        return;
-      }
-      void this.previews.ready.then((swState) => {
-        if (this.disposed || this.server !== remoteServer) return;
-        if (swState !== "ready") {
-          this.setServerState("down", `previews need a service worker (${swState} here)`);
-          return;
-        }
-        this.navigatePreviewFrame(remoteServer, url, 0, false);
-      });
-      return;
-    }
-    this.preview = null;
-    this.server = null;
-    this.setServerState(state.state, state.text);
-  }
-
-  private navigatePreviewFrame(target: Server, url: string, visibleStart: number, isOwner: boolean): void {
+  private navigatePreviewFrame(target: Server, url: string, visibleStart: number): void {
     this.setStatus("loading preview…");
     const previewStarted = performance.now();
     const { frame } = this;
@@ -2424,12 +1567,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       frame.removeEventListener("load", loaded);
       navigation.loaded = { document, url: loadedUrl };
       measureStartup("preview", previewStarted);
-      this.setStatus(
-        isOwner
-          ? `dev server ready in ${((performance.now() - visibleStart) / 1000).toFixed(1)} s · ${ENGINES[this.engine].name} · ${mb(this.wasm?.size ?? 0)}`
-          : `shared workspace live · preview served by active tab`,
-        "ok",
-      );
+      this.setStatus(`dev server ready in ${((performance.now() - visibleStart) / 1000).toFixed(1)} s · ${ENGINES[this.engine].name} · ${mb(this.wasm?.size ?? 0)}`, "ok");
     };
     const retryTransientPreview = (document: Document | null) => {
       if (errorRetries < 4) {
@@ -2520,38 +1658,17 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     return stop;
   }
 
-  private async save(
-    path: string,
-    text: string,
-    revision: number,
-    editResetGen = this.coordinator?.currentResetGeneration ?? 0,
-    options: { resolveConflict?: boolean } = {},
-  ): Promise<void> {
+  private async save(path: string, text: string, revision: number): Promise<void> {
     try {
       await this.withAdmittedPageOp(
-        async (ws, lease) => {
-          const currentGen = lease?.resetGeneration ?? this.coordinator?.currentResetGeneration ?? 0;
-          if (!options.resolveConflict && editResetGen !== currentGen) {
-            throw new ResetGenerationMismatchError();
-          }
-          await this.retryStorage(async () => {
-            const write = async () => {
-              await ws.fs.writeFile(abs(path), text);
-              await ws.fs.flush(abs(path));
-            };
-            if (this.attachEnabled) {
-              const identity = ws.getIdentity();
-              if (!identity) throw new Error("Worker identity unavailable for save");
-              await withWriterClaim(workspaceName(this.template), identity, this.ownClaimIds, write);
-            } else {
-              await write();
-            }
-          });
-        },
+        (ws) => this.retryStorage(async () => {
+          await ws.fs.writeFile(abs(path), text);
+          await ws.fs.flush(abs(path));
+        }),
         { write: true },
       );
     } catch (error) {
-      if (!(error instanceof ResetGenerationMismatchError)) this.report(error);
+      this.report(error);
       throw error;
     }
     if (this.editorInstance?.settle(revision, { text: "saved", kind: "ok" })) {
@@ -2581,137 +1698,36 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.disposePreviewRecovery = undefined;
     this.stopFrameReports?.();
     this.stopFrameReports = undefined;
-    this.coordinator?.abortAllAsyncActivities();
     for (const phase of this.localStartupPhases) phase.controller.abort();
     void this.stopWatch(this.watch);
     this.provisionalBoot?.controller.abort();
-
-    const initialFs = this.workspace?.fs ?? null;
-    const initialWorkerIdentity = this.workspace?.getPartialWorkerIdentity() ?? null;
-    const failedBeforeStartup = !this.started && initialFs?.state.status === "failed";
 
     if (this.previews instanceof HostedPreviews) {
       this.previews.revoke();
     } else {
       void this.previews.dispose();
     }
-    if (this.coordinator?.role === "owner") {
-      this.coordinator.broadcastOwnerStopping("close");
-    }
+    await this.retireForTeardown(teardownDeadline);
+  }
 
+  /** Retires the runtime; whatever outlives the deadline retires it again once it settles. */
+  private async retireForTeardown(deadline: number): Promise<void> {
     const retireResult = await this.retireRuntime({
       mode: "teardown",
       stopReason: "the tab is closing",
-      timeoutMs: Math.max(1, teardownDeadline - performance.now()),
+      timeoutMs: Math.max(1, deadline - performance.now()),
     });
     const bootPromise = this.provisionalBoot?.promise ?? null;
-    const bootJoinRes = await withDeadline(bootPromise ?? Promise.resolve(), teardownDeadline);
-    await this.finalizeTeardown(
-      retireResult,
-      { timedOut: bootJoinRes.timedOut, promise: bootPromise },
-      initialFs,
-      initialWorkerIdentity,
-      failedBeforeStartup,
-    );
-  }
-
-  private async continueTeardown(
-    initialFs: Filesystem | null,
-    initialWorkerIdentity: PartialWorkerIdentity | null,
-    failedBeforeStartup: boolean,
-  ): Promise<void> {
-    const deadline = performance.now() + STOP_WAIT_MS;
-    const retireResult = await this.retireRuntime({ mode: "teardown", stopReason: "the tab is closing", timeoutMs: STOP_WAIT_MS });
-    const bootPromise = this.provisionalBoot?.promise ?? null;
     const bootJoinRes = await withDeadline(bootPromise ?? Promise.resolve(), deadline);
-    await this.finalizeTeardown(
-      retireResult,
-      { timedOut: bootJoinRes.timedOut, promise: bootPromise },
-      initialFs,
-      initialWorkerIdentity,
-      failedBeforeStartup,
-    );
-  }
-
-  private async finalizeTeardown(
-    retireResult: RetireResult,
-    bootJoin: { timedOut: boolean; promise: Promise<void> | null },
-    initialFs: Filesystem | null,
-    initialWorkerIdentity: PartialWorkerIdentity | null,
-    failedBeforeStartup: boolean,
-  ): Promise<void> {
     const pending: Promise<unknown>[] = [];
     if (!retireResult.ok && retireResult.reason === "pending-settlement") pending.push(retireResult.pending);
-    if (bootJoin.timedOut && bootJoin.promise) pending.push(bootJoin.promise.catch(() => {}));
+    if (bootJoinRes.timedOut && bootPromise) pending.push(bootPromise.catch(() => {}));
     if (this.unsettledDisposals.size > 0) pending.push(Promise.allSettled(Array.from(this.unsettledDisposals)));
-
-    if (pending.length > 0) {
-      this.teardownContinuation ??= Promise.allSettled(pending).then(() => {
-        this.teardownContinuation = null;
-        return this.continueTeardown(initialFs, initialWorkerIdentity, failedBeforeStartup);
-      });
-      return;
-    }
-
-    if (!this.attachEnabled) {
-      if (
-        retireResult.ok &&
-        !bootJoin.timedOut &&
-        this.unsettledDisposals.size === 0 &&
-        this.terminalDisposalFailures.length === 0 &&
-        this.provisionalReopen === null
-      ) {
-        this.storage?.close();
-        this.storage = undefined;
-      }
-      return;
-    }
-
-    const anyPendingOrFailedProvision = Array.from(this.provisioningState.values()).some(
-      (s) => s === "rollback-failed" || s === "pending",
-    );
-
-    const releaseAll = async () => {
-      const claim = this.devClaimHandle;
-      this.devClaimHandle = null;
-      await claim?.release(performance.now() + 1_000).catch(() => {});
-      this.coordinator?.releaseOwnerLeasesInOrder();
-      this.coordinator?.stop();
-      this.releaseLiveWriters?.();
-      this.releaseLiveWriters = null;
-      this.presenceLock?.release();
-      this.presenceLock = null;
-      this.pageAliveLock?.release();
-      this.pageAliveLock = null;
-      this.storage?.close();
-      this.storage = undefined;
-    };
-
-    // Case A: clean positive retirement.
-    if (
-      retireResult.ok &&
-      !bootJoin.timedOut &&
-      this.unsettledDisposals.size === 0 &&
-      this.terminalDisposalFailures.length === 0 &&
-      this.provisionalReopen === null &&
-      !anyPendingOrFailedProvision
-    ) {
-      await releaseAll();
-      return;
-    }
-
-    // Case B: failed before startup with verified zero worker locks held.
-    if (
-      !bootJoin.timedOut &&
-      failedBeforeStartup &&
-      !anyPendingOrFailedProvision &&
-      (initialFs?.state.status === "disposed" || initialFs?.state.status === "failed") &&
-      (await verifyWorkerLocksReleased(initialWorkerIdentity))
-    ) {
-      await releaseAll();
-      return;
-    }
-    // Case C: retain all locks until page destruction.
+    if (pending.length === 0) return;
+    this.teardownContinuation ??= Promise.allSettled(pending).then(() => {
+      this.teardownContinuation = null;
+      return this.retireForTeardown(performance.now() + STOP_WAIT_MS);
+    });
   }
 }
 
