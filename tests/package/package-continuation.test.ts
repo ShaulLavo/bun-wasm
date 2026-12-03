@@ -3,7 +3,7 @@ import type { Runtime } from "waffle";
 import type { RuntimeProcessContext } from "waffle/adapter/host";
 import type { Stream } from "waffle/adapter/worker";
 import { setSignalDisposition, SignalDisposition } from "waffle/adapter/host";
-import { packageContinuation, admittedIdentity } from "../../src/package-continuation.js";
+import { packageContinuation } from "../../src/package-continuation.js";
 import { parsePackagePlan } from "../../src/package-continuation-plan.js";
 import { startupDiagnostic } from "../../src/package-continuation-diagnostics.js";
 import { fixture, plan, using, exit, main } from "./fixtures/package-continuation.js";
@@ -21,7 +21,7 @@ test("package phases inherit actual foreground terminal input instead of an EOF 
   const input = createTerminalInput({ capacity: 64 });
   let session: ReturnType<typeof createTerminalSession> | undefined;
   let admit: ((pid: number) => void) | undefined;
-  const f = await fixture(undefined, (context, _filesystem, service) => {
+  const f = await fixture(undefined, (context, service) => {
     const process = service.transportFor(context.pid);
     if (!process || !process.data || typeof process.data !== "object") throw new Error("Missing real continuation transport");
     const root = service.transportFor(workerProcessState(process).rootPid);
@@ -240,6 +240,8 @@ testRuntime("held child, ignored signal, fatal winner and same-job sibling survi
     expect(f.supervisor.childExited(parent.parentPid, sibling)).toBe(false);
     expect(f.shell.output.join("")).toBe("$ prepared\n");
     f.supervisor.exit(sibling, 0);
+    // The child's Worker stops after Waffle confirms its filesystem lane is quiet.
+    while (childStops === 0) await Bun.sleep(5);
     expect(childStops).toBe(1);
 });
 
@@ -272,35 +274,16 @@ testRuntime("failed executable preparation preserves its EACCES detail even in s
   expect(output).not.toContain("runtime: process start failed");
 });
 
-test("live file stderr appends through a sparse alias with shared offsets and passes only stdio to children", async () => {
-  let alias: ReturnType<RuntimeProcessContext["descriptors"]["get"]>;
-  const f = await fixture(undefined, (context, filesystem) => {
-    const root = context.descriptors.rootPreopen();
-    if (root?.resource.kind !== "directory") throw new Error("Missing fixture root");
-    const resolved = filesystem.resolve(root.resource.handle, "output", true);
-    if (typeof resolved === "number" || resolved.node === undefined) throw new Error("Missing output fixture");
-    const handle = resolved.node;
-    filesystem.retain(handle);
-    filesystem.reserve(handle, admittedIdentity(context, f.service));
+test("file stderr is never written from the page and fails before any child starts", async () => {
+  let children = 0;
+  const f = await fixture(undefined, context => {
     context.descriptors.close(2);
-    context.descriptors.openAt(2, { kind: "file", handle, offset: 2, append: true }, 64n, 0n, () => filesystem.release(handle));
-    const descriptor = context.descriptors.get(2);
-    if (!descriptor) throw new Error("Missing file stderr");
-    context.descriptors.inherit(1000003, descriptor);
-    alias = context.descriptors.get(1000003);
+    context.descriptors.openAt(2, { kind: "file", handle: 0, offset: 0, append: true }, 64n, 0n);
   });
   try {
-    await f.runtime.filesystem.writeFile("/output", "prefix");
-    await f.runtime.filesystem.drain();
-    await f.register("/bin/bash", context => {
-      expect(context.descriptors.get(1000003)).toBeUndefined();
-      expect(context.descriptors.inheritable()).toEqual([0, 1, 2]);
-      return exit(23)(context, f.service);
-    });
-    expect(await (await f.start()).exit).toMatchObject({ kind: "exited", code: 23 });
-    const text = 'prefix$ prepared\nerror: script "build" exited with code 23\n';
-    expect(new TextDecoder().decode(await f.runtime.filesystem.readFile("/output"))).toBe(text);
-    expect(alias?.resource.kind === "file" && alias.resource.offset).toBe(text.length);
+    await f.register("/bin/bash", context => { children++; return exit(0)(context, f.service); });
+    expect(await (await f.start()).exit).toMatchObject({ kind: "exited", code: 126 });
+    expect(children).toBe(0);
   } finally { await f.dispose(); }
 });
 
@@ -376,7 +359,7 @@ test("revocation while service readiness is held prevents late admission", async
 test("an exception before entry selects startup failure once and stop joins the caught fence", async () => {
   const original = new Error("original adapter-body failure");
   let runtime: Runtime;
-  const f = await fixture((context, service) => packageContinuation({ filesystem: { ...runtime.filesystem, connect() { throw original; } } })(context, service));
+  const f = await fixture((context, service) => packageContinuation(runtime)(context, { ...service, registerController() { throw original; } }));
   runtime = f.runtime;
   try {
     expect(await (await f.start()).exit).toMatchObject({ kind: "start-failed", error: "EIO" });

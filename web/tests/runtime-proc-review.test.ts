@@ -1,9 +1,10 @@
 import { terminalOutputFixture } from "./terminal-output-fixture";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { controlLoad, controlStore } from "waffle/adapter/host";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import { afterAll, expect, mock, test } from "bun:test";
 import { DescriptorTable } from "waffle/adapter/worker";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { revokeFilesystem } from "waffle/adapter/host";
 import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
 import { WorkerProcessClient } from "waffle/adapter/worker";
 import type { SharedFilesystem } from "../src/shared-fs";
@@ -52,14 +53,14 @@ function fixture(options?: ConstructorParameters<typeof SubprocessBroker>[2] & {
   } as unknown as SharedFilesystem;
   const runtime = processRuntimeFixture(filesystem, { activate: options?.activate });
   const root = createWorkerProcessTransport({ pid: runtime.identities.pid(), job: runtime.identities.job(), identity: runtime.identities.buffer });
-  root.data = { filesystem: createFilesystemIdentity() };
+  root.data = { filesystem: createTestFilesystemIdentity() };
   const broker = new SubprocessBroker("http://localhost/worker.js", runtime, options);
   const descriptors = new DescriptorTable();
   const messages: WorkerProcessMessage[] = [];
   const codec = { export() { throw new Error("unexpected descriptor export"); }, import() { throw new Error("unexpected descriptor import"); }, discard() {} };
   function client(transport: WorkerProcessTransport, send: (message: WorkerProcessMessage) => void) {
     return new WorkerProcessClient({ transport, descriptors, codec, postMessage: send,
-      prepareSpawn: () => ({ data: { filesystem: createFilesystemIdentity(), pipeRegistry: (root.data as { pipeRegistry: unknown }).pipeRegistry } }) });
+      prepareSpawn: () => ({ data: { filesystem: createTestFilesystemIdentity(), pipeRegistry: (root.data as { pipeRegistry: unknown }).pipeRegistry } }) });
   }
   const parent = client(root, message => messages.push(message));
   return { root, runtime, broker, workers, parent, client, messages,

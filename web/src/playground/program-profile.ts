@@ -1,14 +1,12 @@
 import type { GuestLauncher } from "waffle/programs";
 import type { Runtime } from "waffle";
-import { FilesystemClient } from "waffle/adapter/host";
 import { isSharedGroupCore, pairedEngines, type Engine } from "../../../src/engine-kind";
 import { projectTemplate } from "./project-templates";
 import { ENGINE_BIN } from "../../../src/executable-paths";
 import { packageService, preparePackageContinuation } from "../../../src/package-continuation-installation";
-import { createExecutable, executableMarker } from "../../../src/executable-marker";
+import { createExecutable, rollbackExecutables } from "../../../src/executable-marker";
 import { PACKAGE_CONTINUATION } from "../../../src/package-continuation-binding";
 import { ProvisionRollbackError, type ProvisioningStatus } from "../browser-programs";
-import { rollbackMarkersDurably } from "../workspace-provision";
 
 export type PlaygroundProfile = "split" | "shared-group";
 
@@ -41,7 +39,7 @@ export async function registerPlaygroundBun(options: {
   abandoned?(): boolean;
   /** Runs a cleanup immediately if startup is abandoned while registration or its final flush is pending. */
   onAbandon?(cleanup: () => void): void;
-  /** Optional admitted provisioning transaction wrapper (`provisionBinsLock` + `withWriterClaim`). */
+  /** Optional wrapper that admits the registration and gives it the abort signal. */
   runTransaction?<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T>;
   onStateChange?(state: ProvisioningStatus): void;
 }): Promise<{ profile: PlaygroundProfile; bin: string; dispose(): void }> {
@@ -55,8 +53,7 @@ export async function registerPlaygroundBun(options: {
 
   const execute = async (signal: AbortSignal): Promise<{ profile: PlaygroundProfile; bin: string; dispose(): void }> => {
     options.onStateChange?.("pending");
-    await runtime.filesystem.resolvePath("/");
-    const filesystem = new FilesystemClient(runtime.filesystem.fork());
+    const filesystem = runtime.filesystem;
     let packages: ReturnType<typeof packageService> | undefined;
     const removals: Array<() => void> = [];
     const created: string[] = [];
@@ -80,7 +77,7 @@ export async function registerPlaygroundBun(options: {
       const memoryProfile = provider === "browser" ? "split" : profile;
       let loading: Promise<WebAssembly.Module> | undefined;
       const load = provider === engine ? () => module : () => loading ??= options.loadModule(provider, memoryProfile);
-      await filesystem.asyncCall("mkdirp", [directory]);
+      await filesystem.mkdirp(directory);
       for (const name of ["bun", "bunx", "node", "nodejs"]) {
         proceed();
         const path = `${directory}/${name}`;
@@ -96,12 +93,12 @@ export async function registerPlaygroundBun(options: {
         await register(provider);
       }
       proceed();
-      const continuationExisted = await filesystem.asyncCall("lookup", [PACKAGE_CONTINUATION]) !== undefined;
+      const continuationExisted = await filesystem.lookup(PACKAGE_CONTINUATION) !== undefined;
       proceed();
       await preparePackageContinuation(runtime);
       if (!continuationExisted) created.push(PACKAGE_CONTINUATION);
-      // Flush and revalidate BEFORE commit, all strictly inside the admitted bins lock transaction.
-      await runtime.filesystem.flush();
+      // Flush and revalidate before commit.
+      await filesystem.flush();
       proceed();
       packages.commit();
       options.onStateChange?.("committed");
@@ -110,15 +107,14 @@ export async function registerPlaygroundBun(options: {
       dispose();
       packages?.rollback();
       try {
-        await rollbackMarkersDurably(runtime.filesystem, created, executableMarker);
+        await rollbackExecutables(filesystem, created);
+        await filesystem.flush();
         options.onStateChange?.("idle");
       } catch (rollbackError) {
         options.onStateChange?.("rollback-failed");
         throw new ProvisionRollbackError([error, rollbackError], "Playground Bun marker rollback failed");
       }
       throw error;
-    } finally {
-      filesystem.dispose();
     }
   };
 

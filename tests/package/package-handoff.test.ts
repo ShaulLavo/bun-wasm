@@ -56,7 +56,7 @@ type Registration = "package" | "playground" | "broker";
 type Installation = { dispose(): void };
 
 async function using(mode: string, run: (f: Fixture) => Promise<void>, held = false, registration: Registration = "package") {
-  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
+  const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const tables: DescriptorTable[] = [];
   const remove: Array<() => void> = [];
   const installations: Installation[] = [];
@@ -76,7 +76,7 @@ async function cleanup(runtime: ReturnType<typeof createRuntime>, remove: Array<
   finally { for (const unregister of remove.reverse()) unregister(); for (const table of tables) table.dispose(); }
 }
 
-const successful = ["live", "resizable", "file-stderr", "reserved-root", "failed-move"];
+const successful = ["live", "resizable", "reserved-root", "failed-move"];
 for (const mode of successful.concat(["moved-reduced", "closed", "closed-reused", "overwritten", "closed-root-alias"])) {
   test(`executor transfers live descriptions and original root: ${mode}`, async () => using(mode, async f => {
     const child = await f.start();
@@ -89,7 +89,7 @@ for (const mode of successful.concat(["moved-reduced", "closed", "closed-reused"
     expect(successor.context.generation).toBe(2);
     expect(successor.context.request.fds.some(fd => fd.child === 1_000_003)).toBe(true);
     expect(successor.aliases).toBe(true);
-    expect(successor.offset).toBe(mode === "file-stderr" ? 30 : 2);
+    expect(successor.offset).toBe(2);
     if (mode === "moved-reduced") expect(successor.root).toEqual({ fd: 7, rights: 0n });
     if (["closed", "closed-reused", "overwritten", "closed-root-alias"].includes(mode)) expect(successor.root).toBeUndefined();
     if (successful.includes(mode)) expect(successor.root?.rights).toBeGreaterThan(0n);
@@ -153,7 +153,14 @@ test("committed startup failure never returns to the old caller", async () => us
   expect(f.observations.some(value => !!value && typeof value === "object" && "type" in value && value.type === "handoff-returned")).toBe(false);
 }), 30_000);
 
-for (const mode of ["root", "preview1", "filesystem", "cancelled"]) {
+test("file stderr declines the handoff so the guest runs the script itself", async () => using("file-stderr", async f => {
+  expect((await (await f.start()).exit).code).toBe(42);
+  expect(f.successors).toHaveLength(0);
+  expect(f.children).toHaveLength(0);
+  expect(f.observations).toContainEqual(expect.objectContaining({ type: "handoff-observation", required: -58 }));
+}), 30_000);
+
+for (const mode of ["root", "preview1", "cancelled"]) {
   test(`private binding checks ${mode} before invalid pointers`, async () => using(mode, async f => {
     const result = await (await f.start()).exit;
     expect(result.kind).toBe(mode === "cancelled" ? "signaled" : "exited");
@@ -222,7 +229,6 @@ async function setup({ runtime, tables, remove, mode, held, gate, installations,
   await runtime.filesystem.writeFile("/caller", "caller");
   await runtime.filesystem.writeFile("/bin/bash", "shell");
   await runtime.filesystem.writeFile("/later", "abcdefgh");
-  await runtime.filesystem.drain();
   const shell = await createProgramShell(runtime, tables);
   const input: Stream = { kind: "terminal", read: () => 0, tryRead: () => 0, write: () => 0, readiness: () => ({ readable: true, writable: true, hangup: false }) };
   tables[0]?.openAt(0, input, 2n | (1n << 27n), 0n);
@@ -271,7 +277,7 @@ for (const registration of ["playground", "broker"] as const) {
 
 for (const registration of ["playground", "broker"] as const) {
   test(`${registration} marker conflict rolls back registrations and permits a fresh install`, async () => {
-    const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
+    const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
     try {
       await runtime.filesystem.mkdirp("/.bun-wasm");
       await runtime.filesystem.writeFile(PACKAGE_CONTINUATION, "foreign marker");

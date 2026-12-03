@@ -5,7 +5,7 @@ import * as root from "bun-wasm";
 import * as assets from "bun-wasm/asset";
 
 import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { noFilesystem } from "../../helpers/no-filesystem.ts";
 import { instantiateLinkPlan, adoptLinkPlan } from "waffle/adapter/host";
 
 const [corePath, sidePath, smCorePath, smSidePath] = process.argv.slice(2);
@@ -46,7 +46,7 @@ for (const load of [root.loadBunWasm, assets.loadBunWasm]) {
   const module = await load({ asset: smAsset, fetch: async url => new Response(url === smAsset.core.url ? smCore : smSide) });
   const source = assets.programMetadata(module).linkPlan;
   assert(source);
-  const wasi = new Wasi({ args: [], env: {}, fs: new MemFS(), preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { runtime_proc: { signal: () => 0 } } });
+  const wasi = new Wasi({ args: [], env: {}, fs: noFilesystem, preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { runtime_proc: { signal: () => 0 } } });
   const linked = instantiateLinkPlan(adoptLinkPlan(source), { wasi, checkActive() {} });
   try {
     const value = linked.entry.exports.value;

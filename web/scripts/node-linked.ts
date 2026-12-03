@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { WASI } from "node:wasi";
 import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
 import { adoptLinkPlan, instantiateLinkPlan, prepareLinkPlan, type SharedLinkPlan, type LinkedGroup } from "waffle/adapter/host";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";
 import { programKind, programProfile, type PairedEngine } from "../../src/engine-kind.ts";
@@ -68,7 +68,7 @@ class NodeLinkWasi extends Wasi {
   private readonly nativeImports: WebAssembly.Imports;
   private readonly allocationFault: EngineAllocationFault | undefined;
   constructor(nativeImports: WebAssembly.Imports, allocationFault?: EngineAllocationFault) {
-    super({ args: [], env: {}, fs: new MemFS(), preopens: {}, stdout() {}, stderr() {}, sleep() {} });
+    super({ args: [], env: {}, fs: noFilesystem, preopens: {}, stdout() {}, stderr() {}, sleep() {} });
     this.nativeImports = nativeImports;
     this.allocationFault = allocationFault;
   }

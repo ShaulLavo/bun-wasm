@@ -5,13 +5,12 @@
 // SLOTS=imports installs them as calls through the WASI import (the playground's ?slots=imports).
 // Guest servers are served on real 127.0.0.1 ports by the helper worker (scripts/net-helper.ts).
 import { HOME, examples } from "../src/examples";
-import { MemFS } from "../src/fs";
 import { NetHost } from "../src/net/host";
 import { createRing } from "../src/net/ring";
 import { HOST_CALL_FD, installHostSlots, installHostSlotsViaImport } from "../src/net/trampoline";
 import { Wasi, type Stream } from "waffle/adapter/worker";
 import { ProcessABI, ProcessSignalExit } from "waffle/adapter/worker";
-import { ExecutableRegistry } from "waffle/adapter/host";
+import { ExecutableRegistry, FilesystemClient, SharedFilesystem } from "waffle/adapter/host";
 import { ProcessSupervisor } from "waffle/adapter/node";
 import { adoptLinkPlan, instantiateLinkPlan, type LinkedGroup } from "waffle/adapter/host";
 import { loadNodeProgram } from "./node-linked";
@@ -21,9 +20,11 @@ if (!wasmPath) {
   console.error("usage: bun scripts/run.ts <file.wasm> [args…]");
   process.exit(2);
 }
-const fs = new MemFS();
-fs.mkdirp("/tmp");
-for (const [name, source] of Object.entries(examples)) fs.writeFile(`${HOME}/${name}`, source);
+// Waffle's kernel worker owns the tree; this thread blocks on its lane like a guest worker.
+const kernel = new SharedFilesystem({ storage: "memory", worker: new URL(import.meta.resolve("waffle/workers/fs")) });
+await kernel.mkdirp("/tmp");
+for (const [name, source] of Object.entries(examples)) await kernel.writeFile(`${HOME}/${name}`, source);
+const fs = new FilesystemClient(kernel.fork());
 
 // Output redirected to a file or pipe reaches the guest as a pipe, not a terminal, so its isatty
 // and colour decisions match the host stream. A terminal keeps Waffle's default terminal stream.

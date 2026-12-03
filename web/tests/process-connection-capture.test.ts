@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createFilesystemIdentity } from "waffle/adapter/host";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { bytes, SharedMemoryAdmissionError, type SharedMemorySnapshot } from "waffle";
 import { createProcessConnectionCapture, connectProcessFilesystem, type ConnectionRuntime } from "./process-connection-capture";
 import { createProcessPageSuite } from "./process-page-suite";
@@ -8,7 +8,7 @@ import { readProcessDiagnosticEnvelope } from "./process-diagnostic-adapter";
 const snapshot = (): SharedMemorySnapshot => ({ platform: { kind: "unbounded", source: "default" }, budgetBytes: null,
   reservedBytes: 10, availableBytes: null, awaitingReleaseBytes: 0, debtBytes: 0, effectiveBudgetBytes: null,
   contradictions: [], sharedGuests: [], holders: [] });
-const identity = createFilesystemIdentity();
+const identity = createTestFilesystemIdentity();
 const controller = { kind: "parent", pid: 7, parentPid: 7 } as const;
 const refusal = () => new SharedMemoryAdmissionError({ kind: "platform", label: "request-arena", cause: new RangeError("injected refusal") });
 

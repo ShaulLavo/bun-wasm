@@ -1,4 +1,5 @@
 import type { Runtime } from "waffle";
+import { FilesystemError } from "waffle/adapter/host";
 
 /** The page filesystem calls an installer needs; each reports its own failure. */
 export type InstallerFilesystem = Pick<Runtime["filesystem"], "lookup" | "readFile" | "writeFile" | "remove">;
@@ -28,9 +29,10 @@ export async function createExecutable(filesystem: InstallerFilesystem, name: st
     await filesystem.writeFile(name, executableMarker, "exclusive");
     return true;
   } catch (error) {
-    if (!error || typeof error !== "object" || !("errno" in error) || error.errno !== 20) throw error;
-    await checkExecutable(filesystem, name);
-    return false;
+    if (!(error instanceof FilesystemError) || error.errno !== 20) throw error;
+    const entry = await filesystem.lookup(name);
+    if (entry?.kind === "file" && matchesMarker(await filesystem.readFile(name))) return false;
+    throw new BunWasmExecutableConflictError(name);
   }
 }
 

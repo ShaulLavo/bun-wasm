@@ -6,8 +6,7 @@ import { createProgramShell } from "./program-shell.js";
 import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
 import { createWorkerPipeCodec } from "waffle/adapter/worker";
 import { BrowserProcessBroker } from "waffle/adapter/host";
-import { FilesystemClient } from "waffle/adapter/host";
-import { packageContinuation, admittedIdentity } from "../../../src/package-continuation.js";
+import { packageContinuation } from "../../../src/package-continuation.js";
 import type { PackagePlan } from "../../../src/package-continuation-plan.js";
 
 const empty = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
@@ -16,12 +15,11 @@ export function plan(patch: Partial<PackagePlan> = {}): PackagePlan {
   return { version: 1, pre: null, main, post: null, env: { PATH: "/bin", EMPTY: "", npm_execpath: "/actual/bun" }, cwd: "/", silent: false, color: false, footer: "Bun v1.4.4 (WASI wasm32)\n", ...patch };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-export async function fixture(launch?: GuestLauncher, setup?: (context: RuntimeProcessContext, filesystem: FilesystemClient, service: Parameters<GuestLauncher>[1]) => void) {
+export async function fixture(launch?: GuestLauncher, setup?: (context: RuntimeProcessContext, service: Parameters<GuestLauncher>[1]) => void) {
   const hostErrors: unknown[] = [];
-  const runtime = createRuntime({ processHost: options => new BrowserProcessBroker({ ...options, onError: error => { hostErrors.push(error); } }), filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
+  const runtime = createRuntime({ processHost: options => new BrowserProcessBroker({ ...options, onError: error => { hostErrors.push(error); } }), filesystem: { storage: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const tables: DescriptorTable[] = [];
   const unregister: Array<() => void> = [];
-  const clients: FilesystemClient[] = [];
   let parent: RuntimeProcessContext | undefined;
   const errors: unknown[] = [];
   const continuation = packageContinuation(runtime);
@@ -29,13 +27,9 @@ export async function fixture(launch?: GuestLauncher, setup?: (context: RuntimeP
     const transport = service.transportFor(context.pid);
     const rootData = service.transportFor(context.parentPid)?.data;
     if (transport && rootData && typeof rootData === "object" && "pipeRegistry" in rootData) transport.data = { ...(transport.data && typeof transport.data === "object" ? transport.data : {}), pipeRegistry: rootData.pipeRegistry };
-    const client = new FilesystemClient(runtime.filesystem.fork());
-    clients.push(client);
-    const handle = client.preopen("/");
-    client.retain(handle);
-    client.reserve(handle, admittedIdentity(context, service));
-    context.descriptors.openAt(3, { kind: "directory", handle }, (1n << 29n) - 1n, (1n << 29n) - 1n, () => client.release(handle), "/");
-    setup?.(context, client, service);
+    // The continuation reads only the root binding's kind and rights; it never opens through it.
+    context.descriptors.openAt(3, { kind: "directory", handle: 0 }, (1n << 29n) - 1n, (1n << 29n) - 1n, undefined, "/");
+    setup?.(context, service);
     return (launch ?? continuation)({ ...context,
       fail(error) { errors.push(error); context.fail(error); },
       startFailed(error) { errors.push(error); context.startFailed(error); },
@@ -63,15 +57,14 @@ export async function fixture(launch?: GuestLauncher, setup?: (context: RuntimeP
     await runtime.filesystem.drain();
   }, async start(value = plan()) {
     return shell.spawn("/continuation", ["/continuation", JSON.stringify(value)], {}, [0, 1, 2].map(fd => ({ parent: fd, child: fd })));
-  }, dispose: () => cleanup(runtime, unregister, tables, clients) };
+  }, dispose: () => cleanup(runtime, unregister, tables) };
 }
 
-async function cleanup(runtime: Runtime, unregister: Array<() => void>, tables: DescriptorTable[], clients: FilesystemClient[]): Promise<void> {
+async function cleanup(runtime: Runtime, unregister: Array<() => void>, tables: DescriptorTable[]): Promise<void> {
   try { await runtime.dispose(); }
   finally {
     for (const remove of unregister.reverse()) remove();
     for (const table of tables) table.dispose();
-    for (const client of clients) client.dispose();
   }
 }
 

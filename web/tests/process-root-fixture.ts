@@ -1,6 +1,7 @@
 import { recordProgramMemory } from "../../src/program-memory.ts";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { revokeFilesystem } from "waffle/adapter/host";
 import { DescriptorTable } from "waffle/adapter/worker";
 import { createWorkerProcessTransport, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
 import { WorkerProcessClient } from "waffle/adapter/worker";
@@ -27,7 +28,7 @@ export function rootFixture(
   } as unknown as SharedFilesystem;
   const runtime: ProcessRuntime = processRuntimeFixture(filesystem, { activate: options?.activate });
   const root: WorkerProcessTransport = createWorkerProcessTransport({ pid: runtime.identities.pid(), job: runtime.identities.job(), identity: runtime.identities.buffer });
-  root.data = { filesystem: createFilesystemIdentity() };
+  root.data = { filesystem: createTestFilesystemIdentity() };
   const broker = new SubprocessBroker("http://localhost/worker.js", runtime, options);
   const descriptors = new DescriptorTable();
   const messages: WorkerProcessMessage[] = [];
@@ -37,7 +38,7 @@ export function rootFixture(
       throw new Error("unexpected export");
     }, import() { throw new Error("unexpected import"); }, discard() {} },
     postMessage: message => messages.push(message),
-    prepareSpawn: prepare?.(root) ?? (() => ({ data: { filesystem: createFilesystemIdentity(), pipeRegistry: (root.data as { pipeRegistry: unknown }).pipeRegistry } })),
+    prepareSpawn: prepare?.(root) ?? (() => ({ data: { filesystem: createTestFilesystemIdentity(), pipeRegistry: (root.data as { pipeRegistry: unknown }).pipeRegistry } })),
   });
   return { root, runtime, broker, client, messages, descriptors,
     async dispose() { broker.dispose(); descriptors.dispose(); try { await runtime.dispose(); } finally { for (const port of ports) port.close(); } } };

@@ -1,10 +1,11 @@
 import { fixtureModule } from "./process-module-fixture.ts";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { rootFixture } from "./process-root-fixture";
 import { createNotifyObserver } from "./notify-observer";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
 import { expect, spyOn, test } from "bun:test";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { revokeFilesystem } from "waffle/adapter/host";
 import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
 import { WorkerProcessClient } from "waffle/adapter/worker";
 import { DescriptorTable } from "waffle/adapter/worker";
@@ -31,7 +32,7 @@ function fixture(module: WebAssembly.Module, options: Partial<RunOptions> | ((ru
   const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const originalIsolation = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated");
   const channel = new MessageChannel();
-  const identity = createFilesystemIdentity();
+  const identity = createTestFilesystemIdentity();
   let sent!: RunRequest;
   const requests: RunRequest[] = [];
   const workerUrls = new Map<RunRequest, string>();
@@ -122,7 +123,7 @@ test("preview1 roots keep their explicit module and Bun executable paths launch 
       const pipeRegistry = (root.data as { pipeRegistry: PipePublicationRegistryHandle }).pipeRegistry;
       const registry = attachPipePublicationRegistry(pipeRegistry);
       registry.registerProcess(pid);
-      return { data: { filesystem: createFilesystemIdentity(), pipeRegistry }, cancel: () => registry.collectProcess(pid) };
+      return { data: { filesystem: createTestFilesystemIdentity(), pipeRegistry }, cancel: () => registry.collectProcess(pid) };
     },
       });
       for (const alias of ["/bin/bun", "/bin/node", "/bin/nodejs"]) {
@@ -173,7 +174,7 @@ function registryFixture(options?: ConstructorParameters<typeof SubprocessBroker
     const pipeRegistry = (root.data as { pipeRegistry: PipePublicationRegistryHandle }).pipeRegistry;
     const registry = attachPipePublicationRegistry(pipeRegistry);
     registry.registerProcess(pid);
-    return { data: { filesystem: createFilesystemIdentity(), pipeRegistry }, cancel: () => registry.collectProcess(pid) };
+    return { data: { filesystem: createTestFilesystemIdentity(), pipeRegistry }, cancel: () => registry.collectProcess(pid) };
   });
 }
 
@@ -241,7 +242,7 @@ test("explicit Preview1 children run without installing Bun slots", async () => 
       const pipeRegistry = (root.data as { pipeRegistry: PipePublicationRegistryHandle }).pipeRegistry;
       const registry = attachPipePublicationRegistry(pipeRegistry);
       registry.registerProcess(pid);
-      return { data: { filesystem: createFilesystemIdentity(), pipeRegistry }, cancel: () => registry.collectProcess(pid) };
+      return { data: { filesystem: createTestFilesystemIdentity(), pipeRegistry }, cancel: () => registry.collectProcess(pid) };
     },
     });
     const childBroker = new SubprocessBroker("http://localhost/worker.js", state.runtime);

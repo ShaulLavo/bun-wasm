@@ -1,5 +1,5 @@
 import { createBunExecutor, type RunRequest } from "../../src/bun-executor";
-import { createFilesystemIdentity } from "waffle/adapter/host";
+import { createProcessFilesystemIdentity } from "waffle/adapter/host";
 import { DescriptorTable } from "waffle/adapter/worker";
 import { WorkerProcessClient } from "waffle/adapter/worker";
 import { workerProcessState } from "waffle/adapter/host";
@@ -42,7 +42,7 @@ async function observeChild(data: RunRequest, env: Record<string, string>, descr
   const client = new WorkerProcessClient({ transport, descriptors,
     codec: { export() { throw new Error("unexpected export"); }, import() { throw new Error("unexpected import"); }, discard() {} },
     postMessage: message => self.postMessage(message),
-    prepareSpawn: () => ({ data: { filesystem: createFilesystemIdentity(data.filesystem), pipeRegistry: inherited.pipeRegistry } }),
+    prepareSpawn: () => ({ data: { filesystem: createProcessFilesystemIdentity(data.filesystem), pipeRegistry: inherited.pipeRegistry } }),
   });
   const pid = client.spawn(client.pid, { executable: env.BUNWASM_EXEC_PATH!, argv: ["bun", "--environment-control"], cwd: env.PWD!, env, job: -1, fds: [] });
   const deadline = Date.now() + 2000;

@@ -1,8 +1,8 @@
-import { createFilesystemIdentity } from "waffle/adapter/host";
 import { processRuntimeFixture } from "./process-runtime-fixture";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 
 export function networkPathScopeFixture(_context: unknown, directory: number) {
-  return { filesystem: createFilesystemIdentity(), directory };
+  return { filesystem: createTestFilesystemIdentity(), directory };
 }
 
 export async function socketDirectoryFixture() {

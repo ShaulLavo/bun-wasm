@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import type { RuntimeNetwork } from "waffle";
-import { createFilesystemIdentity } from "waffle/adapter/host";
 import { NetHost as RuntimeNetHost } from "waffle/adapter/net";
 import { NetNamespace } from "waffle/adapter/net";
 
@@ -125,7 +125,7 @@ test("Bun forwards the trusted guest scope without putting it in guest requests"
     subscribeListeners: () => () => {},
     resolveListener: () => undefined,
   };
-  const pathScope = { filesystem: createFilesystemIdentity(), directory: 1 };
+  const pathScope = { filesystem: createTestFilesystemIdentity(), directory: 1 };
   try {
     expect(createBunNetworkHelper(network, ring, { pathScope })).toBe(helper);
     expect(captured).toMatchObject({ pathScope });

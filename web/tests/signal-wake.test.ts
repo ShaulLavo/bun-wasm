@@ -1,8 +1,9 @@
 import { createNotifyObserver } from "./notify-observer";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { processRuntimeFixture } from "./process-runtime-fixture";
 import { expect, spyOn, test } from "bun:test";
 import { Worker } from "node:worker_threads";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { revokeFilesystem } from "waffle/adapter/host";
 import { setSignalDisposition, SIGNAL_PENDING } from "waffle/adapter/host";
 import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { SubprocessBroker } from "../src/subprocess-broker";
@@ -16,7 +17,7 @@ async function proveWake(operation: "kill" | "killJob", suppressNotify: boolean,
   const filesystem = { revoke: revokeFilesystem, reap() {}, async quiesce(identity: Parameters<typeof revokeFilesystem>[0]) { revokeFilesystem(identity); }, client: { sweep() {} } } as unknown as SharedFilesystem;
   const runtime = processRuntimeFixture(filesystem);
   const transport = createWorkerProcessTransport({ capacity: 2, pid: runtime.identities.pid(), job: runtime.identities.job(), identity: runtime.identities.buffer });
-  transport.data = { filesystem: createFilesystemIdentity() };
+  transport.data = { filesystem: createTestFilesystemIdentity() };
   const state = workerProcessState(transport);
   const signals = state.signals;
   const broker = new SubprocessBroker("http://localhost/worker.js", runtime);

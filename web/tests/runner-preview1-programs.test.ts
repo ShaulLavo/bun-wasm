@@ -1,6 +1,6 @@
 import { fixtureModule } from "./process-module-fixture.ts";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { expect, spyOn, test } from "bun:test";
-import { createFilesystemIdentity } from "waffle/adapter/host";
 import { startRun, type RunOptions, type RunResult } from "../src/runner";
 import type { RunRequest } from "../src/bun-executor";
 import { SubprocessBroker, type ExecutableRegistration } from "../src/subprocess-broker";
@@ -36,7 +36,7 @@ async function observeRoot(options: Omit<RunOptions, "runtime" | "moduleScope">,
   const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated");
   const ports: MessagePort[] = [];
   const runtime = processRuntimeFixture({
-    fork() { const channel = new MessageChannel(); ports.push(channel.port1, channel.port2); return fixtureFilesystemConnection(createFilesystemIdentity(), channel.port1); },
+    fork() { const channel = new MessageChannel(); ports.push(channel.port1, channel.port2); return fixtureFilesystemConnection(createTestFilesystemIdentity(), channel.port1); },
     revoke() {}, reap() {}, async quiesce() {},
   });
   const network = await runtime.network();
@@ -152,7 +152,7 @@ test("a Preview1-first runtime does not register its guest as the immutable Bun 
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.test/") });
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: true });
   const runtime = processRuntimeFixture({
-    fork() { const channel = new MessageChannel(); ports.push(channel.port1, channel.port2); return fixtureFilesystemConnection(createFilesystemIdentity(), channel.port1); },
+    fork() { const channel = new MessageChannel(); ports.push(channel.port1, channel.port2); return fixtureFilesystemConnection(createTestFilesystemIdentity(), channel.port1); },
     revoke() {}, reap() {}, async quiesce() {},
   });
   const runs: ReturnType<typeof startRun>[] = [];

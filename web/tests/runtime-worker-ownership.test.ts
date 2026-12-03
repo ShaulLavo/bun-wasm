@@ -1,10 +1,10 @@
 import { fixtureModule } from "./process-module-fixture.ts";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { controlLoad } from "waffle/adapter/worker";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import { expect, test } from "bun:test";
 import { claimOutcome, readOutcome } from "waffle/adapter/worker";
 import { DescriptorTable } from "waffle/adapter/worker";
-import { createFilesystemIdentity } from "waffle/adapter/host";
 import { revokeFilesystem, type FilesystemIdentity } from "waffle/adapter/worker";
 import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { WorkerProcessClient, type WorkerProcessMessage } from "waffle/adapter/worker";
@@ -43,14 +43,14 @@ function fixture() {
   } as unknown as SharedFilesystem;
   const runtime = processRuntimeFixture(filesystem);
   const root = createWorkerProcessTransport({ pid: runtime.identities.pid(), job: runtime.identities.job(), identity: runtime.identities.buffer });
-  root.data = { filesystem: createFilesystemIdentity() };
+  root.data = { filesystem: createTestFilesystemIdentity() };
   const broker = new SubprocessBroker("http://localhost/worker.js", runtime);
   broker.register("/bin/fixture", { module, adapter: "preview1", cooperative: true });
   const messages: WorkerProcessMessage[] = [];
   const descriptors = new DescriptorTable();
   const client = new WorkerProcessClient({ transport: root, descriptors, codec: {
     export() { throw new Error("unexpected descriptor"); }, import() { throw new Error("unexpected descriptor"); }, discard() {},
-  }, postMessage(message) { messages.push(message); }, prepareSpawn() { return { data: { filesystem: createFilesystemIdentity() } }; } });
+  }, postMessage(message) { messages.push(message); }, prepareSpawn() { return { data: { filesystem: createTestFilesystemIdentity() } }; } });
   return {
     broker, root, client, messages, workers, release, fence,
     quiescences: () => quiescences,
@@ -280,7 +280,7 @@ for (const early of [false, true]) test(`explicit generic runner roots preserve 
   const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const originalIsolation = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated");
   const channel = new MessageChannel();
-  const identity = createFilesystemIdentity();
+  const identity = createTestFilesystemIdentity();
   let sent!: RunRequest;
   let posted!: () => void;
   const ready = new Promise<void>(resolve => { posted = resolve; });

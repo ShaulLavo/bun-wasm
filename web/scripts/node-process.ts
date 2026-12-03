@@ -5,7 +5,7 @@ import { threadId } from "node:worker_threads";
 import { DescriptorTable, OpenDescription, type Stream } from "waffle/adapter/worker";
 import { installNodeWasiDescriptors, nodeWasiDescriptor, type NodeWasiImports } from "waffle/adapter/node";
 import { ProcessErrno, ProcessError } from "waffle/adapter/host";
-import { MemFS } from "waffle/adapter/worker";
+import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
 import { memoryViews } from "waffle/adapter/worker";
 import { ProcessABI, ProcessSignalExit } from "waffle/adapter/worker";
 import { WorkerProcessClient, type WorkerDescriptorCodec } from "waffle/adapter/worker";
@@ -763,7 +763,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
         if (!(memory instanceof WebAssembly.Memory)) throw new Error("Missing guest memory");
         return memory;
       };
-      abi = new ProcessABI({ memory, descriptors, fs: new MemFS(), pid: client.pid, processIdentity: client.processIdentity, service: client,
+      abi = new ProcessABI({ memory, descriptors, fs: noFilesystem, pid: client.pid, processIdentity: client.processIdentity, service: client,
         signals: client.signals, wake: client.wake, createPipe: () => client.createPipe() });
       const proc = Object.fromEntries(Object.entries(abi.imports).map(([name, fn]) => [name, guard(fn)]));
       proc.inherited_fd = guard(index => inherited[index >>> 0] ?? -44);

@@ -7,10 +7,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import type { Runtime, ProcessService } from "waffle";
 import type { GuestLauncher, ProgramDefinition } from "waffle/programs";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
-import { FilesystemClient } from "waffle/adapter/host";
-import { MemoryBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import { createFilesystemConnection, FilesystemError } from "waffle/adapter/host";
+import { FilesystemError } from "waffle/adapter/host";
 import { installBunAdapters as installReal, BunWasmExecutableConflictError } from "../../src/bun-adapter.js";
 import type { BunAdapterOptions } from "../../src/index.js";
 import { runtimeSharedObjectRoute } from "../../web/src/shared-objects/runtime.js";
@@ -51,33 +48,12 @@ function fixture() {
       directoryHandle: socketDirectoryFixture,
       lookup: async (path: string) => files.has(path) ? { kind: "file" } : directories.has(path) ? { kind: "dir" } : undefined,
       readFile: async (path: string) => files.get(path),
-      writeFile: async (path: string, bytes: Uint8Array, mode?: { exclusive?: boolean }) => {
-        if (mode?.exclusive && (files.has(path) || directories.has(path))) throw new FilesystemError(20);
+      writeFile: async (path: string, bytes: Uint8Array, mode?: string) => {
+        if (mode === "exclusive" && (files.has(path) || directories.has(path))) throw new FilesystemError(20);
+        for (let index = path.indexOf("/", 1); index > 0; index = path.indexOf("/", index + 1)) directories.add(path.slice(0, index));
         files.set(path, new Uint8Array(bytes));
       },
-      mkdirp: async (path: string) => { directories.add(path); },
       remove: async (path: string) => files.delete(path),
-      drain: async () => {},
-      resolvePath: async () => ({ path: "/", kind: "dir" }),
-      fork: () => {
-        const backend = new MemoryBackend();
-        backend.execute = (operation, args, bytes) => {
-          const path = args[0] as string;
-          switch (operation) {
-            case "writeFile": return runtime.filesystem.writeFile(path, bytes!, { exclusive: args[2] === true });
-            case "mkdirp": return runtime.filesystem.mkdirp(path);
-            case "lookup": return runtime.filesystem.lookup(path);
-            case "readFile": return runtime.filesystem.readFile(path);
-            case "remove": return runtime.filesystem.remove(path);
-            default: throw new Error(`Unexpected fixture operation: ${operation}`);
-          }
-        };
-        const service = new FilesystemService(backend);
-        const connection = createFilesystemConnection();
-        cleanups.push(() => { service.dispose(); connection.server.port.close(); connection.client.port.close(); });
-        service.connect(connection.server);
-        return connection.client;
-      },
     },
   } as unknown as Runtime;
   return { runtime, adapters, hostAdapters, programs, files, directories, removed };
@@ -282,47 +258,29 @@ for (const failure of [new FilesystemError(29), Object.assign(new Error("not a f
   test(`exclusive marker creation preserves unrelated ${failure.message} errors`, async () => {
     const f = fixture();
     f.runtime.filesystem.writeFile = async (_path, _bytes, mode) => {
-      expect(mode).toEqual({ exclusive: true });
+      expect(mode).toBe("exclusive");
       throw failure;
     };
-    // The service preserves typed errno and normalizes arbitrary backend errors to EIO.
-    expect(await installBunAdapters(f.runtime).catch(error => error)).toMatchObject({ errno: 29 });
+    expect(await installBunAdapters(f.runtime).catch(error => error)).toBe(failure);
     expect(f.adapters.size).toBe(0);
     expect(f.programs.size).toBe(0);
     expect(f.files.size).toBe(0);
   });
 }
 
-test("resolving an exclusive marker race never consumes a shared drain error", async () => {
+test("an exclusive marker race resolves to the winner's identical marker", async () => {
   const f = fixture();
-  const failure = new FilesystemError(29);
   const winner = new TextEncoder().encode("bun-wasm registered executable\n");
   f.runtime.filesystem.writeFile = async path => {
     f.files.set(path, winner);
     throw new FilesystemError(20);
   };
-  f.runtime.filesystem.drain = async () => { throw failure; };
   const install = await installBunAdapters(f.runtime);
-  try {
-    expect(f.files.get("/bin/bun")).toBe(winner);
-    await expect(f.runtime.filesystem.drain()).rejects.toBe(failure);
-  } finally { install.dispose(); }
+  try { expect(f.files.get("/bin/bun")).toBe(winner); }
+  finally { install.dispose(); }
   expect(Array.from(f.adapters.keys())).toEqual([PACKAGE_ADAPTER]);
   expect(f.programs.size).toBe(0);
 });
-
-for (const conflict of [false, true]) {
-  test(`installer disposes its borrowed filesystem client after ${conflict ? "failure" : "success"}`, async () => {
-    const f = fixture();
-    if (conflict) f.files.set("/bin/bun", new Uint8Array([1]));
-    const dispose = spyOn(FilesystemClient.prototype, "dispose");
-    try {
-      if (conflict) await expect(installBunAdapters(f.runtime)).rejects.toBeInstanceOf(BunWasmExecutableConflictError);
-      else (await installBunAdapters(f.runtime)).dispose();
-      expect(dispose).toHaveBeenCalledTimes(1);
-    } finally { dispose.mockRestore(); }
-  });
-}
 
 for (const engine of ["quickjs", "jsc", "browser", "spidermonkey"] as const) test(`default ${engine} nodejs registration uses its selected module`, async () => {
   const f = fixture();

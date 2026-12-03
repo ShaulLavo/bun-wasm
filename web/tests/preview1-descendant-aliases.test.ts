@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { DescriptorTable } from "waffle/adapter/worker";
-import { createFilesystemIdentity } from "waffle/adapter/host";
 import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
 import { WorkerProcessClient } from "waffle/adapter/worker";
 import { WorkerPipeHost } from "waffle/adapter/host";
@@ -38,7 +38,7 @@ test("explicit recursive Preview1 programs retain inherited writers across ordin
     revoke() {}, reap() {}, async quiesce() {},
   });
   const root = createWorkerProcessTransport({ pid: runtime.identities.pid(), job: runtime.identities.job(), identity: runtime.identities.buffer });
-  root.data = { filesystem: createFilesystemIdentity() };
+  root.data = { filesystem: createTestFilesystemIdentity() };
   const broker = new SubprocessBroker("https://example.test/worker.js", runtime);
   const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
   broker.register("/usr/libexec/test-guest", { module, adapter: "preview1", cooperative: true });
@@ -54,7 +54,7 @@ test("explicit recursive Preview1 programs retain inherited writers across ordin
       const client = new WorkerProcessClient({ transport, descriptors, codec: pipes.codec(), postMessage: post,
         prepareSpawn(pid) {
           pipes.registry.registerProcess(pid);
-          return { data: { filesystem: createFilesystemIdentity(), pipeRegistry: pipes.registry.handle() }, cancel: () => pipes.registry.collectProcess(pid) };
+          return { data: { filesystem: createTestFilesystemIdentity(), pipeRegistry: pipes.registry.handle() }, cancel: () => pipes.registry.collectProcess(pid) };
         },
       });
       client.installBindings();
