@@ -17,6 +17,19 @@
     return internal.builtin("node:crypto").createHash("sha1").update(key + GUID).digest("base64");
   }
 
+  // Headers rejects malformed field names and values by throwing. A response that throws is an invalid handshake.
+  function responseHeaders(lines: readonly string[]) {
+    const headers = new Headers();
+    try {
+      for (const line of lines.slice(1)) {
+        const colon = line.indexOf(":");
+        if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+      }
+    } catch {
+      return null;
+    }
+    return headers;
+  }
   function payload(data: BunWasm.WebSocketData) {
     if (typeof data === "string") return encoder.encode(data);
     return internal.toUint8(data);
@@ -373,11 +386,8 @@
         const end = text.indexOf("\r\n\r\n");
         if (end < 0 && this._head.length < 16384) return;
         const lines = text.slice(0, end).split("\r\n");
-        const headers = new Headers();
-        for (const line of lines.slice(1)) {
-          const colon = line.indexOf(":");
-          if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
-        }
+        const headers = responseHeaders(lines);
+        if (!headers) return this._fail(new Error("Invalid WebSocket handshake"), 1002);
         const protocol = headers.get("sec-websocket-protocol");
         const validProtocol = protocol === null ? this._protocols.length === 0 : this._protocols.includes(protocol);
         if (end < 0 || end > 16384 || !/^HTTP\/1\.1 101(?: |$)/.test(lines[0]) || headers.get("upgrade")?.toLowerCase() !== "websocket" || !headers.get("connection")?.toLowerCase().split(/\s*,\s*/).includes("upgrade") || headers.get("sec-websocket-accept") !== acceptKey(present(this._key)) || headers.has("sec-websocket-extensions") || !validProtocol) return this._fail(new Error("Invalid WebSocket handshake"), 1002);

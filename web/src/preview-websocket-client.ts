@@ -181,18 +181,28 @@ function rootOpen(request: string): { type: "open"; url: string; method: string;
   return { type: "open", url: new URL(target, location.origin).href, method, headers };
 }
 
+function socketRoute(): object {
+  if (rootOrigin) return { type: SW_SOCKET };
+  if (previewRoute) return { type: "preview-socket", port: previewPort, route: previewRoute };
+  return { type: "preview-socket", port: previewPort };
+}
+
+/** A tunnel the page cannot hand to its service worker fails at once: the runtime reports error and close for -1. */
 function connect(): number {
   if (constructingAuthority === undefined) throw new Error("Missing preview request authority");
+  const controller = navigator.serviceWorker.controller;
+  if (!controller) return -1;
   const channel = new MessageChannel();
+  try {
+    controller.postMessage(socketRoute(), [channel.port2]);
+  } catch {
+    // A failed postMessage transfers nothing, so neither end is in transit.
+    channel.port1.close();
+    channel.port2.close();
+    return -1;
+  }
   const handle = nextStream++;
   streams.set(handle, { port: channel.port1, authority: constructingAuthority });
-  const controller = navigator.serviceWorker.controller;
-  if (!controller) { channel.port2.close(); return handle; }
-  if (rootOrigin) { controller.postMessage({ type: SW_SOCKET }, [channel.port2]); return handle; }
-  controller.postMessage(
-    previewRoute ? { type: "preview-socket", port: previewPort, route: previewRoute } : { type: "preview-socket", port: previewPort },
-    [channel.port2],
-  );
   return handle;
 }
 

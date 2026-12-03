@@ -29,6 +29,7 @@ class Tunnel {
   private readonly opening = Promise.withResolvers<RootOpen>();
   private readonly ended = Promise.withResolvers<void>();
   private readonly pinged = new Set<() => void>();
+  private ponged: (() => void) | null = null;
   /** Pings received on a preview origin's socket, where this end plays the IDE tab. */
   pings = 0;
   answersPings = true;
@@ -78,6 +79,14 @@ class Tunnel {
 
   reject(): void { this.port.postMessage({ type: "error" }); }
 
+  /** Resolves once the page has handled every message posted to it before this call. */
+  async flush(): Promise<void> {
+    const pong = Promise.withResolvers<void>();
+    this.ponged = pong.resolve;
+    this.port.postMessage({ type: "ping" });
+    await pong.promise;
+  }
+
   private receive(message: unknown): void {
     if (!message || typeof message !== "object" || !("type" in message)) return;
     if (message.type === "data" && "chunk" in message && message.chunk instanceof Uint8Array) {
@@ -85,6 +94,7 @@ class Tunnel {
     }
     if (message.type === "open") this.opening.resolve(message as RootOpen);
     if (message.type === "ping") this.ping();
+    if (message.type === "pong") this.ponged?.();
     if (message.type !== "end") return;
     this.ended.resolve();
     this.port.close();
@@ -101,6 +111,12 @@ class PreviewFixture {
   readonly intervals: ((() => void) | null)[] = [];
   /** Handshake deadlines the script set, run by hand. Shorter timers run as usual. */
   readonly deadlines: { run: () => void; cleared: boolean }[] = [];
+  /** When set, the service worker refuses each route the way a failed transfer throws. */
+  refuseRoutes = false;
+  /** Every tunnel port the script closed. */
+  readonly closedPorts = new Set<MessagePort>();
+  /** Every channel the script made, in order. */
+  readonly channels: MessageChannel[] = [];
 
   /** `root`: the script runs as the page shim of a preview origin (preview-origin/page-shim.ts). */
   constructor(origin: string, previewPort: number, root = false) {
@@ -126,6 +142,7 @@ class PreviewFixture {
       location: new URL(origin),
       document: { currentScript: { getAttribute: (name: string) => attributes[name] ?? null } },
       navigator: { serviceWorker: { controller: { postMessage: (message: unknown, transfer: MessagePort[]) => {
+        if (this.refuseRoutes) throw new DOMException("The tunnel port could not be transferred", "DataCloneError");
         this.routes.push(message);
         const port = transfer[0];
         if (!port) throw new Error("Missing fixture tunnel port");
@@ -133,7 +150,7 @@ class PreviewFixture {
       } } } },
       addEventListener: (type: string, listener: () => void) => { if (type === "pagehide") this.pagehide = listener; },
       URL, Headers, EventTarget, Event, MessageEvent, CloseEvent, ErrorEvent, DOMException, Blob,
-      TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, MessageChannel,
+      TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, MessageChannel: this.recordingChannel(),
       crypto, btoa, queueMicrotask,
       setTimeout: (run: () => void, ms = 0) => {
         if (ms < 1_000) return setTimeout(run, ms);
@@ -147,6 +164,20 @@ class PreviewFixture {
       clearInterval: (id: number | undefined) => { if (id !== undefined) this.intervals[id - 1] = null; },
     };
     runInNewContext(script, this.context);
+  }
+
+  private recordingChannel(): typeof MessageChannel {
+    const { channels, closedPorts } = this;
+    return class extends MessageChannel {
+      constructor() {
+        super();
+        channels.push(this);
+        for (const port of [this.port1, this.port2]) {
+          const close = port.close.bind(port);
+          port.close = () => { closedPorts.add(port); close(); };
+        }
+      }
+    };
   }
 
   /** Runs every handshake deadline that is still pending. */
@@ -310,6 +341,37 @@ test("a refused preview connection settles its socket and tunnel port", async ()
   expect(socket.readyState).toBe(3);
 });
 
+test("a tunnel the service worker cannot take fails the socket and closes both ends of its channel", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  preview.refuseRoutes = true;
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const events: string[] = [];
+  socket.onerror = () => events.push("error");
+  await closed(socket);
+  events.push("close");
+  expect(events).toEqual(["error", "close"]);
+  expect(socket.readyState).toBe(3);
+  const channel = preview.channels[0]!;
+  expect(Array.from(preview.closedPorts)).toEqual([channel.port1, channel.port2]);
+  // The failed stream left nothing registered: the next socket opens on its own tunnel.
+  preview.refuseRoutes = false;
+  const next = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const open = opened(next);
+  await preview.tunnels[0]!.accept();
+  await open;
+});
+
+test("a page without a service worker fails a preview socket at once", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  Reflect.set(Reflect.get(Reflect.get(preview.context, "navigator"), "serviceWorker"), "controller", null);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  let failed = false;
+  socket.onerror = () => { failed = true; };
+  await closed(socket);
+  expect(failed).toBe(true);
+  expect(preview.channels).toHaveLength(0);
+});
+
 test("closing during an upgrade disposes the tunnel port", async () => {
   const preview = fixture("https://fxj6.sprockt.dev/", 5173);
   const socket = new preview.context.WebSocket("wss://fxj6.sprockt.dev/");
@@ -424,12 +486,26 @@ test("a response whose header stalls fails at the handshake deadline", async () 
   const tunnel = preview.tunnels[0]!;
   const response = await switchingProtocols(tunnel);
   tunnel.port.postMessage({ type: "data", chunk: response.slice(0, 12) });
-  await Bun.sleep(0);
+  await tunnel.flush();
   expect(socket.readyState).toBe(0);
   expect(preview.intervals).toEqual([]);
   const close = closed(socket);
   preview.expireDeadlines();
   await close;
+  expect(socket.readyState).toBe(3);
+});
+
+test("a complete response with a malformed header fails the socket instead of leaving it connecting", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  await tunnel.request;
+  const failed = new Promise<void>(resolve => { socket.onerror = () => resolve(); });
+  const close = closed(socket);
+  tunnel.port.postMessage({ type: "data", chunk: encoder.encode("HTTP/1.1 101 Switching Protocols\r\nBad Name: x\r\n\r\n") });
+  await failed;
+  await close;
+  await tunnel.end;
   expect(socket.readyState).toBe(3);
 });
 
