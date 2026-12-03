@@ -16,9 +16,10 @@ import { safariTabJournal } from "./tab-journal";
 import { deviceUDID, phaseTimeoutMs, installTimeoutMs, type SmokeOptions } from "./options";
 import { StepFailure, completedCase, pendingCase, unsafeToContinue, type SandboxRootOutcome, type SmokeCase, type SmokeReport } from "./model";
 import { smokeCases } from "./cases";
-import { compareLiveOrigin, liveFetch, liveSource, withLiveRoot, type LiveFetch } from "./live";
-import { livePlaygroundPath } from "../goals-matrix/iphone-live-proxy";
-import { runIphoneSandboxRoot } from "./sandbox-root";
+import { liveFetch, liveSource, withLiveRoot, type LiveFetch } from "./live";
+import { runNativeLiveCase, sandboxCaseURL, type NativeLiveCase } from "./native-live";
+import { ownedCommand } from "../goals-matrix/lifetime";
+import type { NativeCommand } from "../goals-matrix/iphone-cleanup";
 
 type Selection = { box: Box; framework: Framework; profile: PlaygroundProfile };
 type Source = NonNullable<SmokeReport["source"]>;
@@ -29,10 +30,8 @@ interface SmokeIO {
   admission: typeof verifyMacAdmission;
   transport(config: SmokeOptions, box: Box, beforeNative: (signal: AbortSignal) => Promise<unknown>): ReturnType<Execution["createTransport"]>;
   verify(config: SmokeOptions, programs: readonly Selection[], source: Source, get: LiveFetch): Promise<void>;
-  /** Live mode: what the Mac proxy received from the live origin during the run. */
-  served(config: SmokeOptions): Promise<unknown>;
-  /** Live mode: root `/` sandbox persistent-FS + reload verification. */
-  sandboxRoot(config: SmokeOptions, beforeNative: (signal: AbortSignal) => Promise<unknown>, signal?: AbortSignal): Promise<SandboxRootOutcome>;
+  /** Live mode: one case on the deployed site, driven natively with no observer. */
+  liveCase(config: SmokeOptions, item: NativeLiveCase, beforeNative: (signal: AbortSignal) => Promise<unknown>, signal?: AbortSignal): Promise<SmokeCase>;
 }
 function select(box: Box): Selection {
   const framework = frameworks.find(item => item.id === box.framework);
@@ -80,31 +79,34 @@ async function verify(config: SmokeOptions, programs: readonly Selection[], sour
   const current = await liveSource(target.url, get);
   if (current.commit !== source.commit) throw new Error(`Live site changed deployment during smoke: ${source.commit} became ${current.commit}`);
 }
-/** The playground page the observer serves: a local root is the playground; a deployed site holds it under /playground/. */
-function pageBase(config: SmokeOptions): string {
-  return config.target.mode === "live" ? "http://127.0.0.1/" + livePlaygroundPath : "http://127.0.0.1/";
+/** The playground page the Mac observer serves from a local root. */
+const pageBase = "http://127.0.0.1/";
+/** The bound agent-device command, admitted by the Mac FIFO before every dispatch and logged. */
+function admittedCommand(config: SmokeOptions, name: string, beforeNative: (signal: AbortSignal) => Promise<unknown>): NativeCommand {
+  const save = orderedAppender(join(config.matrix.output, "logs", `${name}.native.jsonl`));
+  return async (args, timeoutMs, signal) => {
+    await beforeNative(AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
+    const command = [config.agent].concat(args);
+    try {
+      const output = await ownedCommand(command, signal, timeoutMs);
+      void save(JSON.stringify({ command, output, at: new Date().toISOString() }) + "\n");
+      return output;
+    } catch (error) {
+      void save(JSON.stringify({ command, error: String(error), at: new Date().toISOString() }) + "\n");
+      throw new Error(`T3 device command failed: ${String(error)}`);
+    }
+  };
 }
 const defaultIO: SmokeIO = {
   fetch: liveFetch,
   qualify,
   admission: verifyMacAdmission,
   verify,
-  served: async config => {
-    const response = await fetch(config.control + "/live/served", { signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) throw new StepFailure("live-origin", `Live origin check: the observer answered ${response.status} for its served responses`);
-    return response.json();
-  },
   transport: async (config, box, beforeNative) => createIphoneTransport({ control: config.control, agent: config.agent, deviceUDID,
     timeoutMs: phaseTimeoutMs, cleanupTimeoutMs, beforeNative, tabJournal: safariTabJournal(),
     saveNative: orderedAppender(join(config.matrix.output, "logs", `${box.framework}-${box.engine}.native.jsonl`)) }),
-  sandboxRoot: (config, beforeNative, signal) => runIphoneSandboxRoot(
-    () => createIphoneTransport({
-      control: config.control, agent: config.agent, deviceUDID,
-      timeoutMs: phaseTimeoutMs, cleanupTimeoutMs, beforeNative, tabJournal: safariTabJournal(),
-      saveNative: orderedAppender(join(config.matrix.output, "logs", "sandbox-root.native.jsonl")),
-    }),
-    signal,
-  ),
+  liveCase: (config, item, beforeNative, signal) => runNativeLiveCase(admittedCommand(config, `${item.box.framework}-${item.box.engine}${item.root ? "-root" : ""}`, beforeNative), item,
+    { phaseMs: phaseTimeoutMs, installMs: installTimeoutMs, cleanupMs: cleanupTimeoutMs }, signal),
 };
 async function save(report: SmokeReport): Promise<void> {
   const sandboxOk = report.sandboxRoot === undefined || report.sandboxRoot.status === "pass";
@@ -124,7 +126,7 @@ export async function runSmoke(config: SmokeOptions, overrides: Partial<SmokeIO>
   const report: SmokeReport = { schema: 1, kind: "manual-iphone-smoke", revision: null, source: null, status: "red", failedPhase: null,
     reportPath: join(config.matrix.output, "result.json"), createdAt: new Date().toISOString(), finishedAt: null,
     cases: smokeCases.map(box => pendingCase(box, null)), failures: [],
-    resources: { owned: ["case Safari tabs and guest foreground processes"], external: [config.target.mode === "live" ? `deployed site ${config.target.url}` : "prepared root", "Mac FIFO wrapper and observer server", "control port forward", "T3 device session and retained simulator"] } };
+    resources: { owned: ["case Safari tabs and guest foreground processes"], external: config.target.mode === "live" ? [`deployed site ${config.target.url}`, "Mac FIFO admission", "T3 device session and retained simulator"] : ["prepared root", "Mac FIFO wrapper and observer server", "control port forward", "T3 device session and retained simulator"] } };
   await save(report);
   try {
     const source = report.source = await readSource(config, io.fetch);
@@ -132,7 +134,6 @@ export async function runSmoke(config: SmokeOptions, overrides: Partial<SmokeIO>
     report.cases = smokeCases.map(box => pendingCase(box, source));
     const selections = smokeCases.map(select);
     const programs = uniquePrograms(selections);
-    if (config.target.mode === "live") requireLiveCases(selections);
     await io.qualify(config, programs, io.fetch);
     const ticket = await io.admission(config.thread, undefined, signal).catch(error => {
       throw new StepFailure("mac-admission", error instanceof Error ? error.message : String(error));
@@ -140,14 +141,11 @@ export async function runSmoke(config: SmokeOptions, overrides: Partial<SmokeIO>
     await cases(config, report, io, ticket, selections, signal);
     signal?.throwIfAborted();
     if (config.target.mode === "live" && report.cases.every(result => result.status === "pass")) {
-      await io.admission(config.thread, ticket, signal);
-      report.sandboxRoot = await io.sandboxRoot(config, nativeSignal => io.admission(config.thread, ticket, nativeSignal), signal);
+      report.sandboxRoot = await sandboxRoot(config, config.target.url, io, ticket, signal);
       await save(report);
     }
     signal?.throwIfAborted();
     await io.verify(config, programs, source, io.fetch);
-    signal?.throwIfAborted();
-    if (config.target.mode === "live") await checkLiveOrigin(config, config.target.url, report, io);
   } catch (error) {
     const phase = signal?.aborted ? "interruption" : error instanceof StepFailure ? error.phase : "prerequisite";
     report.failures.push({ phase, error: String(error) });
@@ -158,15 +156,14 @@ export async function runSmoke(config: SmokeOptions, overrides: Partial<SmokeIO>
   }
   return report;
 }
-/** Root previews need the local server's preview-origin host, which the live proxy does not have. */
-function requireLiveCases(selections: readonly Selection[]): void {
-  const rooted = selections.filter(({ framework }) => framework.rootPreview).map(({ box }) => box.framework);
-  if (rooted.length) throw new Error(`Live mode cannot serve root previews: ${rooted.join(", ")}`);
-}
-/** Repeats the run's live requests against the real origin; any difference makes the smoke red. */
-async function checkLiveOrigin(config: SmokeOptions, site: string, report: SmokeReport, io: SmokeIO): Promise<void> {
-  const check = report.liveOrigin = await compareLiveOrigin(site, await io.served(config), io.fetch, { requireRoot: report.sandboxRoot !== undefined });
-  if (check.mismatches.length) throw new StepFailure("live-origin", `Live origin check: ${check.mismatches.length} difference(s) from the real origin: ${check.mismatches.slice(0, 5).join("; ")}`);
+/** Live mode: the site root as a visitor opens it, the default template on the default engine. */
+async function sandboxRoot(config: SmokeOptions, site: string, io: SmokeIO, ticket: string, signal?: AbortSignal): Promise<SandboxRootOutcome> {
+  const framework = frameworks.find(item => item.id === "vite-react")!;
+  const result = await io.liveCase(config, { box: { framework: "vite-react", browser: "iphone-safari", engine: "browser" }, framework, url: site, root: true },
+    nativeSignal => io.admission(config.thread, ticket, nativeSignal), signal);
+  const failure = result.failures[0];
+  const durationMs = result.phases.reduce((total, phase) => total + phase.durationMs, 0);
+  return failure ? { url: site, status: "fail", error: `${failure.phase}: ${failure.error}` } : { url: site, status: "pass", initialMs: durationMs };
 }
 async function cases(config: SmokeOptions, report: SmokeReport, io: SmokeIO, ticket: string, selections: readonly Selection[], signal?: AbortSignal): Promise<void> {
   let stopped: string | undefined;
@@ -188,7 +185,11 @@ async function runCase(config: SmokeOptions, selection: Selection, source: Smoke
   const { box, framework, profile } = selection;
   try { await io.admission(config.thread, ticket, signal); }
   catch (error) { return blocked(pendingCase(box, source), String(error), "mac-admission"); }
-  const attempt = await executeAttempt({ box, framework, profile, url: playgroundURL(pageBase(config), framework, box.engine, profile),
+  if (config.target.mode === "live") {
+    const result = await io.liveCase(config, { box, framework, url: sandboxCaseURL(config.target.url, framework, box.engine) }, nativeSignal => io.admission(config.thread, ticket, nativeSignal), signal);
+    return { ...result, source };
+  }
+  const attempt = await executeAttempt({ box, framework, profile, url: playgroundURL(pageBase, framework, box.engine, profile),
     timeoutMs: phaseTimeoutMs, installTimeoutMs, signal, clearPersistentWorkspace: true,
     createTransport: () => io.transport(config, box, nativeSignal => io.admission(config.thread, ticket, nativeSignal)),
     saveLog: text => Bun.write(join(config.matrix.output, "logs", `${box.framework}-${box.engine}.log`), text).then(() => {}),

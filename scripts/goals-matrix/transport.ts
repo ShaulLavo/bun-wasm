@@ -65,7 +65,7 @@ async function clickPage(target: Page | Frame, button: string, clicked: string, 
  * The preview URL an IDE-origin wrapper page frames (`preview-frame.html?url=...`), or null for a
  * preview that opens directly. Preview origins refuse top-level tabs, so their previews open in the wrapper.
  */
-export function framedPreviewUrl(url: string): string | null {
+function framedPreviewUrl(url: string): string | null {
   const parsed = new URL(url);
   if (!parsed.pathname.endsWith("/preview-frame.html")) return null;
   return parsed.searchParams.get("url");

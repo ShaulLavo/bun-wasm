@@ -1,0 +1,220 @@
+// Live mode: the smoke's cases on the deployed site itself, in iPhone Safari, with no injected
+// script. Each case opens the real sandbox URL (`<site>?template=<id>&engine=<engine>`), so the page
+// runs on its real origin and its previews on their real preview origins. Every signal comes from
+// Safari's accessibility tree through the bound agent-device command: the sandbox's status line
+// for startup, install and dev, the preview's own heading for render, and a native tap on the
+// preview's counter for click. Cleanup closes the one tab the case opened.
+import { boxId, type Box, type Framework } from "../goals-matrix/catalog";
+import type { Phase, PhaseResult } from "../goals-matrix/model";
+import { object } from "../goals-matrix/evidence";
+import { iphoneSafari } from "../goals-matrix/iphone-setup";
+import { ordinarySnapshot } from "../goals-matrix/iphone-tab-snapshot";
+import type { NativeCommand } from "../goals-matrix/iphone-cleanup";
+import { admit, Scope, type Admission } from "../goals-matrix/scope";
+import { deviceUDID } from "./options";
+import { smokePhases } from "./cases";
+import type { SmokeCase } from "./model";
+
+/** The sandbox page's own title, which names its Safari tab card. */
+export const sandboxTitle = "Sandbox · bun.wasm";
+const nativeCapabilities = { browserName: "safari", platformName: "iOS", "safari:useSimulator": true, "safari:deviceUDID": deviceUDID, transport: "visible-safari-xctest", injection: "none" } as const;
+
+export type Node = Record<string, unknown>;
+/** `root` marks the site root case, which opens the sandbox as a visitor would, without a template. */
+export interface NativeLiveCase { box: Box; framework: Framework; url: string; root?: boolean }
+export interface NativeLimits { phaseMs: number; installMs: number; cleanupMs: number; pollMs?: number }
+
+/** The sandbox URL for a case: the deployed root with the case's template and engine. */
+export function sandboxCaseURL(site: string, framework: Framework, engine: string): string {
+  const url = new URL(site);
+  url.searchParams.set("template", framework.template);
+  url.searchParams.set("engine", engine);
+  return url.href;
+}
+
+/** Every label and value in a snapshot, in tree order. */
+function nodeTexts(nodes: readonly Node[]): string[] {
+  return nodes.flatMap(node => [node.label, node.value].filter((text): text is string => typeof text === "string" && text.length > 0));
+}
+
+/** The sandbox's status line, when the page shows it (phones hide it once the preview is ready). */
+function sandboxStatus(nodes: readonly Node[]): string | undefined {
+  const index = nodes.findIndex(node => node.label === "application status" && node.kind === "other");
+  if (index < 0) return;
+  const owner = nodes[index]!.index;
+  const text = nodes.find(node => node.parentIndex === owner && typeof node.label === "string");
+  return typeof text?.label === "string" ? text.label : undefined;
+}
+
+/** A status the sandbox shows only after it gave up. */
+function failedStatus(status: string | undefined): boolean {
+  return status !== undefined && /^(?:preview failed|could not load|this page is not cross-origin isolated|startup failed)/.test(status);
+}
+
+/** Everything below the first node labelled `label`. */
+function subtree(nodes: readonly Node[], label: string): Node[] {
+  const root = nodes.find(node => node.label === label);
+  if (!root) return [];
+  const inside = new Set<unknown>([root.index]);
+  return nodes.filter(node => {
+    if (!inside.has(node.parentIndex)) return false;
+    inside.add(node.index);
+    return true;
+  });
+}
+
+/** The preview bar's server text: install and dev progress, then the listening address. */
+export function serverText(nodes: readonly Node[]): string | undefined {
+  const bar = subtree(nodes, "Preview, region").find(node => node.kind === "text" && typeof node.label === "string");
+  return typeof bar?.label === "string" ? bar.label : undefined;
+}
+
+/** Texts the app renders inside the preview frame. */
+export function previewTexts(nodes: readonly Node[]): string[] {
+  return nodeTexts(subtree(nodes, "App preview"));
+}
+
+/**
+ * The preview's counter showing `count`, with the button to tap. Vite React labels its button
+ * "count is N"; Hono shows N in an `<output>` next to an "Increment" button.
+ */
+export function counter(nodes: readonly Node[], count: number): { button: Node; text: string } | undefined {
+  const preview = subtree(nodes, "App preview");
+  const buttons = preview.filter(node => node.kind === "button" && node.enabled !== false);
+  const labelled = buttons.find(node => typeof node.label === "string" && /count is \d+/.test(node.label));
+  if (labelled) return labelled.label === `count is ${count}` ? { button: labelled, text: String(labelled.label) } : undefined;
+  const output = preview.find(node => node.label === `${count}, application status`);
+  if (!output || buttons.length !== 1) return;
+  return { button: buttons[0]!, text: String(count) };
+}
+
+function ref(node: Node): string {
+  if (typeof node.ref !== "string" || !/^e\d+(?:~s\d+)?$/.test(node.ref)) throw new Error("Snapshot node has no ref");
+  return "@" + node.ref;
+}
+
+function snapshotNodes(output: string): Node[] {
+  const answer = object(JSON.parse(output));
+  const data = object(answer.data);
+  if (answer.success !== true || data.appBundleId !== "com.apple.mobilesafari" || !Array.isArray(data.nodes)) throw new Error("Missing Safari snapshot");
+  return data.nodes.map(object);
+}
+
+type Read = (admission: Admission) => Promise<Node[]>;
+
+async function until<T>(read: Read, accept: (nodes: Node[]) => T | undefined, admission: Admission, pollMs: number, describe: (nodes: Node[]) => string): Promise<T> {
+  let last: Node[] = [];
+  for (;;) {
+    try { admit(admission); }
+    catch (error) { throw new Error(`${String(error)}; last saw: ${describe(last)}`, { cause: error }); }
+    last = await read(admission);
+    const value = accept(last);
+    if (value !== undefined) return value;
+    await Bun.sleep(pollMs);
+  }
+}
+
+async function phase(name: Phase, timeoutMs: number, signal: AbortSignal | undefined, run: (admission: Admission) => Promise<unknown>): Promise<PhaseResult> {
+  const startedAt = new Date().toISOString(), started = performance.now();
+  const scope = Scope.open(timeoutMs, signal);
+  try {
+    const evidence = await scope.run(run);
+    return { phase: name, startedAt, durationMs: Math.round(performance.now() - started), timeoutMs, status: "pass", evidence };
+  } catch (error) {
+    return { phase: name, startedAt, durationMs: Math.round(performance.now() - started), timeoutMs, status: "fail", error: error instanceof Error ? error.message : String(error) };
+  } finally { scope.close(); }
+}
+
+type Tabs = { count: number; labels: string[] };
+
+function ordinaryTabs(nodes: readonly Node[]): Tabs & { cards: ReturnType<typeof ordinarySnapshot>["buttons"]; buttons: ReturnType<typeof ordinarySnapshot>["buttons"] } {
+  const overview = ordinarySnapshot(nodes.slice());
+  if (overview.group !== "ordinary") throw new Error("Safari ordinary tab group is not selected");
+  const cards = overview.buttons.filter(button => button.identifier?.startsWith("TabOverviewItemView?"));
+  return { count: overview.count, labels: cards.map(card => card.label), cards, buttons: overview.buttons };
+}
+
+/**
+ * Runs one case in one new Safari tab. `open` always adds a tab at the end of the selected group,
+ * and the tab overview shows the end of the group, so the case's tab is the group's last card.
+ */
+export async function runNativeLiveCase(command: NativeCommand, item: NativeLiveCase, limits: NativeLimits, signal?: AbortSignal): Promise<SmokeCase> {
+  const { box, framework, url } = item;
+  const pollMs = limits.pollMs ?? 1500;
+  const startedAt = new Date().toISOString();
+  const phases: PhaseResult[] = [];
+  const read: Read = async admission => snapshotNodes(await command(["snapshot", "--json"], admit(admission), admission.signal));
+  const describe = (nodes: Node[]) => JSON.stringify(serverText(nodes) ?? nodeTexts(nodes).slice(0, 12));
+  const server = (accept: (text: string) => boolean) => (nodes: Node[]) => {
+    const text = serverText(nodes), status = sandboxStatus(nodes);
+    if (failedStatus(status)) throw new Error(`Sandbox failed: ${status}`);
+    return text !== undefined && accept(text) ? text : undefined;
+  };
+  let before: Tabs | undefined;
+  const steps: [Phase, number, (admission: Admission) => Promise<unknown>][] = [
+    ["startup", limits.phaseMs, async admission => {
+      before = await prepareOrdinary(command, admission);
+      await command(["open", "com.apple.mobilesafari", url], admit(admission), admission.signal);
+      return { url, server: await until(read, server(() => true), admission, pollMs, describe) };
+    }],
+    // The sandbox runs `bun install` to completion before it starts the dev server.
+    ["install", limits.installMs, async admission => ({ server: await until(read, server(text => !/^installing/.test(text) && !/^(?:loading|checking|waiting)/.test(text)), admission, pollMs, describe) })],
+    ["dev", limits.phaseMs, async admission => ({ url: await until(read, server(text => listening.test(text)), admission, pollMs, describe) })],
+    ["render", limits.phaseMs, async admission => ({ text: await until(read, nodes => previewTexts(nodes).find(text => text === framework.text), admission, pollMs, describe) })],
+    ["click", limits.phaseMs, async admission => {
+      const start = await until(read, nodes => counter(nodes, 0), admission, pollMs, describe);
+      const press = object(JSON.parse(await command(["press", ref(start.button), "--json"], admit(admission), admission.signal)));
+      if (press.success !== true) throw new Error("Native tap on the counter failed");
+      const end = await until(read, nodes => counter(nodes, 1), admission, pollMs, describe);
+      return { before: start.text, after: end.text, trusted: true, inputMethod: "agent-device press" };
+    }],
+  ];
+  for (const [name, timeoutMs, run] of steps) {
+    const result = await phase(name, timeoutMs, signal, run);
+    phases.push(result);
+    if (result.status === "fail") break;
+  }
+  phases.push(await phase("cleanup", limits.cleanupMs, undefined, admission => closeCaseTab(command, before, admission)));
+  return nativeCase(box, phases, startedAt);
+}
+
+/** A listening dev server's address, as the preview bar shows it. */
+const listening = /^localhost:\d+\/$/;
+
+async function prepareOrdinary(command: NativeCommand, admission: Admission): Promise<Tabs> {
+  const safari = iphoneSafari(command, admission);
+  const nodes = await safari.ordinary(await safari.overview());
+  const { count, labels } = ordinaryTabs(nodes);
+  await safari.finish(nodes);
+  return { count, labels };
+}
+
+/** Closes the case's tab, the group's newest, and proves the group is back to what it was. */
+async function closeCaseTab(command: NativeCommand, before: Tabs | undefined, admission: Admission): Promise<unknown> {
+  const safari = iphoneSafari(command, admission);
+  let nodes = await safari.ordinary(await safari.overview());
+  if (before) {
+    const opened = ordinaryTabs(nodes);
+    const last = opened.cards.at(-1);
+    if (opened.count !== before.count + 1 || last?.label !== sandboxTitle) throw new Error(`Cannot identify the case's Safari tab: ${before.count} tabs before, ${opened.count} now, last is ${JSON.stringify(last?.label)}`);
+    const close = opened.buttons.filter(button => button.label === "Close" && button.parentIndex === last.index);
+    if (close.length !== 1) throw new Error("Cannot identify the case tab's Close button");
+    nodes = (await safari.batch(close[0]!.ref)).nodes;
+    const after = ordinaryTabs(nodes);
+    const tail = before.labels.slice(-after.labels.length);
+    if (after.count !== before.count || JSON.stringify(after.labels.slice(-tail.length)) !== JSON.stringify(tail)) throw new Error("Safari tabs did not return to their state before the case");
+  }
+  await safari.finish(nodes);
+  return { browserClosed: true, foregroundStopped: true, previewClosed: true, tabClosed: before ? sandboxTitle : null };
+}
+
+/** A case is green only with every smoke phase passing, in order, and a native tap that changed the counter. */
+export function nativeCase(box: Box, phases: PhaseResult[], startedAt: string): SmokeCase {
+  const failures: { phase: string; error: string }[] = phases.flatMap(result => result.status === "fail" ? [{ phase: result.phase, error: result.error }] : []);
+  const click = phases.find(result => result.phase === "click");
+  if (!failures.length && phases.map(result => result.phase).join() !== smokePhases.join()) failures.push({ phase: "evidence", error: "Smoke requires startup, install, dev, render, click and cleanup, in order" });
+  if (!failures.length && (click?.status !== "pass" || object(click.evidence).trusted !== true)) failures.push({ phase: "evidence", error: "Smoke requires a native tap with a verified counter change" });
+  const cleanup = phases.find(result => result.phase === "cleanup") ?? null;
+  return { id: boxId(box), box, source: null, status: failures.length ? "fail" : "pass", phases, cleanup, failures,
+    attempt: { startedAt, finishedAt: new Date().toISOString(), phases, browser: { ...nativeCapabilities } } };
+}

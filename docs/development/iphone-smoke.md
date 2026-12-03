@@ -75,65 +75,58 @@ Every phase records its actual duration. A slow successful outcome passes.
 
 ## Check the deployed site
 
-For a deploy check, run the same three cases against the public site instead of a
-local build. Replace `--root` and `--source-file` with `--base-url`, the site root:
+For a deploy check, run the same three cases on the public site itself. Safari opens
+the real `https://bun.shaulavo.dev/` pages, so the sandbox runs on its own origin
+and each preview on its own preview origin (`*-pv.waffleos.dev`). Nothing is
+injected and no Mac wrapper or observer runs. Hold the Mac FIFO and open C4D2 with
+`device_open` as in local mode, then run:
 
 ```sh
 bun scripts/iphone-smoke.ts --base-url=https://bun.shaulavo.dev/ \
 	--output=/absolute/results/new-iphone-smoke \
-	--iphone-control-url=http://127.0.0.1:FORWARDED_PORT/__goals_iphone/TOKEN \
 	--iphone-agent-command=/exact/device_open/path/agent-device \
 	--device-udid=C4D2FFD4-A0D2-4608-B180-35854521B830 \
 	--mac-thread=FIFO_HOLDER_THREAD
 ```
 
-No PC build and no staged site are needed. The runner reads the commit from the
-site's `deployment.json` and records it, with the Waffle version, as the result's
-source. It downloads the deployed playground's host page, manifest and selected
-engine files and runs the same fingerprint preflight before the first case and after
-the last. A deployment that changes during the run makes the result red.
+Live mode refuses `--root`, `--source-file`, `--asset-source` and
+`--iphone-control-url`. The runner reads the commit from the site's
+`deployment.json` and records it, with the Waffle version, as the result's source.
+Before the first case and after the last, it downloads the deployed playground's
+host page, manifest and selected engine files and runs the same fingerprint
+preflight. The playground page must send `Cross-Origin-Opener-Policy: same-origin`
+and `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`), or the
+result is red at the `isolation` step. A deployment that changes during the run
+makes the result red.
 
-The page still needs the observer script, which the deployed site cannot carry.
-Start the same Mac wrapper with `LIVE_URL=https://bun.shaulavo.dev/` in place of
-`ROOT` and `PREVIEW_ORIGINS`, and stage only the two controller bundles. The
-observer server then forwards every request to the live site with Safari's own
-headers, including `Accept-Encoding`, and serves the response on Mac loopback.
-Safari opens `/playground/` at that loopback origin. Forward its control port as
-in local mode. FIFO admission, device binding, phases, hang caps, result file and
-the ordinary-tab finish are unchanged. Live mode cannot serve root-preview
-templates, so it refuses them.
+Each case opens the sandbox with its template and engine,
+`https://bun.shaulavo.dev/?template=<id>&engine=<engine>`, in a new tab. It reads
+every phase from Safari's accessibility tree through the bound `agent-device`
+command:
 
-Only two kinds of response differ from what the live site sends. For HTML
-navigations and `sw.js`, the proxy asks the site for identity encoding, and the
-observer adds its script and replaces their `cache-control` (with `no-store`),
-`etag`, `last-modified` and `content-length`. Every other response reaches Safari
-with its status, headers, content encoding and bytes unchanged. The observer never
-adds isolation headers in live mode. Before any device work, the runner requires the
-deployed playground page to send `Cross-Origin-Opener-Policy: same-origin` and
-`Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`). If either is
-missing, the result is red at the `isolation` step.
+| Phase | Passes when |
+| --- | --- |
+| startup | the sandbox page shows its preview bar |
+| install | the preview bar moves past "installing dependencies…" |
+| dev | the preview bar shows the listening address, `localhost:<port>/` |
+| render | the template's heading appears inside the "App preview" frame |
+| click | a native tap on the preview's counter changes it from 0 to 1 |
+| cleanup | the case's tab is closed and the ordinary group is back as it was |
 
-After the cases, the runner checks the edge. The proxy records each whole,
-unconditional request it made and what came back. The PC repeats each request
-against `https://bun.shaulavo.dev/` with the same headers. It compares status,
-`Content-Type`, `Content-Encoding`, COOP, COEP, CORP, `Cache-Control`,
-`Service-Worker-Allowed` and the decoded bytes. Any difference makes the result
-red at the `live-origin` step, and `liveOrigin` in the result lists them. The PC
-and the Mac may reach different Cloudflare locations; the commit check before and
-after the run catches a deployment that changes partway through.
+The editor also shows the template source, heading included, so render matches
+only text inside the preview frame. A sandbox error status ends the case. After
+the three cases pass, the runner checks the site root `/` the same way, as a
+visitor opens it, and records it as `sandboxRoot`.
 
-This mode can't prove:
+`open` always adds a tab at the end of the selected group, and the tab overview
+shows that end, so the case's tab is the group's newest card. Cleanup closes that
+card only after it proves the group grew by exactly one tab and the newest card is
+the sandbox. It then proves the count and the cards before it are unchanged.
+Sandbox tabs that other runs left behind stay open.
 
-- Safari's own connection to the Cloudflare edge: TLS, HTTP/2 or HTTP/3, and edge
-  caching keyed on Safari's request. Bun's fetch on the Mac makes those requests.
-- Behavior tied to the real origin `https://bun.shaulavo.dev`: per-origin storage
-  and service-worker state, and absolute URLs to that host. Under the proxy, those
-  URLs become cross-origin loads.
-- The deployed caching of the injected HTML and `sw.js`, including how the service
-  worker updates. Both are served with `no-store`.
-
-Follow-up: load the real origin in Safari without injection for one case, with a
-success signal that doesn't need the observer.
+This mode checks what a phone user gets, but not the guest's own exit status or
+the terminal transcript. Those come from the Chrome smoke
+(`scripts/chrome-live-smoke.ts`) and from local mode, whose observer reads the page.
 
 ## Read the result and finish cleanup
 

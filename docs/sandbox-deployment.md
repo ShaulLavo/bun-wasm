@@ -90,12 +90,18 @@ It reads `/deployment.json`, checks the root sandbox at `/`, writes each cell's 
 `result.json`, and exits 0 only when the root check passes and startup, install, dev,
 render, click and cleanup pass in every cell. Hot reload,
 build and preview are recorded but not judged. `--base-url` checks another origin.
+Previews run on their own origins, so the smoke reads and clicks them through
+Playwright's frame access, and opens a cell's preview in the IDE's
+`preview-frame.html` wrapper because preview hosts refuse top-level tabs. Point
+`GOALS_CHROME_EXECUTABLE` at Chrome for Testing when the machine has no
+`/opt/google/chrome`, and give the heavy runner `--net host` so the job reaches the site.
 
 Run the same three cells on iPhone Safari (simulator C4D2) with
 `scripts/iphone-smoke.ts --base-url=https://bun.shaulavo.dev/`, as
 [the iPhone smoke guide](development/iphone-smoke.md#check-the-deployed-site)
-describes. Its Mac wrapper holds the FIFO admission; the runner checks that ticket
-before every native command and owns navigation, taps and the Safari finish state.
+describes. It drives the real site through the bound `agent-device` command, with
+no Mac wrapper. The runner checks the FIFO ticket before every native command and
+owns navigation, taps and the Safari finish state.
 To check another template by hand on C4D2, open its URL with the bound
 `agent-device` command, `open com.apple.mobilesafari '<url>'`. Don't type URLs
 into Safari's address bar with `fill` or `type`. On 2026-12-03 `fill` failed there twice
