@@ -111,6 +111,14 @@ class PreviewFixture {
   readonly intervals: ((() => void) | null)[] = [];
   /** Handshake deadlines the script set, run by hand. Shorter timers run as usual. */
   readonly deadlines: { run: () => void; cleared: boolean }[] = [];
+  /** The page's service worker; `controller` is null on a page it does not control. */
+  readonly serviceWorker: { controller: { postMessage(message: unknown, transfer: MessagePort[]): void } | null } = { controller: { postMessage: (message: unknown, transfer: MessagePort[]) => {
+    if (this.refuseRoutes) throw new DOMException("The tunnel port could not be transferred", "DataCloneError");
+    this.routes.push(message);
+    const port = transfer[0];
+    if (!port) throw new Error("Missing fixture tunnel port");
+    this.tunnels.push(new Tunnel(port));
+  } } };
   /** When set, the service worker refuses each route the way a failed transfer throws. */
   refuseRoutes = false;
   /** Every tunnel port the script closed. */
@@ -141,13 +149,7 @@ class PreviewFixture {
       WebSocket: NativeWebSocket,
       location: new URL(origin),
       document: { currentScript: { getAttribute: (name: string) => attributes[name] ?? null } },
-      navigator: { serviceWorker: { controller: { postMessage: (message: unknown, transfer: MessagePort[]) => {
-        if (this.refuseRoutes) throw new DOMException("The tunnel port could not be transferred", "DataCloneError");
-        this.routes.push(message);
-        const port = transfer[0];
-        if (!port) throw new Error("Missing fixture tunnel port");
-        this.tunnels.push(new Tunnel(port));
-      } } } },
+      navigator: { serviceWorker: this.serviceWorker },
       addEventListener: (type: string, listener: () => void) => { if (type === "pagehide") this.pagehide = listener; },
       URL, Headers, EventTarget, Event, MessageEvent, CloseEvent, ErrorEvent, DOMException, Blob,
       TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, MessageChannel: this.recordingChannel(),
@@ -353,7 +355,7 @@ test("a tunnel the service worker cannot take fails the socket and closes both e
   expect(socket.readyState).toBe(3);
   const channel = preview.channels[0]!;
   expect(Array.from(preview.closedPorts)).toEqual([channel.port1, channel.port2]);
-  // The failed stream left nothing registered: the next socket opens on its own tunnel.
+  // The refusal leaves the page able to open the next socket.
   preview.refuseRoutes = false;
   const next = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
   const open = opened(next);
@@ -363,7 +365,7 @@ test("a tunnel the service worker cannot take fails the socket and closes both e
 
 test("a page without a service worker fails a preview socket at once", async () => {
   const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
-  Reflect.set(Reflect.get(Reflect.get(preview.context, "navigator"), "serviceWorker"), "controller", null);
+  preview.serviceWorker.controller = null;
   const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
   let failed = false;
   socket.onerror = () => { failed = true; };
