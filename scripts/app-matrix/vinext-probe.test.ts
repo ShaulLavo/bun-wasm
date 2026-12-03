@@ -32,7 +32,9 @@ function control(scenario: string, verify: (value: ReturnType<typeof readReport>
     expect(value.report).toHaveProperty("rows", jsonl);
     expect(value.report).toHaveProperty("cleanup", "pass");
     expect(value.report).toHaveProperty("runtime.canonical", false);
-    verify(value, existsSync(join(directory, "host-closed")), child.status);
+    const hostClosed = existsSync(join(directory, "host-closed"));
+    expect(existsSync(join(directory, "registry-closed"))).toBe(hostClosed);
+    verify(value, hostClosed, child.status);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 function expectUnrun(rows: ReturnType<typeof readReport>["rows"]) {
