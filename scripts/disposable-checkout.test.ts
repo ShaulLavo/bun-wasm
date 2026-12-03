@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CI_INSTALLS, disposableCheckout, disposableEnv, removeDisposableCheckout } from "./disposable-checkout.ts";
+import { CI_INSTALLS, disposableCheckout, disposableEnv } from "./disposable-checkout.ts";
 
 const scratch: string[] = [];
 afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -57,6 +57,16 @@ function fixture() {
   return { checkout, cache, parent: directory() };
 }
 
+async function firstLine(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+  for await (const chunk of stream) {
+    text += decoder.decode(chunk, { stream: true });
+    if (text.includes("\n")) break;
+  }
+  return text.split("\n", 1)[0] ?? "";
+}
+
 const installs = [[".", ["--ignore-scripts"]], ["web", []]] as const;
 const create = (checkout: string, cache: string, parent: string) => withEnv({ BUN_INSTALL_CACHE_DIR: cache }, () => disposableCheckout(checkout, { parent, installs }));
 
@@ -71,20 +81,54 @@ test("a dirty checkout is refused before any worktree exists", () => {
 test("the worktree is the checkout's HEAD with its refs, and removal unregisters it", () => {
   const { checkout, cache, parent } = fixture();
   git(checkout, "tag", "baseline");
-  const worktree = create(checkout, cache, parent);
+  const tree = create(checkout, cache, parent);
+  const worktree = tree.path;
+  expect(tree.checkout).toBe(checkout);
   expect(git(worktree, "rev-parse", "HEAD")).toBe(git(checkout, "rev-parse", "HEAD"));
   expect(git(worktree, "rev-parse", "baseline")).toBe(git(checkout, "rev-parse", "HEAD"));
   expect(git(worktree, "status", "--porcelain")).toBe("");
   writeFileSync(join(worktree, "probe.ts"), "export {};\n");
   expect(git(checkout, "status", "--porcelain")).toBe("");
-  removeDisposableCheckout(checkout, worktree);
+  tree.remove();
   expect(existsSync(worktree)).toBe(false);
+  expect(git(checkout, "worktree", "list", "--porcelain")).not.toContain(worktree);
+  tree.remove();
+});
+
+test("removal refuses a directory its checkout no longer registers", () => {
+  const { checkout, cache, parent } = fixture();
+  const tree = create(checkout, cache, parent);
+  // Another owner now holds the path: the registration is gone and a directory is back.
+  git(checkout, "worktree", "remove", "--force", tree.path);
+  mkdirSync(tree.path);
+  writeFileSync(join(tree.path, "theirs.txt"), "kept\n");
+  expect(() => tree.remove()).toThrow(`${tree.path} is not a worktree of ${checkout}; not removing it`);
+  expect(readFileSync(join(tree.path, "theirs.txt"), "utf8")).toBe("kept\n");
+});
+
+test("SIGTERM to a process holding a disposable tree removes the tree and its registration", async () => {
+  const { checkout, cache, parent } = fixture();
+  const holder = `
+    import { disposableCheckout } from ${JSON.stringify(join(import.meta.dir, "disposable-checkout.ts"))};
+    const tree = disposableCheckout(${JSON.stringify(checkout)}, { parent: ${JSON.stringify(parent)}, installs: [] });
+    console.log(tree.path);
+    setInterval(() => {}, 1000);
+  `;
+  const child = Bun.spawn([process.execPath, "-e", holder], { cwd: parent, env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache }, stdout: "pipe", stderr: "pipe" });
+  const worktree = (await firstLine(child.stdout)).trim();
+  expect(git(checkout, "worktree", "list", "--porcelain")).toContain(worktree);
+  child.kill("SIGTERM");
+  await child.exited;
+  expect(child.signalCode).toBe("SIGTERM");
+  expect(await new Response(child.stderr).text()).toBe("");
+  expect(existsSync(worktree)).toBe(false);
+  expect(readdirSync(parent)).toEqual([]);
   expect(git(checkout, "worktree", "list", "--porcelain")).not.toContain(worktree);
 });
 
 test("each install root gets its own dependencies, and every dependency path resolves inside the worktree", () => {
   const { checkout, cache, parent } = fixture();
-  const worktree = create(checkout, cache, parent);
+  const worktree = create(checkout, cache, parent).path;
   const dependencies = ["node_modules", "web/node_modules"].flatMap(root => readdirSync(join(worktree, root), { recursive: true, encoding: "utf8" }).map(path => join(worktree, root, path)));
   expect(dependencies.filter(path => path.endsWith("fixture-dep/index.js")).length).toBeGreaterThan(1);
   expect(dependencies.map(path => realpathSync(path)).filter(path => !path.startsWith(`${worktree}/`))).toEqual([]);
@@ -110,7 +154,7 @@ test("an install that fails removes the worktree and its registration", () => {
 test("Git variables naming the checkout cannot redirect the worktree's setup", () => {
   const { checkout, cache, parent } = fixture();
   const index = statSync(join(checkout, ".git/index")).mtimeMs;
-  const worktree = withEnv({ GIT_DIR: join(checkout, ".git"), GIT_WORK_TREE: checkout, GIT_INDEX_FILE: join(checkout, ".git/index") }, () => create(checkout, cache, parent));
+  const worktree = withEnv({ GIT_DIR: join(checkout, ".git"), GIT_WORK_TREE: checkout, GIT_INDEX_FILE: join(checkout, ".git/index") }, () => create(checkout, cache, parent)).path;
   expect(git(worktree, "rev-parse", "--show-toplevel").trim()).toBe(worktree);
   expect(statSync(join(checkout, ".git/index")).mtimeMs).toBe(index);
   expect(git(checkout, "status", "--porcelain")).toBe("");

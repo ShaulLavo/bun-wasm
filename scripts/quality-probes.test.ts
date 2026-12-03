@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { checkoutPaths, disposableCheckout, disposableEnv, git, removeDisposableCheckout } from "./disposable-checkout.ts";
+import { checkoutPaths, disposableCheckout, disposableEnv, git } from "./disposable-checkout.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -19,9 +19,10 @@ function checkoutState(): string {
 }
 
 const before = checkoutState();
-const root = disposableCheckout(checkout);
+const tree = disposableCheckout(checkout);
+const root = tree.path;
 const env = disposableEnv(checkout);
-afterAll(() => removeDisposableCheckout(checkout, root));
+afterAll(() => tree.remove());
 function withProbe(file: string, source: string, check: () => void): void {
   const path = resolve(root, file);
   if (existsSync(path)) throw new Error(`Refusing to overwrite ${path}`);

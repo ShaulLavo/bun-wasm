@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -61,22 +61,70 @@ function registered(checkout: string, worktree: string): boolean {
   return git(checkout, ["worktree", "list", "--porcelain", "-z"]).split("\0").includes(`worktree ${worktree}`);
 }
 
-/** Removes a disposable checkout and its worktree registration. */
-export function removeDisposableCheckout(checkout: string, worktree: string): void {
-  if (registered(checkout, worktree)) git(checkout, ["worktree", "remove", "--force", worktree]);
-  rmSync(worktree, { recursive: true, force: true });
+/** A disposable checkout: the worktree at `path`, registered in `checkout`, removed only through `remove`. */
+export interface DisposableCheckout {
+  readonly checkout: string;
+  readonly path: string;
+  /** Removes the worktree and its registration; refuses a directory the checkout does not register. Idempotent. */
+  remove(): void;
+}
+
+// Trees that are alive in this process, removed again if it is interrupted or terminated.
+const live = new Set<DisposableCheckout>();
+
+function removeOnSignal(signal: NodeJS.Signals): void {
+  for (const tree of live) {
+    try {
+      tree.remove();
+    } catch (error) {
+      console.error(error);
+    }
+  }
+  // With the trees gone, the signal's default action (or another handler) ends the process.
+  watchSignals(false);
+  process.kill(process.pid, signal);
+}
+
+function watchSignals(on: boolean): void {
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.off(signal, removeOnSignal);
+    if (on) process.on(signal, removeOnSignal);
+  }
+}
+
+function track(checkout: string, path: string): DisposableCheckout {
+  const tree: DisposableCheckout = {
+    checkout,
+    path,
+    remove() {
+      if (!live.has(tree)) return;
+      if (registered(checkout, path)) git(checkout, ["worktree", "remove", "--force", path]);
+      else if (existsSync(path)) throw new Error(`${path} is not a worktree of ${checkout}; not removing it`);
+      live.delete(tree);
+      if (live.size === 0) watchSignals(false);
+    },
+  };
+  live.add(tree);
+  watchSignals(true);
+  return tree;
 }
 
 /** A detached worktree of `checkout`'s HEAD under `parent`, with CI's dependency installs; removed again if setup fails. */
-export function disposableCheckout(checkout: string, options: { parent?: string; installs?: typeof CI_INSTALLS } = {}): string {
+export function disposableCheckout(checkout: string, options: { parent?: string; installs?: typeof CI_INSTALLS } = {}): DisposableCheckout {
   if (git(checkout, ["status", "--porcelain", "--untracked-files=normal"])) throw new Error("Disposable checkout uses committed sources only: commit first");
-  const worktree = realpathSync(mkdtempSync(join(options.parent ?? tmpdir(), "bun-wasm-disposable-checkout-")));
+  const path = realpathSync(mkdtempSync(join(options.parent ?? tmpdir(), "bun-wasm-disposable-checkout-")));
   try {
-    git(checkout, ["worktree", "add", "--detach", "--quiet", worktree, "HEAD"]);
-    installDependencies(checkout, worktree, options.installs ?? CI_INSTALLS);
-    return worktree;
+    git(checkout, ["worktree", "add", "--detach", "--quiet", path, "HEAD"]);
   } catch (error) {
-    removeDisposableCheckout(checkout, worktree);
+    rmSync(path, { recursive: true, force: true });
+    throw error;
+  }
+  const tree = track(checkout, path);
+  try {
+    installDependencies(checkout, path, options.installs ?? CI_INSTALLS);
+    return tree;
+  } catch (error) {
+    tree.remove();
     throw error;
   }
 }
