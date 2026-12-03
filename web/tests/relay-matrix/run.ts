@@ -130,10 +130,11 @@ function relayConfig(lab: Lab, origin: string, relayPort: number, webtransportPo
   };
 }
 
-function parseRows(stdout: string): { rows: Row[]; unparsed: string[] } {
+/** Guest stdout as rows; a non-JSON line is redacted whole, then clipped, before it can reach the run error. */
+export function parseRows(stdout: string, secrets: RunSecrets): { rows: Row[]; unparsed: string[] } {
   const rows: Row[] = [], unparsed: string[] = [];
   for (const line of stdout.split("\n").filter(Boolean)) {
-    try { rows.push(JSON.parse(line)); } catch { unparsed.push(line.slice(0, 400)); }
+    try { rows.push(JSON.parse(line)); } catch { unparsed.push(secrets.redact(line).slice(0, 400)); }
   }
   return { rows, unparsed };
 }
@@ -158,12 +159,14 @@ async function settlePg(lab: Lab, since: string, rows: readonly Row[]): Promise<
   }
 }
 
-async function settleCleanup(lab: Lab) {
+/** Polls until both counts are zero, bounded. A failed probe (null) ends the poll: no later reply can pass the row. */
+export async function settleCleanup(lab: Pick<Lab, "fixtureOpen" | "pgSessions">) {
   const end = Date.now() + 15_000;
   let fixtureOpen: number | null = null, pgSessions: number | null = null;
   while (Date.now() < end) {
     fixtureOpen = await lab.fixtureOpen();
     pgSessions = await lab.pgSessions();
+    if (fixtureOpen === null || pgSessions === null) break;
     if (fixtureOpen === 0 && pgSessions === 0) break;
     await Bun.sleep(500);
   }
@@ -207,7 +210,7 @@ async function runWorkload(context: Context, carrier: Carrier, workload: Workloa
       page.evaluate(([c, w]) => Reflect.get(globalThis, "relayMatrix").runCase(c, w), [carrier, workload] as const),
       Bun.sleep(hang).then(() => ({ exitCode: null, error: `page exceeded its ${hang} ms hang cap`, carriers: [], stdout: "", stderr: "", ms: hang })),
     ]) as { exitCode: number | null; error: string | null; carriers: string[]; stdout: string; stderr: string; ms: number };
-    const { rows, unparsed } = parseRows(result.stdout);
+    const { rows, unparsed } = parseRows(result.stdout, context.secrets);
     if (workload === "pg") await settlePg(context.lab, since, rows);
     const error = result.error ?? (unparsed.length ? `guest wrote non-JSON stdout: ${unparsed[0]}` : null);
     const run: GuestRun = { carrier, workload, rows, exitCode: result.exitCode, error, carriers: result.carriers };

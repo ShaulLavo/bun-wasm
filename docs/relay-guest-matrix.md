@@ -30,7 +30,7 @@ when every row passed on every carrier, the server stopped cleanly and the teard
 It writes `result.json` (every verdict with its guest row, target evidence summary and run
 metadata), `summary.md` (the table) and `server.log`. The PostgreSQL password, token secret and
 token are registered for redaction when they are generated. Each output pipe (the server's stdout
-and stderr, Docker's stderr, and the guest's console and stderr) is redacted on its own and only then
+and stderr, Docker's stderr, and the guest's console, stderr and non-JSON stdout) is redacted on its own and only then
 clipped or joined, and nothing is written before redaction. `server.log` is kept from the moment the server starts, so a server
 that exits before it is ready still leaves its output there, and the failure in `result.json`
 quotes its redacted tail. The password reaches PostgreSQL through a mounted file, never a command
@@ -83,8 +83,8 @@ It removes every lab resource on this host whose owner is dead and prints what i
 ## Lab
 
 The driver starts a disposable Docker lab on the first free /24 in 172.31.200.0 to
-172.31.249.0 that overlaps no Docker network, host route (a bare host route counts as its /32) or
-host address:
+172.31.249.0 that overlaps no Docker network, host address, or route in any IPv4 routing table
+(policy tables included; a bare host route counts as its /32):
 
 | Address | Container | Role |
 | --- | --- | --- |
@@ -132,7 +132,7 @@ fails the row. Every guest step has its own hang cap and each workload has a dea
 | `upload-8MiB-end-1` to `-5` | `socket.end(body)` closes cleanly and the target logged EOF with exactly 8 MiB and this trial's digest |
 | `pg-run`, `net-run` | the guest exited 0, reported every row once and reported done |
 | `pg-carrier`, `net-carrier` | every opened stream used the forced carrier, and at least the expected number opened |
-| `cleanup-fixture`, `cleanup-pg` | after both workloads, the fixture has no open connection and PostgreSQL has no client session; a missing or malformed fixture reply fails |
+| `cleanup-fixture`, `cleanup-pg` | after both workloads, the fixture has no open connection and PostgreSQL has no client session; a failed or malformed probe fails the row, whatever later probes report |
 | `denied-canary` | after that cleanup settled, the canary has accepted nothing since the lab started |
 | `denied-canary-final` | counted after the relay stopped and before the lab is removed, the canary accepted nothing during the whole run |
 | `server-shutdown` | the server was still running at the end, exited 0 within 15 s of SIGTERM, and released its TCP and WebTransport UDP ports. A forced kill still cleans up but fails |

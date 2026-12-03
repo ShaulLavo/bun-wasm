@@ -6,9 +6,9 @@ import { createSocket } from "node:dgram";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { RunSecrets } from "../tests/servers/tls.ts";
-import { dockerCli, fixtureOpenAt, freeSubnet, routedSubnets, startLab, type DockerCommand, type DockerResult } from "../web/tests/relay-matrix/lab.ts";
+import { dockerCli, fixtureOpenAt, freeSubnet, hostRoutedSubnets, routedSubnets, startLab, type DockerCommand, type DockerResult } from "../web/tests/relay-matrix/lab.ts";
 import { evaluateCleanup, evaluateFinalCanary, evaluateShutdown } from "../web/tests/relay-matrix/matrix.ts";
-import { guestDiagnostics, main, Owner, watchCanary } from "../web/tests/relay-matrix/run.ts";
+import { guestDiagnostics, main, Owner, parseRows, settleCleanup, watchCanary } from "../web/tests/relay-matrix/run.ts";
 import { startServer } from "../web/tests/relay-matrix/server.ts";
 
 const scratchRoot = existsSync("/work/tmp") ? "/work/tmp" : "/tmp";
@@ -466,6 +466,19 @@ describe("relay matrix evidence boundaries", () => {
     expect(stderrTail.length).toBeLessThanOrEqual(4000);
   });
 
+  test("non-JSON guest stdout is redacted whole before it is clipped into the run error", () => {
+    const secret = "guest-stdout-secret-0123456789abcdef";
+    const secrets = new RunSecrets();
+    secrets.add(secret);
+    const stdout = `{"row":"done"}\n${"z".repeat(400 - 15)}${secret} trailing\nplain ${secret}\n`;
+    const { rows, unparsed } = parseRows(stdout, secrets);
+    expect(rows).toEqual([{ row: "done" }]);
+    expect(unparsed).toHaveLength(2);
+    expect(unparsed[1]).toBe("plain [redacted run secret]");
+    expect(unparsed.every(line => line.length <= 400)).toBe(true);
+    expect(fragments(secret).filter(piece => unparsed.join("\n").includes(piece))).toEqual([]);
+  });
+
   test("a truncated, malformed or non-object fixture-control reply is a failed probe, and the cleanup row fails", async () => {
     const replies = ['{"open":', "not json", "[1]", '{"open":"2"}', '{"open":2}'];
     const results: (number | null)[] = [];
@@ -481,11 +494,41 @@ describe("relay matrix evidence boundaries", () => {
     expect(evaluateCleanup("websocket", { fixtureOpen: null, pgSessions: 0, canaryAccepts: 0 })[0]).toMatchObject({ pass: false, reason: "fixture has null open connection(s)" });
   });
 
+  test("once a cleanup probe fails, a later zero cannot pass the cleanup row", async () => {
+    const replies: (number | null)[] = [null, 0];
+    const probes: string[] = [];
+    const settled = await settleCleanup({
+      fixtureOpen: async () => { probes.push("fixture"); return replies.length ? replies.shift() ?? null : 0; },
+      pgSessions: async () => 0,
+    });
+    expect(settled).toEqual({ fixtureOpen: null, pgSessions: 0 });
+    expect(probes).toEqual(["fixture"]);
+    expect(evaluateCleanup("websocket", { ...settled, canaryAccepts: 0 })[0]?.pass).toBe(false);
+  });
+
+  test("a nonzero count is retried until it settles at zero", async () => {
+    const replies = [2, 1, 0];
+    const settled = await settleCleanup({ fixtureOpen: async () => replies.shift() ?? 0, pgSessions: async () => 0 });
+    expect(settled).toEqual({ fixtureOpen: 0, pgSessions: 0 });
+  });
+
   test("a bare-address host route blocks the /24 that contains it; default routes do not", () => {
     const routes = "default via 192.168.1.1 dev eth0 proto dhcp\n172.31.200.30 dev br-x scope link\nblackhole 172.31.201.0/24\n10.0.0.0/8 via 10.1.1.1 dev wg0\n";
     expect(routedSubnets(routes)).toEqual(["172.31.200.30/32", "172.31.201.0/24", "10.0.0.0/8"]);
     expect(freeSubnet(routedSubnets(routes))).toBe("172.31.202.0/24");
     expect(freeSubnet([])).toBe("172.31.200.0/24");
+  });
+
+  test("subnet selection reads every IPv4 routing table, so a route held only in a policy table blocks its /24", async () => {
+    const main = "default via 192.168.1.1 dev eth0\n10.0.0.0/8 via 10.1.1.1 dev wg0\n";
+    // As the kernel answers: policy-table routes appear only when every table is asked for.
+    const policy = "172.31.200.0/24 dev wg1 table 51820 proto static\n172.31.201.7 dev wg1 table 51820\nbroadcast 172.31.202.255 dev br0 table local proto kernel scope link src 172.31.202.1\nlocal 172.31.203.1 dev br1 table local proto kernel scope host src 172.31.203.1\n";
+    const asked: string[][] = [];
+    const ip = async (args: readonly string[]) => { asked.push(args.slice()); return args.includes("all") ? main + policy : main; };
+    const routed = await hostRoutedSubnets(ip);
+    expect(asked).toEqual([["-4", "route", "show", "table", "all"]]);
+    expect(routed).toEqual(["10.0.0.0/8", "172.31.200.0/24", "172.31.201.7/32", "172.31.203.1/32"]);
+    expect(freeSubnet(routed)).toBe("172.31.202.0/24");
   });
 
   test("the final canary count runs after the relay stops and before the lab is removed, so a late accept fails the run", async () => {

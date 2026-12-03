@@ -99,12 +99,16 @@ function lines(text: string): string[] {
   return text.split("\n").map(line => line.trim()).filter(Boolean);
 }
 
-const ROUTE_TYPES = new Set(["unicast", "local", "broadcast", "multicast", "throw", "unreachable", "prohibit", "blackhole", "nat", "anycast"]);
+const ROUTE_TYPES = new Set(["unicast", "local", "multicast", "throw", "unreachable", "prohibit", "blackhole", "nat", "anycast"]);
 
-/** Destinations in `ip -4 route show` output: a bare address is a /32 host route, and `default` is left out. */
+/**
+ * Destinations in `ip -4 route show table all` output: a bare address is a /32 host route,
+ * `default` is left out, and so are broadcast entries, which name an address rather than a route.
+ */
 export function routedSubnets(routes: string): string[] {
   return lines(routes).flatMap(line => {
     const words = line.split(/\s+/);
+    if (words[0] === "broadcast") return [];
     const destination = (ROUTE_TYPES.has(words[0] ?? "") ? words[1] : words[0]) ?? "";
     if (/^\d+\.\d+\.\d+\.\d+\/\d+$/.test(destination)) return [destination];
     return /^\d+\.\d+\.\d+\.\d+$/.test(destination) ? [`${destination}/32`] : [];
@@ -117,13 +121,20 @@ export function freeSubnet(used: readonly string[]): string | undefined {
   return octet === undefined ? undefined : `172.31.${octet}.0/24`;
 }
 
+type IpCommand = (args: readonly string[]) => Promise<string>;
+const ip: IpCommand = async args => (await run("ip", args.slice(), { timeout: 10_000 })).stdout;
+
+/** Destinations routed on this host, from every IPv4 table: a policy-table route counts as much as a main one. */
+export async function hostRoutedSubnets(read: IpCommand = ip): Promise<string[]> {
+  return routedSubnets(await read(["-4", "route", "show", "table", "all"]));
+}
+
 async function usedSubnets(command: DockerCommand): Promise<string[]> {
   const networks = lines((await command(["network", "ls", "-q"])).stdout);
   const docked = networks.length ? (await command(["network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"].concat(networks))).stdout : "";
-  const { stdout: routes } = await run("ip", ["-4", "route", "show"], { timeout: 10_000 });
-  const { stdout: addresses } = await run("ip", ["-4", "-o", "addr", "show"], { timeout: 10_000 });
+  const addresses = await ip(["-4", "-o", "addr", "show"]);
   const assigned = Array.from(addresses.matchAll(/inet (\d+\.\d+\.\d+\.\d+\/\d+)/g), match => match[1] ?? "");
-  return docked.split(/\s+/).filter(Boolean).concat(routedSubnets(routes), assigned);
+  return docked.split(/\s+/).filter(Boolean).concat(await hostRoutedSubnets(), assigned);
 }
 
 async function certificates(dir: string): Promise<void> {
