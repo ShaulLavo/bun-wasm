@@ -7,8 +7,8 @@ import { startFailureErrno } from "./package-start-diagnostic.js";
 import { describeStartError, diagnosticBytes, diagnosticText } from "./package-start-diagnostic.js";
 import { normalize } from "waffle/adapter/worker";
 import { ContinuationIO } from "./package-continuation-io.js";
-import { FilesystemClient } from "waffle/adapter/host";
-import type { FilesystemIdentity, FilesystemReservation } from "waffle/adapter/host";
+import { Errno } from "waffle";
+import type { FilesystemIdentity } from "waffle/adapter/host";
 import { announcement, scriptDiagnostic, startupDiagnostic } from "./package-continuation-diagnostics.js";
 import { PackageChildren } from "./package-continuation-children.js";
 import { parsePackagePlan, type PackagePhase, type PackagePlan } from "./package-continuation-plan.js";
@@ -33,26 +33,21 @@ class LocalWork {
 }
 
 function shared(value: unknown): value is SharedArrayBuffer { return value instanceof SharedArrayBuffer && value.byteLength >= 4; }
-function reservation(value: unknown): value is FilesystemReservation {
-  return !!value && typeof value === "object" && "handle" in value && typeof value.handle === "number"
-    && "source" in value && shared(value.source) && "sourceKey" in value && typeof value.sourceKey === "number"
-    && "target" in value && shared(value.target) && "targetKey" in value && typeof value.targetKey === "number"
-    && "targetOwner" in value && typeof value.targetOwner === "number" && "state" in value && shared(value.state);
-}
+function id(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value > 0; }
 
 function filesystemIdentity(value: unknown): value is FilesystemIdentity {
   if (!value || typeof value !== "object") return false;
-  return "owner" in value && typeof value.owner === "number" && Number.isSafeInteger(value.owner) && value.owner > 0
-    && "epoch" in value && shared(value.epoch) && "signal" in value && shared(value.signal)
-    && "shared" in value && shared(value.shared) && "capabilities" in value && shared(value.capabilities)
-    && "sections" in value && shared(value.sections) && "requestBudget" in value && shared(value.requestBudget)
+  return "owner" in value && id(value.owner) && "posixOwner" in value && id(value.posixOwner)
+    && "laneId" in value && id(value.laneId) && "pid" in value && id(value.pid)
+    && "ownerEpoch" in value && typeof value.ownerEpoch === "number"
+    && "sab" in value && shared(value.sab) && "sections" in value && shared(value.sections) && "allocator" in value && shared(value.allocator)
     && "ownerStates" in value && shared(value.ownerStates) && value.ownerStates.byteLength >= (value.owner + 1) * 4
     && "revocations" in value && Array.isArray(value.revocations) && value.revocations.length > 0 && value.revocations.every(shared)
-    && "segments" in value && Array.isArray(value.segments) && value.segments.every(shared)
-    && "reservations" in value && Array.isArray(value.reservations) && value.reservations.every(reservation)
-    && "maxBytes" in value && typeof value.maxBytes === "number" && Number.isFinite(value.maxBytes)
-    && !("publication" in value) && !("residentPublication" in value);
+    && "caller" in value && !!value.caller && typeof value.caller === "object";
 }
+
+// WASI errnos for the path failures a cwd stat can report.
+const cwdErrnos: Readonly<Record<number, number>> = { [Errno.EACCES]: 2, [Errno.ENOTDIR]: 54, [Errno.ELOOP]: 32, [Errno.ENAMETOOLONG]: 37 };
 
 export function admittedIdentity(context: ProcessContext, service: Service): FilesystemIdentity {
   const transport = service.transportFor(context.pid);
@@ -107,24 +102,20 @@ async function findShell(supervisor: RuntimeSupervisor, context: ProcessContext,
   return await which(supervisor, context, owner, plan, "bash") ?? await which(supervisor, context, owner, plan, "sh") ?? "/bin/sh";
 }
 
-async function cwdError(context: ProcessContext, owner: LocalWork, children: PackageChildren, cwd: string): Promise<number> {
+async function cwdError(context: ProcessContext, owner: LocalWork, filesystem: ContinuationFilesystem, cwd: string): Promise<number> {
   const root = context.descriptors.rootPreopen();
   if (!root || root.resource.kind !== "directory") return 8;
   if (!(root.rightsBase & (1n << 18n))) return 76;
   try {
-    const resolved: unknown = await owner.wait(children.filesystem.asyncCall("resolve", [root.resource.handle, cwd.slice(1) || ".", true]));
+    const stat = await owner.wait(filesystem.stat(cwd));
     owner.check();
-    if (typeof resolved === "number") return resolved;
-    if (!resolved || typeof resolved !== "object" || !("node" in resolved) || resolved.node === undefined) return 44;
-    if (typeof resolved.node !== "number") throw new TypeError("Invalid cwd resolve result");
-    const stat: unknown = await owner.wait(children.filesystem.asyncCall("stat", [resolved.node]));
-    owner.check();
-    if (!stat || typeof stat !== "object" || !("kind" in stat)) throw new TypeError("Invalid cwd stat result");
-    return stat.kind === "directory" ? 0 : 54;
+    if (!stat) return 44;
+    return stat.kind === "dir" ? 0 : 54;
   } catch (error) {
     owner.check();
-    if (error && typeof error === "object" && "errno" in error && typeof error.errno === "number") return error.errno;
-    throw error;
+    const errno = error && typeof error === "object" && "errno" in error && typeof error.errno === "number" ? cwdErrnos[error.errno] : undefined;
+    if (errno === undefined) throw error;
+    return errno;
   }
 }
 
@@ -160,10 +151,10 @@ function admissionErrno(error: unknown): number | null {
   return error instanceof ProcessError ? error.errno : null;
 }
 
-async function phaseResult(supervisor: RuntimeSupervisor, context: ProcessContext, owner: LocalWork, io: ContinuationIO, children: PackageChildren, plan: PackagePlan, phase: PackagePhase): Promise<ProcessExit> {
+async function phaseResult(supervisor: RuntimeSupervisor, context: ProcessContext, owner: LocalWork, io: ContinuationIO, children: PackageChildren, filesystem: ContinuationFilesystem, plan: PackagePlan, phase: PackagePhase): Promise<ProcessExit> {
   await write(io, owner, announcement(plan, phase));
   const executable = await findShell(supervisor, context, owner, plan);
-  const cwdErrno = await cwdError(context, owner, children, plan.cwd);
+  const cwdErrno = await cwdError(context, owner, filesystem, plan.cwd);
   if (cwdErrno) {
     await write(io, owner, startupDiagnostic(executable, cwdErrno, "", plan.footer));
     return { kind: "exited", code: 1, status: 1 };
@@ -186,11 +177,11 @@ async function phaseResult(supervisor: RuntimeSupervisor, context: ProcessContex
   return result.exit;
 }
 
-async function run(supervisor: RuntimeSupervisor, context: ProcessContext, owner: LocalWork, io: ContinuationIO, children: PackageChildren, plan: PackagePlan): Promise<ProcessExit> {
+async function run(supervisor: RuntimeSupervisor, context: ProcessContext, owner: LocalWork, io: ContinuationIO, children: PackageChildren, filesystem: ContinuationFilesystem, plan: PackagePlan): Promise<ProcessExit> {
   for (const phase of [plan.pre, plan.main, plan.post]) {
     if (!phase) continue;
     owner.check();
-    const result = await phaseResult(supervisor, context, owner, io, children, plan, phase);
+    const result = await phaseResult(supervisor, context, owner, io, children, filesystem, plan, phase);
     if (result.kind !== "exited" || result.code !== 0) return result;
   }
   return { kind: "exited", code: 0, status: 0 };
@@ -205,39 +196,37 @@ function publish(context: ProcessContext, result: ProcessExit): void {
   }
 }
 
-/** Host-only prototype. No registration, guest trigger, continuation Worker or Wasm allocation. */
+type ContinuationFilesystem = Pick<Runtime["filesystem"], "stat">;
+
+/**
+ * Page-thread runner for package scripts whose stdio is pipes or terminals. The guest declines
+ * the handoff for file or directory stdio and runs those scripts itself.
+ */
 export function packageContinuation(runtime: Pick<Runtime, "filesystem">): HostLauncher {
-  return (context, service) => launchContinuation(runtime, context, service);
+  return (context, service) => launchContinuation(runtime.filesystem, context, service);
 }
 
-function launchContinuation(runtime: Pick<Runtime, "filesystem">, context: Parameters<HostLauncher>[0], service: Service) {
+function launchContinuation(filesystem: ContinuationFilesystem, context: Parameters<HostLauncher>[0], service: Service) {
     const owner = new LocalWork();
     const unregister = context.registerRevocation(owner.revoke);
-    let io: ContinuationIO | undefined;
     let children: PackageChildren | undefined;
     let settlement: Promise<void> | undefined;
     let reported: { readonly error: unknown } | undefined;
     let entered = false;
-    const settle = () => settlement ??= (async () => {
-      try { await io?.settle(); }
-      finally { children?.dispose(); }
-    })();
+    const settle = () => settlement ??= Promise.resolve().then(() => children?.dispose());
     const work = Promise.resolve().then(async () => {
       const plan = parsePackagePlan(JSON.parse(context.request.argv[1] ?? "null"));
       const supervisor = await owner.wait(service.ready());
       owner.check();
       const identity = admittedIdentity(context, service);
-      const connection = runtime.filesystem.connect(identity);
-      const filesystem = new FilesystemClient(connection);
-      for (const reservation of connection.reservations) filesystem.adopt(reservation);
-      io = new ContinuationIO(context.descriptors, filesystem, owner.abort.signal);
+      const io = new ContinuationIO(context.descriptors, owner.abort.signal);
       const transport = service.transportFor(context.pid);
       if (!transport) throw new Error("Continuation transport disappeared");
-      children = new PackageChildren(filesystem, service, context, transport, identity, () => owner.check());
+      children = new PackageChildren(service, context, transport, identity, () => owner.check());
       service.registerController(context.pid, { filesystem: identity });
       if (!context.started()) return;
       entered = true;
-      const result = await run(supervisor, context, owner, io, children, plan);
+      const result = await run(supervisor, context, owner, io, children, filesystem, plan);
       await settle();
       owner.check();
       publish(context, result);

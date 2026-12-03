@@ -1,6 +1,5 @@
 import type { ProcessRuntime } from "./process-runtime.js";
-import { FilesystemClient } from "waffle/adapter/host";
-import { BunWasmExecutableConflictError, createExecutable, matchesMarker, rollbackExecutables } from "./executable-marker.js";
+import { checkExecutable, createExecutable, rollbackExecutables } from "./executable-marker.js";
 export { BunWasmExecutableConflictError } from "./executable-marker.js";
 import { BUN_WASM_ASSET, loadBunPmWasm, loadBunWasm, type BunWasmFile, type LoadBunWasmOptions } from "./assets.js";
 
@@ -90,15 +89,10 @@ export async function installBunAdapters(runtime: ProcessRuntime, options: BunAd
   const unregisters: Array<() => void> = [];
   const markers = names.concat([PACKAGE_CONTINUATION]);
   const created: string[] = [];
-  let filesystem: FilesystemClient | undefined;
+  const filesystem = runtime.filesystem;
   let packages: ReturnType<typeof packageService> | undefined;
   installing.add(runtime);
   try {
-    // The page-side ordering primitive waits for previously queued writes without
-    // consuming their explicit-drain-owned failure. The fork has no page write queue:
-    // every installer operation observes only its own completion, including EEXIST.
-    await runtime.filesystem.resolvePath("/");
-    filesystem = new FilesystemClient(runtime.filesystem.fork());
     packages = packageService(runtime);
     const defaults: readonly Engine[] = pairedEngines;
     const adapters = defaults.concat(["browser"], engine === "spidermonkey" ? [engine] : []);
@@ -110,24 +104,17 @@ export async function installBunAdapters(runtime: ProcessRuntime, options: BunAd
       adapter: `bun:${engine}`, cooperative: true, module: loadModule,
     }));
     // Check every path before creating any files, so a conflict cannot leave a partial install.
+    for (const name of markers) await checkExecutable(filesystem, name);
     for (const name of markers) {
-      const entry = await filesystem.asyncCall("lookup", [name]);
-      if (entry && (entry.kind !== "file" || !matchesMarker(await filesystem.asyncCall("readFile", [name])))) {
-        throw new BunWasmExecutableConflictError(name);
-      }
-    }
-    for (const name of markers) {
-      await filesystem.asyncCall("mkdirp", [name.slice(0, name.lastIndexOf("/")) || "/"]);
       if (await createExecutable(filesystem, name)) created.push(name);
     }
   } catch (error) {
     for (const unregister of unregisters.reverse()) unregister();
     packages?.rollback();
-    if (filesystem) await rollbackExecutables(filesystem, created);
+    await rollbackExecutables(filesystem, created);
     throw error;
   } finally {
-    try { filesystem?.dispose(); }
-    finally { installing.delete(runtime); }
+    installing.delete(runtime);
   }
   let active = true;
   const installation: BunAdapterInstallation = {
