@@ -2,7 +2,7 @@ import { controlLoad, controlWait } from "waffle/adapter/host";
 import { expect, test } from "bun:test";
 import { Wasi } from "waffle/adapter/worker";
 import type { Stream } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
 import { outcomeWord } from "waffle/adapter/host";
 import { ProcessABI } from "waffle/adapter/worker";
 import { createSignalState, requestSignal, signalPending } from "waffle/adapter/host";
@@ -12,7 +12,7 @@ test("dequeue preserves later pending signals and releases the final WASI wait",
     requestedSignal: new Int32Array(new SharedArrayBuffer(4)), outcome: outcomeWord() };
   const memory = new WebAssembly.Memory({ initial: 1 });
   let waits = 0;
-  const fs = new MemFS();
+  const fs = noFilesystem;
   const unused = (): never => { throw new Error("unexpected operation"); };
   // Only a completed native wait makes stdin ready; elapsed time cannot release this poll.
   const stdin: Stream = { kind: "pipe", read: unused, write: unused, notification: signals.interrupt,

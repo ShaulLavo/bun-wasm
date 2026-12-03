@@ -11,7 +11,7 @@ import { WorkerProcessClient, type WorkerProcessMessage } from "waffle/adapter/w
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { startRun } from "../src/runner";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
 import type { RunRequest, WorkerMessage } from "../src/worker";
 
 const module = fixtureModule(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));

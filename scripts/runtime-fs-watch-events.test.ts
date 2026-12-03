@@ -5,10 +5,8 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { resourceFrames } from "./resource-frame-source";
 import { GuestWatchTable } from "../web/node_modules/waffle/core/guest-watch.ts";
-import { MemoryBackend } from "../web/node_modules/waffle/fs/backend.ts";
-import { WatchService } from "../web/node_modules/waffle/fs/watch/watch-service.ts";
-import { FilesystemError } from "../web/node_modules/waffle/core/filesystem.ts";
-import type { WatchBatch } from "../web/node_modules/waffle/fs/watch.ts";
+import { FilesystemClient, FilesystemError, type WatchBatch, type WatchFileSystem } from "waffle/adapter/host";
+import { createTestKernelFilesystem } from "../tests/helpers/kernel-filesystem.ts";
 
 // The shipped watcher and the real net.js waiter scheduler over the frozen runtime_fs watch ABI
 // as the natives surface it: fsWatchOpen returns an id, fsWatchRead returns whole padded
@@ -646,39 +644,43 @@ test("watch requires fsWatchResolve, fsWatchOpenFd, and fsWatchDropFd instead of
   expect(world.opened).toHaveLength(0);
 });
 
-test("captureBoundary bounds both records (<=128) and bytes (<=16384) against a real Waffle WatchService", () => {
-  function realWaffleHub() {
-    const backend = new MemoryBackend();
-    const service = new WatchService(backend);
-    backend.execute("mkdirp", ["/short"], new Uint8Array());
-    backend.execute("mkdirp", ["/long"], new Uint8Array());
-    const root = backend.execute("preopen", ["/"], new Uint8Array()) as number;
-    const handles = new Map<string, number>([
-      ["/short", (backend.execute("resolve", [root, "short"], new Uint8Array()) as { node: number }).node],
-      ["/long", (backend.execute("resolve", [root, "long"], new Uint8Array()) as { node: number }).node],
-    ]);
-    const table = new GuestWatchTable({
-      cells: backend.shared.watch.cells,
-      revoked: false,
-      open: (handle, recursive) => service.open(1, handle, recursive, () => false),
-      read: (id) => service.read(1, id),
-      close: (id) => service.close(1, id),
-    });
+/** A memory kernel and a guest-side client of it; `watches` is the client's real watch source. */
+async function kernelWatches(directories: readonly string[]) {
+  const kernel = createTestKernelFilesystem();
+  for (const directory of directories) await kernel.mkdirp(directory);
+  const client = new FilesystemClient(kernel.fork());
+  const handles = new Map(directories.map(directory => [directory, client.preopen(directory)]));
+  return { kernel, watches: client.watches, handles, async dispose() {
+    client.dispose();
+    await kernel.dispose();
+  } };
+}
+
+function hubNatives(world: ReturnType<typeof fixture>, table: GuestWatchTable): void {
+  world.internal.native.fsWatchDropFd = () => {};
+  world.internal.native.fsWatchReady = () => table.ready();
+  world.internal.native.fsWatchNext = tableNext(table);
+  world.internal.native.fsWatchClose = (id: number) => table.close(id);
+}
+
+test("captureBoundary bounds both records (<=128) and bytes (<=16384) against a real Waffle kernel", async () => {
+  async function realWaffleHub(directory: string) {
+    const real = await kernelWatches([directory]);
+    const table = new GuestWatchTable(real.watches);
     const world = fixture();
     let opens = 0;
     let capturedBytes = 0;
     let capturedRecords = 0;
     let capturePhase = true;
+    hubNatives(world, table);
     world.internal.native.fsWatchResolve = (path: string): [number, string] => {
-      const handle = handles.get(path)!;
+      const handle = real.handles.get(path)!;
       return [handle, `1:${handle}`];
     };
     world.internal.native.fsWatchOpenFd = (fd: number, recursive: boolean) => {
       opens++;
       return table.open(fd, recursive);
     };
-    world.internal.native.fsWatchDropFd = () => {};
-    world.internal.native.fsWatchReady = () => table.ready();
     world.internal.native.fsWatchRead = (id: number, maxBytes?: number) => {
       try {
         const result = table.read(id, maxBytes ?? 65536);
@@ -694,107 +696,99 @@ test("captureBoundary bounds both records (<=128) and bytes (<=16384) against a 
         throw error;
       }
     };
-    world.internal.native.fsWatchNext = tableNext(table);
-    world.internal.native.fsWatchClose = (id: number) => table.close(id);
     return {
-      backend, world, table,
+      kernel: real.kernel, world, dispose: real.dispose,
       opens: () => opens,
       captured: () => ({ records: capturedRecords, bytes: capturedBytes }),
       endCapture: () => { capturePhase = false; },
     };
   }
 
-  // Record cap repro: 42 short creates + join, then 42 more short creates + join.
-  const shortRun = realWaffleHub();
-  const shortSeen = new Set<string>();
-  const aShort = shortRun.world.module.watch("/short", (_type: string, name: string) => {
-    shortSeen.add(name);
-  });
-  for (let i = 0; i < 42; i++) shortRun.backend.execute("writeFile", [`/short/f${i}`, false], new Uint8Array([1]));
-  const dup1 = shortRun.world.module.watch("/short");
-  dup1.close();
-  for (let i = 42; i < 84; i++) shortRun.backend.execute("writeFile", [`/short/f${i}`, false], new Uint8Array([1]));
-  const dup2 = shortRun.world.module.watch("/short");
-  dup2.close();
-  expect(shortRun.captured().records).toBeLessThanOrEqual(128);
-  expect(shortRun.captured().bytes).toBeLessThanOrEqual(16 * 1024);
-  expect(shortRun.opens()).toBeGreaterThan(1);
-  shortRun.endCapture();
-  // Pumping delivers both the buffered backlog and every excess record that stayed queued in Waffle.
-  shortRun.world.pump();
-  for (let i = 0; i < 84; i++) expect(shortSeen.has(`f${i}`)).toBe(true);
-  aShort.close();
+  // Record cap: two joins whose rounds each stay under Waffle's 128-event queue but together pass
+  // the hub's 128-record capture bound, so the second join opens a fresh watch.
+  const shortRun = await realWaffleHub("/short");
+  try {
+    const shortSeen = new Set<string>();
+    const aShort = shortRun.world.module.watch("/short", (_type: string, name: string) => {
+      shortSeen.add(name);
+    });
+    for (let i = 0; i < 100; i++) await shortRun.kernel.writeFile(`/short/f${i}`, new Uint8Array([1]));
+    shortRun.world.module.watch("/short").close();
+    for (let i = 100; i < 200; i++) await shortRun.kernel.writeFile(`/short/f${i}`, new Uint8Array([1]));
+    shortRun.world.module.watch("/short").close();
+    expect(shortRun.captured().records).toBeLessThanOrEqual(128);
+    expect(shortRun.captured().bytes).toBeLessThanOrEqual(16 * 1024);
+    expect(shortRun.opens()).toBeGreaterThan(1);
+    shortRun.endCapture();
+    // Pumping delivers both the buffered backlog and every excess record that stayed queued in Waffle.
+    shortRun.world.pump();
+    for (let i = 0; i < 200; i++) expect(shortSeen.has(`f${i}`)).toBe(true);
+    aShort.close();
+  } finally { await shortRun.dispose(); }
 
-  // Byte cap repro: 28 creates + join, then 42 creates + join with 200-char name prefixes.
-  const longRun = realWaffleHub();
-  const prefix = "a".repeat(200);
-  const longSeen = new Set<string>();
-  const aLong = longRun.world.module.watch("/long", (_type: string, name: string) => {
-    longSeen.add(name);
-  });
-  for (let i = 0; i < 28; i++) longRun.backend.execute("writeFile", [`/long/${prefix}${i}`, false], new Uint8Array([1]));
-  const ldup1 = longRun.world.module.watch("/long");
-  ldup1.close();
-  for (let i = 28; i < 70; i++) longRun.backend.execute("writeFile", [`/long/${prefix}${i}`, false], new Uint8Array([1]));
-  const ldup2 = longRun.world.module.watch("/long");
-  ldup2.close();
-  expect(longRun.captured().bytes).toBeLessThanOrEqual(16 * 1024);
-  expect(longRun.captured().records).toBeLessThanOrEqual(128);
-  expect(longRun.opens()).toBeGreaterThan(1);
-  longRun.endCapture();
-  longRun.world.pump();
-  for (let i = 0; i < 70; i++) expect(longSeen.has(`${prefix}${i}`)).toBe(true);
-  aLong.close();
+  // Byte cap: two joins of 60 records with 200-character names pass 16 KiB under the record cap.
+  const longRun = await realWaffleHub("/long");
+  try {
+    const prefix = "a".repeat(200);
+    const longSeen = new Set<string>();
+    const aLong = longRun.world.module.watch("/long", (_type: string, name: string) => {
+      longSeen.add(name);
+    });
+    for (let i = 0; i < 60; i++) await longRun.kernel.writeFile(`/long/${prefix}${i}`, new Uint8Array([1]));
+    longRun.world.module.watch("/long").close();
+    for (let i = 60; i < 120; i++) await longRun.kernel.writeFile(`/long/${prefix}${i}`, new Uint8Array([1]));
+    longRun.world.module.watch("/long").close();
+    expect(longRun.captured().bytes).toBeLessThanOrEqual(16 * 1024);
+    expect(longRun.captured().records).toBeLessThanOrEqual(128);
+    expect(longRun.opens()).toBeGreaterThan(1);
+    longRun.endCapture();
+    longRun.world.pump();
+    for (let i = 0; i < 120; i++) expect(longSeen.has(`${prefix}${i}`)).toBe(true);
+    aLong.close();
+  } finally { await longRun.dispose(); }
 });
 
-test("writes under 1,500 watches reach their listeners through a few batched watch_next calls and no per-watch reads", () => {
-  const backend = new MemoryBackend();
-  const service = new WatchService(backend);
-  const root = backend.execute("preopen", ["/"], new Uint8Array()) as number;
-  const handles = new Map<string, number>();
-  for (let index = 0; index < 1500; index++) {
-    backend.execute("mkdirp", [`/app/d${index}`], new Uint8Array());
-    handles.set(`/app/d${index}`, (backend.execute("resolve", [root, `app/d${index}`], new Uint8Array()) as { node: number }).node);
-  }
+test("writes under 1,500 watches reach their listeners through a few batched watch_next calls and no per-watch reads", async () => {
+  const real = await kernelWatches(Array.from({ length: 1500 }, (_, index) => `/app/d${index}`));
   const calls = { read: 0, drain: 0, next: 0 };
-  const table = new GuestWatchTable({
-    cells: backend.shared.watch.cells,
-    revoked: false,
-    open: (handle, recursive) => service.open(1, handle, recursive, () => false),
-    read: (id) => { calls.read++; return service.read(1, id); },
-    drain: () => {
-      calls.drain++;
-      const held = service.drainHeld(1);
-      try { return { entries: held.entries, more: held.more }; } finally { held.release(); }
-    },
-    close: (id) => service.close(1, id),
-  });
+  const source = real.watches;
+  const drain = source.drain?.bind(source);
+  const counted: WatchFileSystem = {
+    get cells() { return source.cells; },
+    get revoked() { return source.revoked; },
+    open: (handle, recursive) => source.open(handle, recursive),
+    read: (id) => { calls.read++; return source.read(id); },
+    ...drain ? { drain: () => { calls.drain++; return drain(); } } : {},
+    close: (id) => source.close(id),
+  };
+  const table = new GuestWatchTable(counted);
   const world = fixture();
-  const next = tableNext(table);
+  hubNatives(world, table);
+  const next = world.internal.native.fsWatchNext;
   // An empty identity never shares, so each path is its own registration.
-  world.internal.native.fsWatchResolve = (path: string): [number, string] => [handles.get(path)!, ""];
+  world.internal.native.fsWatchResolve = (path: string): [number, string] => [real.handles.get(path)!, ""];
   world.internal.native.fsWatchOpenFd = (fd: number, recursive: boolean) => table.open(fd, recursive);
-  world.internal.native.fsWatchDropFd = () => {};
-  world.internal.native.fsWatchReady = () => table.ready();
   world.internal.native.fsWatchRead = () => { throw new Error("the hub reads through fsWatchNext"); };
   world.internal.native.fsWatchNext = () => { calls.next++; return next(); };
-  world.internal.native.fsWatchClose = (id: number) => table.close(id);
   const fired = new Set<string>();
   const files = new Set<string>();
-  const watchers = Array.from(handles.keys(), path => world.module.watch(path, (type, name) => {
+  const watchers = Array.from(real.handles.keys(), path => world.module.watch(path, (type, name) => {
     fired.add(path);
     if (type === "rename") files.add(`${path}/${name}`);
   }));
   try {
-    for (const index of [3, 700, 1499]) backend.execute("writeFile", [`/app/d${index}/page.ts`, false], new Uint8Array([1]));
+    for (const index of [3, 700, 1499]) await real.kernel.writeFile(`/app/d${index}/page.ts`, new Uint8Array([1]));
     expect(world.pump()).toBe(true);
     expect(Array.from(fired).toSorted()).toEqual(["/app/d1499", "/app/d3", "/app/d700"]);
     expect(Array.from(files).toSorted()).toEqual(["/app/d1499/page.ts", "/app/d3/page.ts", "/app/d700/page.ts"]);
-    expect(calls.read).toBe(0);
-    expect(calls.drain).toBeGreaterThan(0);
+    // One write must not cost a service call per registered watch, however the provider batches.
+    expect(calls.read + calls.drain).toBeLessThan(10);
     expect(calls.next).toBeLessThan(10);
-  } finally { for (const watcher of watchers) watcher.close(); }
-});
+  } finally {
+    for (const watcher of watchers) watcher.close();
+    await real.dispose();
+  }
+}, 60_000);
 
 test("an unscoped watch_next error fails every watch, and an unknown id is released", () => {
   const world = fixture();

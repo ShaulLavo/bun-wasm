@@ -1,7 +1,7 @@
 import { controlLoad, controlStore } from "waffle/adapter/host";
 import { expect, test } from "bun:test";
 import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
 import { createSignalState, setSignalDisposition, takeSignal } from "waffle/adapter/host";
 import { createNodeSignalController } from "../scripts/node-signals";
 
@@ -11,7 +11,7 @@ test("Node executor readiness ignores stale hints and expires a WASI clock norma
   controlStore(interrupt, 0, 15);
   expect(controller.pending()).toBe(false);
   const memory = new WebAssembly.Memory({ initial: 1 });
-  const wasi = new Wasi({ fs: new MemFS(), args: [], env: {}, preopens: {}, interrupt,
+  const wasi = new Wasi({ fs: noFilesystem, args: [], env: {}, preopens: {}, interrupt,
     interruptPending: () => controller.pending(), stdout() {}, stderr() {},
     sleep() { throw new Error("an expired clock must not sleep"); },
     wait() { throw new Error("an expired clock must not wait"); } });

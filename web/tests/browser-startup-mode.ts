@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { navigateTestPage } from "./navigate-test-page.ts";
 import { resolve, sep } from "node:path";
 import { chromium, webkit, type Browser, type Page } from "playwright";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
 
 declare global {
   interface Window {

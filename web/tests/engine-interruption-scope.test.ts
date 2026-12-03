@@ -70,7 +70,7 @@ function runtimeRealm() {
   // Install constructor-failure cleanup before replacing a global or starting the page owner.
   try {
     globalThis.Worker = FakeWorker as unknown as typeof Worker;
-    runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: filesystemURL } });
+    runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: filesystemURL } });
   } catch (error) { restore(); throw error; }
   return {
     runtime, workers, filesystemWorkers, ports, closedPorts,

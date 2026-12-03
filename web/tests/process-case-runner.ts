@@ -87,7 +87,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
   }
   async function scope(entries: Record<string, ExecutableRegistration>, options: RuntimeOptions = {}, owner?: Runtime) {
     const connectionScope = diagnostics.capture?.scope(currentTest);
-    const runtime = owner ?? createRuntime({ ...options, filesystem: { mode: "fast", name: databaseName, ...options.filesystem }, workers: { fs: new URL("./fs-worker.js", location.href), ...options.workers } });
+    const runtime = owner ?? createRuntime({ ...options, filesystem: { storage: "indexeddb", name: databaseName, ...options.filesystem }, workers: { fs: new URL("./fs-worker.js", location.href), ...options.workers } });
     activeRuntime = runtime;
     const filesystem = runtime.filesystem;
     const children = new Map<number, Child>(), controllers: Controller[] = [], failures: unknown[] = [];
@@ -427,7 +427,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
     if (query.has("benchmark")) {
       // Filesystem startup is outside both candidate and baseline timing intervals. All
       // samples share the page owner, while each cold module gets a distinct registration.
-      const owner = createRuntime({ filesystem: { mode: "fast" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
+      const owner = createRuntime({ filesystem: { storage: "indexeddb" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
       activeRuntime = owner;
       try {
         await owner.filesystem.mkdirp("/home/user"); await owner.filesystem.flush();

@@ -57,7 +57,7 @@ function install(mode: Mode) {
   Object.defineProperty(globalThis, "Worker", { configurable: true, value: OwnedWorker });
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.test/") });
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: false });
-  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "https://example.test/fs-worker.js" }, processHost: options => trackBroker(options, state) });
+  const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: "https://example.test/fs-worker.js" }, processHost: options => trackBroker(options, state) });
   return { state, runtime, previous };
 }
 function contains(error: unknown, reason: Error): boolean {

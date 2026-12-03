@@ -34,7 +34,7 @@ function deadline<T>(work: Promise<T>, ms: number, onExpire: () => void): Promis
 async function runCase(carrier: string, workload: string) {
   const config = await (await fetchOk(`/config/${carrier}/${workload}`)).json() as CaseConfig;
   const module = await loadBunWasm({ asset: parseBunWasmAsset(config.asset) });
-  const runtime = await createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
+  const runtime = await createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
   const carriers: string[] = [];
   const decoder = { stdout: new TextDecoder(), stderr: new TextDecoder() };
   let stdout = "", stderr = "", run: Run | undefined;

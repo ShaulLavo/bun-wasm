@@ -17,7 +17,7 @@ import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
 import { readOutcome } from "waffle/adapter/host";
 import { startRun, type RunOptions } from "../src/runner";
 import type { RunRequest } from "../src/worker";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
 
 const notifyObserver = createNotifyObserver();

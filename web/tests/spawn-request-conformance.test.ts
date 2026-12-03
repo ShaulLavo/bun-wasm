@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DescriptorTable } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { noFilesystem } from "../../tests/helpers/no-filesystem.ts";
 import { ProcessABI } from "waffle/adapter/worker";
 import { outcomeWord } from "waffle/adapter/host";
 import { createSignalState } from "waffle/adapter/host";
@@ -16,7 +16,7 @@ function decoder() {
   const memory = new WebAssembly.Memory({ initial: 1 });
   const decoded: SpawnRequest[] = [];
   const unused = (): never => { throw new Error("unexpected service operation"); };
-  const abi = new ProcessABI({ memory, descriptors: new DescriptorTable(), fs: new MemFS(), pid: 1, processIdentity: { pid: 1, parentPid: 0 },
+  const abi = new ProcessABI({ memory, descriptors: new DescriptorTable(), fs: noFilesystem, pid: 1, processIdentity: { pid: 1, parentPid: 0 },
     signals: { signalState: createSignalState(), interrupt: new Int32Array(new SharedArrayBuffer(4)),
       requestedSignal: new Int32Array(new SharedArrayBuffer(4)), outcome: outcomeWord() },
     service: { childExited: unused, startStatus: unused, spawn(_parent, request) { decoded.push(request); return 77; }, wait: unused, waitJob: unused, jobEmpty: unused,

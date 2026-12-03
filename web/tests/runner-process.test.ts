@@ -14,7 +14,7 @@ import { ENGINES, type Engine } from "../src/engine-loader";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { ENGINE_BIN } from "../../src/executable-paths.js";
 import { PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.ts";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
 import { claimOutcome, readOutcome } from "waffle/adapter/host";
 import { setSignalDisposition, takeSignal } from "waffle/adapter/host";

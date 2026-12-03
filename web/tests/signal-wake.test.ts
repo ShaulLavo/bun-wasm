@@ -7,7 +7,7 @@ import { revokeFilesystem } from "waffle/adapter/host";
 import { setSignalDisposition, SIGNAL_PENDING } from "waffle/adapter/host";
 import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { SubprocessBroker } from "../src/subprocess-broker";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
 
 const notifyObserver = createNotifyObserver();
 

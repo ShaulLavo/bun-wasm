@@ -6,7 +6,7 @@ import { DescriptorTable } from "waffle/adapter/worker";
 import { createWorkerProcessTransport, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
 import { WorkerProcessClient } from "waffle/adapter/worker";
 import { SubprocessBroker, type SubprocessBrokerOptions } from "../src/subprocess-broker";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 
 /** A page-side broker, its fake runtime, and a worker-side client for the root process it adopts.

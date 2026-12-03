@@ -7,7 +7,7 @@ import { DescriptorTable } from "waffle/adapter/worker";
 import { revokeFilesystem } from "waffle/adapter/host";
 import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
 import { WorkerProcessClient } from "waffle/adapter/worker";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { claimOutcome } from "waffle/adapter/host";
 import { setSignalDisposition } from "waffle/adapter/host";
