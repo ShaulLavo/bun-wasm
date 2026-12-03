@@ -43,7 +43,7 @@ if(config.log)await appendFile(config.log,JSON.stringify({args,pid:process.pid})
 if(args[0]==='open'&&args.length>2)await writeFile(navigated,'opened');
 if(config.hangOnCleanup&&args[0]==='open'&&args.length===2&&existsSync(navigated))await Bun.sleep(2000);
 if(args[0]==='batch'){
- const steps=JSON.parse(args[2]), target=steps[0].input.target;
+ const steps=JSON.parse(args[2]), target=steps[0].input;
  if(target?.ref==='@e2')await writeFile(config.closed,'closed');
  const labels=existsSync(navigated)&&!existsSync(config.closed)?[config.title,config.unrelated]:[config.unrelated];
  const page=target?.ref==='@e100'||steps[0].command==='snapshot'&&existsSync(navigated);
@@ -68,7 +68,7 @@ export function cleanupGroups(ownedGroup: "private" | "ordinary", options: { ove
   };
   function input(step: Record<string, unknown>) {
     if (step.command !== "press") return;
-    const target = object(object(step.input).target);
+    const target = object(step.input);
     if (target.ref === "@e101" && !overview && !menu) { menu = true; return; }
     if (target.ref === "@e4" && menu) { menu = false; overview = true; return; }
     if (target.ref === "@e99") { selected = "ordinary"; return; }
