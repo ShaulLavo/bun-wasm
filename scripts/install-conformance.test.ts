@@ -2181,6 +2181,27 @@ async function devDependencyGitUrlsKeepReleasesEligible(target: InstallFixtureTa
   }
 }
 
+// `bun pm view` prints a release's devDependencies, so credential-bearing URLs there
+// still exclude the release while Git commit refs stay visible.
+async function viewKeepsDevDependencyCredentialsOut(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-view-dev-url-"));
+  const registry = await createRegistry([
+    packageFixture("dev-credentials", "1.0.0", { devDependencies: { tool: "https://fixture-user:fixture-password@127.0.0.1/tool.tgz" } }),
+    packageFixture("dev-credentials", "1.1.0", { devDependencies: { test262: "https://github.com/tc39/test262#47ab262658cd97ae35c9a537808cac18fa4ab567" } }),
+  ]);
+  try {
+    writeFileSync(join(directory, "package.json"), "{}");
+    const env = { NPM_CONFIG_REGISTRY: registry.base };
+    const refused = await runPm(target, directory, ["pm", "view", "dev-credentials@1.0.0", "--json"], env, 1);
+    assert.doesNotMatch(refused, /fixture-password/);
+    const shown = await runPm(target, directory, ["pm", "view", "dev-credentials@1.1.0", "--json"], env);
+    assert.match(shown, /test262#47ab262658cd97ae35c9a537808cac18fa4ab567/);
+  } finally {
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 // A manifest cache entry written by an earlier packument adapter generation may lack
 // releases the current adapter keeps. It must be refetched, not revalidated with a 304.
 async function olderAdapterManifestCacheIsRefetched(target: InstallFixtureTarget) {
@@ -2244,5 +2265,6 @@ for (const target of installFixtureTargets()) {
   test(`CLI routing (-- install, --conditions) and upstream platform-mismatch parity (${target.engine})`, () => cliRoutingAndUpstreamPlatformParity(target), 240_000);
   test(`bun x active leases, transitive refresh, and cache rm coordination (${target.engine})`, () => bunxActiveLeaseAndTransitiveRefresh(target), 240_000);
   test(`devDependency Git URLs keep registry releases resolvable (${target.engine})`, () => devDependencyGitUrlsKeepReleasesEligible(target), 120_000);
+  test(`bun pm view keeps devDependency credentials out and shows Git refs (${target.engine})`, () => viewKeepsDevDependencyCredentialsOut(target), 120_000);
   test(`manifest cache entries from an older adapter generation are refetched (${target.engine})`, () => olderAdapterManifestCacheIsRefetched(target), 120_000);
 }

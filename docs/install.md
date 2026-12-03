@@ -376,9 +376,10 @@ reject before the next request. Browser redirects whose destination is opaque
 reject because the destination cannot be checked.
 Authentication values never become part of `bun.lock`, diagnostics or host traces.
 A release whose tarball, `dependencies`, `optionalDependencies` or
-`peerDependencies` carry an unsupported URL is left out of resolution. URLs in a
-registry release's `devDependencies` never affect resolution, since installs do
-not read them; credential checks still cover them because `bun pm view` prints them.
+`peerDependencies` carry a URL with a query, fragment or credentials is left out of
+resolution. Installs never read a registry release's `devDependencies`, so a Git
+commit fragment there is allowed; queries and credentials there still exclude the
+release because `bun pm view` prints them.
 Metadata responses containing credential-bearing
 URLs or configured authentication values are not cached. Unsafe metadata cache
 entries are discarded before reuse. The lock writer checks decoded metadata
