@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkoutPaths, disposableCheckout, disposableEnv } from "./disposable-checkout.ts";
+import { CI_INSTALLS, disposableCheckout, disposableEnv, removeDisposableCheckout } from "./disposable-checkout.ts";
 
 const scratch: string[] = [];
 afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -18,85 +18,11 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
 }
 
-// A committed checkout plus a separate directory standing for anything outside it.
-function fixture(commit = true) {
-  const root = directory();
-  const checkout = join(root, "checkout");
-  const outside = join(root, "outside");
-  mkdirSync(join(checkout, "src"), { recursive: true });
-  mkdirSync(outside);
-  writeFileSync(join(outside, "config.json"), "outside\n");
-  writeFileSync(join(checkout, "src/config.json"), "inside\n");
-  writeFileSync(join(checkout, ".gitignore"), "node_modules\n");
-  git(checkout, "init", "-q", "-b", "fixture");
-  if (!commit) return { checkout, outside, parent: directory() };
+function commit(checkout: string, message: string): void {
   git(checkout, "add", ".");
-  git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "-m", "fixture");
-  return { checkout, outside, parent: directory() };
+  git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "-m", message);
 }
 
-function copyOf(checkout: string, parent: string): string {
-  return disposableCheckout(checkout, checkoutPaths(checkout, ["--cached", "--others", "--exclude-standard"]), parent);
-}
-
-test("linked files become private files, so writes in the copy never reach their targets", () => {
-  const { checkout, outside, parent } = fixture();
-  symlinkSync(join(outside, "config.json"), join(checkout, "absolute.json"));
-  symlinkSync("src/config.json", join(checkout, "relative.json"));
-  const copy = copyOf(checkout, parent);
-  for (const name of ["absolute.json", "relative.json"]) {
-    expect(lstatSync(join(copy, name)).isSymbolicLink()).toBe(false);
-    writeFileSync(join(copy, name), "probe\n");
-  }
-  expect(readFileSync(join(outside, "config.json"), "utf8")).toBe("outside\n");
-  expect(readFileSync(join(checkout, "src/config.json"), "utf8")).toBe("inside\n");
-});
-
-test("a dangling link inside the checkout points at the same place in the copy", () => {
-  const { checkout, parent } = fixture();
-  symlinkSync("src/missing.json", join(checkout, "pending.json"));
-  const copy = copyOf(checkout, parent);
-  expect(readlinkSync(join(copy, "pending.json"))).toBe("src/missing.json");
-  writeFileSync(join(copy, "pending.json"), "probe\n");
-  expect(readFileSync(join(copy, "src/missing.json"), "utf8")).toBe("probe\n");
-  expect(existsSync(join(checkout, "src/missing.json"))).toBe(false);
-});
-
-for (const [label, link] of [["a linked directory", "outside"], ["a dangling link", "outside/missing.json"]] as const) {
-  test(`${label} that leaves the checkout is refused and the partial copy is removed`, () => {
-    const { checkout, parent } = fixture();
-    symlinkSync(join(checkout, "..", link), join(checkout, "escape"));
-    expect(() => copyOf(checkout, parent)).toThrow("Disposable checkout refuses a link that leaves the checkout: escape ->");
-    expect(readdirSync(parent)).toEqual([]);
-  });
-}
-
-test("a Git setup failure removes the partial copy", () => {
-  const { checkout, parent } = fixture(false);
-  // No commit yet, so the copy cannot point HEAD anywhere after its files are copied.
-  expect(() => copyOf(checkout, parent)).toThrow();
-  expect(readdirSync(parent)).toEqual([]);
-});
-
-// A package root with a local tarball dependency, installed and committed with its lockfile.
-function installedFixture() {
-  const { checkout, outside, parent } = fixture(false);
-  const tarball = directory();
-  mkdirSync(join(tarball, "package"));
-  writeFileSync(join(tarball, "package/package.json"), '{"name":"fixture-dep","version":"1.0.0","main":"index.js"}\n');
-  writeFileSync(join(tarball, "package/index.js"), "module.exports = 'dependency';\n");
-  mkdirSync(join(checkout, "vendor"));
-  execFileSync("tar", ["czf", join(checkout, "vendor/fixture-dep-1.0.0.tgz"), "-C", tarball, "package"]);
-  mkdirSync(join(checkout, "web"));
-  writeFileSync(join(checkout, "package.json"), '{"name":"fixture","dependencies":{"fixture-dep":"file:./vendor/fixture-dep-1.0.0.tgz"}}\n');
-  writeFileSync(join(checkout, "web/package.json"), '{"name":"fixture-web","dependencies":{"fixture-dep":"file:../vendor/fixture-dep-1.0.0.tgz"}}\n');
-  for (const root of [checkout, join(checkout, "web")]) execFileSync(process.execPath, ["install"], { cwd: root, stdio: "ignore", env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache } });
-  git(checkout, "add", ".");
-  git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "-m", "fixture");
-  return { checkout, outside, parent };
-}
-
-const cache = directory();
 function withEnv<T>(overrides: Record<string, string>, run: () => T): T {
   const saved = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
   Object.assign(process.env, overrides);
@@ -110,61 +36,107 @@ function withEnv<T>(overrides: Record<string, string>, run: () => T): T {
   }
 }
 
-function filesUnder(root: string): string[] {
-  return readdirSync(root, { recursive: true, encoding: "utf8" }).map(path => join(root, path));
+// A committed checkout with two package roots that depend on a local tarball.
+function fixture() {
+  const root = directory();
+  const checkout = join(root, "checkout");
+  const cache = join(root, "cache");
+  const tarball = join(root, "tarball");
+  mkdirSync(join(tarball, "package"), { recursive: true });
+  writeFileSync(join(tarball, "package/package.json"), '{"name":"fixture-dep","version":"1.0.0","main":"index.js"}\n');
+  writeFileSync(join(tarball, "package/index.js"), "module.exports = 'dependency';\n");
+  mkdirSync(join(checkout, "vendor"), { recursive: true });
+  mkdirSync(join(checkout, "web"));
+  execFileSync("tar", ["czf", join(checkout, "vendor/fixture-dep-1.0.0.tgz"), "-C", tarball, "package"]);
+  writeFileSync(join(checkout, ".gitignore"), "node_modules\n");
+  writeFileSync(join(checkout, "package.json"), '{"name":"fixture","dependencies":{"fixture-dep":"file:./vendor/fixture-dep-1.0.0.tgz"}}\n');
+  writeFileSync(join(checkout, "web/package.json"), '{"name":"fixture-web","dependencies":{"fixture-dep":"file:../vendor/fixture-dep-1.0.0.tgz"}}\n');
+  for (const path of [checkout, join(checkout, "web")]) execFileSync(process.execPath, ["install"], { cwd: path, stdio: "ignore", env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache, BUN_INSTALL_GLOBAL_STORE: "0" } });
+  git(checkout, "init", "-q", "-b", "fixture");
+  commit(checkout, "fixture");
+  return { checkout, cache, parent: directory() };
 }
 
-test("each installed package root gets its own install, and every dependency path resolves inside the copy", () => {
-  const { checkout, outside, parent } = installedFixture();
-  // A linked node_modules, as some checkouts have, still gets a private install.
-  renameSync(join(checkout, "node_modules"), join(outside, "node_modules"));
-  symlinkSync(join(outside, "node_modules"), join(checkout, "node_modules"));
-  const copy = withEnv({ BUN_INSTALL_CACHE_DIR: cache }, () => copyOf(checkout, parent));
-  const dependencies = filesUnder(join(copy, "node_modules")).concat(filesUnder(join(copy, "web/node_modules")));
+const installs = [[".", ["--ignore-scripts"]], ["web", []]] as const;
+const create = (checkout: string, cache: string, parent: string) => withEnv({ BUN_INSTALL_CACHE_DIR: cache }, () => disposableCheckout(checkout, { parent, installs }));
+
+test("a dirty checkout is refused before any worktree exists", () => {
+  const { checkout, cache, parent } = fixture();
+  writeFileSync(join(checkout, "web/edit.ts"), "export {};\n");
+  expect(() => create(checkout, cache, parent)).toThrow("Disposable checkout uses committed sources only: commit first");
+  expect(readdirSync(parent)).toEqual([]);
+  expect(git(checkout, "worktree", "list").trim().split("\n")).toHaveLength(1);
+});
+
+test("the worktree is the checkout's HEAD with its refs, and removal unregisters it", () => {
+  const { checkout, cache, parent } = fixture();
+  git(checkout, "tag", "baseline");
+  const worktree = create(checkout, cache, parent);
+  expect(git(worktree, "rev-parse", "HEAD")).toBe(git(checkout, "rev-parse", "HEAD"));
+  expect(git(worktree, "rev-parse", "baseline")).toBe(git(checkout, "rev-parse", "HEAD"));
+  expect(git(worktree, "status", "--porcelain")).toBe("");
+  writeFileSync(join(worktree, "probe.ts"), "export {};\n");
+  expect(git(checkout, "status", "--porcelain")).toBe("");
+  removeDisposableCheckout(checkout, worktree);
+  expect(existsSync(worktree)).toBe(false);
+  expect(git(checkout, "worktree", "list", "--porcelain")).not.toContain(worktree);
+});
+
+test("each install root gets its own dependencies, and every dependency path resolves inside the worktree", () => {
+  const { checkout, cache, parent } = fixture();
+  const worktree = create(checkout, cache, parent);
+  const dependencies = ["node_modules", "web/node_modules"].flatMap(root => readdirSync(join(worktree, root), { recursive: true, encoding: "utf8" }).map(path => join(worktree, root, path)));
   expect(dependencies.filter(path => path.endsWith("fixture-dep/index.js")).length).toBeGreaterThan(1);
-  expect(dependencies.map(path => realpathSync(path)).filter(path => !path.startsWith(`${copy}/`))).toEqual([]);
-  for (const root of [copy, join(copy, "web")]) {
+  expect(dependencies.map(path => realpathSync(path)).filter(path => !path.startsWith(`${worktree}/`))).toEqual([]);
+  for (const root of [worktree, join(worktree, "web")]) {
     const entry = Bun.resolveSync("fixture-dep", root);
-    expect(entry.startsWith(`${copy}/`)).toBe(true);
     // A private file: no hardlink into Bun's cache or the checkout's install.
     expect(statSync(entry).nlink).toBe(1);
     writeFileSync(entry, "module.exports = 'probe';\n");
   }
   for (const root of [checkout, join(checkout, "web")]) expect(readFileSync(Bun.resolveSync("fixture-dep", root), "utf8")).toBe("module.exports = 'dependency';\n");
-  expect(git(copy, "show", "fixture:src/config.json")).toBe("inside\n");
-  expect(git(copy, "rev-parse", "HEAD")).toBe(git(checkout, "rev-parse", "HEAD"));
-  expect(git(copy, "status", "--porcelain")).toBe("");
 });
 
-test("an install that fails removes the partial copy", () => {
-  const { checkout, parent } = installedFixture();
-  // An uncommitted dependency the frozen lockfile does not have.
+test("an install that fails removes the worktree and its registration", () => {
+  const { checkout, cache, parent } = fixture();
+  // A committed dependency the frozen lockfile does not have.
   writeFileSync(join(checkout, "web/package.json"), '{"name":"fixture-web","dependencies":{"fixture-missing":"file:../vendor/missing.tgz"}}\n');
-  expect(() => withEnv({ BUN_INSTALL_CACHE_DIR: cache }, () => copyOf(checkout, parent))).toThrow();
+  commit(checkout, "dependency without a lockfile entry");
+  expect(() => create(checkout, cache, parent)).toThrow();
   expect(readdirSync(parent)).toEqual([]);
+  expect(git(checkout, "worktree", "list").trim().split("\n")).toHaveLength(1);
 });
 
-test("Git variables naming the checkout cannot redirect the copy's repository", () => {
-  const { checkout, parent } = fixture();
+test("Git variables naming the checkout cannot redirect the worktree's setup", () => {
+  const { checkout, cache, parent } = fixture();
   const index = statSync(join(checkout, ".git/index")).mtimeMs;
-  const copy = withEnv({ GIT_DIR: join(checkout, ".git"), GIT_WORK_TREE: checkout, GIT_INDEX_FILE: join(checkout, ".git/index") }, () => copyOf(checkout, parent));
-  expect(lstatSync(join(copy, ".git")).isDirectory()).toBe(true);
-  expect(git(copy, "rev-parse", "--absolute-git-dir").trim()).toBe(join(copy, ".git"));
+  const worktree = withEnv({ GIT_DIR: join(checkout, ".git"), GIT_WORK_TREE: checkout, GIT_INDEX_FILE: join(checkout, ".git/index") }, () => create(checkout, cache, parent));
+  expect(git(worktree, "rev-parse", "--show-toplevel").trim()).toBe(worktree);
   expect(statSync(join(checkout, ".git/index")).mtimeMs).toBe(index);
   expect(git(checkout, "status", "--porcelain")).toBe("");
-  expect(git(checkout, "branch", "--list")).toBe("* fixture\n");
 });
 
-test("the copy's environment names the copy instead of the checkout and drops Git redirection", () => {
-  const { checkout, parent } = fixture();
-  const copy = copyOf(checkout, parent);
-  const env = disposableEnv(checkout, copy, {
-    PATH: `${checkout}/node_modules/.bin:/usr/bin`,
+test("the gate environment drops Git redirection, the calling package's variables and checkout PATH entries, and keeps cache paths", () => {
+  const { checkout } = fixture();
+  const env = disposableEnv(checkout, {
+    PATH: `${checkout}/node_modules/.bin:${checkout}-other/bin:/usr/bin`,
     PWD: checkout,
     npm_package_json: `${checkout}/package.json`,
-    SIBLING: `${checkout}-other/file`,
+    npm_config_local_prefix: checkout,
+    BUN_INSTALL_CACHE_DIR: `${checkout}/.ci-bun-cache`,
+    TMPDIR: "/runner/temp",
     GIT_DIR: ".git",
     GIT_WORK_TREE: checkout,
   });
-  expect(env).toEqual({ PATH: `${copy}/node_modules/.bin:/usr/bin`, PWD: copy, npm_package_json: `${copy}/package.json`, SIBLING: `${checkout}-other/file` });
+  expect(env).toEqual({ PATH: `${checkout}-other/bin:/usr/bin`, BUN_INSTALL_CACHE_DIR: `${checkout}/.ci-bun-cache`, TMPDIR: "/runner/temp" });
+});
+
+test("the install roots and flags match CI's dependency install step", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const step = /- name: Install locked JavaScript tools and application dependencies\n\s+run: \|\n((?:\s{10}.+\n)+)/.exec(workflow)?.[1];
+  const lines = step?.trim().split("\n").map(line => line.trim());
+  expect(lines).toEqual(CI_INSTALLS.map(([root, flags]) => {
+    const command = ['bun "$GITHUB_WORKSPACE/scripts/ci-install.ts" --frozen-lockfile'].concat(flags).join(" ");
+    return root === "." ? command : `(cd ${root} && ${command})`;
+  }));
 });

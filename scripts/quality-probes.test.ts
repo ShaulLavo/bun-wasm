@@ -2,14 +2,14 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { checkoutPaths, disposableCheckout, disposableEnv, git } from "./disposable-checkout.ts";
+import { checkoutPaths, disposableCheckout, disposableEnv, git, removeDisposableCheckout } from "./disposable-checkout.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
 
 // The probes inject broken sources and weakened gate configs, then run the real gates.
-// They do that in a disposable copy of the checkout, so no other process ever reads an
-// injected file and a killed run cannot leave the checkout modified.
+// They do that in a disposable worktree of the checkout's HEAD, so no other process ever reads
+// an injected file and a killed run cannot leave the checkout modified.
 const checkout = resolve(import.meta.dir, "..");
 const sources = checkoutPaths(checkout, ["--cached", "--others", "--exclude-standard"]);
 
@@ -19,9 +19,9 @@ function checkoutState(): string {
 }
 
 const before = checkoutState();
-const root = disposableCheckout(checkout, sources);
-const env = disposableEnv(checkout, root);
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+const root = disposableCheckout(checkout);
+const env = disposableEnv(checkout);
+afterAll(() => removeDisposableCheckout(checkout, root));
 function withProbe(file: string, source: string, check: () => void): void {
   const path = resolve(root, file);
   if (existsSync(path)) throw new Error(`Refusing to overwrite ${path}`);
@@ -325,7 +325,7 @@ test("structural Rust clones also fail the same baseline", () => {
   });
 });
 
-test("probes edit only the disposable copy and leave the real checkout untouched", () => {
+test("probes edit only the disposable worktree and leave the real checkout untouched", () => {
   expect(root.startsWith(checkout)).toBe(false);
   expect(checkoutState()).toBe(before);
 });
