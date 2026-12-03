@@ -6,7 +6,7 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0)) await fn();
 });
 
-test("Sandbox Editor reconciles clean buffers, tracks resetGeneration conflicts, pauses autosave during reset, and coalesces flushes", async () => {
+test("Sandbox Editor reconciles clean buffers, keeps dirty ones, holds conflicted saves for an explicit save, and coalesces flushes", async () => {
   const fixture = filesystemFixture();
   const page = await models(fixture);
   cleanups.push(page.cleanup);
@@ -15,34 +15,20 @@ test("Sandbox Editor reconciles clean buffers, tracks resetGeneration conflicts,
     ["src/App.tsx", "export default 'v1';"],
     ["src/Other.ts", "export const n = 1;"],
   ]);
-  let resetGen = 0;
-  let resetting = false;
-  const savedCalls: Array<{ path: string; text: string; editResetGen: number; resolveConflict?: boolean }> = [];
   let blockSave: ReturnType<typeof deferred<void>> | null = null;
 
   const editor = new page.SandboxEditor({
     app: "/home/user/app",
-    async readFile(path: string) {
-      return { text: files.get(path) ?? null, resetGeneration: resetGen };
-    },
-    async listFiles() {
-      return Array.from(files.keys()).sort();
-    },
-    async save(path, text, _rev, editResetGen, options) {
+    async readFile(path: string) { return files.get(path) ?? null; },
+    async listFiles() { return Array.from(files.keys()).sort(); },
+    async save(path, text) {
       const gate = blockSave;
       blockSave = null;
       if (gate) await gate.promise;
-      if (!options?.resolveConflict && editResetGen !== resetGen) {
-        const err = new Error("Reset generation mismatch");
-        err.name = "ResetGenerationMismatchError";
-        throw err;
-      }
-      savedCalls.push({ path, text, editResetGen, resolveConflict: options?.resolveConflict });
       files.set(path, text);
     },
     async checkpoint() {},
-    currentResetGeneration: () => resetGen,
-    isResetting: () => resetting,
+    isResetting: () => false,
     changed() {},
   });
 
@@ -50,43 +36,39 @@ test("Sandbox Editor reconciles clean buffers, tracks resetGeneration conflicts,
   expect(editor.path).toBe("src/App.tsx");
   expect(editor.view.state.doc.toString()).toBe("export default 'v1';");
 
-  // External clean update advances buffer and keeps bufferResetGen current.
-  files.set("src/App.tsx", "export default 'v2-peer';");
+  // An external change replaces a clean buffer.
+  files.set("src/App.tsx", "export default 'v2-guest';");
   await editor.syncPaths(["src/App.tsx"]);
-  expect(editor.view.state.doc.toString()).toBe("export default 'v2-peer';");
+  expect(editor.view.state.doc.toString()).toBe("export default 'v2-guest';");
   expect(editor.conflicted.has("src/App.tsx")).toBe(false);
 
-  // Dirty edit + reset generation bump marks ONLY dirty buffer conflicted and pauses autosave.
-  editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "export default 'dirty-local';" } });
-  resetting = true;
-  editor.suspendAutosaveForReset();
-  resetGen = 1;
-  files.set("src/App.tsx", "export default 'reset-template';");
-  resetting = false;
+  // A dirty buffer keeps its text when the file changes underneath it.
+  editor.setText("export default 'dirty-local';");
+  files.set("src/App.tsx", "export default 'v3-guest';");
   await editor.syncFromFs();
-  expect(editor.conflicted.has("src/App.tsx")).toBe(true);
   expect(editor.view.state.doc.toString()).toBe("export default 'dirty-local';");
 
-  // resumeAfterReset unpauses non-conflicted buffers while conflicted buffer still requires explicit resolveConflict.
-  editor.resumeAfterReset();
+  // After a failed reset, open buffers are conflicted: autosave skips them until an explicit save.
+  editor.markAllOpenConflicted();
+  expect(editor.conflicted.has("src/App.tsx")).toBe(true);
+  await editor.flush("src/App.tsx");
+  expect(files.get("src/App.tsx")).toBe("export default 'v3-guest';");
   await editor.flush("src/App.tsx", { resolveConflict: true });
   expect(editor.conflicted.has("src/App.tsx")).toBe(false);
   expect(files.get("src/App.tsx")).toBe("export default 'dirty-local';");
-  expect(savedCalls.at(-1)?.resolveConflict).toBe(true);
 
   // Duplicate flush coalescing while a save is already in flight.
   const gate = deferred<void>();
   blockSave = gate;
-  editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "export default 'coalesced';" } });
+  editor.setText("export default 'coalesced';");
   const f1 = editor.flush("src/App.tsx");
   const f2 = editor.flush("src/App.tsx");
   gate.resolve();
   await Promise.all([f1, f2]);
   expect(files.get("src/App.tsx")).toBe("export default 'coalesced';");
 
-  // markAllOpenConflicted marks open buffers conflicted, and discard() clears path = "".
+  // discard() clears the open path and every conflict.
   editor.markAllOpenConflicted();
-  expect(editor.conflicted.has("src/App.tsx")).toBe(true);
   editor.discard();
   expect(editor.path).toBe("");
   expect(editor.conflicted.size).toBe(0);
@@ -109,16 +91,15 @@ test("Sandbox Editor invalidates pending loads cleanly and falls back when activ
     async readFile(path: string) {
       if (path === "src/App.tsx" && useSlow) {
         useSlow = false;
-        return { text: await slowRead.promise, resetGeneration: 0 };
+        return slowRead.promise;
       }
-      return { text: files.get(path) ?? null, resetGeneration: 0 };
+      return files.get(path) ?? null;
     },
     async listFiles() {
       return Array.from(files.keys()).sort();
     },
     async save(path, text) { files.set(path, text); },
     async checkpoint() {},
-    currentResetGeneration: () => 0,
     isResetting: () => false,
     changed() {},
   });
@@ -154,16 +135,13 @@ test("Sandbox Editor flushAll exits cleanly when autosave pauses mid-save and na
 
   const editor = new page.SandboxEditor({
     app: "/home/user/app",
-    async readFile(path: string) {
-      return { text: files.get(path) ?? null, resetGeneration: 0 };
-    },
+    async readFile(path: string) { return files.get(path) ?? null; },
     async save(path, text) {
       saveCalls++;
       if (saveCalls === 1) await saveGate.promise;
       files.set(path, text);
     },
     async checkpoint() {},
-    currentResetGeneration: () => 0,
     isResetting: () => false,
     changed() {},
   });
@@ -172,7 +150,7 @@ test("Sandbox Editor flushAll exits cleanly when autosave pauses mid-save and na
   editor.setText("export default 'first';");
   const flushing = editor.flushAll();
 
-  // While the first save is in flight, a newer edit arrives AND a peer reset pauses autosave.
+  // While the first save is in flight, a newer edit arrives and a reset pauses autosave.
   editor.setText("export default 'second';");
   editor.suspendAutosaveForReset();
   saveGate.resolve();

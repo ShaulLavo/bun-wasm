@@ -47,8 +47,8 @@ async function filesystemInfoCheck(base: string, mode: "memory" | "fast" | null)
     await page.waitForFunction(() => !!window.playground);
     assert.deepEqual(await page.evaluate(() => {
       const fs = window.playground!.fs;
-      return { mode: fs.vfs.mode, persistent: fs.vfs.persistent };
-    }), { mode: mode ?? "fast", persistent: mode !== "memory" });
+      return { storage: fs.vfs.storage, persistent: fs.vfs.persistent };
+    }), { storage: mode === "memory" ? "memory" : "indexeddb", persistent: mode !== "memory" });
     const output = await terminalText(page);
     const storage = mode === "memory" ? "memory-only browser storage" : "persistent browser storage";
     const durability = mode === "memory" ? "do not survive" : "survive";
@@ -72,48 +72,6 @@ async function filesystemInfoCheck(base: string, mode: "memory" | "fast" | null)
   } finally { await context.close(); }
 }
 
-async function fastWaitCheck(base: string) {
-  // The test-owned filesystem requests Waffle's supported waiting policy, not a
-  // product backend selector. The page and IndexedDB worker remain real.
-  const context = await browser!.newContext();
-  const errors: string[] = [];
-  context.on("page", page => page.on("pageerror", error => errors.push(error.message)));
-  try {
-    const owner = await context.newPage();
-    await navigateTestPage(owner, `${base}/playground/?mode=fast&wait-startup=1`);
-    await owner.waitForFunction(() => !!(globalThis as any).playground?.editor || document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
-    assert.equal(await owner.evaluate(() => !!(globalThis as any).playground?.editor), true, await owner.locator("#status").innerText());
-    await owner.evaluate(async () => {
-      const fs = (globalThis as any).playground.fs;
-      await fs.writeFile("/home/user/index.ts", "console.log('queued owner save');");
-      await fs.flush();
-    });
-    const waiting = await context.newPage();
-    await navigateTestPage(waiting, `${base}/playground/?mode=fast&wait-startup=1`);
-    await waiting.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("Waiting for this workspace to close in another tab."));
-    assert.deepEqual(await owner.evaluate(() => {
-      const fs = window.playground?.fs;
-      if (!fs) throw new Error("Waiting control displaced its owner");
-      return { mode: fs.vfs.mode, implementation: fs.vfs.implementation, state: fs.state.status, ownershipLost: fs.ownershipLost };
-    }), { mode: "fast", implementation: "indexeddb", state: "ready", ownershipLost: false });
-    assert.equal(await waiting.locator("#editor .cm-editor").count(), 0);
-    for (const selector of ["#run", "#new-file", "#engine", "#file-select"]) {
-      assert.equal(await waiting.locator(selector).isDisabled(), true);
-    }
-    await waiting.evaluate(() => { (globalThis as any).queuedDocument = crypto.randomUUID(); });
-    const documentId = await waiting.evaluate(() => (globalThis as any).queuedDocument);
-    await owner.close();
-    await waiting.waitForFunction(() => !!(globalThis as any).playground?.editor);
-    assert.equal(await waiting.evaluate(() => (globalThis as any).queuedDocument), documentId);
-    assert.equal(await waiting.evaluate(async () => new TextDecoder().decode(await (globalThis as any).playground.fs.readFile("/home/user/index.ts"))), "console.log('queued owner save');");
-    for (const selector of ["#run", "#new-file", "#engine", "#file-select"]) {
-      assert.equal(await waiting.locator(selector).isEnabled(), true);
-    }
-    assert.deepEqual(errors, []);
-    console.log(`ok ${engine} playground: fast IndexedDB waiting UI, disabled startup controls, automatic readiness without reload and durable saves`);
-  } finally { await context.close(); }
-}
-
 async function unsupportedModeChecks(base: string): Promise<void> {
   for (const app of ["playground", "sandbox"]) {
     for (const mode of ["safe", "invalid"]) await unsupportedModeCheck(base, app, mode);
@@ -124,14 +82,14 @@ async function unsupportedModeCheck(base: string, app: string, mode: string): Pr
   const context = await browser!.newContext();
   const page = await context.newPage();
   try {
-    await navigateTestPage(page, `${base}/${app}/?mode=${mode}&wait-startup=1`);
+    await navigateTestPage(page, `${base}/${app}/?mode=${mode}`);
     await page.waitForFunction(() => document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
-    assert.match(await page.locator("#status").innerText(), /UNSUPPORTED_VFS/);
+    assert.match(await page.locator("#status").innerText(), /INVALID_VFS_SETTINGS/);
     assert.match(await page.locator("#status").innerText(), new RegExp(mode));
     assert.equal(await page.locator("#editor .cm-editor").count(), 0);
     assert.deepEqual(await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name)), []);
     assert.equal(await page.locator(app === "sandbox" ? "#restart" : "#run").innerText(), "Reload");
-    console.log(`ok ${engine} ${app}: ${mode} has a typed startup refusal, no editor or database, even with the waiting control`);
+    console.log(`ok ${engine} ${app}: ${mode} has a typed startup refusal and no editor or database`);
   } finally { await context.close(); }
 }
 
@@ -144,7 +102,7 @@ async function startupFailureCheck(base: string) {
     await navigateTestPage(page, `${base}/playground/?fail-startup=1`);
     await page.waitForFunction(() => document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
     assert.match(await page.locator("#status").innerText(), /injected filesystem startup failure/);
-    assert.doesNotMatch(await page.locator("#status").innerText(), /opened in another tab/);
+    assert.doesNotMatch(await page.locator("#status").innerText(), /open in another tab/);
     assert.equal(await page.evaluate(() => !!(globalThis as any).playground?.editor), false);
     const reload = page.locator("#run");
     assert.equal(await reload.innerText(), "Reload");
@@ -160,12 +118,12 @@ async function startupFailureCheck(base: string) {
   } finally { await context.close(); }
 }
 
-async function startupStealChecks(base: string) {
-  for (const app of ["sandbox", "playground"]) {
-    for (const rejectPending of [false, true]) await startupSteal(base, app, rejectPending);
-  }
+async function startupBusyChecks(base: string) {
+  for (const app of ["sandbox", "playground"]) await startupBusy(base, app);
 }
-async function startupSteal(base: string, app: string, rejectPending: boolean) {
+
+/** A tab that opens a workspace another tab is still starting gets the busy message, and Reload opens it once that tab closes. */
+async function startupBusy(base: string, app: string) {
   const context = await browser!.newContext();
   const owner = await context.newPage();
   const errors: string[] = [];
@@ -174,26 +132,27 @@ async function startupSteal(base: string, app: string, rejectPending: boolean) {
     await navigateTestPage(owner, `${base}/${app}/?pause-startup=1`);
     await owner.waitForFunction(() => (globalThis as any).startupFilesystem?.paused);
     const contender = await context.newPage();
-    await navigateTestPage(contender, `${base}/${app}/?takeover-startup=1`);
-    await contender.waitForFunction(app => !!(globalThis as any)[app]?.editor, app);
-    await contender.evaluate(async app => {
-      const fs = (globalThis as any)[app].fs;
-      await fs.writeFile("/startup-saved", "saved during takeover"); await fs.flush();
-    }, app);
-    await owner.bringToFront();
-    await owner.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("This workspace was opened in another tab."));
-    if (rejectPending) await owner.evaluate(() => (globalThis as any).startupFilesystem.resume());
-    const button = owner.locator(app === "sandbox" ? "#restart" : "#run");
-    await button.waitFor();
+    contender.on("pageerror", error => errors.push(error.message));
+    await navigateTestPage(contender, `${base}/${app}/`);
+    await contender.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("This workspace is open in another tab. Close it there, then reload."));
+    const button = contender.locator(app === "sandbox" ? "#restart" : "#run");
     assert.equal(await button.innerText(), "Reload");
     assert.equal(await button.isEnabled(), true);
-    if (process.env.STARTUP_ERROR_SCREENSHOT) await owner.screenshot({ path: `${process.env.STARTUP_ERROR_SCREENSHOT}-${app}-${rejectPending ? "rejected" : "pending"}.png` });
-    await contender.close();
-    await Promise.all([owner.waitForNavigation({ timeout: 4_000 }), button.click()]);
+    assert.equal(await contender.evaluate(app => !!(globalThis as any)[app]?.editor?.path, app), false);
+    if (process.env.STARTUP_ERROR_SCREENSHOT) await contender.screenshot({ path: `${process.env.STARTUP_ERROR_SCREENSHOT}-${app}-busy.png` });
+    await owner.evaluate(() => (globalThis as any).startupFilesystem.resume());
     await owner.waitForFunction(app => !!(globalThis as any)[app]?.editor, app);
-    assert.equal(await owner.evaluate(async app => new TextDecoder().decode(await (globalThis as any)[app].fs.readFile("/startup-saved")), app), "saved during takeover");
+    await owner.evaluate(async app => {
+      const fs = (globalThis as any)[app].fs;
+      await fs.writeFile("/startup-saved", "saved by the owner"); await fs.flush();
+    }, app);
+    assert.equal(await owner.evaluate(app => (globalThis as any)[app].fs.ownershipLost, app), false);
+    await owner.close();
+    await Promise.all([contender.waitForNavigation({ timeout: 10_000 }), button.click()]);
+    await contender.waitForFunction(app => !!(globalThis as any)[app]?.editor, app);
+    assert.equal(await contender.evaluate(async app => new TextDecoder().decode(await (globalThis as any)[app].fs.readFile("/startup-saved")), app), "saved by the owner");
     assert.deepEqual(errors, []);
-    console.log(`ok ${engine} ${app}: startup steal ${rejectPending ? "rejection" : "pending request"}, complete error and working Reload`);
+    console.log(`ok ${engine} ${app}: a second tab during startup gets the busy message, the owner keeps the workspace, and Reload opens it after the owner closes`);
   } finally { await context.close(); }
 }
 
@@ -343,9 +302,8 @@ try {
   for (const mode of ["memory", "fast", null] as const) await filesystemInfoCheck(base, mode);
   await unsupportedModeChecks(base);
   await startupFailureCheck(base);
-  await startupStealChecks(base);
-  await fastWaitCheck(base);
-  if (process.env.STARTUP_STEAL_ONLY !== "1") {
+  await startupBusyChecks(base);
+  if (process.env.STARTUP_BUSY_ONLY !== "1") {
   await navigateTestPage(page, `${base}/sandbox/`);
   await page.waitForFunction(() => (globalThis as any).sandbox?.editor.path === "src/App.tsx");
   await page.evaluate(async () => {
@@ -388,8 +346,9 @@ try {
     await fs.flush();
   });
   page.once("dialog", dialog => { void dialog.accept(); });
-  await Promise.all([page.waitForEvent("load"), page.locator("#reset").click()]);
-  await page.waitForFunction(() => (globalThis as any).sandbox?.editor.path === "src/App.tsx");
+  // Reset replaces the template in place; the page does not reload.
+  await page.locator("#reset").click();
+  await page.waitForFunction(() => { const sandbox = (globalThis as any).sandbox; return sandbox && !sandbox.resetting && sandbox.editor.path === "src/App.tsx"; });
   assert.deepEqual(await page.evaluate(async () => {
     const { fs } = (globalThis as any).sandbox;
     return {
@@ -430,61 +389,34 @@ try {
     return { text: new TextDecoder().decode(await fs.readFile("/home/user/index.ts")), deleted: await fs.lookup("/home/user/math.test.ts") };
   }), { text: "console.log('saved playground');", deleted: undefined });
 
-  // Multi-tab default persistent attach: a second tab attaches without displacing the first and syncs edits.
+  // One owner per workspace: a second tab gets the busy message and leaves the first tab working.
   const peer = await context.newPage();
   const peerErrors: string[] = [];
   peer.on("pageerror", error => peerErrors.push(error.message));
+  await peer.setViewportSize({ width: 390, height: 844 });
   await navigateTestPage(peer, `${base}/playground/`);
-  await peer.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
-  assert.equal(await page.evaluate(() => (globalThis as any).playground.fs.ownershipLost), false);
-  assert.equal(await peer.evaluate(() => (globalThis as any).playground.fs.ownershipLost), false);
-  await peer.evaluate(async () => {
-    const editor = (globalThis as any).playground.editor;
-    editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "console.log('synced across tabs');" } });
-    await editor.save();
-  });
-  await page.waitForFunction(() => (globalThis as any).playground.editor.view.state.doc.toString() === "console.log('synced across tabs');");
-  assert.deepEqual(peerErrors, []);
-  await peer.close();
-  await page.evaluate(async () => {
-    const editor = (globalThis as any).playground.editor;
-    editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "console.log('saved playground');" } });
-    await editor.save();
-  });
-
-  await page.evaluate(() => {
-    const editor = (globalThis as any).playground.editor;
-    editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "unsaved older tab" } });
-  });
-  const contender = await context.newPage();
-  const startupErrors: string[] = [];
-  contender.on("pageerror", error => startupErrors.push(error.message));
-  await navigateTestPage(contender, `${base}/playground/?takeover-startup=1`);
-  await contender.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
-  assert.equal(await contender.evaluate(async () => new TextDecoder().decode(await (globalThis as any).playground.fs.readFile("/home/user/index.ts"))), "console.log('saved playground');");
-  await page.bringToFront();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForFunction(() => (globalThis as any).playground.fs.ownershipLost);
-  assert.match(await page.locator("#status").innerText(), /This workspace was opened in another tab. Reload to continue here./);
-  assert.match(await page.locator("#status").innerText(), /Unsaved changes in this tab weren't kept./);
-  assert.equal(await page.evaluate(() => (globalThis as any).playground.editor.view.state.doc.toString()), "unsaved older tab");
-  assert.deepEqual(await page.locator("#status").evaluate(element => ({
+  await peer.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("This workspace is open in another tab. Close it there, then reload."));
+  assert.deepEqual(await peer.locator("#status").evaluate(element => ({
     wrapping: getComputedStyle(element).whiteSpace,
     clipped: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
   })), { wrapping: "pre-wrap", clipped: false });
-  assert.equal(await page.locator("#run").innerText(), "Reload");
-  assert.equal(await page.locator("#run").isEnabled(), true);
-  assert.equal(await page.locator("#new-file").isDisabled(), true);
-  assert.equal(await page.locator("#engine").isDisabled(), true);
-  assert.equal(await page.locator("#file-select").isDisabled(), true);
-  assert.deepEqual(startupErrors, []);
-  if (process.env.STARTUP_ERROR_SCREENSHOT) await page.screenshot({ path: process.env.STARTUP_ERROR_SCREENSHOT });
-  await contender.close();
-  await page.locator("#run").click();
-  await page.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
-  assert.equal(await page.evaluate(async () => new TextDecoder().decode(await (globalThis as any).playground.fs.readFile("/home/user/index.ts"))), "console.log('saved playground');");
+  assert.equal(await peer.locator("#run").innerText(), "Reload");
+  assert.equal(await peer.locator("#run").isEnabled(), true);
+  assert.equal(await peer.locator("#new-file").isDisabled(), true);
+  assert.equal(await peer.locator("#engine").isDisabled(), true);
+  assert.equal(await peer.locator("#file-select").isDisabled(), true);
+  if (process.env.STARTUP_ERROR_SCREENSHOT) await peer.screenshot({ path: process.env.STARTUP_ERROR_SCREENSHOT });
+  assert.equal(await page.evaluate(() => (globalThis as any).playground.fs.ownershipLost), false);
+  await page.evaluate(async () => {
+    const editor = (globalThis as any).playground.editor;
+    editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "console.log('owner still saves');" } });
+    await editor.save();
+  });
+  assert.equal(await page.evaluate(async () => new TextDecoder().decode(await (globalThis as any).playground.fs.readFile("/home/user/index.ts"))), "console.log('owner still saves');");
+  assert.deepEqual(peerErrors, []);
+  await peer.close();
   assert.deepEqual(errors, []);
-  console.log(`${engine} ${browser.version()}: durable saves, reload, seed/reset recovery, complete mobile startup errors, newest writer wins and displaced edits remain visible passed`);
+  console.log(`${engine} ${browser.version()}: durable saves, reload, seed/reset recovery, in-place reset, and a complete mobile busy message for a second tab passed`);
   }
   assert.equal(requests.some(path => path.endsWith("/shell-worker.js") || /\/(?:bun(?:-[a-z]+)?|quickjs|jsc-engine|shell-engine)\.wasm(?:\.gz)?$/.test(path)), false,
     "The editor gate must not fetch or execute engine/shell guests");

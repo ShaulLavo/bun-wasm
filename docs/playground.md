@@ -24,7 +24,7 @@ Bun.$ and Bun.file. A click stops any running command, restores the demo's files
 deleted (edits are kept), opens the file and runs it from `~` (it runs `cd ~`, clears the screen and
 echoes `bun run serve.ts`, or `bun check --cwd check-demo` for the type-check demo, which downloads
 `bun-tools.wasm` once on demand). Restoring is one exclusive-create call, so it never replaces a
-file another tab wrote meanwhile, and an existing file is always the visitor's. When a demo's code
+file written meanwhile, and an existing file is always the visitor's. When a demo's code
 changes in a way an old copy would get wrong, the demo gets a new file name (main's `db.ts` became
 `sqlite.ts` and `files.ts` became `bun-file.ts`), so old workspaces simply gain the new file.
 While a demo prepares, Run stays out and Stop cancels it. Script demos resolve their files from
@@ -176,28 +176,16 @@ runs it on another engine), or `scripts/test-web.sh` for everything. `node tests
 [chromium|webkit]` prints a table comparing the engines (wasm size, startup, `tests/bench/micro.js`,
 which examples pass).
 
-`bash scripts/test-web-host.sh` runs the artifact-free Web host CI gate, including both persistence
-backends and the editor startup-steal regressions. CI calls its unit and browser phases around
+`bash scripts/test-web-host.sh` runs the artifact-free Web host CI gate, including persistent and memory
+workspaces and the editor's busy-workspace checks. CI calls its unit and browser phases around
 browser installation. `scripts/test-web.sh` calls the same phases before its WASM integration gates.
 
 Build the playground, copy `web/dist` to a macOS machine, and serve it with COOP/COEP headers.
-Run `bun web/tests/browser-startup-safari.ts <playground-url>` on macOS to check fresh startup, three durable reloads, newest-tab ownership, and recovery of the displaced tab.
-Set `SAFARI_IOS=1` for the iPhone 17 Pro simulator, `SAFARI_OUTPUT=<path>` for the JSON report, and `SAFARI_SCREENSHOT=<path>` for the error screenshot.
+Run `bun web/tests/browser-startup-safari.ts <playground-url>` on macOS to check fresh startup, three durable reloads, the busy message a second tab shows, and recovery.
+Set `SAFARI_IOS=1` for the iPhone 17 Pro simulator, `SAFARI_OUTPUT=<path>` for the JSON report, and `SAFARI_SCREENSHOT=<path>` for the busy-message screenshot.
 If the simulator is shut down, run `xcrun simctl boot "iPhone 17 Pro"` and `xcrun simctl bootstatus "iPhone 17 Pro" -b` before starting the driver.
 Set `SAFARI_SEED_URL=https://bun.shaulavo.dev/playground/` to import a workspace created by the live build before testing the candidate.
 The test uses its own Safari automation session and driver. It preserves normal browser profiles.
-
-The filesystem lifecycle regression uses the actual page adapter and persistence worker without
-guest WASM. `scripts/test-web.sh` runs its Chromium and WebKit cases, plus the storage fencing tests.
-For real Safari, build with `bun web/tests/browser-filesystem-lifecycle.ts --build <directory>`
-Copy the assets and runner to a macOS machine,
-then serve them on an unused localhost port with COOP `same-origin` and COEP `require-corp`.
-Run `bun browser-filesystem-lifecycle.ts safari <url>` and repeat with
-`SAFARI_IOS=1` for the booted iPhone 17 Pro simulator. `SAFARI_OUTPUT=<file>` records lifecycle
-and lock observations. Both Safari platforms cover same-tab reopen, Reload, cached-page
-restoration, Reload after Back with no other tab, newest-wins IndexedDB ownership, preserved
-visible edits and durable saves. OPFS keeps no-steal ownership and checks refusal and recovery
-after the owner closes.
 
 ## Without a browser
 

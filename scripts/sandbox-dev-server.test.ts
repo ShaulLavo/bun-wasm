@@ -160,14 +160,13 @@ test("installation failures keep their exit diagnostic without a dev startup err
 
 // The page's workspace watch overflows while `bun install` extracts thousands of files. A
 // reconcile then must not kill and rerun the install (it used to, silently, 2 of 8 cold Nuxt runs).
-const restartReasons = ["fs-overflow", "recovered", "rebound"] as const;
-type Reconcile = (reason: (typeof restartReasons)[number]) => Promise<void>;
+type Reconcile = (reason: "overflow" | "ui-reconcile") => Promise<void>;
 
 test("a watch reconcile during installation leaves the install running", async () => {
   const f = await fixture();
   try {
     const reconcile = method<Reconcile>(f.sandbox, "handleWatchReconcile");
-    for (const reason of restartReasons) await reconcile(reason);
+    await reconcile("overflow");
     await turn();
     expect(f.install.kills).toEqual([]);
     expect(f.page.runs).toHaveLength(1);
@@ -183,7 +182,7 @@ test("a watch reconcile during installation waits across the install-to-dev hand
     let lists = 0;
     fs.listFiles = (root) => { lists++; return listFiles(root); };
     const reconcile = method<Reconcile>(f.sandbox, "handleWatchReconcile");
-    for (const reason of restartReasons) await reconcile(reason);
+    await reconcile("overflow");
     expect(lists).toBe(0);
     // Hold the post-install flush so we also check watch/changed activity during the handoff window.
     const flush = deferred<void>();
@@ -192,7 +191,7 @@ test("a watch reconcile during installation waits across the install-to-dev hand
     await turn();
     expect(f.page.runs).toHaveLength(1);
     expect(lists).toBe(0);
-    await reconcile("fs-overflow");
+    await reconcile("overflow");
     method<() => void>(f.sandbox, "changed")();
     await turn();
     expect(lists).toBe(0);
@@ -206,34 +205,19 @@ test("a watch reconcile during installation waits across the install-to-dev hand
   } finally { await f.cleanup(); }
 });
 
-test("a watch reconcile during a serving dev server restarts it and says why the old one ended", async () => {
+test("a watch overflow resyncs the editor and leaves a serving dev server running", async () => {
   const f = await fixture();
   try {
     const run = await f.dev();
     await f.listen(run);
-    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("rebound");
-    expect(run.kills).toEqual([9]);
-    run.done.resolve({ code: 137 });
-    await turn();
-    expect(f.output().match(/\[dev stopped: [^\]]*\]/g)).toEqual(["[dev stopped: restarting]"]);
-    const install = f.page.runs.at(-1)!;
-    expect(install).not.toBe(f.install);
-    expect(install.args).toEqual(["install"]);
-  } finally { await f.cleanup(); }
-});
-
-test("a dev script installs before it serves: a reconcile restarts it only once it listens", async () => {
-  const f = await fixture();
-  try {
-    // `"dev": "bun install && bunx vite"` is still installing until it opens a listener.
-    const run = await f.dev();
-    const reconcile = method<Reconcile>(f.sandbox, "handleWatchReconcile");
-    for (const reason of restartReasons) await reconcile(reason);
+    const editor = f.sandbox.editor!;
+    let syncs = 0;
+    const syncFromFs = editor.syncFromFs.bind(editor);
+    editor.syncFromFs = (signal) => { syncs++; return syncFromFs(signal); };
+    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("overflow");
+    expect(syncs).toBe(1);
     expect(run.kills).toEqual([]);
     expect(f.page.runs.at(-1)).toBe(run);
-    await f.listen(run);
-    await reconcile("fs-overflow");
-    expect(run.kills).toEqual([9]);
   } finally { await f.cleanup(); }
 });
 
@@ -246,7 +230,7 @@ test("a reconcile that began during installation never restarts the dev run that
       f.page.fixture.reads.set(`/home/user/app/${path}`, read);
       return read;
     });
-    const reconcile = method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
+    const reconcile = method<Reconcile>(f.sandbox, "handleWatchReconcile")("overflow");
     const run = await f.dev();
     await f.listen(run);
     for (const read of held) read.resolve(new TextEncoder().encode("app"));
@@ -256,35 +240,6 @@ test("a reconcile that began during installation never restarts the dev run that
     expect(run.kills).toEqual([]);
     expect(f.page.runs.at(-1)).toBe(run);
   } finally { await f.cleanup(); }
-});
-
-test("an owner tab's watch reconcile restarts only its serving dev server, and only that run", async () => {
-  const f = await fixture();
-  try {
-    const guards: (() => boolean)[] = [];
-    Reflect.set(f.sandbox, "coordinator", {
-      role: "owner",
-      hasActiveResetIntent: () => false,
-      broadcastOwnerState() {},
-      restartOwnedDevServer: async (stillWanted: () => boolean) => { guards.push(stillWanted); return { ok: true }; },
-    });
-    const reconcile = method<Reconcile>(f.sandbox, "handleWatchReconcile");
-    for (const reason of restartReasons) await reconcile(reason);
-    expect(guards).toHaveLength(0);
-    const run = await f.dev();
-    await reconcile("fs-overflow");
-    expect(guards).toHaveLength(0);
-    await f.listen(run);
-    await reconcile("fs-overflow");
-    expect(guards).toHaveLength(1);
-    expect(guards[0]!()).toBe(true);
-    // Once that run ends, the queued restart it asked for is no longer wanted.
-    method<(reason: string) => void>(f.sandbox, "stopDevServer")("restarting");
-    expect(guards[0]!()).toBe(false);
-  } finally {
-    Reflect.set(f.sandbox, "coordinator", null);
-    await f.cleanup();
-  }
 });
 
 test("lockfile changes and the editor's fallback list the workspace only once dev listens", async () => {
@@ -300,7 +255,7 @@ test("lockfile changes and the editor's fallback list the workspace only once de
     // The open file disappears mid-install: the editor needs a listing to pick another one.
     f.page.fixture.files.delete(`/home/user/app/${active}`);
     method<(paths: readonly string[]) => void>(f.sandbox, "handleWatchedPaths")(["bun.lock", active]);
-    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
+    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("overflow");
     await Bun.sleep(250);
     expect(lists).toBe(0);
     expect(editor.path).toBe("");
@@ -325,7 +280,7 @@ function trackListings(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 async function pauseAtPostInstallFlush(f: Awaited<ReturnType<typeof fixture>>) {
-  await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
+  await method<Reconcile>(f.sandbox, "handleWatchReconcile")("overflow");
   const flush = deferred<void>();
   f.page.fixture.checkpoints.push(flush);
   f.install.done.resolve({ code: 0 });
@@ -339,7 +294,7 @@ test("a failed install, flush failure, or dev exit before listening runs deferre
     const f = await fixture();
     try {
       const listings = trackListings(f);
-      await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
+      await method<Reconcile>(f.sandbox, "handleWatchReconcile")("overflow");
       expect(listings.count()).toBe(0);
       f.install.done.resolve({ code: 1 });
       await turn();
@@ -365,7 +320,7 @@ test("a failed install, flush failure, or dev exit before listening runs deferre
     const f = await fixture();
     try {
       const listings = trackListings(f);
-      await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
+      await method<Reconcile>(f.sandbox, "handleWatchReconcile")("overflow");
       const run = await f.dev();
       expect(listings.count()).toBe(0);
       run.done.resolve({ code: 1 });
@@ -394,7 +349,7 @@ test("a failed install, flush failure, or dev exit before listening runs deferre
       await turn();
       const standaloneRun = f.page.runs.at(-1)!;
       expect(standaloneRun.args).toEqual(["install"]);
-      await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
+      await method<Reconcile>(f.sandbox, "handleWatchReconcile")("overflow");
       expect(listings.count()).toBe(0);
       standaloneRun.done.resolve({ code: 0 });
       await standalone;
@@ -402,59 +357,6 @@ test("a failed install, flush failure, or dev exit before listening runs deferre
       expect(listings.count()).toBe(1);
     } finally { await f.cleanup(); }
   }
-});
-
-test("coordinated runDevServerLoop defers listing across install-to-dev handoff and flushes on failure", async () => {
-  const f = await fixture();
-  try {
-    const devRun = await f.dev();
-    await f.listen(devRun);
-    devRun.done.resolve({ code: 0 });
-    await turn();
-
-    const listings = trackListings(f);
-    const ws = Reflect.get(f.sandbox, "workspace");
-    const runLoop = method<(revision: number, ws: unknown) => Promise<void>>(f.sandbox, "runDevServerLoop");
-    const revision1 = Reflect.get(f.sandbox, "serverRevision") as number;
-    const loop1 = runLoop(revision1, ws);
-    await turn();
-    const install1 = f.page.runs.at(-1)!;
-    expect(install1.args).toEqual(["install"]);
-    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
-    expect(listings.count()).toBe(0);
-
-    const flush1 = deferred<void>();
-    f.page.fixture.checkpoints.push(flush1);
-    install1.done.resolve({ code: 0 });
-    await turn();
-    expect(listings.count()).toBe(0);
-    flush1.resolve();
-    await turn();
-    const dev1 = f.page.runs.at(-1)!;
-    expect(dev1.args).toEqual(["run", "dev"]);
-    expect(listings.count()).toBe(0);
-    await f.listen(dev1);
-    expect(listings.count()).toBe(1);
-    dev1.done.resolve({ code: 0 });
-    await loop1;
-
-    // A flush failure during coordinated handoff still runs deferred listing.
-    listings.reset();
-    const revision2 = Reflect.get(f.sandbox, "serverRevision") as number;
-    const loop2 = runLoop(revision2, ws);
-    await turn();
-    const install2 = f.page.runs.at(-1)!;
-    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
-    const flush2 = deferred<void>();
-    f.page.fixture.checkpoints.push(flush2);
-    install2.done.resolve({ code: 0 });
-    await turn();
-    expect(listings.count()).toBe(0);
-    flush2.reject(new Error("coordinated flush failed"));
-    await loop2;
-    await turn();
-    expect(listings.count()).toBe(1);
-  } finally { await f.cleanup(); }
 });
 
 test("deferred listing survives a Reset template or stopDevServer during the post-install flush", async () => {
@@ -524,69 +426,6 @@ test("folder toggle refreshFiles defers during post-install flush and runs once 
   } finally { await f.cleanup(); }
 });
 
-test("deferred listing retries after an aborted coordinated reset rejects enterResetGate", async () => {
-  for (const rejectAfterResetClears of [false, true]) {
-    const f = await fixture();
-    try {
-      let resetIntent = false;
-      let holdNextGates = false;
-      const heldGates: ReturnType<typeof deferred<{ resetGeneration: number; release: () => void }>>[] = [];
-      let gateCalls = 0;
-      const rejectHeld = () => {
-        for (const gate of heldGates.splice(0)) gate.reject(new f.page.ResetInProgressError());
-      };
-      Reflect.set(f.sandbox, "coordinator", {
-        role: "owner",
-        hasActiveResetIntent: () => resetIntent,
-        broadcastOwnerState() {},
-        enterResetGate: async () => {
-          if (!holdNextGates) return { resetGeneration: 1, release() {} };
-          gateCalls++;
-          if (gateCalls <= 2) {
-            const gate = deferred<{ resetGeneration: number; release: () => void }>();
-            heldGates.push(gate);
-            return gate.promise;
-          }
-          return { resetGeneration: 1, release() {} };
-        },
-        resetWorkspace: async () => {
-          resetIntent = true;
-          if (!rejectAfterResetClears) rejectHeld();
-          await turn();
-          resetIntent = false;
-        },
-      });
-
-      const listings = trackListings(f);
-      const editor = f.sandbox.editor!;
-      const active = editor.path;
-      f.page.fixture.files.delete(`/home/user/app/${active}`);
-      await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
-      expect(editor.path).toBe("");
-      f.page.fixture.files.set("/home/user/app/after-reset-abort.txt", "ok");
-
-      const devRun = await f.dev();
-      holdNextGates = true;
-      await f.listen(devRun);
-      expect(gateCalls).toBe(2);
-      expect(listings.count()).toBe(0);
-
-      await f.sandbox.reset();
-      if (rejectAfterResetClears) rejectHeld();
-      await turn();
-
-      // One retry for refreshFiles and one for editor fallback — no duplicate third listing.
-      expect(listings.count()).toBe(2);
-      expect(f.sandbox.files).toContain("after-reset-abort.txt");
-      expect(editor.path).not.toBe("");
-      expect(editor.path).not.toBe(active);
-    } finally {
-      Reflect.set(f.sandbox, "coordinator", null);
-      await f.cleanup();
-    }
-  }
-});
-
 test("deferred listing work survives a Reset template that stops the install and then aborts", async () => {
   const f = await fixture();
   try {
@@ -597,7 +436,7 @@ test("deferred listing work survives a Reset template that stops the install and
     const editor = f.sandbox.editor!;
     const active = editor.path;
     f.page.fixture.files.delete(`/home/user/app/${active}`);
-    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
+    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("overflow");
     expect(editor.path).toBe("");
     // The reset stops the install, which exits while the reset still blocks listing; then the
     // template download fails and the reset gives up.
@@ -623,7 +462,7 @@ test("deferred listing work survives a Reset template that stops the install and
 test("a deferred file-tree refresh waits for the workspace a retirement reopens", async () => {
   const f = await fixture();
   try {
-    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("fs-overflow");
+    await method<Reconcile>(f.sandbox, "handleWatchReconcile")("overflow");
     // The install wrote this; the tree may show it only after a listing that ran on a usable workspace.
     f.page.fixture.files.set("/home/user/app/installed.txt", "x");
     // Hold disposal so the stopped install exits while the retirement has no workspace.
@@ -678,61 +517,6 @@ test("an install stopped by Restart says why it ended", async () => {
   } finally { await f.cleanup(); }
 });
 
-test("follower tab navigates to the owner's broadcast cross-origin hosted preview URL and handles cross-origin frame load", async () => {
-  const page = await models(undefined, sources);
-  const sandbox = new page.Sandbox("");
-  try {
-    // Simulate a HostedPreviews router on a follower tab that has no owner binding for port 5173.
-    const previews = Reflect.get(sandbox, "previews") as { url: (port: number, path?: string) => string };
-    previews.url = () => { throw new Error("No hosted preview binding on follower"); };
-
-    const listeners = new Map<string, Array<(event: Event) => void>>();
-    const frame = {
-      src: "",
-      get contentDocument(): Document | null {
-        throw new DOMException("Blocked a frame from accessing a cross-origin frame.", "SecurityError");
-      },
-      addEventListener(type: string, fn: (event: Event) => void) {
-        const list = listeners.get(type) ?? [];
-        list.push(fn);
-        listeners.set(type, list);
-      },
-      removeEventListener(type: string, fn: (event: Event) => void) {
-        const list = listeners.get(type);
-        if (!list) return;
-        const idx = list.indexOf(fn);
-        if (idx >= 0) list.splice(idx, 1);
-      },
-    } as unknown as HTMLIFrameElement;
-    sandbox.attachPreview(frame);
-
-    const hostedUrl = "https://tok123.preview.example.test/";
-    method<(state: unknown) => void>(sandbox, "handleObservedOwnerState")({
-      ownerId: "owner-1",
-      attemptId: "attempt-1",
-      generation: 1,
-      engine: "browser",
-      state: "up",
-      text: "localhost:5173/",
-      port: 5173,
-      url: hostedUrl,
-    });
-
-    expect(sandbox.serverState.state).toBe("up");
-    expect(sandbox.serverState.url).toBe(hostedUrl);
-    expect(frame.src).toBe(hostedUrl);
-
-    for (const fn of [...(listeners.get("load") ?? [])]) {
-      fn({ isTrusted: true } as Event);
-    }
-    expect(sandbox.status.kind).toBe("ok");
-    expect(sandbox.status.text).toContain("shared workspace live");
-    expect((Reflect.get(sandbox, "preview") as { loaded: unknown } | null)?.loaded).toEqual({ document: null, url: hostedUrl });
-  } finally {
-    await page.cleanup();
-  }
-});
-
 test("a second concurrent navigate cannot unlock the editor during teardown", async () => {
   const f = await fixture();
   try {
@@ -771,39 +555,3 @@ test("a second concurrent navigate cannot unlock the editor during teardown", as
   }
 });
 
-test("follower recovers serverState up on matching owner heartbeat even if serverState was transiently reset", async () => {
-  const f = await fixture();
-  try {
-    const frame = {
-      src: "",
-      contentDocument: null,
-      addEventListener() {},
-      removeEventListener() {},
-    };
-    f.sandbox.attachPreview(frame as unknown as HTMLIFrameElement);
-    const ownerState = {
-      ownerId: "owner-tab",
-      attemptId: "attempt-1",
-      generation: 1,
-      engine: "browser",
-      state: "up" as const,
-      text: "localhost:5173/",
-      port: 5173,
-      url: "https://preview.example.test/",
-    };
-    const handleObserved = method<(s: typeof ownerState) => void>(f.sandbox, "handleObservedOwnerState");
-    handleObserved(ownerState);
-    expect(f.sandbox.serverState.state).toBe("up");
-
-    // Simulate a transient reset of serverState (e.g. boot() racing an early owner heartbeat).
-    method<(state: "starting" | "up" | "down", text: string) => void>(f.sandbox, "setServerState")("starting", "loading…");
-    expect(f.sandbox.serverState.state).toBe("starting");
-
-    // A matching heartbeat with the same tupleKey must restore serverState to "up".
-    handleObserved(ownerState);
-    expect(f.sandbox.serverState.state).toBe("up");
-    expect(f.sandbox.serverState.url).toBe("https://preview.example.test/");
-  } finally {
-    await f.cleanup();
-  }
-});

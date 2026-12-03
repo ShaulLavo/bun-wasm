@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { EditorState } from "@codemirror/state";
-import { SharedFilesystem } from "waffle/adapter/host";
-import { FilesystemClient, FilesystemError, FilesystemService, MemoryBackend, createFilesystemConnection } from "waffle/adapter/host";
+import { FilesystemError } from "waffle/adapter/host";
 import { deferred, filesystem, filesystemFixture as pageFilesystem, method, models, turn } from "./ui-model-helpers";
 import { StorageRecovery } from "../../sandbox/src/workspace-policy";
 import { PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.ts";
@@ -167,7 +166,7 @@ test("sandbox reset cancels debounced writes and locks the editor before replaci
   expect(writes).toEqual([]);
 });
 
-test("sandbox reset waits for the stopped guest and durable template before reloading", async () => {
+test("sandbox reset waits for the stopped guest and durable template, then reopens in place", async () => {
   const page = await pageFixture({ "index.html": "template", "package.json": projectPackage });
   const sandbox = await startSandbox(page);
   const stopped = deferred<{ code: number }>();
@@ -187,7 +186,8 @@ test("sandbox reset waits for the stopped guest and durable template before relo
   expect(events).toEqual(["stop", "template:true"]);
   checkpoint.resolve();
   await resetting;
-  expect(events).toEqual(["stop", "template:true", "discard", "reload"]);
+  expect(events).toEqual(["stop", "template:true", "discard"]);
+  expect(sandbox.resetting).toBe(false);
 });
 
 test("sandbox reports failed filesystem saves and rejects explicit flush", async () => {
@@ -413,120 +413,6 @@ test("sandbox confirms durable saves without replaying edits through the network
   expect(notifications).toEqual([]);
 });
 
-class ControlledFilesystemBackend extends MemoryBackend {
-  readonly writeEntered = deferred<void>();
-  readonly flushEntered = deferred<void>();
-  write: Promise<void> | undefined;
-  checkpoint = Promise.resolve();
-  prepare(operation: string): Promise<void> | undefined {
-    if (operation !== "writeFile" || !this.write) return;
-    const pending = this.write;
-    this.write = undefined;
-    this.writeEntered.resolve();
-    return pending;
-  }
-  flush(): Promise<void> {
-    this.flushEntered.resolve();
-    return this.checkpoint;
-  }
-}
-
-const filesystemCleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of filesystemCleanups.splice(0)) await cleanup();
-});
-
-function filesystemFixture() {
-  const connection = createFilesystemConnection();
-  const backend = new ControlledFilesystemBackend();
-  const service = new FilesystemService(backend);
-  const client = new FilesystemClient(connection.client);
-  const operations: string[] = [];
-  const asyncCall = client.asyncCall.bind(client);
-  const requests = spyOn(client, "asyncCall").mockImplementation((...args) => {
-    operations.push(args[0]);
-    return asyncCall(...args);
-  });
-  const fs: SharedFilesystem = Object.assign(Object.create(SharedFilesystem.prototype), {
-    client, writes: Promise.resolve(), activeRequests: 0, requestWaiters: [], requestWaiterHead: 0,
-  });
-  filesystemCleanups.push(async () => {
-    requests.mockRestore();
-    try { await service.drainForOwner(); }
-    finally {
-      client.dispose();
-      service.dispose();
-      connection.server.port.close();
-    }
-  });
-  service.connect(connection.server);
-  return { fs, backend, operations };
-}
-
-test("shared filesystem reads drain writes without requesting storage checkpoints", async () => {
-  const { fs, backend, operations } = filesystemFixture();
-  const write = deferred<void>();
-  backend.write = write.promise;
-  const writing = fs.writeFile("/file", "memory-first");
-  const reading = fs.readFile("/file");
-  const lookup = fs.lookup("/file");
-  const listing = fs.listFiles();
-  try {
-    await backend.writeEntered.promise;
-    expect(operations).toEqual(["writeFile"]);
-    write.resolve();
-    const [, contents, entry, files] = await Promise.all([writing, reading, lookup, listing]);
-    expect(operations).toEqual(["writeFile", "readFile", "lookup", "listFiles"]);
-    expect(decoder.decode(contents)).toBe("memory-first");
-    expect(entry?.kind).toBe("file");
-    expect(files).toContain("/file");
-  } finally { write.resolve(); }
-});
-
-test("shared filesystem flush waits for pending writes and a durable service checkpoint", async () => {
-  const { fs, backend, operations } = filesystemFixture();
-  const write = deferred<void>();
-  const checkpoint = deferred<void>();
-  backend.write = write.promise;
-  backend.checkpoint = checkpoint.promise;
-  const writing = fs.writeFile("/file", "durable");
-  let completed = false;
-  const saving = fs.flush().then(() => { completed = true; });
-  try {
-    await backend.writeEntered.promise;
-    expect(operations).toEqual(["writeFile"]);
-    write.resolve();
-    await writing;
-    await backend.flushEntered.promise;
-    expect(operations).toEqual(["writeFile", "flush"]);
-    expect(completed).toBe(false);
-    checkpoint.resolve();
-    await saving;
-    expect(completed).toBe(true);
-    expect(decoder.decode(await fs.readFile("/file"))).toBe("durable");
-  } finally { write.resolve(); checkpoint.resolve(); }
-});
-
-test("shared filesystem flush reports failed writes and permits later writes", async () => {
-  const { fs, backend, operations } = filesystemFixture();
-  const write = deferred<void>();
-  backend.write = write.promise;
-  const writing = fs.writeFile("/file", "first");
-  await backend.writeEntered.promise;
-  write.reject(new FilesystemError(51, "failed editor save"));
-  // The service transports errors, so the page owns the decoded error, not the backend object.
-  const failure = await writing.catch((error: unknown) => error);
-  expect(failure).toBeInstanceOf(FilesystemError);
-  expect(failure).toHaveProperty("errno", 51);
-  // Waffle v4 delivers write failures to the write's own caller without poisoning drain()/flush().
-  await fs.flush();
-  expect(operations).toEqual(["writeFile", "flush"]);
-  await fs.writeFile("/file", "second");
-  await fs.flush();
-  expect(operations).toEqual(["writeFile", "flush", "writeFile", "flush"]);
-  expect(decoder.decode(await fs.readFile("/file"))).toBe("second");
-});
-
 test("output-only sandbox commands do not let stdin EOF shut down the dev server", async () => {
   const page = await pageFixture({ "index.html": "page", "src/App.tsx": "app", "package.json": projectPackage });
   const sandbox = new page.Sandbox("");
@@ -634,7 +520,7 @@ test("sandbox reset during a Restart wait still waits for the stopped server", a
   expect(events).toEqual([]);
   page.runs[1]!.done.resolve({ code: 137 });
   await resetting;
-  expect(events).toEqual(["template", "reload"]);
+  expect(events).toEqual(["template"]);
   expect(page.runs).toHaveLength(2);
 });
 
@@ -650,7 +536,7 @@ test("sandbox reset after Restart proceeds once a stopped run that never ends pa
     expect(capped.length).toBeGreaterThanOrEqual(1);
     capped[0]!();
     await resetting;
-    expect(events).toEqual(["template", "reload"]);
+    expect(events).toEqual(["template"]);
   } finally { restore(); }
 });
 
@@ -688,7 +574,7 @@ test("sandbox Restart starts anyway, with a terminal note, when a stopped run ne
   } finally { restore(); }
 });
 
-test("playground reports storage waiting, locks after takeover, and offers the saved-workspace reload", async () => {
+test("playground locks after losing its workspace and offers the saved-workspace reload", async () => {
   const page = await pageFixture();
   const playground = new page.Playground("");
   method<() => void>(playground, "terminalOpened")();
@@ -696,8 +582,6 @@ test("playground reports storage waiting, locks after takeover, and offers the s
   expect(playground.ready).toBe(true);
   expect(page.fixture.files.get(PACKAGE_CONTINUATION)).toBe("bun-wasm registered executable\n");
   expect(playground.locked).toBe(false);
-  page.fixture.fs.onStateChange?.({ status: "waiting" });
-  expect(playground.status.text).toContain("Waiting for this workspace");
   page.fixture.fs.ownershipLost = true;
   page.fixture.fs.onOwnershipLost?.();
   expect(playground.failure).toBe("ownership");
@@ -709,14 +593,14 @@ test("playground reports storage waiting, locks after takeover, and offers the s
   expect(markup.match(/<button[^>]*id="run"[^>]*>/)?.[0]).not.toContain("disabled");
 });
 
-test("sandbox takeover locks workspace controls and Restart reloads the saved workspace", async () => {
+test("sandbox ownership loss locks workspace controls and Restart reloads the saved workspace", async () => {
   const page = await pageFixture();
   const sandbox = await startSandbox(page);
   page.fixture.fs.ownershipLost = true;
   page.fixture.fs.onOwnershipLost?.();
   expect(sandbox.failure).toBe("startup");
   expect(sandbox.status.text).toContain("Unsaved changes");
-  expect(sandbox.serverState).toEqual({ state: "down", text: "workspace open in another tab · press Reload" });
+  expect(sandbox.serverState).toEqual({ state: "down", text: "this tab lost the workspace · press Reload" });
   const markup = await page.renderSandbox(sandbox);
   expect(markup).toContain('title="Open the latest saved workspace"');
   expect(markup.match(/<select[^>]*id="engine"[^>]*>/)?.[0]).toContain("disabled");
@@ -767,7 +651,7 @@ test("sandbox retries an exited installer after quota output, then checkpoints t
   const page = await pageFixture({ "package.json": projectPackage, "src/App.tsx": "app" });
   const sandbox = await startSandbox(page);
   let reclaims = 0;
-  Reflect.set(sandbox, "storage", { recovery: new StorageRecovery(async () => { reclaims++; }), initialize: async (_fs: unknown, seed: () => Promise<void>) => seed(), close() {} });
+  Reflect.set(sandbox, "recovery", new StorageRecovery(async () => { reclaims++; }));
   method<() => void>(sandbox, "terminalOpened")();
   await turn();
   page.runs[0]!.hooks.stderr(encoder.encode("error: ENOSPC\n"));
@@ -786,7 +670,7 @@ test("quota save failure retains pending text and offers Retry without reloading
   const { sandbox, sandboxEditor: editor, fixture, boundary, renderSandbox } = await editorFixture("sandbox");
   fixture.control.holdWrites = false;
   let reclaims = 0;
-  Reflect.set(sandbox, "storage", { recovery: new StorageRecovery(async () => { reclaims++; throw new Error("errno 51"); }), initialize: async (_fs: unknown, seed: () => Promise<void>) => seed(), close() {} });
+  Reflect.set(sandbox, "recovery", new StorageRecovery(async () => { reclaims++; throw new Error("errno 51"); }));
   await editor.open("src/main.ts");
   editor.setText("pending source must stay here");
   const checkpoint = deferred<void>();
@@ -834,9 +718,9 @@ test("playground prompt-off arm skips the provider while keeping the session pro
   expect(page.sessionCreates[0]?.env?.PS1).toBe("$ ");
 });
 
-test("sandbox moves the preview bar to down when persistent storage startup fails with INVALID_VFS_FORMAT or a transient error", async () => {
+test("sandbox moves the preview bar to down when persistent storage startup fails with UNSUPPORTED_FORMAT or a transient error", async () => {
   const formatPage = await pageFixture();
-  const invalid = Object.assign(new Error("Existing filesystem storage is corrupt; no valid snapshot can be recovered"), { name: "VfsError", code: "INVALID_VFS_FORMAT" });
+  const invalid = Object.assign(new Error("Workspace uses a storage format this Waffle no longer reads"), { name: "VfsError", code: "UNSUPPORTED_FORMAT" });
   formatPage.fixture.fs.mkdirp = async () => { throw invalid; };
   Reflect.set(formatPage.fixture.fs, "state", { status: "failed", error: invalid });
   const unreadable = new formatPage.Sandbox("?mode=fast");
@@ -853,9 +737,12 @@ test("sandbox moves the preview bar to down when persistent storage startup fail
   expect(unreadableMarkup).not.toContain("starting dev server");
 
   const transientPage = await pageFixture();
-  transientPage.boundary.openStorage = async () => { throw new Error("IndexedDB temporarily unavailable"); };
+  const transientError = new Error("IndexedDB temporarily unavailable");
+  transientPage.fixture.fs.mkdirp = async () => { throw transientError; };
+  Reflect.set(transientPage.fixture.fs, "state", { status: "failed", error: transientError });
   const transient = new transientPage.Sandbox("?mode=fast");
   transient.start();
+  method<() => void>(transient, "terminalOpened")();
   await turn();
   await turn();
   expect(transient.failure).toBe("storage");
@@ -902,8 +789,8 @@ test("sandbox moves the preview bar to down when post-install flush fails on Res
   network.listening(5173, {});
   Reflect.set(takeover.page.fixture.fs, "ownershipLost", true);
   takeover.page.fixture.fs.onOwnershipLost?.();
-  expect(takeover.sandbox.serverState).toEqual({ state: "down", text: "workspace open in another tab · press Reload" });
+  expect(takeover.sandbox.serverState).toEqual({ state: "down", text: "this tab lost the workspace · press Reload" });
   previewsReady.resolve("ready");
   await turn();
-  expect(takeover.sandbox.serverState).toEqual({ state: "down", text: "workspace open in another tab · press Reload" });
+  expect(takeover.sandbox.serverState).toEqual({ state: "down", text: "this tab lost the workspace · press Reload" });
 });
