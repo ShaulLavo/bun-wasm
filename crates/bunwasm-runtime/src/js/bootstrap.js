@@ -47,6 +47,10 @@
     return exports;
   };
 
+  // ERR_INVALID_ARG_TYPE's "Received ..." text for assert, util and events. Resolved here,
+  // before user code runs, so their error paths never go through the polyfill loader.
+  internal.describeReceived = internal.require("received_value").describeReceived;
+
   // --- stack traces ---------------------------------------------------------
   //
   // QuickJS-ng supports V8's Error.prepareStackTrace. We use it to print

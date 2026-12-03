@@ -167,3 +167,16 @@ test.each(["scripts/waffle-release-inputs.ts", "scripts/waffle-release-inputs.js
     expect(selectBrowserGuestCoverage({ changedPaths: [path], snapshots: state, full: false })).toEqual(fullBrowserGuestSelection);
   }
 });
+
+test("the shared Bun child starter selects every owner of the runners that import it", () => {
+  const helper = "web/tests/start-bun-child.ts";
+  const callers = ["web/tests/playground.mjs", "web/tests/browser-net.mjs"];
+  expect(select(callers).length).toBeGreaterThan(0);
+  expect(select([helper])).toEqual(select(callers));
+  const checks = new URL("../checks/", import.meta.url);
+  const committed = readdirSync(checks).filter(file => file.startsWith("browser-guest-")).map(file => ({ file: `checks/${file}`, value: JSON.parse(readFileSync(new URL(file, checks), "utf8")) as unknown }));
+  const pinned = snapshots().map(snapshot => ({ ...snapshot, manifests: committed }));
+  const selectPinned = (changedPaths: string[]) => selectBrowserGuestCoverage({ changedPaths, snapshots: pinned, full: false });
+  expect(selectPinned([helper]).length).toBeGreaterThan(0);
+  expect(selectPinned([helper])).toEqual(selectPinned(callers));
+});

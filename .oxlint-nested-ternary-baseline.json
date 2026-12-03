@@ -659,9 +659,6 @@
     "web/tests/dns-lookup-lifecycle.test.ts": [
       "322410140559b497"
     ],
-    "web/tests/engine-interruption-main.ts": [
-      "dead65bb2ab2cc57"
-    ],
     "web/tests/engine-interruption-probe.ts": [
       "f87c79fcb17b0382"
     ],

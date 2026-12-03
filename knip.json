@@ -149,7 +149,8 @@
         "tests/worker-bootstrap-browser-main.ts",
         "tests/shared-wasm-memory-browser{,-main}.ts",
         "tests/explicit-profile-browser.ts",
-        "tests/shared-wasm-agent/worker.ts"
+        "tests/shared-wasm-agent/worker.ts",
+        "tests/relay-matrix/{run,page,guest-pg,guest-net,fixture-server,canary}.ts"
       ],
       "project": [
         "src/**/*.{ts,tsx,js}",
@@ -195,6 +196,7 @@
     "mkfifo",
     "unshare",
     "rustc",
+    "rustup",
     "ss",
     "build.mjs",
     "^c\\+\\+$",

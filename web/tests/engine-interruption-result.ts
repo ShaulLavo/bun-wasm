@@ -7,6 +7,25 @@ const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 /** The URL of the fresh page that runs only the busy-guest stop proofs, after the main page. */
 export function busyPhaseUrl(url: string): string { return `${url}${url.includes("?") ? "&" : "?"}phase=busy`; }
 
+/**
+ * Runs the main page, then the busy-stop page only after a safe main page. `received` keeps the
+ * main result in the live report before the busy page starts. A busy page that never returns
+ * keeps the main page's outcomes and fails the gate with its error.
+ */
+export async function runPhasePages(url: string, run: (target: string) => Promise<PageResult>, beforeBusy: () => void,
+  received: (main: PageResult) => void): Promise<PageResult> {
+  const main = await run(url);
+  received(main);
+  if (main.cleanup?.safe !== true) return main;
+  beforeBusy();
+  try { return mergePhaseResults(main, await run(busyPhaseUrl(url))); }
+  catch (error) {
+    const busy = error instanceof Error ? error.stack ?? error.message : String(error);
+    return { ...main, ok: false, functionalComplete: false, incomplete: true,
+      incompleteReason: "The busy-stop page did not return a result.", error: main.error ?? `busy-stop page: ${busy}` };
+  }
+}
+
 /** One gate result from the main page and the fresh busy-stop page: green only if both are. */
 export function mergePhaseResults(main: PageResult, busy: PageResult): PageResult {
   const complete = main.functionalComplete === true && busy.functionalComplete === true;

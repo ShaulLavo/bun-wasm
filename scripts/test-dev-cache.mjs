@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readlink, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
+import { hmrFrameReader } from "./hmr-frame-reader.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const launcher = process.env.BUN_WASM_LAUNCHER || `${process.env.CARGO_TARGET_DIR || "/work/tmp/bun-wasm-target"}/release/bun-wasm`;
@@ -82,17 +83,7 @@ async function bundle(state) {
 function connect(url) {
   socket = new WebSocket(new URL("/_bun/hmr", url.replace(/^http/, "ws")));
   socket.binaryType = "arraybuffer";
-  const messages = [];
-  socket.addEventListener("message", (event) => messages.push(new Uint8Array(event.data)));
-  return async (type) => {
-    const end = Date.now() + 15000;
-    while (Date.now() < end) {
-      const index = messages.findIndex((bytes) => bytes[0] === type.charCodeAt(0));
-      if (index !== -1) return messages.splice(index, 1)[0];
-      await new Promise((ready) => setTimeout(ready, 20));
-    }
-    throw new Error(`No Bun ${type} frame`);
-  };
+  return hmrFrameReader(socket, (type) => new Error(`No Bun ${type} frame`));
 }
 
 const u32 = (value) => { const bytes = Buffer.alloc(4); bytes.writeUInt32LE(value); return bytes; };

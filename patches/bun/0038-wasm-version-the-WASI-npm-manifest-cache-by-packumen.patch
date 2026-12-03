@@ -1,0 +1,32 @@
+From ece47cf6d0590fdac2869434ce0d882ab92e29bd Mon Sep 17 00:00:00 2001
+From: Shaul Lavochkin <shaul9191@gmail.com>
+Date: Thu, 3 Dec 2026 09:15:36 +0200
+Subject: [PATCH 38/38] wasm: version the WASI npm manifest cache by packument
+ adapter generation
+
+---
+ src/install/npm.rs | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/install/npm.rs b/src/install/npm.rs
+index da0e1796..7b6bad6a 100644
+--- a/src/install/npm.rs
++++ b/src/install/npm.rs
+@@ -1168,8 +1168,17 @@ pub mod package_manifest {
+         // - v0.0.6: changed semver major/minor/patch to each use u64 instead of u32
+         // - v0.0.7: added version publish times and extended manifest flag for minimum release age
+         // - v0.0.8: fixed bundled dependencies kept for one group only; added `deprecated`
++        #[cfg(not(target_os = "wasi"))]
+         const HEADER_BYTES: &'static str =
+             concat!("#!/usr/bin/env bun\n", "bun-npm-manifest-cache-v0.0.8\n");
++        // WASI caches hold packuments after `wasi_platform::adapt_packument_json`
++        // removed or rewrote releases. Bump the `wasiN` generation whenever the
++        // adapter changes what it keeps, so older adapted entries are refetched
++        // instead of revalidated with a 304.
++        // - wasi2: registry releases are no longer dropped over devDependencies URLs
++        #[cfg(target_os = "wasi")]
++        const HEADER_BYTES: &'static str =
++            concat!("#!/usr/bin/env bun\n", "bun-npm-manifest-v0.0.8-wasi2\n");
+ 
+         // Field order is hardcoded (descending alignment). Re-verify if the
+         // layout changes.
