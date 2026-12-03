@@ -245,7 +245,7 @@ async function closeCaseTab(command: NativeCommand, before: Recorded | undefined
   } catch (error) {
     errors.push(error);
     // A tab that landed after the wait still closes when this read shows it.
-    nodes = await safari.ordinary(await safari.overview()).catch(read => { errors.push(read); return undefined; });
+    nodes = await safari.overview().then(safari.ordinary).catch((read: unknown) => { errors.push(read); return undefined; });
   }
   if (nodes && before?.opening) {
     try { ({ nodes, closed } = await closeIdentified(safari, nodes, before)); }

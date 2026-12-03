@@ -45,13 +45,15 @@ type FakeOptions = {
   lostOpen?: boolean;
   /** `open` fails, and Safari adds the tab at the first read this long after it. */
   landAfterMs?: number;
+  /** The first read this long after `open` fails once. */
+  failReadAfterMs?: number;
   /** After `open`, the ordinary group never shows as selected. */
   unselectedAfterOpen?: boolean;
 };
 function fakeSafari(id: string, page: Page, options: FakeOptions = {}) {
   const tabs = (options.tabs ?? ["Unrelated"]).slice();
   const commands: string[][] = [];
-  let overview = false, menu = false, step = 0, pending = false, opened = false, landAt = Infinity;
+  let overview = false, menu = false, step = 0, pending = false, opened = false, landAt = Infinity, failAt = Infinity;
   const overviewSnapshot = () => {
     if (menu) return tabMoreMenu();
     if (!overview) return tabPage();
@@ -79,6 +81,7 @@ function fakeSafari(id: string, page: Page, options: FakeOptions = {}) {
     if (args[0] === "open" && args.length === 3) {
       opened = true;
       overview = false;
+      if (options.failReadAfterMs !== undefined) failAt = Date.now() + options.failReadAfterMs;
       if (options.lostOpen) throw new Error("open failed");
       if (options.landAfterMs !== undefined) { landAt = Date.now() + options.landAfterMs; throw new Error("open interrupted"); }
       if (options.lateOpen) { pending = true; throw new Error("open interrupted"); }
@@ -88,6 +91,7 @@ function fakeSafari(id: string, page: Page, options: FakeOptions = {}) {
     if (args[0] === "open") return "Opened";
     if (args[0] === "batch" && pending) { pending = false; addCaseTab(); }
     if (args[0] === "batch" && Date.now() >= landAt) { landAt = Infinity; addCaseTab(); }
+    if (args[0] === "batch" && Date.now() >= failAt) { failAt = Infinity; throw new Error("transient read failure"); }
     if (args[0] === "batch") {
       const steps = (JSON.parse(args[2]!) as unknown[]).map(object);
       for (const row of steps) if (row.command === "press") press(object(row.input));
@@ -230,5 +234,13 @@ test("a tab that lands after cleanup stopped waiting is still closed when the ne
   const result = await runNativeLiveCase(safari.command, { box: box("hono"), framework: framework("hono"), url: site }, { ...limits, cleanupMs: 8000, pollMs: 1000 });
   expect(result.cleanup).toMatchObject({ status: "fail", error: expect.stringContaining("never appeared") });
   expect(safari.tabs).toEqual(["Unrelated"]);
+  expect(safari.inOverview()).toBe(false);
+});
+
+test("a failed recovery read still leaves the overview", async () => {
+  // The wait gives up at 2 s; the recovery read right after it fails once.
+  const safari = fakeSafari("hono", served("browser"), { lostOpen: true, failReadAfterMs: 1500 });
+  const result = await runNativeLiveCase(safari.command, { box: box("hono"), framework: framework("hono"), url: site }, { ...limits, cleanupMs: 8000, pollMs: 1000 });
+  expect(result.cleanup?.status).toBe("fail");
   expect(safari.inOverview()).toBe(false);
 });
