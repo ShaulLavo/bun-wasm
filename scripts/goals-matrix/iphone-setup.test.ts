@@ -238,8 +238,8 @@ test.each(["still shows page controls", "shows a menu with an ambiguous All Tabs
   try {
     await expect(prepareIphoneSafari(async args => {
       if (args[0] !== "batch") return "Opened";
-      const steps: { command: string; input: { ref?: string } }[] = JSON.parse(args[2]!);
-      if (steps[0]?.input.ref) targets.push(steps[0].input.ref);
+      const steps: { command: string; input: { ref?: string; selector?: string } }[] = JSON.parse(args[2]!);
+      if (steps[0]?.command === "press") targets.push(steps[0].input.ref ?? `selector:${steps[0].input.selector}`);
       return tabBatch(targets.length === 0 ? page : last, steps.map(step => step.command));
     }, scope)).rejects.toThrow("Safari More menu did not expose its All Tabs control");
     expect(targets).toEqual(last === page ? ["@e101", "@e101"] : ["@e101"]);
