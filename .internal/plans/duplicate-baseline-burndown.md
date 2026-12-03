@@ -28,6 +28,8 @@ Own `crates/bunwasm-runtime/src/js/{assert,util,events}.ts`, their declarations 
 
 Own `crates/bunwasm-runtime/src/transpiler.rs`, `crates/bunwasm-transpiler/src/lib.rs`, `crates/bunwasm-cli/src/main.rs`, and a dependency-neutral owner for fingerprint `bf6ffaf3957ce426`. Characterize all loader variants and distinct `from_path` fallbacks, share the local domain enum at a neutral layer, keep the final Bun AST conversion in the transpiler, and delete the CLI conversion. Do not add a runtime dependency on Bun AST, parse debug strings, or cast between enums.
 
+Status (2026-12-03): fingerprint `bf6ffaf3957ce426` no longer matches on main, so its key is removed; the three 10-variant tables remain. The runtime and transpiler share no first-party crate, so one domain enum needs either a new neutral crate both depend on, or the transpiler API taking `bun_ast::Loader` (which the runtime already depends on through the resolver) with `From<runtime::Loader>` in the runtime. The second deletes the transpiler enum and the CLI table but widens the transpiler's accepted loaders and puts the Bun conversion in the runtime, against this plan's constraints. Owner decision needed.
+
 ## D04: own browser runner child-start behavior once
 
 Own `web/tests/browser-net.mjs`, `web/tests/playground.mjs`, and a typed helper with tests for fingerprint `e871ba083982025e`. Characterize split stdout readiness, regex matches across chunks, early error/exit, no readiness, and ownership registration before moving the code. Preserve browser-net's awaited child cleanup and playground's synchronous exit fallback. Use tiny real child processes for helper proof; no browser is required.

@@ -200,7 +200,12 @@ export async function captureSourceManifest(options: SourceOptions, scope: "gues
  */
 const GROUP_ADDRESS_SPACE_INPUTS = ["crates/bunwasm-cli/group-address-space.txt", "crates/bunwasm-cli/group_address_space.rs"];
 
-function scopedRepositoryPaths(scope: ProgramInputScope, sharedGroup: boolean): string[] {
+/**
+ * The committed paths a program receipt inventories. Each engine scope lists every file outside
+ * its own crates that its side compiles (`#[path]` and `include!` modules, build-script modules);
+ * `guest-engine-receipt.ts coverage` checks that list against the release build's dep-info.
+ */
+export function scopedRepositoryPaths(scope: ProgramInputScope, sharedGroup: boolean): string[] {
   const common = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo", "env.sh", "scripts/guest-source-manifest.ts", "scripts/rustc-cache.sh", "scripts/guest-build-receipt.ts", "scripts/guest-core-receipt.ts", "scripts/guest-engine-receipt.ts", "scripts/src/program-profile.ts", "src/engine-kind.ts",
     // Every core and side producer ships its module without the name section.
     "scripts/wasm-name-sections.ts",
@@ -210,10 +215,10 @@ function scopedRepositoryPaths(scope: ProgramInputScope, sharedGroup: boolean): 
   if (scope === "core") return common.concat(["crates", "third_party", "patches", "scripts/build-bun-core.sh", "scripts/quickjs-core-exports.txt", "scripts/src/engine-explicit-init.ts",
     "scripts/transpile-runtime.ts", "scripts/generate-bun-wrap.ts", "scripts/generate-node-path.ts", "scripts/generate-direct-stream.ts", "scripts/generate-dev-html-client.ts", "web/src/native-direct-stream.ts", "web/src/dev-html-client.ts", "jsc/wasi-jsc.cmake", "scripts/check-cmake-cache.cmake"]);
   const shared = ["engine.rs", "data.rs", "data/codec.rs", "ops.rs", "ops", "split_api.rs", "wasm/nested_frame.rs"].map(path => `crates/bunwasm-runtime/src/${path}`);
-  const program = ["driver.rs", "client.rs", "loader.rs", "program.rs", "natives.rs", "value_natives.rs", "transfer.rs", "transfer_fault.rs", "allocator.rs", "transport.rs", "side_modules.rs", "nested_bridge.rs", "nested_token.rs"].map(path => `crates/bunwasm-engine-quickjs/src/${path}`);
+  const program = ["driver.rs", "client.rs", "loader.rs", "program.rs", "natives.rs", "value_natives.rs", "transfer.rs", "transfer_fault.rs", "allocator.rs", "transport.rs", "side_modules.rs", "rejection_queue.rs", "runtime_js_measurement.rs", "nested_bridge.rs", "nested_token.rs"].map(path => `crates/bunwasm-engine-quickjs/src/${path}`);
   const owned = {
     quickjs: ["crates/bunwasm-engine-quickjs", "third_party/rquickjs", "third_party/rquickjs-sys"],
-    jsc: ["crates/bunwasm-engine-jsc", "crates/bunwasm-jsc", "jsc"],
+    jsc: ["crates/bunwasm-engine-jsc", "crates/bunwasm-jsc", "jsc", "crates/bunwasm-runtime/build/bun_version.rs", "crates/bunwasm-runtime/build/engine_pin.rs"],
   };
   const own = owned[scope];
   return common.concat(shared, program, own, [`scripts/build-engine-${scope}.sh`, "scripts/src/engine-explicit-init.ts", "scripts/src/engine-init.c", "scripts/src/group-errno-wraps.sh", "crates/bunwasm-engine-quickjs/group-errno.c",
