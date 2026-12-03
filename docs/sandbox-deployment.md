@@ -15,10 +15,13 @@ bun scripts/ci-install.ts --frozen-lockfile --ignore-scripts
 (cd site && bun ../scripts/ci-install.ts --frozen-lockfile)
 ```
 
-Prepare the Browser, QuickJS, JSC and tools guests using the commands in
-[development](development.md). Each guest needs its adjacent build receipt and
-any engine side modules. Existing qualified guests can be selected with absolute
-`BUN_BROWSER_WASM`, `BUN_WASM`, `JSC_WASM` and `BUN_TOOLS_WASM` paths. The
+Prepare the Browser, QuickJS, JSC, tools and package-manager guests using the
+commands in [development](development.md). The package manager comes from
+`scripts/build-bun-pm.sh`, which writes `dist/bun-pm.wasm` and its receipt
+`dist/bun-pm.wasm.build.json`; the preflight refuses to run without that receipt.
+Each guest needs its adjacent build receipt and any engine side modules. Existing
+qualified guests can be selected with absolute `BUN_BROWSER_WASM`, `BUN_WASM`,
+`JSC_WASM`, `BUN_TOOLS_WASM` and `BUN_PM_WASM` paths. The
 [site preflight](guest-build-receipts.md#site-publication-builds) rejects stale
 embedded runtime files.
 
@@ -82,9 +85,23 @@ Then run the iPhone smoke's three cells against the live site in Chrome for Test
 bun scripts/chrome-live-smoke.ts --output=/work/tmp/bun-wasm-chrome-live
 ```
 
-It reads `/deployment.json`, writes each cell's log and `result.json`, and exits 0 only
-when startup, install, dev, render, click and cleanup pass in every cell. Hot reload,
+It reads `/deployment.json`, checks the root sandbox at `/`, writes each cell's log and
+`result.json`, and exits 0 only when the root check passes and startup, install, dev,
+render, click and cleanup pass in every cell. Hot reload,
 build and preview are recorded but not judged. `--base-url` checks another origin.
+
+Run the same three cells on iPhone Safari (simulator C4D2) with
+`scripts/iphone-smoke.ts --base-url=https://bun.shaulavo.dev/`, as
+[the iPhone smoke guide](development/iphone-smoke.md#check-the-deployed-site)
+describes. Its Mac wrapper holds the FIFO admission; the runner checks that ticket
+before every native command and owns navigation, taps and the Safari finish state.
+To check another template by hand on C4D2, open its URL with the bound
+`agent-device` command, `open com.apple.mobilesafari '<url>'`. Don't type URLs
+into Safari's address bar with `fill` or `type`. On 2026-12-03 `fill` failed there twice
+with `TEXT_INPUT_NOT_FOCUSED` while a fresh snapshot showed the field focused.
+A hand check follows the same
+[C4D2 finish procedure](development/iphone-smoke.md#read-the-result-and-finish-cleanup):
+close only the tab you opened and finish in the ordinary tab group.
 
 Program WASM files under `programs/` (the bash-web shell and env guests and Waffle's
 base programs) ship with `.br` and `.gz` twins. The Worker (`site/worker.ts`) and
@@ -92,7 +109,7 @@ base programs) ship with `.br` and `.gz` twins. The Worker (`site/worker.ts`) an
 `Content-Encoding`, so the browser downloads the smaller file at the ordinary URL.
 
 The Bun guests (`bun.wasm`, `quickjs.wasm`, `bun-jsc.wasm`, `jsc-engine.wasm`,
-`bun-browser.wasm`, `bun-tools.wasm` and the shared-group pairs) ship only their twins:
+`bun-browser.wasm`, `bun-tools.wasm`, `bun-pm.wasm` and the shared-group pairs) ship only their twins:
 `jsc-engine.wasm` is 34 MB raw, over Cloudflare's 25 MiB asset limit. The page fetches the
 logical `.wasm` URL, which the Worker answers the same way, so the browser decodes Brotli
 natively (Safari has no Brotli `DecompressionStream`). On a host without negotiation that URL

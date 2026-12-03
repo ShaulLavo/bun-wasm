@@ -77,13 +77,15 @@ The old public `e63f4b4f...` guest has not been rebuilt or republished by this c
 
 ## Site publication builds
 
-`bun site/build.ts` requires all four normal guests and their adjacent `.build.json`
+`bun site/build.ts` requires all five normal guests (Browser, QuickJS, JSC, tools and
+package manager) and their adjacent `.build.json`
 receipts before building shell or app assets. It verifies the guest bytes and paired
 engine bytes, then compares the embedded runtime modules and their local generators
 with the receipt's repository inventory. Added, removed, or changed inputs require a
 fresh guest build. Type declarations and unrelated commit changes do not.
 
-The check honors `BUN_BROWSER_WASM`, `BUN_WASM`, `JSC_WASM`, and `BUN_TOOLS_WASM` with
+The check honors `BUN_BROWSER_WASM`, `BUN_WASM`, `JSC_WASM`, `BUN_TOOLS_WASM`, and
+`BUN_PM_WASM` with
 the same app-relative paths as the sandbox and playground builds. The distinct
 source-cache browser recipe is not a normal site guest. Run
 `bun scripts/site-guest-preflight.ts` to check inputs without building the site.
