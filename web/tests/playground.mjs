@@ -2,7 +2,7 @@
 // bench-engines.mjs): start web/serve.ts and a CORS fixture server, run shell commands through
 // `playground` (main.ts), read the terminal, and kill everything that was started.
 // PLAYWRIGHT=<path to playwright/index.mjs> overrides the project's installed package.
-import { spawn } from "node:child_process";
+import { startBunChild } from "./start-bun-child.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -33,19 +33,7 @@ export function session(prefix) {
   });
 
   /** Spawns `bun <args>` in web/ and resolves with the first stdout match of `re`. */
-  function start(args, re, env = {}) {
-    const child = spawn("bun", args, { cwd: web, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "inherit"] });
-    children.push(child);
-    return new Promise((resolve, reject) => {
-      let out = "";
-      child.stdout.on("data", (d) => {
-        out += d;
-        const m = re.exec(out);
-        if (m) resolve(m);
-      });
-      child.on("exit", (code) => reject(new Error(`bun ${args.join(" ")} exited ${code}: ${out}`)));
-    });
-  }
+  const start = (args, re, env) => startBunChild(children, web, args, re, env);
 
   /** web/serve.ts on a free port; returns the page URL (http://127.0.0.1:<port>/). */
   async function serve() {
