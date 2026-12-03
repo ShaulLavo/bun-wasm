@@ -85,20 +85,29 @@ function exited(pid: number): boolean {
   }
 }
 
-// The disposable trees `checkout` registers whose owning process no longer exists.
-function staleTrees(checkout: string): string[] {
-  const paths = git(checkout, ["worktree", "list", "--porcelain", "-z"]).split("\0").filter(line => line.startsWith("worktree ")).map(line => line.slice("worktree ".length));
-  return paths.filter(path => {
+/** The disposable trees `checkout` registers, other than the checkout itself, whose owning process no longer exists. */
+export function staleTrees(checkout: string): string[] {
+  const entries = git(checkout, ["worktree", "list", "--porcelain", "-z"]).split("\0").filter(line => line.startsWith("worktree ")).map(line => line.slice("worktree ".length));
+  // The first entry is the main worktree: never a disposable tree, whatever its name.
+  return entries.slice(1).filter(path => {
     const owner = OWNED.exec(basename(path))?.[1];
     return owner !== undefined && exited(Number(owner));
   });
 }
 
-function sweepStaleTrees(checkout: string): void {
-  for (const path of staleTrees(checkout)) {
-    if (existsSync(path)) git(checkout, ["worktree", "remove", "--force", path]);
+/**
+ * Removes the given stale trees and their registrations (a missing directory included). The sweep is
+ * opportunistic cleanup that never aborts a create: a tree another sweeper removed first, or any
+ * other failed removal, is skipped.
+ */
+export function sweepStaleTrees(checkout: string, stale: readonly string[] = staleTrees(checkout)): void {
+  for (const path of stale) {
+    try {
+      git(checkout, ["worktree", "remove", "--force", path]);
+    } catch {
+      // Removed by a concurrent sweeper, or left for the next sweep.
+    }
   }
-  git(checkout, ["worktree", "prune"]);
 }
 
 function handle(checkout: string, path: string): DisposableCheckout {

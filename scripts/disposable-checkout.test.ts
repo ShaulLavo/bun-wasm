@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { CI_INSTALLS, disposableCheckout, disposableEnv } from "./disposable-checkout.ts";
+import { dirname, join } from "node:path";
+import { CI_INSTALLS, disposableCheckout, disposableEnv, staleTrees, sweepStaleTrees } from "./disposable-checkout.ts";
 
 const scratch: string[] = [];
 afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -127,23 +127,45 @@ test("a registered tree whose owner has exited is swept on the next create", () 
   tree.remove();
 }, HANG_CAP);
 
-test("a tree whose owner is alive, and a worktree without the prefix, are left alone", async () => {
+test("a tree whose owner is alive, and worktrees without the prefix, are left alone, their directories present or not", async () => {
   const { checkout, cache, parent } = fixture();
   const owner = Bun.spawn(["sleep", "600"]);
   try {
     const live = join(parent, `bun-wasm-disposable-checkout-${owner.pid}-live`);
     const unprefixed = join(parent, `checkout-${deadPid()}-other`);
-    addWorktree(checkout, live);
-    addWorktree(checkout, unprefixed);
+    const missing = join(parent, `checkout-${deadPid()}-missing`);
+    for (const path of [live, unprefixed, missing]) addWorktree(checkout, path);
+    rmSync(missing, { recursive: true });
     create(checkout, cache, parent).remove();
-    for (const path of [live, unprefixed]) {
-      expect(existsSync(path)).toBe(true);
-      expect(registrations(checkout)).toContain(path);
-    }
+    for (const path of [live, unprefixed]) expect(existsSync(path)).toBe(true);
+    for (const path of [live, unprefixed, missing]) expect(registrations(checkout)).toContain(path);
   } finally {
     owner.kill("SIGKILL");
     await owner.exited;
   }
+}, HANG_CAP);
+
+test("two sweepers holding the same stale candidates both finish", () => {
+  const { checkout } = fixture();
+  const stale = join(dirname(checkout), `bun-wasm-disposable-checkout-${deadPid()}-raced`);
+  addWorktree(checkout, stale);
+  // Both collected their candidates before either removed one.
+  const first = staleTrees(checkout);
+  const second = staleTrees(checkout);
+  expect(first).toEqual([stale]);
+  sweepStaleTrees(checkout, first);
+  sweepStaleTrees(checkout, second);
+  expect(existsSync(stale)).toBe(false);
+  expect(registrations(checkout)).not.toContain(stale);
+}, HANG_CAP);
+
+test("a main checkout named like a stale tree is never swept", () => {
+  const { checkout, cache, parent } = fixture();
+  const main = join(dirname(checkout), `bun-wasm-disposable-checkout-${deadPid()}-main`);
+  renameSync(checkout, main);
+  expect(staleTrees(main)).toEqual([]);
+  create(main, cache, parent).remove();
+  expect(git(main, "rev-parse", "--show-toplevel").trim()).toBe(main);
 }, HANG_CAP);
 
 // SIGKILL cannot be caught: recovery at the next create covers every way a run can end early.
@@ -156,9 +178,13 @@ test("a tree left by a process killed with SIGKILL is swept by the next run", as
     setInterval(() => {}, 1000);
   `;
   const child = Bun.spawn([process.execPath, "-e", holder], { cwd: parent, env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache }, stdout: "pipe", stderr: "inherit" });
-  const left = (await firstLine(child.stdout)).trim();
-  child.kill("SIGKILL");
-  await child.exited;
+  let left: string;
+  try {
+    left = (await firstLine(child.stdout)).trim();
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+  }
   expect(existsSync(left)).toBe(true);
   expect(registrations(checkout)).toContain(left);
   const next = create(checkout, cache, parent);
