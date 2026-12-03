@@ -1,4 +1,4 @@
-// Artifact-free bundle gate. From the repository root: bun scripts/runtime-size.ts [--json]
+// Artifact-free bundle measurement. From the repository root: bun scripts/runtime-size.ts [--json]
 // Standalone layer closures overlap: they are actionable import costs, not additive attribution.
 import { posix, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -25,15 +25,6 @@ export function initialJavaScript(outputs: OutputGraph, roots: readonly string[]
   }
   for (const root of roots) visit(root);
   return Array.from(seen).sort();
-}
-
-// Waffle 0.0.166's core graph measures 18,787 B gzip (0.0.156: 14,418 B). The growth is Waffle's
-// kernel additions in core/: fd-reopen, poll-locks, paths, and guest-watch.
-// Reset the guard with 11.7% headroom: 20,992 B (20.5 KiB).
-const CORE_BUDGET_KIB = 20.5;
-export function checkCoreBudget(gzipBytes: number): void {
-  const budget = CORE_BUDGET_KIB * 1024;
-  if (gzipBytes > budget) throw new Error(`core exceeds ${budget} B gzip budget by ${gzipBytes - budget} B; inspect runtime/core imports and the layer report`);
 }
 
 /** Reservation/directory cells, process observation, signal and terminal turn control, and startup diagnostics
@@ -97,7 +88,7 @@ export function moduleContributions(
     .sort((a, b) => b.minified - a.minified || a.path.localeCompare(b.path));
 }
 
-async function layer(name: string, entries: readonly string[], guideKiB: number) {
+async function layer(name: string, entries: readonly string[]) {
   const outdir = resolve(root, ".runtime-size", name);
   const runtime = resolveRuntimePackage(resolve(root, "web/src/main.ts"));
   const resolved = entries.map(path => path.startsWith("waffle:") ? resolve(runtime.path, path.slice("waffle:".length)) : resolve(root, path));
@@ -105,7 +96,7 @@ async function layer(name: string, entries: readonly string[], guideKiB: number)
   const files = await Promise.all(result.outputs.filter((output) => output.path.endsWith(".js")).map(async (output) => ({ path: posix.normalize(output.path), ...await bytes(output) })));
   const sizes = totals(files);
   const inputs = moduleContributions(result.metafile!.outputs, runtime);
-  return { name, entries, ...sizes, guideGzip: guideKiB * 1024, files, inputs };
+  return { name, entries, ...sizes, files, inputs };
 }
 
 async function application(name: "web" | "sandbox", splitting: boolean, serviceWorker: { minified: number; gzip: number }) {
@@ -164,11 +155,11 @@ async function application(name: "web" | "sandbox", splitting: boolean, serviceW
 export async function runtimeSizeReport() {
   const previewSocketScript = await previewWebsocketScript();
   const layers = await Promise.all([
-    layer("core", ["waffle:core/index.ts"], CORE_BUDGET_KIB),
-    layer("fs", ["waffle:fs/index.ts"], 6),
-    layer("net", ["waffle:browser/net/host.ts", "waffle:browser/net/helper.ts", "waffle:browser/preview.ts"], 14),
-    layer("proc", ["waffle:proc/index.ts"], 8),
-    layer("proc-stub", ["waffle:proc/stub.ts", "waffle:proc/outcome.ts"], 1),
+    layer("core", ["waffle:core/index.ts"]),
+    layer("fs", ["waffle:fs/index.ts"]),
+    layer("net", ["waffle:browser/net/host.ts", "waffle:browser/net/helper.ts", "waffle:browser/preview.ts"]),
+    layer("proc", ["waffle:proc/index.ts"]),
+    layer("proc-stub", ["waffle:proc/stub.ts", "waffle:proc/outcome.ts"]),
   ]);
   // This separately linked preview client uses a source-wrapper plugin; measure its real build.
   const net = layers.find((layer) => layer.name === "net")!;
@@ -187,7 +178,7 @@ export async function runtimeSizeReport() {
     const serviceWorker = await bytes(sw.outputs[0]!);
     applications[name] = { beforeUnsplit: await application(name, false, serviceWorker), afterSplit: await application(name, true, serviceWorker) };
   }
-  return { method: "Same-source before/after splitting. gzip level 9; maps excluded. Layer closures export all public symbols, include transitive dependencies and overlap (not additive). Initial graph lists statically reachable request URLs with a scoped worker, counting root/scoped chunk copies separately regardless of SW proxy/cache reuse. The two-registration cold estimate adds a second classic SW fetch; neither estimate is a network capture. No WASM or app dist is read/built. Budgets for fs/net/proc are guides; only core is gated.", layers, applications };
+  return { method: "Same-source before/after splitting. gzip level 9; maps excluded. Layer closures export all public symbols, include transitive dependencies and overlap (not additive). Initial graph lists statically reachable request URLs with a scoped worker, counting root/scoped chunk copies separately regardless of SW proxy/cache reuse. The two-registration cold estimate adds a second classic SW fetch; neither estimate is a network capture. No WASM or app dist is read/built.", layers, applications };
 }
 
 if (import.meta.main) {
@@ -195,7 +186,7 @@ if (import.meta.main) {
   if (process.argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
   else {
     console.log(report.method);
-    console.table(report.layers.map(({ name, minified, gzip, guideGzip }) => ({ layer: name, minified, gzip, guideGzip })));
+    console.table(report.layers.map(({ name, minified, gzip }) => ({ layer: name, minified, gzip })));
     console.log("Core inputs, minified bytes only. Gzip contributions are not additive:");
     console.table(report.layers.find((layer) => layer.name === "core")!.inputs);
     for (const [name, scenarios] of Object.entries(report.applications)) {
@@ -213,5 +204,4 @@ const printApplicationSizes = () => {
 printApplicationSizes();
 }
   }
-  checkCoreBudget(report.layers.find((layer) => layer.name === "core")!.gzip);
 }

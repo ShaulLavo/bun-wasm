@@ -201,9 +201,64 @@ jobs:
           key: ${{ steps.web-rustup-cache.outputs.cache-primary-key }}
       - name: Web host unit, CLI shim, type and bundle gates
         env:
+          ARTIFACT_SIZE_OUTPUT: ${{ runner.temp }}/bun-wasm-artifact-size-current.json
           BUN_WASM_TEST_JOBS: "3"
           C1_WEBKIT_FAILURE_DIRECTORY: ${{ runner.temp }}/c1-webkit-failures
         run: bash ../scripts/test-web-host.sh --unit
+      - name: Select bundle size merge base
+        id: size-base
+        env:
+          BASE_TIP: ${{ needs.selection.outputs.base }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base="$GITHUB_SHA"
+          if [[ -n "$PR_HEAD" ]]; then
+            git fetch --no-tags --unshallow origin "$BASE_TIP" "$PR_HEAD"
+            base=$(git merge-base "$BASE_TIP" "$PR_HEAD")
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Cache exact bundle size baseline
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/bun-wasm-artifact-size-base.json
+          key: bun-wasm-artifact-sizes-${{ runner.os }}-${{ runner.arch }}-bun1.4.4-v1-${{ steps.size-base.outputs.sha }}
+      - name: Report bundle size changes
+        env:
+          BASE: ${{ steps.size-base.outputs.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          current="$RUNNER_TEMP/bun-wasm-artifact-size-current.json"
+          baseline="$RUNNER_TEMP/bun-wasm-artifact-size-base.json"
+          head="$RUNNER_TEMP/bun-wasm-artifact-size-head.json"
+          scratch=$(mktemp -d "$RUNNER_TEMP/bun-wasm-size.XXXXXX")
+          cleanup() {
+            if [[ -d "$scratch/tree" ]]; then git worktree remove --force "$scratch/tree"; fi
+            rmdir "$scratch"
+          }
+          trap cleanup EXIT
+          measure() {
+            local commit="$1" output="$2"
+            if [[ "$(git rev-parse "$commit^{tree}")" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
+              cp "$current" "$output"
+              return
+            fi
+            git worktree add --detach "$scratch/tree" "$commit"
+            (
+              cd "$scratch/tree"
+              bash scripts/test-web-host.sh --setup
+              bun -e 'import { runtimeSizeReport } from "./scripts/runtime-size.ts"; console.log(JSON.stringify(await runtimeSizeReport()))' > "$output"
+            )
+            git worktree remove --force "$scratch/tree"
+          }
+          if [[ ! -f "$baseline" ]]; then measure "$BASE" "$baseline"; fi
+          if [[ -z "$PR_HEAD" ]]; then
+            bun scripts/ci-artifact-sizes.ts "$current" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            measure "$PR_HEAD" "$head"
+            printf 'Merge base: %s. PR head: %s.\n\n' "$BASE" "$PR_HEAD" >> "$GITHUB_STEP_SUMMARY"
+            bun scripts/ci-artifact-sizes.ts "$head" "$baseline" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Retain first C1 WebKit admission failure
         if: failure()
         uses: actions/upload-artifact@v4
