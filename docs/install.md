@@ -375,11 +375,13 @@ Package redirects containing userinfo, queries or embedded npm authentication
 reject before the next request. Browser redirects whose destination is opaque
 reject because the destination cannot be checked.
 Authentication values never become part of `bun.lock`, diagnostics or host traces.
-A release whose tarball, `dependencies`, `optionalDependencies` or
-`peerDependencies` carry a URL with a query, fragment or credentials is left out of
-resolution. Installs never read a registry release's `devDependencies`, so a Git
-commit fragment there is allowed; queries and credentials there still exclude the
-release because `bun pm view` prints them.
+Tarball URL userinfo is stripped. A release is left out of resolution when its
+tarball URL has a query, fragment or embedded npm authentication, or when its
+`dependencies`, `optionalDependencies` or `peerDependencies` name a URL with a
+query, fragment or credentials. Installs never read a registry release's
+`devDependencies`, so a Git commit fragment such as `#47ab2626` is allowed there.
+Any other fragment, query or credential there still excludes the release, because
+`bun pm view` prints it.
 Metadata responses containing credential-bearing
 URLs or configured authentication values are not cached. Unsafe metadata cache
 entries are discarded before reuse. The lock writer checks decoded metadata

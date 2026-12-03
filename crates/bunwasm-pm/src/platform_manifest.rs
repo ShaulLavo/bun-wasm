@@ -395,9 +395,10 @@ fn sanitize_dist_tarball(meta: &mut Map<String, Value>) -> Result<bool, ()> {
 }
 
 /// Dependency groups whose URL specifiers decide whether a registry release stays
-/// eligible, and whether a fragment is allowed. Upstream never installs a registry
-/// release's `devDependencies`, so their Git commit refs (`#<commit>`) are fine, but
-/// `bun pm view` prints them, so credential-bearing URLs still drop the release.
+/// eligible, and whether a Git commit fragment is allowed. Upstream never installs a
+/// registry release's `devDependencies`, so a `#<commit>` pin there is fine, but
+/// `bun pm view` prints them, so any other fragment, query or userinfo still drops
+/// the release.
 const DEP_URL_FIELDS: [(&str, bool); 4] = [
     ("dependencies", false),
     ("optionalDependencies", false),
@@ -405,7 +406,12 @@ const DEP_URL_FIELDS: [(&str, bool); 4] = [
     ("devDependencies", true),
 ];
 
-fn unsupported_dependency_url(value: &str, allow_fragment: bool) -> bool {
+/// A Git object name: abbreviated or full SHA-1, or full SHA-256.
+fn is_git_commit_fragment(fragment: &str) -> bool {
+    (7..=64).contains(&fragment.len()) && fragment.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn unsupported_dependency_url(value: &str, allow_commit_fragment: bool) -> bool {
     if !value.starts_with("http://") && !value.starts_with("https://") {
         return false;
     }
@@ -418,18 +424,20 @@ fn unsupported_dependency_url(value: &str, allow_fragment: bool) -> bool {
     !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.query().is_some()
-        || (parsed.fragment().is_some() && !allow_fragment)
+        || parsed
+            .fragment()
+            .is_some_and(|fragment| !allow_commit_fragment || !is_git_commit_fragment(fragment))
 }
 
 fn validate_dependency_urls(meta: &Map<String, Value>) -> Result<(), ()> {
-    for (field, allow_fragment) in DEP_URL_FIELDS {
+    for (field, allow_commit_fragment) in DEP_URL_FIELDS {
         let Some(map) = meta.get(field).and_then(Value::as_object) else {
             continue;
         };
         if map
             .values()
             .filter_map(Value::as_str)
-            .any(|value| unsupported_dependency_url(value, allow_fragment))
+            .any(|value| unsupported_dependency_url(value, allow_commit_fragment))
         {
             return Err(());
         }
@@ -919,6 +927,9 @@ mod tests {
             "https://packages.example/:_authToken=other/test262.tgz",
             "https://fixture-user:fixture-password@packages.example/test262.tgz",
             "https://packages.example/test262.tgz?token=fixture-password",
+            "https://packages.example/callback#access_token=fixture-password&token_type=bearer",
+            // Only a Git commit fragment is allowed, not other Git ref syntax.
+            "https://github.com/tc39/test262#semver:^1.0.0",
         ] {
             let raw = serde_json::to_vec(&acorn_import_attributes(dev_url)).unwrap();
             assert!(

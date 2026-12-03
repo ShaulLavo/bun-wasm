@@ -2181,19 +2181,22 @@ async function devDependencyGitUrlsKeepReleasesEligible(target: InstallFixtureTa
   }
 }
 
-// `bun pm view` prints a release's devDependencies, so credential-bearing URLs there
-// still exclude the release while Git commit refs stay visible.
+// `bun pm view` prints a release's devDependencies, so credential-bearing URLs and
+// non-commit fragments there still exclude the release while Git commit refs stay visible.
 async function viewKeepsDevDependencyCredentialsOut(target: InstallFixtureTarget) {
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-view-dev-url-"));
   const registry = await createRegistry([
     packageFixture("dev-credentials", "1.0.0", { devDependencies: { tool: "https://fixture-user:fixture-password@127.0.0.1/tool.tgz" } }),
     packageFixture("dev-credentials", "1.1.0", { devDependencies: { test262: "https://github.com/tc39/test262#47ab262658cd97ae35c9a537808cac18fa4ab567" } }),
+    packageFixture("dev-credentials", "1.2.0", { devDependencies: { tool: "https://127.0.0.1/callback#access_token=fixture-fragment-token&token_type=bearer" } }),
   ]);
   try {
     writeFileSync(join(directory, "package.json"), "{}");
     const env = { NPM_CONFIG_REGISTRY: registry.base };
     const refused = await runPm(target, directory, ["pm", "view", "dev-credentials@1.0.0", "--json"], env, 1);
     assert.doesNotMatch(refused, /fixture-password/);
+    const fragment = await runPm(target, directory, ["pm", "view", "dev-credentials@1.2.0", "--json"], env, 1);
+    assert.doesNotMatch(fragment, /fixture-fragment-token/);
     const shown = await runPm(target, directory, ["pm", "view", "dev-credentials@1.1.0", "--json"], env);
     assert.match(shown, /test262#47ab262658cd97ae35c9a537808cac18fa4ab567/);
   } finally {
