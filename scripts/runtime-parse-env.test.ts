@@ -22,15 +22,14 @@ const receivedValueFactory = transpile("received_value", join(scratch, "received
 if (typeof receivedValueFactory !== "function") throw new TypeError("Expected received-value factory");
 // The originals bootstrap.js captures before user code runs.
 const stringIntrinsics = { slice: Function.prototype.call.bind(String.prototype.slice), indexOf: Function.prototype.call.bind(String.prototype.indexOf) };
-const receivedValue: unknown = receivedValueFactory({ stringIntrinsics });
-// Invalid-argument errors load the shared received-value formatter.
+// bootstrap.js resolves the shared received-value formatter onto internal.
+const { describeReceived } = receivedValueFactory({ stringIntrinsics }) as { describeReceived: unknown };
 function require(name: string): unknown {
-  if (name === "received_value") return receivedValue;
   throw new Error(`Unexpected util dependency: ${name}`);
 }
 const inputs: string[] = [];
 const result = { VALUE: "literal $OTHER" };
-const util: unknown = factory({ native: { parseEnv(content: string) { inputs.push(content); return Object.entries(result); } }, require });
+const util: unknown = factory({ native: { parseEnv(content: string) { inputs.push(content); return Object.entries(result); } }, describeReceived, require });
 if (!util || typeof util !== "object") throw new TypeError("Expected utility module");
 const utility = util;
 

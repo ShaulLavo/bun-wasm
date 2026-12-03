@@ -15,11 +15,11 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const runtime = join(root, "crates/bunwasm-runtime/src/js");
 
 // Original migration AST, excluding the separately tested Bun comparison changes.
-// Both re-pinned for describeReceived moving to received_value.ts; runtime-received-value.test.ts pins its output.
+// Both re-pinned for describeReceived calling the shared formatter bootstrap.js resolves (received_value.ts); runtime-received-value.test.ts pins its output.
 const originals = {
-  assert: "3fcd0a57b8341b22a7f703598728643f4b3570ea672e450d43585524bb3ee44d",
+  assert: "28846dddf1a0b3c6cfbb0eb1279bba24e9ca7a99b54267c76604076a5e54b57f",
   // Re-pinned for isFunctionWithTag asking function_brands for the native placeholder (docs/bun-patches/node-utility-fragments.md).
-  util: "ec70f540ac29d584e47d77c7f39ef47834f211160a399b0b6415600d32b3719c",
+  util: "7f389f43997000b99082fe43e8d1a860843745d0b786ffec5b800b7114c419f3",
 };
 
 function restoreCallTrackerDelta(text: string): string {

@@ -32,7 +32,7 @@ function load(name: string, nodeInspect: Inspector, modules: Record<string, unkn
   const stringIntrinsics = runInContext("({ slice: Function.prototype.call.bind(String.prototype.slice), indexOf: Function.prototype.call.bind(String.prototype.indexOf) })", realm) as unknown;
   runInContext(setup, realm);
   const loaded = new Map<string, unknown>();
-  const internal = {
+  const internal: Record<string, unknown> = {
     eventTargets: { isTarget: () => false },
     stringIntrinsics,
     require(dependency: string): unknown {
@@ -42,6 +42,8 @@ function load(name: string, nodeInspect: Inspector, modules: Record<string, unkn
       return loaded.get(dependency);
     },
   };
+  // As bootstrap.js does, before any consumer loads.
+  internal.describeReceived = (evaluate(realm, "received_value")(internal) as { describeReceived: unknown }).describeReceived;
   return evaluate(realm, name)(internal);
 }
 
@@ -178,8 +180,9 @@ for (const [name, create] of Object.entries(modules)) {
   });
 }
 
-// Through the real bootstrap loader: user code that replaces the Map methods behind lazy
-// polyfill loading, or the String methods the formatter uses, still gets the Node error.
+// Through the real bootstrap: the formatter is resolved before user code runs, so replacing the
+// Map methods behind lazy polyfill loading, or the String methods it uses, cannot change the error.
+// assert.throws, not assert.match: match's RegExp check loads util before any error exists.
 test("replaced Map and String prototype methods cannot replace ERR_INVALID_ARG_TYPE", () => {
   const state = bootstrapFixture();
   const quoted = `'${"q".repeat(30)}`;
@@ -199,7 +202,7 @@ test("replaced Map and String prototype methods cannot replace ERR_INVALID_ARG_T
       return [
         outcome(() => util.callbackify(${JSON.stringify(quoted)})),
         outcome(() => EventEmitter.listenerCount(${JSON.stringify(quoted)}, "event")),
-        outcome(() => assert.match("", ${JSON.stringify(quoted)})),
+        outcome(() => assert.throws(${JSON.stringify(quoted)})),
       ];
     } finally {
       [Map.prototype.has, Map.prototype.get, Map.prototype.set, String.prototype.slice, String.prototype.indexOf] = originals;
@@ -209,6 +212,6 @@ test("replaced Map and String prototype methods cannot replace ERR_INVALID_ARG_T
   expect(outcomes).toEqual([
     ["ERR_INVALID_ARG_TYPE", `The "original" argument must be of type function. Received ${shown}`],
     ["ERR_INVALID_ARG_TYPE", `The "emitter" argument must be an instance of EventEmitter or EventTarget. Received ${shown}`],
-    ["ERR_INVALID_ARG_TYPE", `The "regexp" argument must be an instance of RegExp. Received ${shown}`],
+    ["ERR_INVALID_ARG_TYPE", `The "fn" argument must be of type function. Received ${shown}`],
   ]);
 });

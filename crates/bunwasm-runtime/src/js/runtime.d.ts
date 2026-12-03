@@ -16,6 +16,8 @@ declare namespace BunWasm {
   interface Internal {
     isProgramScriptHash?(hash: string): boolean;
     stringIsWellFormed(value: string): boolean;
+    /** ERR_INVALID_ARG_TYPE's "Received ..." text (received_value.ts), resolved at bootstrap. */
+    describeReceived(value: unknown, inspectObject: (value: object) => string): string;
     stringIntrinsics: {
       slice(value: string, start?: number, end?: number): string;
       indexOf(value: string, search: string, position?: number): number;
@@ -458,9 +460,6 @@ declare namespace BunWasm {
     capturedStackLimit?(sites: object): number | undefined;
     hotErrorStacks: WeakMap<object, string>;
     require(name: "inspect"): ConsoleInspector;
-    require(name: "received_value"): {
-      describeReceived(value: unknown, inspectObject: (value: object) => string): string;
-    };
     require(name: "host_call_sites"): object;
   }
   interface ShellFs {

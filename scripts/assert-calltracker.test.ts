@@ -55,20 +55,21 @@ function isAssertModule(value: unknown): value is AssertModule {
 function loadCurrent(): AssertModule {
   // The originals bootstrap.js captures before user code runs.
   const stringIntrinsics = { slice: Function.prototype.call.bind(String.prototype.slice), indexOf: Function.prototype.call.bind(String.prototype.indexOf) };
-  const receivedValue = evaluate(new URL("crates/bunwasm-runtime/src/js/received_value.ts", root))({ stringIntrinsics });
+  // bootstrap.js resolves the shared received-value formatter onto internal.
+  const { describeReceived } = evaluate(new URL("crates/bunwasm-runtime/src/js/received_value.ts", root))({ stringIntrinsics }) as { describeReceived: unknown };
   const util = evaluate(new URL("crates/bunwasm-runtime/src/js/util.ts", root))({
+    describeReceived,
     require(name: string) {
       if (name === "inspect") return { nodeInspect: inspect };
-      if (name === "received_value") return receivedValue;
       throw new Error(`Unexpected util dependency: ${name}`);
     },
   });
   const candidate = evaluate(new URL("crates/bunwasm-runtime/src/js/assert.ts", root))({
+    describeReceived,
     require(name: string) {
       if (name === "util") return util;
       if (name === "inspect") return { nodeInspect: inspect };
       if (name === "partial_assert") return { create: () => () => {} };
-      if (name === "received_value") return receivedValue;
       throw new Error(`Unexpected assert dependency: ${name}`);
     },
   });

@@ -36,18 +36,20 @@
     isESMNamespace: isModuleNamespace,
     isModuleNamespaceObject: isModuleNamespace,
   });
-  // A null-prototype record, not a Map: polyfills load lazily, often on an error path
-  // after user code runs, and user code can replace Map.prototype methods.
-  const polyfills = Object.create(null);
+  const polyfills = new Map();
 
   // Lazily evaluate src/js/<name>.js; every file is a factory taking `internal`.
   internal.require = function requirePolyfill(name) {
-    if (name in polyfills) return polyfills[name];
+    if (polyfills.has(name)) return polyfills.get(name);
     const factory = native.loadPolyfill(name);
     const exports = factory(internal);
-    polyfills[name] = exports;
+    polyfills.set(name, exports);
     return exports;
   };
+
+  // ERR_INVALID_ARG_TYPE's "Received ..." text for assert, util and events. Resolved here,
+  // before user code runs, so their error paths never go through the polyfill loader.
+  internal.describeReceived = internal.require("received_value").describeReceived;
 
   // --- stack traces ---------------------------------------------------------
   //

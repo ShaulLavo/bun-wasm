@@ -26,7 +26,7 @@
 
   function describeReceived(value: unknown) {
     if (typeof value === "number" && Object.is(value, -0)) return "type number (-0)";
-    return internal.require("received_value").describeReceived(value, object => inspect(object, { depth: -1 }));
+    return internal.describeReceived(value, object => inspect(object, { depth: -1 }));
   }
 
   function invalidArgType(name: string, expected: string, value: unknown) {

@@ -36,7 +36,7 @@
   }
 
   function describeReceived(value: unknown) {
-    return internal.require("received_value").describeReceived(value, object => inspect(object, { depth: -1 }));
+    return internal.describeReceived(value, object => inspect(object, { depth: -1 }));
   }
 
   function invalidArgType(name: string, expected: string, value: unknown) {
