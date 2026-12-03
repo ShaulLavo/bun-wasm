@@ -285,15 +285,6 @@ Do not update the baseline to make an unexplained regression pass. If an
 intentional duplicate is necessary, review its source and the baseline change
 in the same PR.
 
-The assert/util strict TypeScript conversion migrates exactly one existing
-fingerprint, `559db8d4f8200ec1` to `432876565c1cd6b7`, with count 1 unchanged.
-Both identify the same 21-line error-formatting clone in the adapted implementations.
-The original JavaScript has 178 tokens; erased type annotations raise the typed
-scanner count to 196. The migration preserves the original runtime AST and token
-positions instead of extracting shared code. `scripts/runtime-assert-util.test.ts`
-pins that proof, and the typed-adapter copy probe still rejects new duplication.
-This remains a separate one-for-one format migration, not room for a different clone.
-
 The site's two pages are separate Remix 3 apps over different page models. Their
 root components are one recorded structural clone (`887d24fd0e8ffb40`, 15 lines):
 each subscribes to its own model's `change` event and lays out its own header and
@@ -307,16 +298,7 @@ programs from `web/`. That second install adds 1,247 bytes of JSX, mixin and `on
 code to the sandbox page (+1,364 bytes raw, +468 gzipped on the built `main.js`).
 The button works on both built pages in Chromium.
 
-Integrating the already-converted events module with typed util also migrates the
-existing 12-line events/util error-formatting clone from `33ad45a23a9c5c95` to
-`f35a9b37be0e8d3c`, with count 1 unchanged. The scanner reports 107 original
-JavaScript tokens and 109 TypeScript tokens, including the typed signature at the
-clone boundary. The entire describeReceived bodies remain byte-identical to
-original source `ac43127c85addabed7e0c2a4883247ae074e858c`; only parameter types
-were added. Each conversion alone separates the pair into different scanner
-formats; their integration restores the same pair in TypeScript. No implementation
-was copied or refactored for this correction. The current baseline has 13 entries
-with count 1 and a reviewed reason for each. The scan configuration and
+Each remaining baseline entry has count 1 and a reviewed one-line reason. The scan configuration and
 zero-new-clone limit stay unchanged. Both existing copy-rejection probes remain
 blocking.
 

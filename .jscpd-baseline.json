@@ -2,16 +2,12 @@
   "version": 1,
   "fingerprints": {
     "2b938f69a6954424": 1,
-    "432876565c1cd6b7": 1,
     "6485299ec919e0b2": 1,
-    "ac31b533f4367a57": 1,
-    "f35a9b37be0e8d3c": 1
+    "ac31b533f4367a57": 1
   },
   "reasons": {
     "2b938f69a6954424": "Upstream port: separate Bun CompressionStreamCoder deflate and inflate steps retain z_stream setup beside codec-specific member, flush, and error handling.",
-    "432876565c1cd6b7": "Plan D01: replace the copied local error-formatting adapters in assert, util and events with one internal factory while preserving each inspector and negative-zero policy.",
     "6485299ec919e0b2": "Generated upstream: vendor-node-streams.mjs emits Node v26.7.0 lib/internal/webstreams/adapters.js writable and duplex paths; edit the generator or upstream inputs, not this output.",
-    "ac31b533f4367a57": "Upstream ABI declarations: two required upstream import declarations have different symbols/signatures and already call one shared missing(BYTECODE); there is no second implementation to extract.",
-    "f35a9b37be0e8d3c": "Plan D01: replace the copied local describeReceived branches in events and util while keeping events inspect fallback and util depth -1 behavior."
+    "ac31b533f4367a57": "Upstream ABI declarations: two required upstream import declarations have different symbols/signatures and already call one shared missing(BYTECODE); there is no second implementation to extract."
   }
 }
