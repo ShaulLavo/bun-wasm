@@ -99,5 +99,7 @@ node "$root/scripts/src/engine-explicit-init.ts" quickjs "$out/engine.implicit.w
 bun "$root/scripts/wasm-name-sections.ts" strip "$out/engine.named.wasm" "$out/engine.wasm"
 wasm-tools validate "$out/engine.wasm"
 if [[ -n "$inputs" ]]; then
+  # The receipt lists its inputs before the build; the build's dep-info proves that list complete.
+  bun "$root/scripts/guest-engine-receipt.ts" coverage "$inputs" "$CARGO_TARGET_DIR"
   bun "$root/scripts/guest-engine-receipt.ts" write "$out/engine.wasm" "$inputs"
 fi

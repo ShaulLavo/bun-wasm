@@ -1,7 +1,7 @@
 import { programKindForBuild, type SupportedPairedEngine } from "../src/engine-kind.ts";
-import { existsSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { waffleNativeDirectory } from "./waffle-release-inputs";
 
 export const guestBuilds = {
@@ -146,7 +146,7 @@ export async function captureSourceManifest(options: SourceOptions, scope: "gues
   const source = { head: git(repository, "rev-parse", "HEAD"), tree: git(repository, "rev-parse", "HEAD^{tree}") };
   const repositoryPaths = scope === "guest"
     ? ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo", "env.sh", "package.json", "bun.lock", "crates", "third_party", "scripts", "patches", "jsc", "src/engine-kind.ts", "src/quickjs-program.ts", "web/src/native-direct-stream.ts", "web/src/dev-html-client.ts"]
-    : programRepositoryPaths(repository, scope, sharedGroup);
+    : scopedRepositoryPaths(scope, sharedGroup);
   const groups = [await committedGroup("repository", repository, repositoryPaths, "reject", path => scope === "core" && /^(crates\/bunwasm-(engine-quickjs|engine-jsc|jsc|engine-hermes|hermes)\/|third_party\/rquickjs)/.test(path))];
   const bun = join(repository, "vendor/bun");
   if (scope === "guest" || scope === "core") {
@@ -200,7 +200,12 @@ export async function captureSourceManifest(options: SourceOptions, scope: "gues
  */
 const GROUP_ADDRESS_SPACE_INPUTS = ["crates/bunwasm-cli/group-address-space.txt", "crates/bunwasm-cli/group_address_space.rs"];
 
-function scopedRepositoryPaths(scope: ProgramInputScope, sharedGroup: boolean): string[] {
+/**
+ * The committed paths a program receipt inventories. Each engine scope lists every file outside
+ * its own crates that its side compiles (`#[path]` and `include!` modules, build-script modules);
+ * `guest-engine-receipt.ts coverage` checks that list against the release build's dep-info.
+ */
+export function scopedRepositoryPaths(scope: ProgramInputScope, sharedGroup: boolean): string[] {
   const common = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo", "env.sh", "scripts/guest-source-manifest.ts", "scripts/rustc-cache.sh", "scripts/guest-build-receipt.ts", "scripts/guest-core-receipt.ts", "scripts/guest-engine-receipt.ts", "scripts/src/program-profile.ts", "src/engine-kind.ts",
     // Every core and side producer ships its module without the name section.
     "scripts/wasm-name-sections.ts",
@@ -210,112 +215,14 @@ function scopedRepositoryPaths(scope: ProgramInputScope, sharedGroup: boolean): 
   if (scope === "core") return common.concat(["crates", "third_party", "patches", "scripts/build-bun-core.sh", "scripts/quickjs-core-exports.txt", "scripts/src/engine-explicit-init.ts",
     "scripts/transpile-runtime.ts", "scripts/generate-bun-wrap.ts", "scripts/generate-node-path.ts", "scripts/generate-direct-stream.ts", "scripts/generate-dev-html-client.ts", "web/src/native-direct-stream.ts", "web/src/dev-html-client.ts", "jsc/wasi-jsc.cmake", "scripts/check-cmake-cache.cmake"]);
   const shared = ["engine.rs", "data.rs", "data/codec.rs", "ops.rs", "ops", "split_api.rs", "wasm/nested_frame.rs"].map(path => `crates/bunwasm-runtime/src/${path}`);
-  const program = ["driver.rs", "client.rs", "loader.rs", "program.rs", "natives.rs", "value_natives.rs", "transfer.rs", "transfer_fault.rs", "allocator.rs", "transport.rs", "side_modules.rs", "nested_bridge.rs", "nested_token.rs"].map(path => `crates/bunwasm-engine-quickjs/src/${path}`);
+  const program = ["driver.rs", "client.rs", "loader.rs", "program.rs", "natives.rs", "value_natives.rs", "transfer.rs", "transfer_fault.rs", "allocator.rs", "transport.rs", "side_modules.rs", "rejection_queue.rs", "runtime_js_measurement.rs", "nested_bridge.rs", "nested_token.rs"].map(path => `crates/bunwasm-engine-quickjs/src/${path}`);
   const owned = {
     quickjs: ["crates/bunwasm-engine-quickjs", "third_party/rquickjs", "third_party/rquickjs-sys"],
-    jsc: ["crates/bunwasm-engine-jsc", "crates/bunwasm-jsc", "jsc"],
+    jsc: ["crates/bunwasm-engine-jsc", "crates/bunwasm-jsc", "jsc", "crates/bunwasm-runtime/build/bun_version.rs", "crates/bunwasm-runtime/build/engine_pin.rs"],
   };
   const own = owned[scope];
   return common.concat(shared, program, own, [`scripts/build-engine-${scope}.sh`, "scripts/src/engine-explicit-init.ts", "scripts/src/engine-init.c", "scripts/src/group-errno-wraps.sh", "crates/bunwasm-engine-quickjs/group-errno.c",
     "scripts/src/transfer-fault.sh", "crates/bunwasm-engine-quickjs/build/transfer_fault.rs"]);
-}
-
-// What rustc reads beyond a crate's own files: `#[path]` (also through `cfg_attr`),
-// `include!`/`include_str!`/`include_bytes!` with a literal path, and `mod name;` files.
-const RUST_REFERENCE = /#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?path\s*=\s*"([^"]+)"|\b(include|include_str|include_bytes)!\s*\(\s*"([^"]+)"\s*\)|^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*;/gm;
-
-type RustReference = { readonly path: string; readonly rust: boolean; readonly imported?: boolean };
-
-// Imported Bun source, inventoried by the core scope's own "bun" group.
-const IMPORTED_BUN_SOURCE = "vendor/bun/src/";
-
-// A reference outside the committed tree is imported Bun source, or names a file that does not
-// exist (rustc would fail if that code were compiled, such as vendored benches we drop). A file
-// that exists but is not committed cannot be inventoried, so it is refused.
-function uncommittedReference(repository: string, file: string, target: string, path: string): RustReference[] {
-  if (path.startsWith(IMPORTED_BUN_SOURCE)) return [{ path, rust: false, imported: true }];
-  if (existsSync(join(repository, path))) throw new Error(`Rust source reference is not a committed file: ${file} -> ${target}`);
-  return [];
-}
-
-/** Committed blob text for each path at HEAD, read in one `git cat-file --batch`. */
-function headTexts(repository: string, paths: readonly string[]): Map<string, string> {
-  const result = Bun.spawnSync(["git", "-C", repository, "cat-file", "--batch"], { stdin: Buffer.from(paths.map(path => `HEAD:${path}\n`).join("")), env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
-  if (result.exitCode !== 0) throw new Error(`Guest source check failed: ${result.stderr.toString()}`);
-  const output = result.stdout;
-  const texts = new Map<string, string>();
-  let at = 0;
-  for (const path of paths) {
-    const header = output.subarray(at, output.indexOf(10, at)).toString();
-    const size = Number(/^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1] ?? Number.NaN);
-    if (!Number.isInteger(size)) throw new Error(`Rust source reference is not a committed file: ${path}`);
-    at += header.length + 1;
-    texts.set(path, output.subarray(at, at + size).toString());
-    at += size + 1;
-  }
-  return texts;
-}
-
-/** A referenced path relative to the repository; rustc resolves relative paths from the referencing file's directory. */
-function referencedPath(repository: string, file: string, target: string): string {
-  const absolute = posix.isAbsolute(target) ? posix.normalize(target) : undefined;
-  const root = posix.normalize(resolve(repository));
-  const path = absolute === undefined ? posix.normalize(posix.join(posix.dirname(file), target)) : posix.relative(root, absolute);
-  if (path.startsWith("../") || path === ".." || posix.isAbsolute(path)) throw new Error(`Rust source reference escapes the repository: ${file} -> ${target}`);
-  return path;
-}
-
-// `mod name;` without `#[path]` is name.rs or name/mod.rs, beside the file or under its stem.
-function moduleFiles(file: string, name: string, tree: ReadonlySet<string>): RustReference[] {
-  const directory = posix.dirname(file);
-  const stem = posix.join(directory, posix.basename(file, ".rs"));
-  const candidates = [directory, stem].flatMap(base => [posix.join(base, `${name}.rs`), posix.join(base, name, "mod.rs")]);
-  return candidates.filter(path => tree.has(path)).map(path => ({ path, rust: true }));
-}
-
-function rustReferences(repository: string, file: string, text: string, tree: ReadonlySet<string>): RustReference[] {
-  return Array.from(text.matchAll(RUST_REFERENCE)).flatMap(([, attribute, macro, included, module]): RustReference[] => {
-    if (module !== undefined) return moduleFiles(file, module, tree);
-    const path = referencedPath(repository, file, attribute ?? included!);
-    const rust = attribute !== undefined || macro === "include";
-    if (tree.has(path)) return [{ path, rust }];
-    return uncommittedReference(repository, file, attribute ?? included!, path);
-  });
-}
-
-/**
- * Adds every committed file the listed Rust sources reach outside the listed paths, following
- * the reached Rust files too, so a shared module compiled from elsewhere still changes the
- * receipt. Receipts are captured before a build, so Cargo dep-info is not available here.
- */
-function withRustIncludes(repository: string, paths: readonly string[]): { paths: string[]; imported: string[] } {
-  const tree = new Set(git(repository, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(Boolean));
-  const listed = new Set(git(repository, "ls-tree", "-r", "--name-only", "HEAD", "--", ...paths).split("\n").filter(Boolean));
-  const scanned = new Set(Array.from(listed).filter(path => path.endsWith(".rs")));
-  const added = new Set<string>();
-  const imported = new Set<string>();
-  const follow = (reference: RustReference): string[] => {
-    if (reference.imported) {
-      imported.add(reference.path);
-      return [];
-    }
-    if (!listed.has(reference.path)) added.add(reference.path);
-    if (!reference.rust || scanned.has(reference.path)) return [];
-    scanned.add(reference.path);
-    return [reference.path];
-  };
-  for (let wave = Array.from(scanned); wave.length > 0;) {
-    wave = Array.from(headTexts(repository, wave), ([file, text]) => rustReferences(repository, file, text, tree).flatMap(follow)).flat();
-  }
-  return { paths: paths.concat(Array.from(added).sort()), imported: Array.from(imported).sort() };
-}
-
-/** The repository paths a scoped program receipt inventories, including Rust sources its listed sources reach. */
-export function programRepositoryPaths(repository: string, scope: ProgramInputScope, sharedGroup: boolean): string[] {
-  const { paths, imported } = withRustIncludes(repository, scopedRepositoryPaths(scope, sharedGroup));
-  // Only the core scope inventories imported Bun source (its "bun" group).
-  if (scope !== "core" && imported.length > 0) throw new Error(`The ${scope} program reaches imported Bun source its receipt does not inventory: ${imported[0]}`);
-  return paths;
 }
 
 type HeaderRoot = "prebuild" | "sdk" | "sysroot";

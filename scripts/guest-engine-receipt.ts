@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { captureProgramInputs, engineEnvironment, parseProgramInputs, verifyProgramReceipt, writeProgramReceipt } from "./guest-core-receipt.ts";
 import { sourceOptions } from "./guest-source-manifest.ts";
 import { isSupportedPairedEngine } from "../src/engine-kind.ts";
+import { snapshotGroups, verifyEngineInputCoverage } from "./engine-input-coverage.ts";
 import { parseProgramProfile } from "./src/program-profile.ts";
 
 if (import.meta.main) {
@@ -21,5 +22,9 @@ if (import.meta.main) {
     const expected = parseProgramInputs(await Bun.file(snapshot).json());
     if (expected.scope === "core") throw new Error("Expected engine program inputs");
     verifyProgramReceipt(await Bun.file(path).bytes(), await Bun.file(`${path}.engine.json`).json(), expected);
-  } else throw new Error("Usage: guest-engine-receipt.ts inputs quickjs|jsc [shared-group] | environment quickjs|jsc [shared-group] | write SIDE SNAPSHOT | verify SIDE SNAPSHOT");
+  } else if (command === "coverage" && path && snapshot) {
+    const inputs = parseProgramInputs(await Bun.file(path).json());
+    if (inputs.scope === "core") throw new Error("Expected engine program inputs");
+    verifyEngineInputCoverage(root, snapshot, inputs.scope, snapshotGroups(inputs.content));
+  } else throw new Error("Usage: guest-engine-receipt.ts inputs quickjs|jsc [shared-group] | environment quickjs|jsc [shared-group] | write SIDE SNAPSHOT | verify SIDE SNAPSHOT | coverage SNAPSHOT CARGO_TARGET_DIR");
 }
