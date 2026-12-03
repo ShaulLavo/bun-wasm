@@ -184,6 +184,15 @@ function assertDeferredHandledSignal(worker: ObservedWorker): void {
   equal(evidence.handledBeforeLoopFinished, 0, "no mode0 dequeue before synchronous CPU work yields");
   equal(evidence.checkpointNonzero, 0, "mode4 is a non-dequeue fatal checkpoint");
 }
+/** A guest publishes its status before it finishes exiting, and a busy or signaled guest may
+ * never post its "exit" acknowledgement at all. Its own cleanup can still hold filesystem
+ * sections. A native stop inside one leaves a section Waffle never sees close, and
+ * runtime.dispose() waits for it forever. Revoke and drain first, as Waffle does. */
+async function quiesceGuestFilesystems(base: EngineInterruptionScope, children: readonly Child[], errors: unknown[]): Promise<void> {
+  for (const child of children) {
+    try { await base.quiesceFilesystem(child); } catch (error) { errors.push(error); }
+  }
+}
 async function scope(
   module: WebAssembly.Module,
   engine: Engine,
@@ -231,13 +240,7 @@ async function scope(
       context.final ??= captureContext(context.read);
       const children = Array.from(base.children.values());
       const errors: unknown[] = [];
-      // A guest publishes its status before it finishes exiting, and a busy or signaled guest
-      // may never post its "exit" acknowledgement at all. Its own cleanup can still hold
-      // filesystem sections. A native stop inside one leaves a section Waffle never sees close,
-      // and runtime.dispose() waits for it forever. Revoke and drain first, as Waffle does.
-      for (const child of children) {
-        try { await base.quiesceFilesystem(child); } catch (error) { errors.push(error); }
-      }
+      await quiesceGuestFilesystems(base, children, errors);
       for (const child of children) {
         try { guestWorkers.get(child.pid)?.forceTerminate(); } catch (error) { errors.push(error); }
       }
