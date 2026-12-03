@@ -3,7 +3,6 @@
   "batch": "10-storage",
   "path": "scripts/sandbox-storage-browser.test.ts",
   "inputs": [
-    "sandbox/tests/storage-document.ts",
     "scripts/storage-browser-evidence.ts",
     "sandbox/src/editor-pane.tsx",
     "sandbox/src/file-tree.tsx",

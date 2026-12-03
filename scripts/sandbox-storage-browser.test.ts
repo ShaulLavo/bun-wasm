@@ -1,10 +1,9 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chromium, firefox, webkit, type Browser } from "playwright";
 import { resolve, join } from "node:path";
-import { preservationScenario, quotaRefusalScenario, startFreshScenario, storageReportPath } from "../sandbox/tests/storage-browser";
+import { quotaRefusalScenario, startFreshScenario, storageReportPath } from "../sandbox/tests/storage-browser";
 import { verifySite } from "./browser-guest-site";
 import { session } from "../web/tests/playground.mjs";
-import { reportStorageFailure } from "./storage-failure-report";
 import { storageEvidence, type StorageLifetime, type StorageObservation } from "./storage-browser-evidence";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
@@ -22,7 +21,7 @@ afterEach(async () => {
   if (failures.length) throw new AggregateError(failures, "Storage evidence or cleanup failed");
 });
 
-async function siteCheck(name: string, run: (browser: Browser, url: string, observer?: StorageObservation) => Promise<void>, scenario = "preservation"): Promise<void> {
+async function siteCheck(name: string, run: (browser: Browser, url: string, observer?: StorageObservation) => Promise<void>, scenario: string): Promise<void> {
   const report = process.env.CI === "true" ? storageReportPath() : undefined;
   const lifetime = storageEvidence(report ? `${report.replace(/\.json$/, "")}-${name}-${scenario}-progress.jsonl` : undefined);
   lifetimes.push(lifetime);
@@ -61,14 +60,9 @@ async function checkedSite(name: string, run: (browser: Browser, url: string, ob
   await lifetime.step("producer.assert", () => expect(after).toEqual(before));
 }
 
-for (const name of browsers) test(`${name}: sandbox keeps active tabs and restores guest-created source after LRU eviction`, () => siteCheck(name, async (browser, url, observer) => {
-  try { await preservationScenario(browser, url, observer); }
-  catch (error) { await reportStorageFailure(name, error); }
-}), 420_000);
-
 for (const name of browsers) test(`${name}: Start fresh recovers a stored workspace that cannot be opened`, () => siteCheck(name, startFreshScenario, "start-fresh"), 420_000);
 
-test("chromium: full-origin preservation failure keeps idle source and pending editor text", async () => {
+test("chromium: a save the full origin refuses keeps pending editor text and offers Retry", async () => {
   if (!requested.includes("chromium")) return;
   await siteCheck("chromium", quotaRefusalScenario, "quota");
 }, 240_000);

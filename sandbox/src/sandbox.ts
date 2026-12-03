@@ -967,7 +967,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   readonly report = (error: unknown): void => {
     if (isStorageFull(error)) {
       this.failure = "storage";
-      this.storageError = `Browser storage could not be saved. Keep this page open and copy any unsaved text. No active project was removed. ${errorText(error)}`;
+      this.storageError = `Browser storage could not be saved. Keep this page open and copy any unsaved text. ${errorText(error)}`;
     }
     if (!this.server) {
       this.serverState = {

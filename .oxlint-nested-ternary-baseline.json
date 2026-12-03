@@ -478,9 +478,6 @@
     "scripts/storage-diagnostics-browser.test.ts": [
       "eab62d82cb659c78"
     ],
-    "scripts/storage-document-browser.test.ts": [
-      "a618b69dd09533b2"
-    ],
     "scripts/stream-polyfill-node-hooks.ts": [
       "1201084ad13e1338"
     ],

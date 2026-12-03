@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import { deferred, method, models, turn } from "../web/tests/ui-model-helpers";
+import { VfsError } from "waffle";
+import { method, models, turn } from "../web/tests/ui-model-helpers";
 
 const sources = { "package.json": JSON.stringify({ scripts: { dev: "vite", build: "vite build" } }), "src/App.tsx": "app" };
 
-const formatError = () => Object.assign(new Error("Incompatible IndexedDB filesystem format identity"), { name: "VfsError", code: "INVALID_VFS_FORMAT", vfs: "indexeddb" });
+const formatError = () => Object.assign(new Error("Workspace uses a storage format this Waffle no longer reads"), { name: "VfsError", code: "UNSUPPORTED_FORMAT" });
 
 /** A sandbox whose filesystem failed to open with `error`; by default the stored format is unreadable. */
-async function unreadableSandbox(answer: "deleted" | "busy" | "readable", error: Error = formatError()) {
+async function unreadableSandbox(answer: "deleted" | "busy", error: Error = formatError()) {
   const page = await models(undefined, sources);
   const fs = page.runtime.filesystem;
   Object.assign(fs, { state: { status: "failed", error }, mkdirp: async () => { throw error; } });
@@ -31,16 +32,13 @@ test("a workspace that cannot be opened offers Start fresh, which deletes only i
     expect(html).not.toContain(">Reset template</button>");
     await sandbox.startFresh();
     const name = `bun-wasm-sandbox-${sandbox.template}`;
-    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "close", `delete-unreadable ${name}`]);
+    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", `delete-unreadable ${name}`]);
     expect(page.boundary.location.reloads).toBe(1);
   } finally { await page.cleanup(); }
 });
 
-test("a workspace wrapped in MultiTabReleaseError for an incompatible format still offers Start fresh", async () => {
-  const wrapped = Object.assign(
-    new Error("Filesystem worker failed: MultiTabReleaseError: Incompatible IndexedDB filesystem format identity"),
-    { name: "MultiTabReleaseError" },
-  );
+test("an unreadable format found along the error's cause chain still offers Start fresh", async () => {
+  const wrapped = new Error("Filesystem worker failed", { cause: formatError() });
   const { page, sandbox } = await unreadableSandbox("deleted", wrapped);
   try {
     expect(sandbox.failure).toBe("storage");
@@ -63,17 +61,7 @@ test("a filesystem that failed for a reason a retry can fix keeps the workspace 
   } finally { await page.cleanup(); }
 });
 
-test("a stale Start fresh keeps a workspace another tab recovered and reloads onto it", async () => {
-  const { page, sandbox } = await unreadableSandbox("readable");
-  try {
-    await sandbox.startFresh();
-    const name = `bun-wasm-sandbox-${sandbox.template}`;
-    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "close", `delete-unreadable ${name}`]);
-    expect(page.boundary.location.reloads).toBe(1);
-  } finally { await page.cleanup(); }
-});
-
-test("Start fresh on a workspace another tab holds deletes nothing and asks to close that tab", async () => {
+test("Start fresh on an old database another tab holds open deletes nothing and asks to close that tab", async () => {
   const { page, sandbox } = await unreadableSandbox("busy");
   try {
     await sandbox.startFresh();
@@ -86,74 +74,6 @@ test("Start fresh on a workspace another tab holds deletes nothing and asks to c
     expect(page.boundary.location.reloads).toBe(1);
     expect(page.storageEvents.filter(event => event === "runtime")).toHaveLength(1);
   } finally { await page.cleanup(); }
-});
-
-test("persistent startup reclaims before runtime creation while engine loading proceeds", async () => {
-  const page = await models(undefined, sources);
-  const prepare = deferred<void>();
-  page.boundary.prepareStorage = () => prepare.promise;
-  const sandbox = new page.Sandbox("?mode=fast");
-  try {
-    sandbox.start();
-    await turn();
-    expect(page.storageEvents).toEqual(["open", "prepare"]);
-    expect(page.loads).toHaveLength(1);
-    expect(sandbox.editor).toBeUndefined();
-    prepare.resolve();
-    await turn();
-    expect(page.storageEvents).toEqual(["open", "prepare", "runtime"]);
-    method<() => void>(sandbox, "terminalOpened")();
-    await turn();
-    expect(page.storageEvents).toContain("initialize");
-    expect(page.runs[0]?.args).toEqual(["install"]);
-  } finally { prepare.resolve(); await page.cleanup(); }
-});
-
-test("source index open failure keeps startup in place and Retry constructs no premature runtime", async () => {
-  const page = await models(undefined, sources);
-  let opens = 0;
-  page.boundary.openStorage = async () => { if (++opens === 1) throw new Error("index opening failed"); };
-  const sandbox = new page.Sandbox("?mode=fast");
-  try {
-    sandbox.start();
-    await turn();
-    expect(sandbox.failure).toBe("storage");
-    expect(sandbox.editor).toBeUndefined();
-    expect(sandbox.status.text).toContain("workspace was kept");
-    expect(await page.renderSandbox(sandbox)).toContain(">Retry</button>");
-    sandbox.restart();
-    await turn();
-    expect(opens).toBe(2);
-    expect(page.storageEvents.filter(event => event === "runtime")).toHaveLength(1);
-    expect(page.boundary.location.reloads).toBe(0);
-    method<() => void>(sandbox, "terminalOpened")();
-  } finally { await page.cleanup(); }
-});
-
-test("storage Retry joins the engine download still running after index failure", async () => {
-  type Engine = Awaited<ReturnType<Awaited<ReturnType<typeof models>>["boundary"]["loadWasm"]>>;
-  const download = deferred<Engine>();
-  const page = await models(undefined, sources, () => download.promise);
-  let opens = 0;
-  page.boundary.openStorage = async () => { if (++opens === 1) throw new Error("index opening failed"); };
-  const sandbox = new page.Sandbox("?mode=fast");
-  try {
-    sandbox.start();
-    await turn();
-    expect(sandbox.failure).toBe("storage");
-    expect(page.loads).toHaveLength(1);
-    sandbox.restart();
-    await turn();
-    expect(page.loads).toHaveLength(1);
-    method<() => void>(sandbox, "terminalOpened")();
-    download.resolve({ module: new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])), size: 8, build: null });
-    await turn();
-    expect(page.runs[0]?.args).toEqual(["install"]);
-    page.runs[0]!.done.resolve({ code: 0 });
-    await turn();
-    expect(page.runs[1]?.args).toEqual(["run", "dev"]);
-    expect(sandbox.status.kind).not.toBe("error");
-  } finally { download.reject(new Error("test cleanup")); await page.cleanup(); }
 });
 
 async function failedStartupFixture() {
@@ -219,7 +139,7 @@ test("startup rejection cannot turn ownership loss into a storage retry", async 
   page.fixture.fs.mkdirp = async () => {
     page.fixture.fs.ownershipLost = true;
     page.fixture.fs.onOwnershipLost?.();
-    throw new Error("This workspace was opened in another tab. Reload to continue here.");
+    throw new Error("filesystem worker stopped");
   };
   const sandbox = new page.Sandbox("?mode=fast");
   try {
@@ -228,41 +148,28 @@ test("startup rejection cannot turn ownership loss into a storage retry", async 
     method<() => void>(sandbox, "terminalOpened")();
     await turn();
     expect(sandbox.failure).toBe("startup");
-    expect(sandbox.status.text).toContain("This workspace was opened in another tab");
+    expect(sandbox.status.text).toContain("no longer has the workspace open");
     expect(await page.renderSandbox(sandbox)).toContain(">Reload</button>");
     sandbox.restart();
     expect(page.boundary.location.reloads).toBe(1);
   } finally { await page.cleanup(); }
 });
 
-test("Start fresh releases presenceLock via Case B when failed-before-startup runtime.dispose rejects", async () => {
-  const { MemoryLockManager, acquireLockHandle, presenceLockName } = await import("../web/src/workspace-claims");
-  const locks = new MemoryLockManager();
-  const prevNavigator = globalThis.navigator;
-  const { page, sandbox } = await unreadableSandbox("busy");
-  Object.defineProperty(globalThis, "navigator", { value: { locks }, configurable: true });
+test("a workspace another tab owns stops startup with the busy message and Reload", async () => {
+  const page = await models(undefined, sources);
+  const busy = new VfsError("WORKSPACE_BUSY", "indexeddb", "Workspace is open in another tab");
+  page.fixture.fs.mkdirp = async () => { throw busy; };
+  Object.assign(page.fixture.fs, { state: { status: "failed", error: busy } });
+  const sandbox = new page.Sandbox("?mode=fast");
   try {
-    const wsName = `bun-wasm-sandbox-${sandbox.template}`;
-    // Simulate attachEnabled state holding presenceLock with a failed-before-startup worker that released its locks.
-    const sb = sandbox as unknown as Record<string, unknown>;
-    sb.attachEnabled = true;
-    sb.presenceLock = await acquireLockHandle(presenceLockName(wsName), { mode: "shared", locks });
-    const ws = sb.workspace as { getPartialWorkerIdentity: () => { workerClientId: string | null; peerAliveLock: string | null } };
-    ws.getPartialWorkerIdentity = () => ({ workerClientId: "dead-worker-client", peerAliveLock: "waffle:multitab:v1:peer-alive:dead" });
-    page.runtime.dispose = async () => {
-      page.storageEvents.push("dispose-reject");
-      throw new Error("MultiTabReleaseError: Incompatible IndexedDB filesystem format identity");
-    };
-    await sandbox.startFresh();
-    expect(page.boundary.location.reloads).toBe(0);
-    expect(sandbox.status.text).toContain("open in another tab");
-    expect(sb.presenceLock).toBeNull();
-    // Once the other tab releases its lock, a second Start fresh acquires presenceLock and reloads.
-    page.boundary.deleteResult = "deleted";
-    await sandbox.startFresh();
-    expect(page.boundary.location.reloads).toBe(1);
-  } finally {
-    Object.defineProperty(globalThis, "navigator", { value: prevNavigator, configurable: true });
-    await page.cleanup();
-  }
+    sandbox.start();
+    await turn();
+    method<() => void>(sandbox, "terminalOpened")();
+    await turn();
+    expect(sandbox.failure).toBe("startup");
+    expect(sandbox.unreadable).toBe(false);
+    expect(sandbox.status.text).toContain("This workspace is open in another tab. Close it there, then reload.");
+    expect(sandbox.serverState).toEqual({ state: "down", text: "workspace open in another tab · press Reload" });
+    expect(page.storageEvents).not.toContain("recover");
+  } finally { await page.cleanup(); }
 });

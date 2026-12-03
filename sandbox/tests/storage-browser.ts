@@ -8,7 +8,6 @@ import { workspaceName } from "../src/workspace-policy";
 import type { PreviewNavigation, Status } from "../src/sandbox";
 import { frameworks } from "../../scripts/goals-matrix/catalog";
 import { storageStep, type StorageObservation } from "../../scripts/storage-browser-evidence";
-import { assertPreviewDocumentPreserved } from "./storage-document";
 
 declare const sandbox: {
   runtime?: Runtime; fs: Runtime["filesystem"]; editor: Editor; term?: Terminal; started?: () => boolean;
@@ -16,7 +15,6 @@ declare const sandbox: {
   preview: () => PreviewNavigation | null; status: () => Status;
 };
 declare const storageReadiness: { candidate(selector: string): { checkpoint(): Promise<boolean> } | false };
-const APP = "/home/user/app";
 const STARTUP_MS = 180_000;
 const observedPages = new WeakSet<Page>();
 
@@ -148,117 +146,15 @@ async function edit(page: Page, path: string, text: string): Promise<void> {
   }, { path, text });
 }
 
+/** Waffle keeps a workspace named `name` in the IndexedDB database `waffle-diskfs-<name>`. */
+const storedWorkspace = (name: string) => `waffle-diskfs-${name}`;
+
 async function stored(page: Page, template: string): Promise<boolean> {
-  return page.evaluate(async name => (await indexedDB.databases()).some(database => database.name === name), workspaceName(template));
-}
-
-const guestWriter = `import { existsSync, mkdirSync, writeFileSync, unlinkSync } from "node:fs";
-if (!existsSync("/home/user/app/.config/written")) {
-  mkdirSync("/home/user/app/.config", { recursive: true });
-  mkdirSync("/home/user/app/build", { recursive: true });
-  mkdirSync("/home/user/app/dist", { recursive: true });
-  mkdirSync("/home/user/app/empty", { recursive: true });
-  writeFileSync("/home/user/app/.env", "USER_DOTFILE=kept");
-  writeFileSync("/home/user/app/.config/written", "guest data");
-  writeFileSync("/home/user/app/build/user.txt", "user build data");
-  writeFileSync("/home/user/app/dist/user.txt", "user dist data");
-  writeFileSync("/home/user/outside.bin", Buffer.from([0, 255, 128, 1]));
-  if (existsSync("/home/user/app/src/App.css")) unlinkSync("/home/user/app/src/App.css");
-}
-export default {};
-`;
-
-export async function preservationScenario(browser: Browser, base: string, observer?: StorageObservation): Promise<void> {
-  const acquired = observer ? await observer.acquire("context.create", () => browser.newContext(), context => context.close()) : undefined;
-  const context = acquired ? acquired.value : await browser.newContext();
-  const step = <T>(phase: string, operation: () => Promise<T>) => storageStep(observer, phase, operation);
-  const errors: string[] = [];
-  context.on("page", page => {
-    page.on("pageerror", error => { errors.push(error.message); });
-    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-  });
-  let checkpoint: StoragePreservationFailure["report"]["checkpoint"] = "setup";
-  try {
-    if (observer) await observer.observeContext(context);
-    const active = await step("hono.page.create", () => context.newPage());
-    const page = await step("preservation.page.create", () => context.newPage());
-    await openTemplate(active, base, "hono", observer);
-    if (observer) await step("routing.qualify-initial-hono", () => observer.qualifyRouting(["/"]));
-    const server = await step("hono.read-source", () => active.evaluate(async () => new TextDecoder().decode(await sandbox.fs.readFile("/home/user/app/server.ts"))));
-    observer?.event("assert", { phase: "hono.source-port" });
-    assert.match(server, /port: 5173/);
-    await step("hono.edit-port", () => edit(active, "server.ts", server.replace("port: 5173", "port: 5174")));
-    await restart(active, observer);
-    observer?.event("assert", { phase: "hono.preview-port" });
-    assert.match(await step("hono.preview-src", () => active.locator("#preview").getAttribute("src")) ?? "", /\/5174\//);
-    await step("hono.increment", () => active.frameLocator("#preview").locator("#increment:not([disabled])").click());
-    await openTemplate(page, base, "vanilla", observer);
-    if (observer) await step("routing.qualify-initial-vanilla", () => observer.qualifyRouting());
-    const original = await step("vanilla.read-source", () => page.evaluate(async () => new TextDecoder().decode(await sandbox.fs.readFile("/home/user/app/src/main.ts"))));
-    const main = original.replace('import "./App.css";\n', "").replace("Hello from vanilla TypeScript", "Storage source one");
-    await step("vanilla.edit-source", () => edit(page, "src/main.ts", main));
-    await step("vanilla.edit-config", () => edit(page, "vite.config.ts", guestWriter));
-    checkpoint = "vanilla-config-restart";
-    await restart(page, observer);
-    checkpoint = "preservation";
-    await step("vanilla.source-one", () => page.frameLocator("#preview").getByRole("heading", { name: "Storage source one", exact: true }).waitFor({ timeout: 30_000 }));
-    await step("vanilla.flush", () => page.evaluate(() => sandbox.fs.flush()));
-    checkpoint = "first-vite-react-startup";
-    await openTemplate(page, base, "vite-react", observer);
-    checkpoint = "first-vite-vue-startup";
-    await openTemplate(page, base, "vite-vue", observer);
-    checkpoint = "preservation";
-    observer?.event("assert", { phase: "preservation.eviction-and-active-tab" });
-    assert.equal(await step("vanilla.stored", () => stored(page, "vanilla")), false, "oldest eligible install was not evicted");
-    assert.equal(await step("vite-react.stored", () => stored(page, "vite-react")), true, "newest idle install was not retained");
-    assert.equal(await step("hono.stored", () => stored(page, "hono")), true, "active workspace was evicted");
-    assert.equal(await step("hono.server-state", () => active.locator("#server-dot").getAttribute("data-state")), "up", "active Hono server was stopped");
-    assert.equal(await step("hono.counter", () => active.frameLocator("#preview").locator("#count").textContent()), "1");
-    checkpoint = "first-vanilla-restoration";
-    await openTemplate(page, base, "vanilla", observer);
-    checkpoint = "preservation";
-    await step("vanilla.retained-tree", () => retainedUserTree(page));
-    const preview = page.frameLocator("#preview");
-    await step("vanilla.increment", () => preview.locator("button.counter").click());
-    await assertPreviewDocumentPreserved(page, async () => {
-      await step("vanilla.edit-hmr", () => edit(page, "src/main.ts", main.replace("Storage source one", "Storage source two")));
-      await step("vanilla.source-two", () => page.frameLocator("#preview").getByRole("heading", { name: "Storage source two", exact: true }).waitFor({ timeout: 30_000 }));
-    }, observer);
-    await step("vanilla.counter-after-hmr", () => preview.locator("button.counter", { hasText: "count is 1" }).waitFor());
-    await openTemplate(page, base, "vite-react", observer);
-    await openTemplate(page, base, "vite-vue", observer);
-    observer?.event("assert", { phase: "vanilla.repeated-eviction" });
-    assert.equal(await step("vanilla.stored-after-hmr", () => stored(page, "vanilla")), false, "edited restored source was not evicted again");
-    await openTemplate(page, base, "vanilla", observer);
-    await step("vanilla.restored-source-two", () => page.frameLocator("#preview").getByRole("heading", { name: "Storage source two", exact: true }).waitFor({ timeout: 30_000 }));
-    await step("vanilla.restored-tree-two", () => retainedUserTree(page));
-    await unsupportedData(page, base, observer);
-  } catch (error) {
-    observer?.event("preservation-error", { checkpoint, error: String(error), stack: error instanceof Error ? error.stack : undefined });
-    const pages = await Promise.all(context.pages().map((page, index) => step(`diagnostic.page-${index}`, () => diagnostic(page)))).catch(failure => {
-      if (!observer) throw failure;
-      observer.secondary("preservation.diagnostics", failure);
-      throw error;
-    });
-    const report = { checkpoint, error: String(error), errors, pages, routing: observer?.routingReport() };
-    observer?.event("preservation-report", report);
-    console.error(JSON.stringify(report, null, 2));
-    throw new StoragePreservationFailure(report, error);
-  } finally { await (acquired ? acquired.release() : context.close()); }
-}
-
-export class StoragePreservationFailure extends Error {
-  constructor(readonly report: {
-    checkpoint: "setup" | "vanilla-config-restart" | "first-vite-react-startup" | "first-vite-vue-startup" | "first-vanilla-restoration" | "preservation";
-    error: string; errors: readonly string[]; pages: readonly (StoragePageDiagnostic | string)[]; routing?: readonly object[];
-  }, cause: unknown) {
-    super(report.error, { cause });
-    this.name = "StoragePreservationFailure";
-  }
+  return storedName(page, storedWorkspace(workspaceName(template)));
 }
 
 interface StoragePageDiagnostic {
-  url: string; status: string | null | undefined; storage?: string | null;
+  url: string; status: string | null | undefined;
   terminal: string; frames: readonly { src: string; body?: string; documentUrl?: string; readyState?: string; acceptedDocument?: boolean }[];
   runtime: null | {
     filesystem: { status: string; error?: string }; started: boolean | null;
@@ -293,37 +189,11 @@ export async function diagnostic(page: Page): Promise<StoragePageDiagnostic | st
         readyState: current?.readyState, acceptedDocument: current !== null && api?.preview()?.loaded?.document === current };
     });
     const runtime = api ? { filesystem: api.fs ? { ...api.fs.state, error: api.fs.state.error?.message } : { status: "reopening" }, started: api.started?.() ?? null, editorPath: api.editor.path, pending: api.editor.hasPending } : null;
-    return { url: location.href, status: document.querySelector("#status")?.textContent, storage: document.querySelector("#storage-status")?.textContent, terminal, frames, runtime, starts };
+    return { url: location.href, status: document.querySelector("#status")?.textContent, terminal, frames, runtime, starts };
   }).catch(error => String(error));
 }
 
-async function retainedUserTree(page: Page): Promise<void> {
-  const result = await page.evaluate(async app => {
-    const text = async (path: string) => new TextDecoder().decode(await sandbox.fs.readFile(path));
-    return {
-      env: await text(`${app}/.env`), config: await text(`${app}/.config/written`),
-      build: await text(`${app}/build/user.txt`), dist: await text(`${app}/dist/user.txt`),
-      binary: Array.from(await sandbox.fs.readFile("/home/user/outside.bin") ?? []),
-      empty: (await sandbox.fs.lookup(`${app}/empty`))?.kind,
-      deleted: await sandbox.fs.lookup(`${app}/src/App.css`) === undefined,
-    };
-  }, APP);
-  assert.deepEqual(result, { env: "USER_DOTFILE=kept", config: "guest data", build: "user build data", dist: "user dist data", binary: [0, 255, 128, 1], empty: "dir", deleted: true });
-}
-
-async function unsupportedData(page: Page, base: string, observer?: StorageObservation): Promise<void> {
-  const code = 'import { symlinkSync } from "node:fs";\n' + guestWriter.replace("export default", 'if (!existsSync("/home/user/app/user-link")) symlinkSync("/home/user/app/.env", "/home/user/app/user-link");\nexport default');
-  await storageStep(observer, "symlink.edit-config", () => edit(page, "vite.config.ts", code));
-  await restart(page, observer);
-  await storageStep(observer, "symlink.flush", () => page.evaluate(() => sandbox.fs.flush()));
-  await openTemplate(page, base, "vite-react", observer);
-  await openTemplate(page, base, "vite-vue", observer);
-  observer?.event("assert", { phase: "symlink.preserved" });
-  assert.equal(await storageStep(observer, "symlink.stored", () => stored(page, "vanilla")), true, "unsupported user symlink was destroyed");
-  assert.match(await storageStep(observer, "symlink.status", () => page.locator("#storage-status").textContent()) ?? "", /symlink.*cannot be restored/i);
-}
-
-/** Waffle's fast mode stores each workspace in the IndexedDB database named after it. */
+/** The old format kept each workspace in the IndexedDB database named after it. */
 const PLAYGROUND_WORKSPACE = "bun-wasm-workspace";
 
 function seedUnreadableDatabase(name: string): Promise<void> {
@@ -348,8 +218,8 @@ function seedUnreadableDatabase(name: string): Promise<void> {
 }
 
 /**
- * Seeds stored workspaces this Waffle cannot read: the database layout it expects, with a format
- * identity it does not know, as a workspace saved by another format would have.
+ * Seeds workspaces in the old format: a database named after the workspace with metadata, journal
+ * and data stores. Waffle reports UNSUPPORTED_FORMAT for one and never opens it.
  */
 async function seedUnreadable(page: Page, names: readonly string[]): Promise<void> {
   for (const name of names) await page.evaluate(seedUnreadableDatabase, name);
@@ -384,12 +254,14 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     assert.equal(await page.locator("#server-dot").getAttribute("data-state"), "down", "preview dot stayed active after unreadable storage failure");
     assert.match(await page.locator("#preview-url").textContent() ?? "", /unreadable|start fresh/i, "preview bar stayed stuck on starting dev server after unreadable storage failure");
     assert.equal(await page.locator("#reset").count(), 0, "Reset template is replaced while the workspace cannot be opened");
-    // Another tab that has the workspace open holds Waffle's writer lock for it, so Start fresh
+    // Another tab that still has the old database open blocks its deletion, so Start fresh
     // deletes nothing and says so.
     const other = await step("start-fresh.other.create", () => context.newPage());
     await step("start-fresh.other.origin", () => other.goto(new URL("engine-builds.json", base).href));
-    await step("start-fresh.other.hold", () => other.evaluate(name => new Promise<void>(held => {
-      void navigator.locks.request(`bun-wasm:filesystem:indexeddb:${name}`, () => { held(); return new Promise<void>(() => {}); });
+    await step("start-fresh.other.hold", () => other.evaluate(name => new Promise<void>((held, failed) => {
+      const request = indexedDB.open(name);
+      request.onsuccess = () => { Reflect.set(globalThis, "heldDatabase", request.result); held(); };
+      request.onerror = () => failed(request.error);
     }), sandboxWorkspace));
     await step("start-fresh.busy.click", () => page.locator("#start-fresh").click());
     await step("start-fresh.busy.reported", () => page.locator("#status", { hasText: "open in another tab" }).waitFor({ timeout: STARTUP_MS }));
@@ -401,7 +273,8 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     await ready(page, "vanilla", Date.now() + STARTUP_MS, observer);
     observer?.event("assert", { phase: "start-fresh.sandbox.recovered" });
     assert.equal(await page.locator("#start-fresh").count(), 0);
-    assert.equal(await storedName(page, sandboxWorkspace), true, "the fresh workspace was not saved");
+    assert.equal(await storedName(page, sandboxWorkspace), false, "Start fresh kept the old database");
+    assert.equal(await storedName(page, storedWorkspace(sandboxWorkspace)), true, "the fresh workspace was not saved");
 
     await step("start-fresh.playground.navigate", () => page.goto(new URL("../", base).href));
     await step("start-fresh.playground.offered", () => page.locator("#start-fresh").waitFor({ timeout: STARTUP_MS }));
@@ -419,6 +292,7 @@ export async function startFreshScenario(browser: Browser, base: string, observe
   } finally { await (acquired ? acquired.release() : context.close()); }
 }
 
+/** A save refused by a full origin keeps the editor's text pending and offers Retry. */
 export async function quotaRefusalScenario(browser: Browser, base: string): Promise<void> {
   const context = await browser.newContext();
   traceStorage(context);
@@ -460,10 +334,9 @@ export async function quotaRefusalScenario(browser: Browser, base: string): Prom
     assert.equal(result.state.kind, "error");
     assert.match(result.text, /Unsaved after quota/);
     assert.equal(page.url(), beforeUrl, "storage failure navigated away");
-    assert.equal(await stored(page, "hono"), true, "failed snapshot preservation deleted the idle workspace");
-    assert.equal(await stored(page, "vanilla"), true, "active workspace was removed");
+    assert.equal(await stored(page, "hono"), true, "a failed save removed another template's workspace");
+    assert.equal(await stored(page, "vanilla"), true, "a failed save removed the open workspace");
     assert.match(await page.locator("#status").textContent() ?? "", /Keep this page open/);
-    assert.match(await page.locator("#storage-status").textContent() ?? "", /installs were kept/);
     assert.equal(await page.locator("#restart").textContent(), "Retry");
     evidence.passed = true;
   } catch (error) {
@@ -498,38 +371,6 @@ async function refusedControlWrite(page: Page, name: string): Promise<string> {
     transaction.onabort = () => resolve(transaction.error?.name ?? "aborted");
     transaction.onerror = () => {};
   }), name);
-}
-
-export interface StorageRun {
-  readonly template: string;
-  readonly elapsedMs: number;
-  readonly status: string;
-  readonly error?: string;
-  readonly storage: StorageEstimate & { readonly databases: readonly (string | undefined)[] };
-  readonly eviction: unknown;
-  readonly runtime: unknown;
-  readonly diagnostic?: unknown;
-}
-
-export async function accumulation(context: BrowserContext, base: string, templates: readonly string[]): Promise<StorageRun[]> {
-  traceStorage(context);
-  const page = await context.newPage();
-  const rows: StorageRun[] = [];
-  try {
-    for (const template of templates) {
-      const started = performance.now();
-      let error: string | undefined;
-      try { await openTemplate(page, base, template); } catch (failure) { error = String(failure); }
-      const status = await page.locator("#status").textContent() ?? "";
-      const storage = await page.evaluate(async () => ({ ...await navigator.storage.estimate(), databases: (await indexedDB.databases()).map(database => database.name) }));
-      const eviction = await page.evaluate(() => performance.getEntriesByName("bunwasm:storage-reclaim").map(entry => entry.toJSON()));
-      const runtime = await page.evaluate(() => typeof sandbox === "undefined" ? null : { filesystem: sandbox.fs ? { ...sandbox.fs.state, error: sandbox.fs.state.error?.message } : { status: "reopening" }, started: sandbox.started?.() ?? null, editorPath: sandbox.editor.path, pending: sandbox.editor.hasPending });
-      const details = error ? await diagnostic(page) : undefined;
-      rows.push({ template, elapsedMs: Math.round(performance.now() - started), status, error, storage, eviction, runtime, diagnostic: details });
-      if (error) break;
-    }
-  } finally { await page.close(); }
-  return rows;
 }
 
 function traceStorage(context: BrowserContext): void {
