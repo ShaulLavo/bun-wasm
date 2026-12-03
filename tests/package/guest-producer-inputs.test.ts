@@ -740,7 +740,11 @@ describe("engine input coverage", () => {
   const depInfo = (target: string, paths: readonly string[]) => `${target}/wasm32-wasip1/release/libbunwasm_engine_jsc.a: `
     + paths.map(path => (path.startsWith("/") ? path : `${repository}/crates/bunwasm-jsc/../../${path}`).replaceAll(" ", "\\ ")).concat([`${target}/wasm32-wasip1/release/build/bunwasm-jsc/out/generated.rs`, "/opt/jsc/lib/libJavaScriptCore.a"]).join(" ") + "\n";
   const compiled = ["crates/bunwasm-engine-jsc/src/lib.rs", "crates/bunwasm-jsc/build.rs", "jsc/common.sh", "vendor/bun/package.json"].concat(JSC_SHARED_INPUTS);
-  const prerequisites = (paths: readonly string[]) => depInfoRules(depInfo(join(repository, "private-target"), paths))[0].prerequisites;
+  const prerequisites = (paths: readonly string[]) => {
+    const [rule] = depInfoRules(depInfo(join(repository, "private-target"), paths));
+    if (rule === undefined) throw new Error("dep-info fixture produced no rule");
+    return rule.prerequisites;
+  };
 
   // Runs the check against a target directory whose side dep-info is `text`, or absent when undefined.
   async function verify(text: string | undefined | ((target: string) => string)) {
