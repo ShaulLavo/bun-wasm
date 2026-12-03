@@ -868,6 +868,7 @@ mod tests {
                     "version": "1.9.5",
                     "peerDependencies": { "acorn": "^8" },
                     "devDependencies": {
+                        "@babel/core": "^7.15.0",
                         "test262": "https://github.com/tc39/test262#47ab262658cd97ae35c9a537808cac18fa4ab567"
                     },
                     "dist": {
@@ -890,7 +891,9 @@ mod tests {
         installed["versions"]["1.9.5"]["dependencies"] =
             installed["versions"]["1.9.5"]["devDependencies"].clone();
         let raw_installed = serde_json::to_vec(&installed).unwrap();
-        assert!(adapt_packument_with_secrets("acorn-import-attributes", &raw_installed, &[]).is_err());
+        assert!(
+            adapt_packument_with_secrets("acorn-import-attributes", &raw_installed, &[]).is_err()
+        );
     }
 
     #[test]
