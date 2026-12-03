@@ -2162,6 +2162,25 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget)
   }
 }
 
+// acorn-import-attributes 1.9.2+ (a nitropack dependency) pins test262 to a Git commit
+// in devDependencies. Registry installs never read them, so newer releases stay eligible.
+async function devDependencyGitUrlsKeepReleasesEligible(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-dev-url-"));
+  const registry = await createRegistry([
+    packageFixture("dev-git-url", "1.0.0"),
+    packageFixture("dev-git-url", "1.1.0", { devDependencies: { test262: "https://github.com/tc39/test262#47ab262658cd97ae35c9a537808cac18fa4ab567" } }),
+    packageFixture("uses-dev-git-url", "1.0.0", { dependencies: { "dev-git-url": "^1.1.0" } }),
+  ]);
+  try {
+    writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "conformance-dev-url", dependencies: { "uses-dev-git-url": "1.0.0" } }));
+    await runPm(target, directory, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(readVersion(join(directory, "node_modules/dev-git-url/package.json")), "1.1.0");
+  } finally {
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 for (const target of installFixtureTargets()) {
   test(`workspace $pkg overrides, catalogs, and isolated linker replay (${target.engine})`, () => workspaceIsolatedOverridesAndCatalogs(target), 120_000);
   test(`.npmrc scoped auth, 302 release tarballs, file:, and npm: aliases (${target.engine})`, () => npmrcRedirectAliasesAndLocalFiles(target), 120_000);
@@ -2172,4 +2191,5 @@ for (const target of installFixtureTargets()) {
   test(`default native launcher runs root postinstall and honors --ignore-scripts (${target.engine})`, () => defaultNativeLauncherRootPostinstall(target), 120_000);
   test(`CLI routing (-- install, --conditions) and upstream platform-mismatch parity (${target.engine})`, () => cliRoutingAndUpstreamPlatformParity(target), 240_000);
   test(`bun x active leases, transitive refresh, and cache rm coordination (${target.engine})`, () => bunxActiveLeaseAndTransitiveRefresh(target), 240_000);
+  test(`devDependency Git URLs keep registry releases resolvable (${target.engine})`, () => devDependencyGitUrlsKeepReleasesEligible(target), 120_000);
 }
