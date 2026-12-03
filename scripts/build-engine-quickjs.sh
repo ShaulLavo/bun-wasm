@@ -65,8 +65,14 @@ else
 fi
 sysroot=$("$RUSTC" --print sysroot)
 "$GUEST_CARGO" fetch --locked --offline --manifest-path "$sysroot/lib/rustlib/src/rust/library/Cargo.toml" --target wasm32-wasip1
-"$GUEST_CARGO" build --locked --offline -Zbuild-std=std,panic_abort --release --target wasm32-wasip1 \
+# Dep-info paths are relative to the repository root, whatever Cargo configuration says.
+CARGO_BUILD_DEP_INFO_BASEDIR="$root" "$GUEST_CARGO" build --locked --offline -Zbuild-std=std,panic_abort --release --target wasm32-wasip1 \
   -j "${CARGO_BUILD_JOBS:-4}" -p bunwasm-engine-quickjs
+if [[ -n "$inputs" ]]; then
+  # The receipt lists its inputs before the build; the archive's dep-info proves that list complete.
+  # It runs before the side exists, so a failure leaves no unreceipted side to block a retry.
+  bun "$root/scripts/guest-engine-receipt.ts" coverage "$inputs" "$CARGO_TARGET_DIR"
+fi
 "$CC_wasm32_wasip1" --target=wasm32-wasip1 --sysroot="$BUN_WASM_SYSROOT" -fPIC "${init_profile[@]}" -O2 -fno-builtin-malloc -fno-builtin-free \
   -DENGINE_CTOR_VALUE=quickjs_ctor_value -c "$root/scripts/src/engine-init.c" -o "$out/engine-init.o"
 archive="$CARGO_TARGET_DIR/wasm32-wasip1/release/libbunwasm_engine_quickjs.a"

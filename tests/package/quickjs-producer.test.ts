@@ -35,6 +35,11 @@ case "$1" in
     printf 'cargo %s\\n' "$*" >> "$TRACE"
     [ -f "$PREPARED" ] || { printf 'missing cold std dependency\\n' >&2; exit 101; }
     printf 'flags %s|%s\\n' "$CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS" "$CFLAGS_wasm32_wasip1" >> "$TRACE"
+    # Dep-info as Cargo writes it under CARGO_BUILD_DEP_INFO_BASEDIR: the side's crate root, relative.
+    release="$CARGO_TARGET_DIR/wasm32-wasip1/release"
+    mkdir -p "$release"
+    printf captured > "$release/libbunwasm_engine_quickjs.a"
+    printf '%s: %s\\n' "$release/libbunwasm_engine_quickjs.a" "crates/bunwasm-engine-quickjs/src/lib.rs" > "$release/libbunwasm_engine_quickjs.d"
     exit 0;;
 esac
 printf '%s %s\\n' "\${0##*/}" "$*" >> "$TRACE"
@@ -49,7 +54,8 @@ cp private/quickjs.wasm "$4"
 `);
     const validator = await readFile(join(bin, "wasm-tools"), "utf8");
     await executable(join(bin, "wasm-tools"), 'printf "wasm-tools %s\\n" "$*" >> "$TRACE"\n' + validator.replace(/^#![^\n]*\n/, ""));
-    fixtureGit(root, "add", "scripts", "env.sh");
+    await writeFile(join(root, "crates/bunwasm-engine-quickjs/src/lib.rs"), "QuickJS crate root fixture\n");
+    fixtureGit(root, "add", "scripts", "env.sh", "crates");
     fixtureGit(root, "commit", "-m", "captured QuickJS producer with real receipt CLIs");
     const output = join(root, "private/out");
     const result = Bun.spawnSync(["bash", join(root, "scripts/build-engine-quickjs.sh")], {

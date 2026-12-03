@@ -1,11 +1,12 @@
-import { expect } from "bun:test";
+import { describe, expect } from "bun:test";
 import { test } from "./hang-cap.ts";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { prepareGuestBuildInputs, verifyGuestBuildReceipt, writeGuestBuildReceipt } from "../../scripts/guest-build-receipt.ts";
-import { hash } from "../../scripts/guest-source-manifest.ts";
+import { hash, scopedRepositoryPaths } from "../../scripts/guest-source-manifest.ts";
 import { captureProgramInputs, parseProgramReceipt, record } from "../../scripts/guest-core-receipt.ts";
+import { depInfoRules, uncoveredInputs, verifyEngineInputCoverage } from "../../scripts/guest-engine-receipt.ts";
 import { fixtureGit, receiptCli, withCliReceiptFixture, withReceiptFixture } from "./guest-receipt-fixture.ts";
 import { quickjsPair } from "./quickjs-plan-fixture.ts";
 import { appendCustomSection, ENGINE_SECTION, programKind } from "../../src/engine-kind.ts";
@@ -327,6 +328,7 @@ async function quickjsWrapperFixture(fixture: Parameters<typeof receiptCli>[0], 
   await mkdir(join(root, "crates/bunwasm-engine-jsc/src"), { recursive: true });
   await writeFile(join(root, "crates/bunwasm-engine-jsc/src/vm.rs"), "JSC source fixture\n");
   await writeFile(join(root, "crates/bunwasm-engine-quickjs/src/vm.rs"), "QuickJS source fixture\n");
+  for (const engine of ["jsc", "quickjs"]) await writeFile(join(root, `crates/bunwasm-engine-${engine}/src/lib.rs`), "crate root fixture\n");
   await executable(join(root, "fake-tool"), `
 if [ "$1" = --version ]; then echo 'fixture tool 1'; exit 0; fi
 if [ "$1" = tree ]; then echo 'bunwasm-cli v0.0.0'; exit 0; fi
@@ -341,8 +343,11 @@ if [ "$1" = build ]; then
   output="$CARGO_TARGET_DIR/wasm32-wasip1/release"
   mkdir -p "$output"
   cp private/common-core.wasm "$output/bun.wasm"
-  printf captured > "$output/libbunwasm_engine_quickjs.a"
-  printf captured > "$output/libbunwasm_engine_jsc.a"
+  for engine in quickjs jsc; do
+    printf captured > "$output/libbunwasm_engine_$engine.a"
+    # Dep-info as Cargo writes it: the side's crate root, a committed module and a generated file.
+    printf '%s: %s %s %s %s\\n' "$output/libbunwasm_engine_$engine.a" "crates/bunwasm-engine-$engine/src/lib.rs" "$PWD/crates/bunwasm-engine-$engine/src/vm.rs" "$output/build/generated.rs" "\${FIXTURE_EXTRA_DEP_INFO:-}" > "$output/libbunwasm_engine_$engine.d"
+  done
   exit 0
 fi
 case "\${0##*/}" in
@@ -422,6 +427,24 @@ async function finalFiles(paths: { core: string; quickjs: string; jsc: string })
   const files = [paths.core, `${paths.core}.core.json`, paths.quickjs, `${paths.quickjs}.engine.json`, paths.jsc, `${paths.jsc}.engine.json`];
   return Promise.all(files.map(async path => ({ path, bytes: await Bun.file(path).exists() ? hash(await readFile(path)) : null })));
 }
+
+test("an engine wrapper writes no receipt when its build read a file the receipt does not list", async () => {
+  await withCliReceiptFixture(async fixture => {
+    const recipe = await quickjsWrapperFixture(fixture, 0);
+    succeeded(recipe.run("core"));
+    // Like an ignored `mod generated;` beside a listed module: compiled, never committed.
+    fixture.env.FIXTURE_EXTRA_DEP_INFO = join(fixture.root, "crates/bunwasm-engine-quickjs/src/generated.rs");
+    const result = recipe.run("jsc");
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain("The jsc receipt does not inventory files its release build read; add them to scopedRepositoryPaths in scripts/guest-source-manifest.ts: crates/bunwasm-engine-quickjs/src/generated.rs");
+    expect(await Bun.file(`${recipe.paths.jsc}.engine.json`).exists()).toBe(false);
+    // The check runs before the side exists, so nothing unreceipted blocks a retry in the same directory.
+    expect(await Bun.file(recipe.paths.jsc).exists()).toBe(false);
+    delete fixture.env.FIXTURE_EXTRA_DEP_INFO;
+    succeeded(recipe.run("jsc"));
+    expect(await Bun.file(`${recipe.paths.jsc}.engine.json`).exists()).toBe(true);
+  });
+});
 
 test("direct common-core producer reuses the same origin once for both engine wrappers", async () => {
   await withCliReceiptFixture(async fixture => {
@@ -654,5 +677,125 @@ test("TLS source drift changes the core inputs without invalidating separate eng
     expect(after[0]?.contentSha256).not.toBe(before[0]?.contentSha256);
     expect(after[1]).toEqual(before[1]);
     expect(after[2]).toEqual(before[2]);
+  });
+});
+
+async function commitFiles(root: string, files: Record<string, string>, message: string) {
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  fixtureGit(root, "add", "-f", ...Object.keys(files));
+  fixtureGit(root, "commit", "-m", message);
+}
+
+// Files outside the JSC crates that the JSC side's release build compiles.
+const JSC_SHARED_INPUTS = ["crates/bunwasm-runtime/build/bun_version.rs", "crates/bunwasm-runtime/build/engine_pin.rs",
+  "crates/bunwasm-engine-quickjs/src/rejection_queue.rs", "crates/bunwasm-engine-quickjs/src/runtime_js_measurement.rs", "crates/bunwasm-engine-quickjs/src/side_modules.rs"];
+
+test("each listed file the JSC side compiles from another crate changes the JSC inputs", async () => {
+  await withReceiptFixture(async options => {
+    const root = options.repository;
+    await commitFiles(root, Object.fromEntries(JSC_SHARED_INPUTS.map(path => [path, `// ${path}\n`])), "shared JSC inputs");
+    const jsc = () => captureProgramInputs({ ...options, build: "jsc" }, "jsc");
+    let previous = (await jsc()).contentSha256;
+    for (const path of JSC_SHARED_INPUTS) {
+      await committedDelta(root, path);
+      const current = (await jsc()).contentSha256;
+      expect(current, path).not.toBe(previous);
+      previous = current;
+    }
+  });
+});
+
+// A crate's tests can read repository fixtures; release receipts inventory only what release builds compile.
+test("a test fixture an engine crate's tests read changes neither the core nor the engine inputs", async () => {
+  await withReceiptFixture(async options => {
+    const root = options.repository;
+    const fixture = "tests/fixtures/json-private-stack/index.ts";
+    await commitFiles(root, {
+      "crates/bunwasm-engine-quickjs/src/vm.rs": `#[cfg(test)]\nmod tests {\n    const SOURCE: &str = include_str!("../../../${fixture}");\n}\n`,
+      [fixture]: "export const stack = 1;\n",
+    }, "engine test fixture");
+    const capture = () => Promise.all([
+      captureProgramInputs(options, "core", { features: ["engine-split"] }),
+      captureProgramInputs({ ...options, build: "quickjs" }, "quickjs"),
+      captureProgramInputs({ ...options, build: "jsc" }, "jsc"),
+    ]);
+    const before = await capture();
+    await committedDelta(root, fixture);
+    expect((await capture()).map(inputs => inputs.contentSha256)).toEqual(before.map(inputs => inputs.contentSha256));
+  });
+});
+
+describe("engine input coverage", () => {
+  const repository = resolve(import.meta.dir, "../..");
+  // Groups as the JSC receipt inventories them: committed files under its listed paths, and Bun's version file.
+  const groups = (paths: readonly string[]) => [
+    { name: "repository", files: fixtureGit(repository, "ls-tree", "-r", "--name-only", "HEAD", "--", ...paths).split("\n").filter(Boolean).map(path => ({ path })) },
+    { name: "bun-version", files: [{ path: "package.json" }] },
+  ];
+  const listed = groups(scopedRepositoryPaths("jsc", false));
+  // The shape Cargo writes for the side archive: unnormalized paths, generated and outside inputs.
+  const depInfo = (target: string, paths: readonly string[]) => `${target}/wasm32-wasip1/release/libbunwasm_engine_jsc.a: `
+    + paths.map(path => (path.startsWith("/") ? path : `${repository}/crates/bunwasm-jsc/../../${path}`).replaceAll(" ", "\\ ")).concat([`${target}/wasm32-wasip1/release/build/bunwasm-jsc/out/generated.rs`, "/opt/jsc/lib/libJavaScriptCore.a"]).join(" ") + "\n";
+  const compiled = ["crates/bunwasm-engine-jsc/src/lib.rs", "crates/bunwasm-jsc/build.rs", "jsc/common.sh", "vendor/bun/package.json"].concat(JSC_SHARED_INPUTS);
+  const prerequisites = (paths: readonly string[]) => {
+    const [rule] = depInfoRules(depInfo(join(repository, "private-target"), paths));
+    if (rule === undefined) throw new Error("dep-info fixture produced no rule");
+    return rule.prerequisites;
+  };
+
+  // Runs the check against a target directory whose side dep-info is `text`, or absent when undefined.
+  async function verify(text: string | undefined | ((target: string) => string)) {
+    const target = await mkdtemp(join(tmpdir(), "engine-input-coverage-"));
+    try {
+      await mkdir(join(target, "wasm32-wasip1/release"), { recursive: true });
+      const content = typeof text === "function" ? text(target) : text;
+      if (content !== undefined) await writeFile(join(target, "wasm32-wasip1/release/libbunwasm_engine_jsc.d"), content);
+      verifyEngineInputCoverage(repository, target, "jsc", listed);
+    } finally {
+      await rm(target, { recursive: true, force: true });
+    }
+  }
+
+  test("covers every compiled repository file of the listed JSC inputs", async () => {
+    expect(uncoveredInputs(repository, "private-target", prerequisites(compiled), listed)).toEqual([]);
+    await verify(target => depInfo(target, compiled));
+  });
+
+  for (const removed of JSC_SHARED_INPUTS) test(`fails when ${removed} is removed from the JSC list`, () => {
+    const paths = scopedRepositoryPaths("jsc", false).filter(path => path !== removed);
+    expect(uncoveredInputs(repository, "private-target", prerequisites(compiled), groups(paths))).toEqual([removed]);
+  });
+
+  test("fails for a compiled file that is not committed, such as an ignored generated module", async () => {
+    const generated = "crates/bunwasm-engine-jsc/src/generated module.rs";
+    await expect(verify(target => depInfo(target, compiled.concat([generated]))))
+      .rejects.toThrow(`The jsc receipt does not inventory files its release build read; add them to scopedRepositoryPaths in scripts/guest-source-manifest.ts: ${generated}`);
+  });
+
+  test("resolves relative paths against the repository root, so the base cannot hide a file", async () => {
+    const generated = "crates/bunwasm-engine-jsc/src/generated.rs";
+    // Cargo writes paths relative to CARGO_BUILD_DEP_INFO_BASEDIR, which the build pins to the root.
+    expect(uncoveredInputs(repository, "private-target", [generated, "./crates/../crates/bunwasm-engine-jsc/src/lib.rs"], listed)).toEqual([generated]);
+    await expect(verify(target => `${target}/wasm32-wasip1/release/libbunwasm_engine_jsc.a: crates/bunwasm-engine-jsc/src/lib.rs ${generated}\n`))
+      .rejects.toThrow(`scripts/guest-source-manifest.ts: ${generated}`);
+    // The archive target written relative to the base and an input written absolute name the same files.
+    await expect(verify(target => `${relative(repository, target)}/wasm32-wasip1/release/libbunwasm_engine_jsc.a: crates/bunwasm-engine-jsc/src/lib.rs ${repository}/${generated}\n`))
+      .rejects.toThrow(`scripts/guest-source-manifest.ts: ${generated}`);
+  });
+
+  test("fails when the side has no dep-info", async () => {
+    await expect(verify(undefined)).rejects.toThrow("The jsc side dep-info has no rule for its archive");
+  });
+
+  test("fails when the side's dep-info is empty", async () => {
+    await expect(verify("")).rejects.toThrow("The jsc side dep-info has no rule for its archive");
+  });
+
+  test("fails when the side's dep-info lists no repository inputs", async () => {
+    await expect(verify(target => `${target}/wasm32-wasip1/release/libbunwasm_engine_jsc.a: ${target}/wasm32-wasip1/release/build/out/generated.rs /opt/jsc/lib/libJavaScriptCore.a\n`))
+      .rejects.toThrow("The jsc side dep-info does not list its crate root");
   });
 });

@@ -95,12 +95,7 @@ async function bootstrapBun(request: RunRequest, host: BunExecutorHost & Runtime
   const executor = createBunExecutor(launched, host, undefined, undefined, early);
   try {
     control.attach(request.runtimeProcess);
-    await bootstrap(launched, { ...executor, setup(context) {
-      context.fs.preopen = () => 1;
-      context.fs.retain = () => {};
-      context.fs.release = () => {};
-      executor.setup?.(context);
-    } }, host);
+    await bootstrap(launched, { ...executor, setup: context => setupLocalFilesystem(context, executor) }, host);
   } finally { await bridge?.dispose(); }
 }
 /** Like run(), but hands the caller the process's shared signal words before the guest starts. */
@@ -415,12 +410,7 @@ for (const kind of ["exited", "signaled"] as const) test(`every process import c
   try {
     control.attach(request.runtimeProcess);
     await bootstrap(request, { ...executor,
-      setup(context) {
-        context.fs.preopen = () => 1;
-        context.fs.retain = () => {};
-        context.fs.release = () => {};
-        executor.setup?.(context);
-      },
+      setup: context => setupLocalFilesystem(context, executor),
       imports(linked, context) { executor.imports?.(linked, context); imports = linked.runtime_proc as typeof imports; },
       run({ instance }) {
         const memory = instance.exports.memory as WebAssembly.Memory;
@@ -503,7 +493,7 @@ for (const route of ["runtime_proc", "wasi_snapshot_preview1"] as const) {
           control.attach(request.runtimeProcess);
           await bootstrap(request, { ...executor,
             setup: context => setupLocalFilesystem(context, executor),
-            imports(linked, context) { executor.imports?.(linked, context); call = (linked[route] as Record<string, (...args: number[]) => unknown>)[importName]!; },
+            imports: linkedPollImport(executor, route, importName, linkedCall => { call = linkedCall; }),
             run({ instance, wasi }) {
               const fd = wasi.descriptors.open({ kind: "pipe", notification: state.wake,
                 read: () => -6, write: () => -6,
@@ -554,7 +544,7 @@ for (const route of ["runtime_proc", "wasi_snapshot_preview1"] as const) {
       control.attach(request.runtimeProcess);
       await bootstrap(request, { ...executor,
         setup: context => setupLocalFilesystem(context, executor),
-        imports(linked, context) { executor.imports?.(linked, context); call = (linked[route] as Record<string, (...args: number[]) => unknown>)[importName]!; },
+        imports: linkedPollImport(executor, route, importName, linkedCall => { call = linkedCall; }),
         run({ instance, wasi }) {
           const fd = wasi.descriptors.open({ kind: "pipe", notification: state.wake,
             read: () => -6, write: () => -6,
@@ -1063,6 +1053,14 @@ function controlled(run: () => unknown) {
     control = owned;
     try { await run(); }
     finally { await owned.dispose(); }
+  };
+}
+
+/** Keeps the executor's import wiring and hands the test the real linked poll import. */
+function linkedPollImport(executor: ReturnType<typeof createBunExecutor>, route: string, importName: string, capture: (call: (...args: number[]) => unknown) => void): NonNullable<typeof executor.imports> {
+  return (linked, context) => {
+    executor.imports?.(linked, context);
+    capture((linked[route] as Record<string, (...args: number[]) => unknown>)[importName]!);
   };
 }
 

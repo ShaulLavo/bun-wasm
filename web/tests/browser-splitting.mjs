@@ -1,38 +1,20 @@
 // Real scoped module-worker regression; no Rust, WASM artifacts, app dist, or template install.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { chromium } from "playwright";
 import { buildBrowserEntries, buildClassicWorker } from "../../scripts/browser-build.ts";
+import { browserTestRun } from "./browser-test-run.ts";
 
-let server;
-let browser;
-let browserLaunch;
-let scratch;
-let cleanupPromise;
-function cleanup() {
-  return cleanupPromise ??= (async () => {
-    try { await (browser ?? await browserLaunch?.catch(() => undefined))?.close(); }
-    finally {
-      server?.stop(true);
-      if (scratch) await rm(scratch, { recursive: true, force: true });
-    }
-  })();
-}
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.once(signal, () => { void cleanup().finally(() => process.exit(signal === "SIGINT" ? 130 : 143)); });
-}
-const timeout = setTimeout(() => {
-  console.error("Split-worker smoke exceeded 60 seconds");
-  void cleanup().finally(() => process.exit(1));
-}, 60_000);
+const run = browserTestRun("Split-worker smoke");
 
 try {
   const port = Number(process.env.SPLIT_SMOKE_PORT ?? 4180);
   assert.equal(execFileSync("ss", ["-H", "-ltn", `sport = :${port}`], { encoding: "utf8" }).trim(), "", `Port ${port} is already in use`);
   // Only this directory, server, browser and profile belong to this test.
-  scratch = await mkdtemp(resolve(import.meta.dir, "../node_modules/.browser-splitting-"));
+  // Created synchronously, so no signal can arrive between creation and registration.
+  const scratch = run.scratch = mkdtempSync(resolve(import.meta.dir, "../node_modules/.browser-splitting-"));
   const out = join(scratch, "dist");
   const fsSource = JSON.stringify(resolve(import.meta.dir, "../src/fs.ts"));
   await Bun.write(join(scratch, "shared.ts"), `
@@ -64,7 +46,7 @@ try {
   await buildClassicWorker(resolve(import.meta.dir, "../src/sw.ts"), out, { __PREVIEW_SOCKET_SCRIPT__: '""' });
   await Bun.write(join(out, "index.html"), '<!doctype html><title>Split-worker smoke</title><script type="module" src="./main.js"></script>');
   const requests = [];
-  server = Bun.serve({
+  run.server = Bun.serve({
     hostname: "127.0.0.1", port,
     async fetch(request) {
       const path = new URL(request.url).pathname;
@@ -80,12 +62,12 @@ try {
       return new Response(Bun.file(file), { headers });
     },
   });
-  browserLaunch = chromium.launch({
-    headless: true, timeout: 30_000,
+  run.browserLaunch = chromium.launch({
+    headless: true, timeout: 30_000, handleSIGINT: false, handleSIGTERM: false,
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined,
     downloadsPath: join(scratch, "downloads"), tracesDir: join(scratch, "traces"),
   });
-  browser = await browserLaunch;
+  const browser = await run.browserLaunch;
   const context = await browser.newContext();
   const page = await context.newPage();
   const errors = [];
@@ -124,6 +106,5 @@ try {
   assert.ok(!requests.some((path) => path.endsWith(".map")));
   console.log(`Chromium ${browser.version()}: runtime core/MemFS in split page+worker, static/dynamic chunks, direct/production classic SW, root/nested hosting passed`);
 } finally {
-  clearTimeout(timeout);
-  await cleanup();
+  await run.finish();
 }

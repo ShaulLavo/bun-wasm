@@ -178,6 +178,7 @@
     "tests/fixtures/net-ws-builtin/expected.txt",
     "tests/fixtures/net-ws-builtin/index.js",
     "web/tests/browser-net.mjs",
+    "web/tests/start-bun-child.ts",
     "web/tests/fixture-output.ts",
     "web/tests/foreground.ts",
     "web/tests/navigate-test-page.ts",
