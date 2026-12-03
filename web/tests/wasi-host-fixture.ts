@@ -75,7 +75,7 @@ function checkedExports(exports: WebAssembly.Exports): Calls {
 const module = syscallModule();
 /**
  * The syscall fixture over Waffle's real kernel filesystem. `fs` is the page side for seeding and
- * checking files; the guest runs on its own connection. Callers dispose it.
+ * checking files; the guest runs on its own connection. Callers dispose it (`await using` works).
  */
 export async function host(preopens: Record<string, string> = { "/allowed": "/allowed" }, options: Partial<WasiOptions> = {}) {
   const fs = createTestKernelFilesystem();
@@ -103,5 +103,5 @@ export async function host(preopens: Record<string, string> = { "/allowed": "/al
   async function dispose() {
     wasi.descriptors.dispose(); guest.dispose(); await fs.dispose();
   }
-  return { fs, calls, view, path, open, dispose };
+  return { fs, calls, view, path, open, dispose, [Symbol.asyncDispose]: dispose };
 }
