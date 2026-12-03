@@ -29,7 +29,7 @@ type Fixture = DiagnosticFixture & { framework?: string; output?: string; fail?:
 async function runFixture(config: Fixture = {}) {
   const framework = frameworks.find(item => item.id === (config.framework ?? "angular"));
   if (!framework) throw new Error("Missing framework fixture");
-  const filesystem = diagnosticFilesystem(config);
+  const filesystem = await diagnosticFilesystem(config);
   try { return await withPlayground(framework, 0, async transport => {
     const logs: string[] = [];
     const events: string[] = [];
@@ -68,7 +68,7 @@ async function runFixture(config: Fixture = {}) {
     await Promise.all(pending);
     expect(filesystem.disposed()).toBe(true);
     expect(await withAdmission(admission => evaluate("typeof globalThis.__goalsReadAngularDiagnostic", admission))).toBe("undefined");
-    return { result, logs, events: events.slice(), durationMs, reads: filesystem.operations, readInodes: filesystem.readInodes, ranges: filesystem.ranges, expected: filesystem.expected, replaced: filesystem.replaced() };
+    return { result, logs, events: events.slice(), durationMs, reads: filesystem.operations, readInodes: filesystem.readInodes(), ranges: filesystem.ranges(), expected: filesystem.expected, replaced: filesystem.replaced() };
   }, 0, filesystem.filesystem); }
   finally { await filesystem.close(); }
 }
@@ -126,7 +126,7 @@ test.each([false, true])("failed Angular diagnostic survives final log save befo
   const observed = await runFixture({ owned });
   expect(observed.result).toMatchObject({ status: "fail", phase: "dev", error: expect.stringContaining("without listening") });
   expect(observed.result.attempts[0]?.phases.at(-1)).toMatchObject({ phase: "cleanup", status: "pass", timeoutMs: 60_000 });
-  expect(observed.reads).toEqual(["preopen", "resolve", "stat", "resolve", "stat", "resolve", "stat", "stat", "read"]);
+  expect(observed.reads).toEqual(["root /tmp/ng-9kxMAf", `open ${path}`, "stat", "read", "stat"]);
   expect(observed.readInodes).toEqual([observed.expected]);
   expect(observed.ranges).toEqual([[16_384, 0]]);
   expect(observed.logs).toHaveLength(2);
@@ -208,25 +208,13 @@ test("rejects misleading references and accepts the observed Angular path", () =
   expect(namedAngularDiagnostic('See "/tmp/ng-abc/secret.txt" for further details.')).toBeUndefined();
 });
 
-test.each(["/tmp", "/tmp/ng-9kxMAf", path])("replacement of %s after resolution cannot redirect the retained handle", async replaced => {
-  const observed = await runFixture({ replacement: { path: replaced, after: "resolve" } });
+test.each(["/tmp", "/tmp/ng-9kxMAf", path])("replacing %s after the reader opened the diagnostic cannot redirect the open file", async replacement => {
+  const observed = await runFixture({ replacement });
   expect(observed.replaced).toBe(true);
-  expect(observed.readInodes.every(inode => inode === observed.expected)).toBe(true);
+  expect(observed.readInodes).toEqual([observed.expected]);
+  expect(observed.logs.at(-1)).toContain("at ajv/dist/compile/codegen/index.js:181:24");
   expect(observed.logs.at(-1)).not.toContain("PRIVATE FILE MUST NOT BE READ");
   expect(observed.result).toMatchObject({ status: "fail", phase: "dev" });
-});
-
-test.each(["/tmp", "/tmp/ng-9kxMAf", path])("replacement of checked %s before reading cannot expose a private target", async replaced => {
-  const observed = await runFixture({ replacement: { path: replaced, after: "stat" } });
-  expect(observed.replaced).toBe(true);
-  if (replaced === path) {
-    expect(observed.readInodes).toEqual([observed.expected]);
-    expect(observed.logs.at(-1)).toContain("at ajv/dist/compile/codegen/index.js:181:24");
-  } else {
-    expect(observed.readInodes).toEqual([]);
-    expect(observed.logs.at(-1)).toContain("Guest Angular diagnostic unavailable");
-  }
-  expect(observed.logs.at(-1)).not.toContain("PRIVATE FILE MUST NOT BE READ");
 });
 
 test("portable fleet bundle embeds the same pinned reader without remote source dependencies", async () => {

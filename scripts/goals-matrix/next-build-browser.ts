@@ -1,8 +1,8 @@
-import { FilesystemClient, type FilesystemCompletion } from "waffle/adapter/host";
 import type { Runtime } from "waffle";
+import { GuestFileReader, type GuestRoots } from "./guest-file";
 import { nextBuildFiles, record, type FileRead } from "./next-build-files";
 
-declare const playground: { fs?: Pick<Runtime["filesystem"], "fork">; runtime?: Pick<Runtime, "processes"> };
+declare const playground: { fs?: GuestRoots; runtime?: Pick<Runtime, "processes"> };
 type Available<T> = { status: "observed"; value: T } | { status: "unavailable"; reason: string };
 export interface NextBuildCapture { at: number; files: FileRead[]; memory: Available<unknown>; processes: Available<unknown> }
 declare global {
@@ -62,42 +62,25 @@ function groupRow(value: unknown): unknown {
 async function capture(deadline: number): Promise<NextBuildCapture> {
   const at = Date.now();
   if (at >= deadline - 25) throw new Error("Next observation deadline expired");
-  const client = playground.fs ? new FilesystemClient(playground.fs.fork()) : undefined;
-  const held: FilesystemCompletion[] = [];
   let closed = false;
   function active(): void {
     if (closed || Date.now() >= deadline - 25) throw new Error("Next observation closed or deadline expired");
   }
+  const reader = new GuestFileReader(playground.fs, active);
   let rejectClosed: (reason: Error) => void = () => {};
   const cancelled = new Promise<never>((_resolve, reject) => { rejectClosed = reject; });
   function close(): void {
     if (closed) return;
     closed = true;
-    for (const completion of held) completion.release();
-    client?.dispose();
+    reader.close();
     rejectClosed(new Error("Next observation closed or deadline expired"));
   }
   globalThis.__goalsNextBuildClose = close;
   const timer = setTimeout(close, Math.max(0, deadline - Date.now() - 25));
-  async function request(operation: string, args: unknown[]): Promise<unknown> {
-    active();
-    if (!client) throw new Error("Guest filesystem unavailable");
-    const completion = client.submit(operation, args);
-    // Keep resolve completions pinned through the read: path replacement cannot redirect a checked inode.
-    held.push(completion);
-    return completion.value();
-  }
   async function read(spec: typeof nextBuildFiles[number]): Promise<FileRead> {
     try {
-      const handle = await checkedFile(spec.path, request);
-      const stat = record(await request("stat", [handle]));
-      const size = stat?.size;
-      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) throw new Error("File size unavailable");
-      const offset = spec.tail ? Math.max(0, size - spec.limit) : 0;
-      const bytes = await request("read", [handle, spec.limit, offset]);
-      if (!(bytes instanceof Uint8Array) || bytes.length > spec.limit) throw new Error("File bytes unavailable or exceed bound");
-      const after = record(await request("stat", [handle]));
-      return { path: spec.path, status: "read", bytes: bytes.length, size, offset, truncated: offset > 0 || bytes.length !== size || after?.size !== size, text: new TextDecoder().decode(bytes) };
+      const { bytes, size, offset, sizeAfter } = await reader.read(spec.path, spec.limit, spec.tail);
+      return { path: spec.path, status: "read", bytes: bytes.length, size, offset, truncated: offset > 0 || bytes.length !== size || sizeAfter !== size, text: new TextDecoder().decode(bytes) };
     } catch (error) { return { path: spec.path, status: "unavailable", reason: String(error) }; }
   }
   const available = async <T>(operation: () => Promise<T>): Promise<Available<T>> => {
@@ -109,19 +92,5 @@ async function capture(deadline: number): Promise<NextBuildCapture> {
     const [observedFiles, observedMemory, observedProcesses] = await Promise.all([files, available(() => memory(active)), available(() => processes(active))]);
     return { at, files: observedFiles, memory: observedMemory, processes: observedProcesses };
   } finally { clearTimeout(timer); close(); }
-}
-async function checkedFile(path: string, request: (operation: string, args: unknown[]) => Promise<unknown>): Promise<number> {
-  const components = path.slice(1).split("/");
-  const root = await request("preopen", ["/"]);
-  if (typeof root !== "number") throw new Error("Guest root unavailable");
-  let directory = root;
-  for (const [index, component] of components.entries()) {
-    const resolved = record(await request("resolve", [directory, component, false]));
-    if (typeof resolved?.node !== "number") throw new Error("Build path unavailable");
-    directory = resolved.node;
-    const stat = record(await request("stat", [directory]));
-    if (stat?.kind !== (index === components.length - 1 ? "file" : "directory")) throw new Error("Build path is non-regular or a symlink");
-  }
-  return directory;
 }
 globalThis.__goalsNextBuildRead = capture;

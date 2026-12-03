@@ -28,7 +28,7 @@ for (const engine of ["quickjs", "jsc", "browser"] as const) for (const owned of
   test(`${engine} launcher facts and Angular log are saved before ${owned ? "owned" : "ordinary"} page disposal`, async () => {
     const framework = frameworks.find(value => value.id === "angular");
     if (!framework) throw Error("Missing Angular fixture");
-    const filesystem = diagnosticFilesystem({ contents: "original Angular error detail" });
+    const filesystem = await diagnosticFilesystem({ contents: "original Angular error detail" });
     const id = crypto.randomUUID();
     beginMemorySnapshot(engine, id, "launch-refusal-command");
     recordLaunchFailure(id, launchFailureFixture().capture());

@@ -3,7 +3,7 @@ import type { Framework } from "./catalog";
 import type { Transport } from "./transport";
 import { admit, awaitWithin, type Admission } from "./scope";
 import { phases, type Attempt, type Phase } from "./model";
-import type { Runtime } from "waffle";
+import type { GuestRoots } from "./guest-file";
 function evidence(phase: Phase): unknown {
   switch (phase) {
     case "startup": return { ready: true, status: "ready", engine: "browser", agent: "fixture" };
@@ -22,7 +22,7 @@ export function completeAttempt(): Attempt {
 }
 
 /** `buildDelayMs` is a delay, or a promise that holds the build open until the test releases it. */
-export async function withPlayground<T>(framework: Framework, installDelayMs: number, action: (transport: Transport) => Promise<T>, buildDelayMs: number | Promise<void> = 0, filesystem?: Pick<Runtime["filesystem"], "fork">): Promise<T> {
+export async function withPlayground<T>(framework: Framework, installDelayMs: number, action: (transport: Transport) => Promise<T>, buildDelayMs: number | Promise<void> = 0, filesystem?: GuestRoots): Promise<T> {
   const pending: Promise<void>[] = [];
   let listening = false, count = 0, message = framework.text;
   const shell = { running: false, lastExit: 0,
