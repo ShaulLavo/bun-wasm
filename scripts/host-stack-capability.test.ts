@@ -14,7 +14,7 @@ function factory(name: string) {
   return transpiler.transformSync(`globalThis.factory = ${read(name)};`).replace("globalThis.factory =", "").trim().replace(/;$/, "")
     .replace(/^(function[^{]*\{)/, '$1"use strict";');
 }
-const factories = { stack_trace: factory("stack_trace.ts"), stack_capability: factory("stack_capability.ts"), host_call_sites: factory("host_call_sites.ts"), inspect: read("inspect.js") };
+const factories = { received_value: factory("received_value.ts"), stack_trace: factory("stack_trace.ts"), stack_capability: factory("stack_capability.ts"), host_call_sites: factory("host_call_sites.ts"), inspect: read("inspect.js") };
 const initialize = (engine: string) => `
 const nativeError = Error;
 const nativeCapture = Error.captureStackTrace;
