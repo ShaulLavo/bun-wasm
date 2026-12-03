@@ -24,7 +24,7 @@ function codes(error: unknown): string[] {
   return found;
 }
 
-export const DEFAULT_QUEUED_DELETION_TIMEOUT_MS = 1_500;
+const DEFAULT_QUEUED_DELETION_TIMEOUT_MS = 1_500;
 
 export interface StartFreshOptions {
   /** The IndexedDB factory holding the workspace; tests pass their own. */

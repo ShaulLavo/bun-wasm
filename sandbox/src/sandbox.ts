@@ -9,7 +9,7 @@ import { clearInstallCache } from "../../web/src/net/install-cache";
 import { parseMemoryProfile, type ProgramMemoryProfile } from "../../web/src/program-profile";
 import { templateProfile } from "../../web/src/playground/program-profile";
 import { installBunSharedObjects } from "../../src/shared-objects";
-import { BrowserPrograms, ProvisionAbortedError, type ProvisioningStatus } from "../../web/src/browser-programs";
+import { BrowserPrograms, ProvisionAbortedError, trackProvision, type ProvisioningStatus, type UncommittedProvision } from "../../web/src/browser-programs";
 import { ENGINES, type Engine, WasmMissing, isEngine, loadEngineProgram, mb, registerModuleScope } from "../../web/src/engine-loader";
 import { decode } from "../../web/src/fs";
 import { HostedPreviews } from "../../web/src/hosted-previews";
@@ -168,7 +168,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private readonly admittedPageReads = new Set<Promise<void>>();
   private readonly admittedPageWrites = new Set<Promise<void>>();
   private readonly localStartupPhases = new Set<{ controller: AbortController; done: Promise<void> }>();
-  private readonly uncommittedProvisions = new Set<{ controller: AbortController; settled: Promise<void> }>();
+  private readonly uncommittedProvisions = new Set<UncommittedProvision>();
   private readonly provisioningState = new Map<"base" | "bun", ProvisioningStatus>();
   private readonly unsettledDisposals = new Set<Promise<void>>();
   private readonly terminalDisposalFailures: unknown[] = [];
@@ -436,19 +436,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     ) {
       return Promise.reject(new ProvisionAbortedError());
     }
-    const controller = new AbortController();
-    let resolveSettled!: () => void;
-    const settled = new Promise<void>((res) => { resolveSettled = res; });
-    const entry = { controller, settled };
-    this.uncommittedProvisions.add(entry);
-    return (async () => {
-      try {
-        return await fn(controller.signal);
-      } finally {
-        this.uncommittedProvisions.delete(entry);
-        resolveSettled();
-      }
-    })();
+    return trackProvision(this.uncommittedProvisions, fn);
   }
 
   private async withAdmittedPageOp<T>(

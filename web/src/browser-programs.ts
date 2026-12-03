@@ -8,6 +8,25 @@ export class ProvisionAbortedError extends Error {
   }
 }
 
+/** A provision that has started but not yet committed; teardown aborts it and waits for `settled`. */
+export interface UncommittedProvision {
+  readonly controller: AbortController;
+  readonly settled: Promise<void>;
+}
+
+/** Runs `fn` as an uncommitted provision, listed in `provisions` until it settles. */
+export async function trackProvision<T>(provisions: Set<UncommittedProvision>, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const settled = Promise.withResolvers<void>();
+  const entry = { controller: new AbortController(), settled: settled.promise };
+  provisions.add(entry);
+  try {
+    return await fn(entry.controller.signal);
+  } finally {
+    provisions.delete(entry);
+    settled.resolve();
+  }
+}
+
 export class ProvisionRollbackError extends AggregateError {
   constructor(errors: readonly unknown[], message = "Browser program rollback failed") {
     super(errors, message);
@@ -24,10 +43,7 @@ interface ProgramUrls {
 }
 
 export interface BrowserProgramsOptions {
-  /**
-   * Optional transaction wrapper (admitProvision + provisionBinsLock + fenceDeadWriters + withWriterClaim).
-   * Receives the transaction's abort signal.
-   */
+  /** Optional admission wrapper: the page refuses or aborts provisioning it is tearing down. Receives the abort signal. */
   readonly runTransaction?: <T>(fn: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   readonly onStateChange?: (state: ProvisioningStatus) => void;
 }

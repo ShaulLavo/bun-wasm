@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { EditorState } from "@codemirror/state";
-import { FilesystemError } from "waffle/adapter/host";
 import { deferred, filesystem, filesystemFixture as pageFilesystem, method, models, turn } from "./ui-model-helpers";
 import { StorageRecovery } from "../../sandbox/src/workspace-policy";
 import { PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.ts";
 
-const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 const pageCleanups: (() => Promise<void>)[] = [];
 const projectPackage = JSON.stringify({ scripts: { dev: "vite", build: "vite build" } });

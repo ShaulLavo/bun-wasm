@@ -9,7 +9,7 @@ const transforms = {
   "browser/net/helper.ts": instrumentHelper,
   "browser/net/runtime.ts": instrumentProjection,
 };
-export function waffleRelativePath(path: string, runtimeRoots?: readonly string[]): string | undefined {
+function waffleRelativePath(path: string, runtimeRoots?: readonly string[]): string | undefined {
   const normalized = path.replaceAll("\\", "/");
   if (runtimeRoots) {
     for (const root of runtimeRoots) {

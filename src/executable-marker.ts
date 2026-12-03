@@ -12,8 +12,8 @@ export class BunWasmExecutableConflictError extends Error {
   }
 }
 
-export const executableMarker = new TextEncoder().encode("bun-wasm registered executable\n");
-export const matchesMarker = (bytes: Uint8Array | undefined): boolean => bytes !== undefined
+const executableMarker = new TextEncoder().encode("bun-wasm registered executable\n");
+const matchesMarker = (bytes: Uint8Array | undefined): boolean => bytes !== undefined
   && bytes.length === executableMarker.length && bytes.every((byte, index) => byte === executableMarker[index]);
 
 /** Throws unless `name` is absent or already holds the marker. */

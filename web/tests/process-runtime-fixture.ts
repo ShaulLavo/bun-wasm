@@ -161,7 +161,11 @@ export function fixtureFilesystemConnection(identity: FilesystemIdentity, port: 
 function markerStore(): Pick<RuntimeFilesystem, "lookup" | "resolvePath" | "readFile" | "writeFile" | "mkdirp" | "remove"> {
   const files = new Map<string, Uint8Array>();
   const directories = new Set<string>(["/"]);
-  const kind = (path: string) => files.has(path) ? "file" as const : directories.has(path) ? "dir" as const : undefined;
+  const kind = (path: string) => {
+    if (files.has(path)) return "file" as const;
+    if (directories.has(path)) return "dir" as const;
+    return undefined;
+  };
   const parents = (path: string) => {
     for (let index = path.indexOf("/", 1); index > 0; index = path.indexOf("/", index + 1)) directories.add(path.slice(0, index));
   };

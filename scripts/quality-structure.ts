@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import ts from "typescript-api";
 import { loadComparisonFile, verifyNoNestedConfigs } from "./quality-lint";
@@ -195,13 +195,30 @@ const resolutionOptions: readonly string[] = [
   "esModuleInterop",
 ];
 
+/**
+ * `paths` without aliases whose every target is missing. TypeScript falls back to ordinary
+ * resolution when no mapped target exists, so such an alias resolves exactly like no alias and
+ * removing it is not a resolution change. Wildcard targets are always kept.
+ */
+function livePaths(options: Record<string, unknown>): unknown {
+  const paths = options.paths as Record<string, readonly string[]> | undefined;
+  const base = (options.baseUrl ?? options.pathsBasePath) as string | undefined;
+  if (!paths || !base) return paths;
+  const live = (target: string) => target.includes("*") || existsSync(resolve(base, target));
+  return Object.fromEntries(Object.entries(paths).filter(([, targets]) => targets.some(live)));
+}
+
+function resolutionOption(options: Record<string, unknown>, option: string): string {
+  return canonicalJson(option === "paths" ? livePaths(options) : options[option]);
+}
+
 function verifyEffectiveProjectFiles(projectPath: string): void {
   const baseResolved = resolveEffectiveTsProject(projectPath, true);
   const currentResolved = resolveEffectiveTsProject(projectPath, false);
   const baseOptions = baseResolved.options as Record<string, unknown>;
   const currentOptions = currentResolved.options as Record<string, unknown>;
   for (const option of resolutionOptions) {
-    if (canonicalJson(currentOptions[option]) !== canonicalJson(baseOptions[option])) {
+    if (resolutionOption(currentOptions, option) !== resolutionOption(baseOptions, option)) {
       throw new Error(`structure project ${projectPath} changes resolution option: ${option}`);
     }
   }

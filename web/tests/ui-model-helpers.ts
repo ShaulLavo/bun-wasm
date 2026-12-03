@@ -8,6 +8,7 @@ import * as viewModule from "@codemirror/view";
 import { CommandStdioError, Errno, VfsError, declareModuleMemory, pages, type FilesystemWatchHandle, type FilesystemWatchOptions, type Runtime, type RuntimeOptions } from "waffle";
 import { FilesystemError } from "waffle/adapter/host";
 import * as engineLoader from "../src/engine-loader";
+import { trackProvision } from "../src/browser-programs";
 import { profileAsset } from "../src/program-profile";
 import { appendCustomSection } from "../../src/engine-kind";
 import type { Playground } from "../src/playground/playground";
@@ -149,6 +150,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     BrowserPrograms: class { preload() {} ready() { return boundary.programsReady(); } dispose() { return Promise.resolve(); } },
     ProvisionAbortedError: class extends Error { constructor(message = "Aborted") { super(message); this.name = "ProvisionAbortedError"; } },
     ProvisionRollbackError: class extends Error { constructor(message = "Rollback failed") { super(message); this.name = "ProvisionRollbackError"; } },
+    trackProvision,
     programsReady: (): Promise<{ path: string }> => Promise.resolve({ path: "/bin" }),
     registerModuleScope: async () => true,
     loadWasm: async (url: string, progress?: (text: string) => void) => { loads.push(url); return engine ? engine(progress) : fixtureWasm(url); },
@@ -211,7 +213,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     "@codemirror/state": Object.keys(stateModule), "@codemirror/view": Object.keys(viewModule),
     "@xterm/addon-fit": ["FitAddon"], "@xterm/xterm": ["Terminal"],
     waffle: ["CommandStdioError", "Errno", "VfsError", "createRuntime", "declareModuleMemory", "pages"],
-    "browser-programs": ["BrowserPrograms", "ProvisionAbortedError", "ProvisionRollbackError"],
+    "browser-programs": ["BrowserPrograms", "ProvisionAbortedError", "ProvisionRollbackError", "trackProvision"],
     "net/install-cache": ["clearInstallCache"],
     "engine-loader": ["ENGINES", "WasmMissing", "createPmLoader", "createToolsLoader", "engineBuildHint", "engineUnavailable", "isEngine", "loadEngineProgram", "loadWasm", "mb", "registerModuleScope"],
     "preview": ["Previews"], "hosted-previews": ["HostedPreviews"], "root-previews": ["RootPreviews"], "terminal-links": ["linkLocalUrls"],

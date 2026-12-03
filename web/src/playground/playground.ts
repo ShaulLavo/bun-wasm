@@ -6,7 +6,7 @@ import { FilesystemError } from "waffle/adapter/host";
 import { memoryGroupPolicy } from "../host-memory-policy";
 import { playgroundProfile, registerPlaygroundBun, templateProfile, type PlaygroundProfile } from "./program-profile";
 import { ENGINE_BIN } from "../../../src/executable-paths";
-import { BrowserPrograms, ProvisionAbortedError } from "../browser-programs";
+import { BrowserPrograms, ProvisionAbortedError, trackProvision, type UncommittedProvision } from "../browser-programs";
 import { ENGINES, type Engine, WasmMissing, createPmLoader, createToolsLoader, engineBuildHint, engineUnavailable, isEngine, loadEngineProgram, loadWasm, mb, registerModuleScope } from "../engine-loader";
 import { installCompileObserver, measurementEnvironment } from "../compile-observer";
 import { HOME, examples } from "../examples";
@@ -164,7 +164,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   private disposed = false;
   private teardownRequested = false;
   private readonly admittedPageWrites = new Set<Promise<void>>();
-  private readonly uncommittedProvisions = new Set<{ controller: AbortController; settled: Promise<void> }>();
+  private readonly uncommittedProvisions = new Set<UncommittedProvision>();
   private readonly unsettledDisposals = new Set<Promise<void>>();
   private readonly terminalDisposalFailures: unknown[] = [];
   private readonly intentionallyDisposedRuntimes = new WeakSet<Runtime>();
@@ -293,19 +293,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     if (this.runtime !== runtime || runtime.disposed || this.disposed || this.teardownRequested) {
       return Promise.reject(new ProvisionAbortedError());
     }
-    const controller = new AbortController();
-    let resolveSettled!: () => void;
-    const settled = new Promise<void>((res) => { resolveSettled = res; });
-    const entry = { controller, settled };
-    this.uncommittedProvisions.add(entry);
-    return (async () => {
-      try {
-        return await fn(controller.signal);
-      } finally {
-        this.uncommittedProvisions.delete(entry);
-        resolveSettled();
-      }
-    })();
+    return trackProvision(this.uncommittedProvisions, fn);
   }
 
   private withPlaygroundPageWrite<T>(fn: (fs: Filesystem) => Promise<T>): Promise<T> {

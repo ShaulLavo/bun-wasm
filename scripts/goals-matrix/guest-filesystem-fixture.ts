@@ -5,7 +5,7 @@ type Kernel = Awaited<ReturnType<typeof createTestFilesystem>>;
 type Rooted = Awaited<ReturnType<Kernel["root"]>>;
 type Opened = Awaited<ReturnType<Rooted["open"]>>;
 
-export interface ReadRecord { readonly path: string; readonly ino: bigint; readonly length: number; readonly offset: number }
+interface ReadRecord { readonly path: string; readonly ino: bigint; readonly length: number; readonly offset: number }
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

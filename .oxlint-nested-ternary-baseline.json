@@ -650,9 +650,6 @@
     "web/tests/engine-interruption-probe.ts": [
       "f87c79fcb17b0382"
     ],
-    "web/tests/engine-interruption-scope.test.ts": [
-      "3b17f3b7588626f7"
-    ],
     "web/tests/fixtures/node-install-fetch.ts": [
       "735b8e4ed6360885"
     ],
