@@ -19,7 +19,7 @@ import { mintRelayToken } from "@waffle-os/relay/token";
 import { buildBrowserEntries } from "../../../scripts/browser-build.ts";
 import { RunSecrets } from "../../../tests/servers/tls.ts";
 import { dockerCli, removeDeadOwners, startLab, type Lab, type LabOptions } from "./lab.ts";
-import { evaluate, evaluateCleanup, evaluateShutdown, type Carrier, type Evidence, type GuestRun, type Row, type Verdict, type Workload } from "./matrix.ts";
+import { evaluate, evaluateCleanup, evaluateFinalCanary, evaluateShutdown, type Carrier, type Evidence, type GuestRun, type Row, type Verdict, type Workload } from "./matrix.ts";
 import { startServer, type SupervisedServer } from "./server.ts";
 
 const here = import.meta.dir;
@@ -174,12 +174,30 @@ interface Context {
   readonly lab: Lab;
   readonly browser: Browser;
   readonly origin: string;
+  readonly secrets: RunSecrets;
+}
+
+/** Each diagnostic is redacted whole, then clipped: a secret across the clip leaves no fragment. */
+export function guestDiagnostics(secrets: RunSecrets, consoleLines: readonly string[], stderr: string): { console: string[]; stderrTail: string } {
+  const tail = secrets.tail(4000);
+  tail.write(stderr);
+  return { console: consoleLines.map(line => secrets.redact(line).slice(0, 400)), stderrTail: tail.read() };
+}
+
+/**
+ * Registered between the lab and the relay, so it runs after the relay has stopped and before the
+ * lab is removed: the canary's accepts since the lab started, including any during relay shutdown.
+ */
+export function watchCanary(owner: Owner, lab: Pick<Lab, "logs">, since: string): () => number | null {
+  let accepts: number | null = null;
+  owner.add(async () => { accepts = fixtureEvents(await lab.logs("canary", since)).filter(event => event.event === "accept").length; });
+  return () => accepts;
 }
 
 async function runWorkload(context: Context, carrier: Carrier, workload: Workload) {
   const page = await context.browser.newPage();
   const consoleLines: string[] = [];
-  page.on("console", message => { if (consoleLines.length < 200) consoleLines.push(`${message.type()}: ${message.text()}`.slice(0, 400)); });
+  page.on("console", message => { if (consoleLines.length < 200) consoleLines.push(`${message.type()}: ${message.text()}`); });
   const since = new Date().toISOString();
   try {
     await page.goto(context.origin);
@@ -194,7 +212,7 @@ async function runWorkload(context: Context, carrier: Carrier, workload: Workloa
     const error = result.error ?? (unparsed.length ? `guest wrote non-JSON stdout: ${unparsed[0]}` : null);
     const run: GuestRun = { carrier, workload, rows, exitCode: result.exitCode, error, carriers: result.carriers };
     const verdicts = evaluate(run, await evidenceSince(context.lab, since));
-    return { verdicts, record: { carrier, workload, startedAt: since, ms: result.ms, exitCode: result.exitCode, error, streams: result.carriers.length, carriers: Array.from(new Set(result.carriers)), rows, stderrTail: result.stderr.slice(-4000), console: consoleLines } };
+    return { verdicts, record: { carrier, workload, startedAt: since, ms: result.ms, exitCode: result.exitCode, error, streams: result.carriers.length, carriers: Array.from(new Set(result.carriers)), rows, ...guestDiagnostics(context.secrets, consoleLines, result.stderr) } };
   } finally {
     await page.close().catch(() => {});
   }
@@ -235,6 +253,7 @@ interface Run {
   readonly secrets: RunSecrets;
   readonly dependencies: Dependencies;
   server?: SupervisedServer;
+  finalCanary?: () => number | null;
 }
 
 async function matrix(state: Run) {
@@ -246,6 +265,7 @@ async function matrix(state: Run) {
   owner.add(() => rm(scratch, { recursive: true, force: true }));
   const labStarted = new Date().toISOString();
   const lab = await state.dependencies.startLab({ dir: join(scratch, "lab"), bun: realpathSync(process.execPath), matrixDir: here, secrets }, owner);
+  state.finalCanary = watchCanary(owner, lab, labStarted);
   const [pagePort, relayPort, webtransportPort] = [await freeTcpPort(), await freeTcpPort(), await freeUdpPort()];
   const origin = `http://127.0.0.1:${pagePort}`;
   const configPath = join(scratch, "relay.json");
@@ -277,7 +297,7 @@ async function matrix(state: Run) {
   owner.add(async () => { await server.stop(true); });
   const browser = await chromium.launch({ headless: true });
   owner.add(() => browser.close());
-  const context: Context = { lab, browser, origin };
+  const context: Context = { lab, browser, origin, secrets };
   let verdicts: Verdict[] = [];
   const runs: object[] = [];
   for (const carrier of options.carriers) {
@@ -287,8 +307,9 @@ async function matrix(state: Run) {
       runs.push(result.record);
       process.stderr.write(`${carrier} ${workload}: ${result.verdicts.filter(verdict => verdict.pass).length}/${result.verdicts.length} rows pass\n`);
     }
+    const settled = await settleCleanup(lab);
     const canaryAccepts = fixtureEvents(await lab.logs("canary", labStarted)).filter(event => event.event === "accept").length;
-    verdicts = verdicts.concat(evaluateCleanup(carrier, { ...(await settleCleanup(lab)), canaryAccepts }));
+    verdicts = verdicts.concat(evaluateCleanup(carrier, { ...settled, canaryAccepts }));
   }
   const userAgent = await browser.version();
   return { verdicts, runs, environment: { guestSha256: asset.core.sha256, guestBytes: asset.core.bytes, browser: `chromium ${userAgent}`, pg: "8.16.3", pgLogLevel: lab.pgLogLevel, labRun: lab.id, labSubnet: lab.subnet, server: options.server, relayEndpoint: `http://127.0.0.1:${relayPort}/`, webtransportPort } };
@@ -316,7 +337,7 @@ export async function main(argv: readonly string[], dependencies: Dependencies =
   const cleanupProblems = await state.owner.close();
   const redact = (text: string) => state.secrets.redact(text);
   const shutdown = state.server?.shutdown() ?? null;
-  const verdicts = (result?.verdicts ?? []).concat(result ? evaluateShutdown(shutdown) : []);
+  const verdicts = (result?.verdicts ?? []).concat(result ? evaluateShutdown(shutdown).concat(evaluateFinalCanary(state.finalCanary?.() ?? null)) : []);
   const failed = verdicts.filter(verdict => !verdict.pass);
   const pass = !failure && !cleanupProblems.length && verdicts.length > 0 && !failed.length;
   const record = { pass, startedAt: new Date(started).toISOString(), seconds: Math.round((Date.now() - started) / 1000), carriers: options.carriers, failure, cleanupProblems, serverShutdown: shutdown,

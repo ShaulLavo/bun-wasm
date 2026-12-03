@@ -99,14 +99,31 @@ function lines(text: string): string[] {
   return text.split("\n").map(line => line.trim()).filter(Boolean);
 }
 
+const ROUTE_TYPES = new Set(["unicast", "local", "broadcast", "multicast", "throw", "unreachable", "prohibit", "blackhole", "nat", "anycast"]);
+
+/** Destinations in `ip -4 route show` output: a bare address is a /32 host route, and `default` is left out. */
+export function routedSubnets(routes: string): string[] {
+  return lines(routes).flatMap(line => {
+    const words = line.split(/\s+/);
+    const destination = (ROUTE_TYPES.has(words[0] ?? "") ? words[1] : words[0]) ?? "";
+    if (/^\d+\.\d+\.\d+\.\d+\/\d+$/.test(destination)) return [destination];
+    return /^\d+\.\d+\.\d+\.\d+$/.test(destination) ? [`${destination}/32`] : [];
+  });
+}
+
+/** The first candidate /24 that overlaps none of the given subnets. */
+export function freeSubnet(used: readonly string[]): string | undefined {
+  const octet = OCTETS.find(candidate => !used.some(other => overlaps(`172.31.${candidate}.0/24`, other)));
+  return octet === undefined ? undefined : `172.31.${octet}.0/24`;
+}
+
 async function usedSubnets(command: DockerCommand): Promise<string[]> {
   const networks = lines((await command(["network", "ls", "-q"])).stdout);
   const docked = networks.length ? (await command(["network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"].concat(networks))).stdout : "";
   const { stdout: routes } = await run("ip", ["-4", "route", "show"], { timeout: 10_000 });
   const { stdout: addresses } = await run("ip", ["-4", "-o", "addr", "show"], { timeout: 10_000 });
-  const routed = routes.split("\n").map(line => line.split(" ")[0] ?? "").filter(value => value.includes("/"));
   const assigned = Array.from(addresses.matchAll(/inet (\d+\.\d+\.\d+\.\d+\/\d+)/g), match => match[1] ?? "");
-  return docked.split(/\s+/).filter(Boolean).concat(routed, assigned);
+  return docked.split(/\s+/).filter(Boolean).concat(routedSubnets(routes), assigned);
 }
 
 async function certificates(dir: string): Promise<void> {
@@ -193,11 +210,11 @@ export async function removeDeadOwners(command: DockerCommand): Promise<string[]
 
 /** Creates the lab network on the first candidate /24 that overlaps no docker network, route or address. */
 async function createNetwork(command: DockerCommand, labels: readonly string[], name: string): Promise<string> {
-  const used = await usedSubnets(command);
-  const octet = OCTETS.find(candidate => !used.some(other => overlaps(`172.31.${candidate}.0/24`, other)));
-  if (octet === undefined) throw new Error("No free /24 in 172.31.200.0-172.31.249.0 for the relay matrix lab");
-  await command(["network", "create", "--subnet", `172.31.${octet}.0/24`, "--gateway", `172.31.${octet}.1`].concat(labels, [name]));
-  return `172.31.${octet}.0/24`;
+  const subnet = freeSubnet(await usedSubnets(command));
+  if (!subnet) throw new Error("No free /24 in 172.31.200.0-172.31.249.0 for the relay matrix lab");
+  const gateway = subnet.replace(/\.0\/24$/, ".1");
+  await command(["network", "create", "--subnet", subnet, "--gateway", gateway].concat(labels, [name]));
+  return subnet;
 }
 
 const PG_SCRIPT = "install -o postgres -m 600 /certs/db.key /tmp/db.key && install -o postgres -m 644 /certs/db.crt /tmp/db.crt && " +
@@ -205,6 +222,28 @@ const PG_SCRIPT = "install -o postgres -m 600 /certs/db.key /tmp/db.key && insta
   "exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/db.crt -c ssl_key_file=/tmp/db.key -c hba_file=/etc/pg_hba.conf " +
   // debug1 records "unexpected EOF on client connection" when a client closes without Terminate.
   "-c log_connections=on -c log_disconnections=on -c log_min_messages=debug1 -c 'log_line_prefix=%m [%p] '";
+
+function openCount(text: string): number | null {
+  try {
+    const reply: unknown = JSON.parse(text);
+    const open: unknown = reply && typeof reply === "object" ? Reflect.get(reply, "open") : undefined;
+    return typeof open === "number" ? open : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Asks the fixture's control port how many target connections are open; a missing, truncated or malformed reply is null. */
+export function fixtureOpenAt(host: string, port: number): Promise<number | null> {
+  return new Promise(resolve => {
+    let text = "";
+    const socket = createConnection({ host, port });
+    socket.setTimeout(5000, () => { socket.destroy(); resolve(null); });
+    socket.on("data", chunk => { text += String(chunk); });
+    socket.on("error", () => resolve(null));
+    socket.on("close", () => resolve(openCount(text)));
+  });
+}
 
 export async function startLab(options: LabOptions, owner: { add(close: () => Promise<void>): void }): Promise<Lab> {
   const command = options.docker ?? dockerCli("docker", options.secrets);
@@ -260,17 +299,7 @@ export async function startLab(options: LabOptions, owner: { add(close: () => Pr
 
   return {
     id, subnet, addresses, pgPassword, pgLogLevel, tokenSecret, tokenSecretPath, caPath: join(dir, "certs", "ca.crt"), logs,
-    fixtureOpen: () => new Promise(resolve => {
-      let text = "";
-      const socket = createConnection({ host: addresses.fixture, port: 16 });
-      socket.setTimeout(5000, () => { socket.destroy(); resolve(null); });
-      socket.on("data", chunk => { text += String(chunk); });
-      socket.on("error", () => resolve(null));
-      socket.on("close", () => {
-        const open: unknown = text ? Reflect.get(JSON.parse(text), "open") : null;
-        resolve(typeof open === "number" ? open : null);
-      });
-    }),
+    fixtureOpen: () => fixtureOpenAt(addresses.fixture, 16),
     pgSessions: async () => {
       const count = await psql("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()").catch(() => "");
       return /^\d+$/.test(count) ? Number(count) : null;

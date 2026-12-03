@@ -13,7 +13,8 @@ const base = {
 };
 const verified = { ssl: { ca, servername: "db.internal.test" } };
 const out = (row: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(row)}\n`);
-const failure = (error: unknown) => ({ name: Reflect.get(Object(error), "name") ?? null, code: Reflect.get(Object(error), "code") ?? null, message: String(Reflect.get(Object(error), "message") ?? error).slice(0, 240) });
+// Unclipped: the driver redacts whole values before anything is clipped or written.
+const failure = (error: unknown) => ({ name: Reflect.get(Object(error), "name") ?? null, code: Reflect.get(Object(error), "code") ?? null, message: String(Reflect.get(Object(error), "message") ?? error) });
 
 function bounded<T>(label: string, ms: number, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -143,13 +143,21 @@ function idle(row: Row, evidence: Evidence): string | undefined {
   return ended ? undefined : "target saw neither FIN nor close after the guest destroyed its socket";
 }
 
+/** The cancelled leg needs its own 200 and its own target event, and the follow-up's event must come after it. */
 function cancelThenDownload(row: Row, evidence: Evidence): string | undefined {
   const received = field(row, "cancel.received");
   if (typeof received !== "number" || received <= 1_000_000 || received >= 50_000_000) return `cancel received ${String(received)} bytes`;
   if (field(row, "cancel.error") !== null) return "cancel surfaced an error";
+  if (field(row, "cancel.status") !== 200) return `cancelled request had status ${String(field(row, "cancel.status"))}`;
+  const seed = field(row, "cancel.seed");
+  const cancelled = typeof seed === "number" ? served(evidence, 443, "/bytes/50000000", seed) : -1;
+  if (cancelled < 0) return `target never served the cancelled request (seed ${String(seed)})`;
   const after = field(row, "after");
   if (!after || typeof after !== "object") return "no download after the cancel";
-  return download(1_000_000, 443)(after as Row, evidence);
+  const failed = download(1_000_000, 443)(after as Row, evidence);
+  if (failed) return failed;
+  const followUp = served(evidence, 443, "/bytes/1000000", Reflect.get(after, "seed"), cancelled);
+  return followUp >= 0 ? undefined : `target never served the follow-up download after the cancelled one (seed ${String(Reflect.get(after, "seed"))})`;
 }
 
 function concurrent(row: Row, evidence: Evidence): string | undefined {
@@ -287,6 +295,16 @@ function shutdownFailure(shutdown: Shutdown | null): string | undefined {
   if (shutdown.code !== 0 || shutdown.signal !== null) return `server exited with ${shutdown.signal ? `signal ${shutdown.signal}` : `code ${String(shutdown.code)}`} after SIGTERM`;
   if (!shutdown.tcpReleased) return "relay TCP port still bound after shutdown";
   return shutdown.udpReleased ? undefined : "WebTransport UDP port still bound after shutdown";
+}
+
+/** Canary accepts since the lab started, counted after the relay stopped: a late dial to a denied destination still fails. */
+export function evaluateFinalCanary(accepts: number | null): Verdict[] {
+  return [verdict("server", "denied-canary-final", finalCanaryFailure(accepts), { accepts })];
+}
+
+function finalCanaryFailure(accepts: number | null): string | undefined {
+  if (accepts === null) return "no final canary count";
+  return accepts === 0 ? undefined : `canary accepted ${accepts} connection(s) by the time the relay stopped`;
 }
 
 export function evaluateCleanup(carrier: Carrier, cleanup: Cleanup): Verdict[] {

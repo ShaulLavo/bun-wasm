@@ -6,9 +6,9 @@ import { createSocket } from "node:dgram";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { RunSecrets } from "../tests/servers/tls.ts";
-import { dockerCli, startLab, type DockerCommand, type DockerResult } from "../web/tests/relay-matrix/lab.ts";
-import { evaluateShutdown } from "../web/tests/relay-matrix/matrix.ts";
-import { main, Owner } from "../web/tests/relay-matrix/run.ts";
+import { dockerCli, fixtureOpenAt, freeSubnet, routedSubnets, startLab, type DockerCommand, type DockerResult } from "../web/tests/relay-matrix/lab.ts";
+import { evaluateCleanup, evaluateFinalCanary, evaluateShutdown } from "../web/tests/relay-matrix/matrix.ts";
+import { guestDiagnostics, main, Owner, watchCanary } from "../web/tests/relay-matrix/run.ts";
 import { startServer } from "../web/tests/relay-matrix/server.ts";
 
 const scratchRoot = existsSync("/work/tmp") ? "/work/tmp" : "/tmp";
@@ -447,4 +447,60 @@ console.log(JSON.stringify({ units, exact: outputs.map(output => output === expe
     expect(result.exact).toEqual([true, true]);
     expect(result.leaked).toEqual([[], []]);
   }, 180_000);
+});
+
+describe("relay matrix evidence boundaries", () => {
+  test("guest console and stderr are redacted whole before they are clipped, so a secret across a clip leaves no fragment", () => {
+    const secret = "guest-diagnostic-secret-0123456789abcdef";
+    const secrets = new RunSecrets();
+    secrets.add(secret);
+    // The console limit is 400 and the stderr tail 4,000: each secret straddles its boundary.
+    const consoleLine = "x".repeat(400 - 20) + secret + " after";
+    const stderr = "before " + secret + "y".repeat(4000 - 20);
+    const whole = "error: " + secret;
+    const { console, stderrTail } = guestDiagnostics(secrets, [consoleLine, whole], stderr);
+    const text = JSON.stringify({ console, stderrTail });
+    expect(fragments(secret).filter(piece => text.includes(piece))).toEqual([]);
+    expect(console[1]).toBe("error: [redacted run secret]");
+    expect(console[0]?.length).toBeLessThanOrEqual(400);
+    expect(stderrTail.length).toBeLessThanOrEqual(4000);
+  });
+
+  test("a truncated, malformed or non-object fixture-control reply is a failed probe, and the cleanup row fails", async () => {
+    const replies = ['{"open":', "not json", "[1]", '{"open":"2"}', '{"open":2}'];
+    const results: (number | null)[] = [];
+    for (const reply of replies) {
+      const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(socket) { socket.end(reply); }, data() {} } });
+      try {
+        results.push(await fixtureOpenAt("127.0.0.1", server.port));
+      } finally {
+        server.stop(true);
+      }
+    }
+    expect(results).toEqual([null, null, null, null, 2]);
+    expect(evaluateCleanup("websocket", { fixtureOpen: null, pgSessions: 0, canaryAccepts: 0 })[0]).toMatchObject({ pass: false, reason: "fixture has null open connection(s)" });
+  });
+
+  test("a bare-address host route blocks the /24 that contains it; default routes do not", () => {
+    const routes = "default via 192.168.1.1 dev eth0 proto dhcp\n172.31.200.30 dev br-x scope link\nblackhole 172.31.201.0/24\n10.0.0.0/8 via 10.1.1.1 dev wg0\n";
+    expect(routedSubnets(routes)).toEqual(["172.31.200.30/32", "172.31.201.0/24", "10.0.0.0/8"]);
+    expect(freeSubnet(routedSubnets(routes))).toBe("172.31.202.0/24");
+    expect(freeSubnet([])).toBe("172.31.200.0/24");
+  });
+
+  test("the final canary count runs after the relay stops and before the lab is removed, so a late accept fails the run", async () => {
+    const canary: string[] = [];
+    const order: string[] = [];
+    const owner = new Owner();
+    owner.add(async () => { order.push("lab removed"); });
+    const finalCanary = watchCanary(owner, { logs: async () => canary.slice() }, "2026-12-03T00:00:00Z");
+    // The relay is still finishing an outbound dial to the denied destination when it is stopped.
+    owner.add(async () => { canary.push('{"event":"accept","port":443}'); order.push("relay stopped"); });
+    expect(await owner.close()).toEqual([]);
+    expect(order).toEqual(["relay stopped", "lab removed"]);
+    expect(finalCanary()).toBe(1);
+    expect(evaluateFinalCanary(finalCanary())[0]).toMatchObject({ row: "denied-canary-final", pass: false, reason: "canary accepted 1 connection(s) by the time the relay stopped" });
+    expect(evaluateFinalCanary(0)[0]?.pass).toBe(true);
+    expect(evaluateFinalCanary(null)[0]?.reason).toBe("no final canary count");
+  });
 });

@@ -30,8 +30,8 @@ when every row passed on every carrier, the server stopped cleanly and the teard
 It writes `result.json` (every verdict with its guest row, target evidence summary and run
 metadata), `summary.md` (the table) and `server.log`. The PostgreSQL password, token secret and
 token are registered for redaction when they are generated. Each output pipe (the server's stdout
-and stderr, and Docker's stderr) is redacted on its own and only then clipped or joined, and nothing
-is written before redaction. `server.log` is kept from the moment the server starts, so a server
+and stderr, Docker's stderr, and the guest's console and stderr) is redacted on its own and only then
+clipped or joined, and nothing is written before redaction. `server.log` is kept from the moment the server starts, so a server
 that exits before it is ready still leaves its output there, and the failure in `result.json`
 quotes its redacted tail. The password reaches PostgreSQL through a mounted file, never a command
 line.
@@ -83,7 +83,8 @@ It removes every lab resource on this host whose owner is dead and prints what i
 ## Lab
 
 The driver starts a disposable Docker lab on the first free /24 in 172.31.200.0 to
-172.31.249.0 that overlaps no Docker network, host route or host address:
+172.31.249.0 that overlaps no Docker network, host route (a bare host route counts as its /32) or
+host address:
 
 | Address | Container | Role |
 | --- | --- | --- |
@@ -126,11 +127,12 @@ fails the row. Every guest step has its own hang cap and each workload has a dea
 | `https-dns-failure` | `ENOTFOUND` |
 | `https-denied` | `EACCES`, and the canary accepted nothing |
 | `idle-timeout` | the guest's 3 s timeout fires on an open, silent connection, and the target sees the guest's teardown |
-| `cancel-then-download` | a 50 MB download is destroyed after 1 MB without an error, then a new 1 MB download matches |
+| `cancel-then-download` | a 50 MB download answers 200 and is destroyed after 1 MB without an error; the target logged that request with its seed, and then the new 1 MB download, which matches |
 | `https-8-concurrent` | 8 parallel downloads with distinct seeds all match, each with its own target request |
 | `upload-8MiB-end-1` to `-5` | `socket.end(body)` closes cleanly and the target logged EOF with exactly 8 MiB and this trial's digest |
 | `pg-run`, `net-run` | the guest exited 0, reported every row once and reported done |
 | `pg-carrier`, `net-carrier` | every opened stream used the forced carrier, and at least the expected number opened |
-| `cleanup-fixture`, `cleanup-pg` | after both workloads, the fixture has no open connection and PostgreSQL has no client session |
-| `denied-canary` | the canary accepted nothing during the whole run |
+| `cleanup-fixture`, `cleanup-pg` | after both workloads, the fixture has no open connection and PostgreSQL has no client session; a missing or malformed fixture reply fails |
+| `denied-canary` | after that cleanup settled, the canary has accepted nothing since the lab started |
+| `denied-canary-final` | counted after the relay stopped and before the lab is removed, the canary accepted nothing during the whole run |
 | `server-shutdown` | the server was still running at the end, exited 0 within 15 s of SIGTERM, and released its TCP and WebTransport UDP ports. A forced kill still cleans up but fails |

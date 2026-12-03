@@ -38,7 +38,7 @@ function netRows(): Row[] {
     { row: "https-dns-failure", error: { code: "ENOTFOUND" } },
     { row: "https-denied", error: { code: "EACCES" } },
     { row: "idle-timeout", connected: true, timedOut: true, bytes: 0, elapsedMs: 3010 },
-    { row: "cancel-then-download", cancel: { received: 1_200_000, error: null }, after: download(1_000_000, 4) },
+    { row: "cancel-then-download", cancel: { seed: 40, status: 200, received: 1_200_000, error: null }, after: download(1_000_000, 4) },
     { row: "https-64MiB", ...download(64 * MIB, 5) },
     { row: "https-8-concurrent", downloads: concurrentSeeds.map(seed => download(1_000_000, seed)) },
   ];
@@ -51,7 +51,7 @@ function evidence(): Evidence {
   const sinks: Row[] = Array.from({ length: SINK_TRIALS }, (_, index) => ({ event: "sink-eof", bytes: 8 * MIB, sha256: sinkDigest(index + 1) }));
   const fixture: Row[] = [
     http(80, "/bytes/1000000", 1), http(443, "/bytes/5000000", 2), http(443, "/redirect", 3, 50_001), http(443, "/bytes/1000", 3, 50_002),
-    { event: "upload", length: 3 * MIB, sha256: UP }, http(443, "/bytes/1000000", 4), http(443, `/bytes/${64 * MIB}`, 5),
+    { event: "upload", length: 3 * MIB, sha256: UP }, http(443, "/bytes/50000000", 40), http(443, "/bytes/1000000", 4), http(443, `/bytes/${64 * MIB}`, 5),
     { event: "silent-accept", remotePort: 50_003 }, { event: "silent-eof", remotePort: 50_003 },
   ];
   return {
@@ -98,6 +98,16 @@ describe("relay guest matrix verdicts", () => {
   test("the carrier must be the forced one on every stream", () => {
     expect(failures(evaluate(run("pg", pgRows(), { carriers: ["webtransport", "websocket", "webtransport", "webtransport"] }), evidence()))).toEqual(["pg-carrier: a stream used websocket"]);
     expect(failures(evaluate(run("pg", pgRows(), { carriers: [] }), evidence()))).toEqual(["pg-carrier: 0 streams reported a carrier, expected at least 4"]);
+  });
+
+  test("the cancelled leg of cancel-then-download needs its own successful response and its own target event, before the follow-up's", () => {
+    const cancel = (change: Row) => replace(netRows(), "cancel-then-download", { cancel: { seed: 40, status: 200, received: 1_200_000, error: null, ...change }, after: download(1_000_000, 4) });
+    const onlyFollowUp = withFixture(events => events.filter(event => event.path !== "/bytes/50000000"));
+    expect(failures(evaluate(run("net", netRows()), onlyFollowUp))).toEqual(["cancel-then-download: target never served the cancelled request (seed 40)"]);
+    expect(failures(evaluate(run("net", cancel({ status: undefined })), evidence()))).toEqual(["cancel-then-download: cancelled request had status undefined"]);
+    expect(failures(evaluate(run("net", cancel({ seed: undefined })), evidence()))).toEqual(["cancel-then-download: target never served the cancelled request (seed undefined)"]);
+    const followUpFirst = withFixture(events => events.filter(event => event.path !== "/bytes/50000000").concat([http(443, "/bytes/50000000", 40)]));
+    expect(failures(evaluate(run("net", netRows()), followUpFirst))).toEqual(["cancel-then-download: target never served the follow-up download after the cancelled one (seed 4)"]);
   });
 
   test("a corrupt, short or reordered download fails", () => {

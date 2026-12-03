@@ -11,7 +11,8 @@ const ca = readFileSync("/home/user/ca.pem", "utf8");
 const seedBase = Number(process.env.MATRIX_SEED) >>> 0;
 const deniedHost = process.env.MATRIX_DENIED_HOST ?? "";
 const out = (row: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(row)}\n`);
-const failure = (error: unknown) => ({ name: Reflect.get(Object(error), "name") ?? null, code: Reflect.get(Object(error), "code") ?? null, message: String(Reflect.get(Object(error), "message") ?? error).slice(0, 240) });
+// Unclipped: the driver redacts whole values before anything is clipped or written.
+const failure = (error: unknown) => ({ name: Reflect.get(Object(error), "name") ?? null, code: Reflect.get(Object(error), "code") ?? null, message: String(Reflect.get(Object(error), "message") ?? error) });
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 let seedIndex = 0;
 const nextSeed = () => (seedBase + ++seedIndex) >>> 0;
@@ -130,18 +131,24 @@ function idleTimeout(): Promise<Record<string, unknown>> {
   });
 }
 
+/** Starts a 50 MB download, records its seed and status, and destroys the socket after 1 MB. */
 function cancelled(): Promise<Record<string, unknown>> {
   return new Promise(resolve => {
-    let received = 0, error: unknown;
+    const seed = nextSeed();
+    let received = 0, head = "", error: unknown;
     const socket = tls.connect({ host: HOST, port: 443, ca, servername: HOST }, () => {
-      socket.write(`GET /bytes/50000000?seed=${nextSeed()} HTTP/1.1\r\nHost: ${HOST}\r\nConnection: close\r\n\r\n`);
+      socket.write(`GET /bytes/50000000?seed=${seed} HTTP/1.1\r\nHost: ${HOST}\r\nConnection: close\r\n\r\n`);
     });
     socket.on("data", (chunk: Buffer) => {
+      if (head.length < 64) head += chunk.toString("latin1", 0, 64 - head.length);
       received += chunk.byteLength;
       if (received > 1_000_000) socket.destroy();
     });
     socket.on("error", failed => { error = failed; });
-    socket.on("close", () => resolve({ received, error: error ? failure(error) : null }));
+    socket.on("close", () => {
+      const status = /^HTTP\/1\.1 (\d{3}) /.exec(head)?.[1];
+      resolve({ seed, status: status ? Number(status) : null, received, error: error ? failure(error) : null });
+    });
   });
 }
 
