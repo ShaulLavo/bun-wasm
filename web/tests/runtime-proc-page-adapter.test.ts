@@ -51,6 +51,11 @@ for (const row of runtimeProcRows) {
     }
     for (const result of [undefined, null, {}, { ...valid, ok: false }, { ...valid, ok: 1 }, { ...valid, stopCodes: [0] }, { ...valid, cleanup: { activeWorkers: 1 } }, { ...valid, teardown: { forcedWorkers: 1, activeWorkers: 0 } }, { ...valid, teardown: { forcedWorkers: 0, activeWorkers: 1 } }]) expect(() => check(result)).toThrow();
     for (const errors of [undefined, null, ["page error"], ["console error"]]) expect(() => checkRuntimeProcResult(valid, row.scenario, errors)).toThrow();
+    // The real failure shape carries the guest's stage, not the success fields.
+    expect(() => check({ ok: false, error: "Error: guest exit (read pong); : 58 !== 0\nF@runner.js:16:9574" }))
+      .toThrow("runtime_proc case failed: Error: guest exit (read pong); : 58 !== 0");
+    expect(() => check({ ...valid, ok: false, teardownError: "Error: dispose failed" })).toThrow("runtime_proc case failed: Error: dispose failed");
+    expect(() => check({})).toThrow("runtime_proc case failed: ok is undefined");
     const id = `runtime-proc: ${row.scenario}/${row.mode}`;
     expect(() => runtimeProcAdapter.policy.check(id, { result: valid, errors: [] })).not.toThrow();
     expect(() => runtimeProcAdapter.policy.check(id, { result: valid })).toThrow();
