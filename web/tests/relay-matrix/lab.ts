@@ -1,11 +1,10 @@
 // Disposable docker lab for the relay guest matrix: PostgreSQL 17 with TLS, the target fixture and
 // the denied-destination canary on one private /24. Every resource is named relay-bw-<run>-* and
-// labelled with the run id and its owner (host and driver PID). Docker CLIs run in their own process
-// group, so a terminal Ctrl+C reaches only this driver. Teardown waits for creates already in flight,
-// then removes the run's containers (with their anonymous volumes), network and labelled volumes, and
-// verifies all are gone. A driver killed outright cannot tear down; the next driver on the host
-// removes resources whose owner PID is dead.
-import { execFile, spawn } from "node:child_process";
+// labelled with the run id and its owner (host and driver PID). Teardown on the normal path removes
+// the run's containers (with their anonymous volumes), network and labelled volumes by exact label
+// and verifies all are gone. After an abnormal exit nothing is torn down in process: the next start,
+// or `run.ts clean`, removes resources whose owner on this host is dead. See docs/relay-guest-matrix.md.
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -22,7 +21,6 @@ const POSTGRES = "postgres:17.2-alpine3.21@sha256:7e5df973a74872482e320dcbdeb055
 const DEBIAN = "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e";
 /** Candidate third octets in 172.31.0.0/16; 251 belongs to the earlier relay-qual lab. */
 const OCTETS = Array.from({ length: 50 }, (_, index) => 200 + index);
-const CREATE_MS = 600_000;
 
 interface LabAddresses {
   readonly pg: string;
@@ -38,43 +36,19 @@ export interface DockerResult {
 }
 
 /** Runs one docker command. Its error names the subcommand and stderr tail, never the full argv. */
-export type DockerCommand = (args: readonly string[], timeoutMs: number) => Promise<DockerResult>;
+export type DockerCommand = (args: readonly string[]) => Promise<DockerResult>;
 
-/** Collects one pipe, up to OUTPUT_LIMIT bytes. */
-function capture(stream: NodeJS.ReadableStream): { text(): string; over(): boolean } {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  stream.on("data", (chunk: Buffer) => {
-    bytes += chunk.length;
-    if (bytes <= OUTPUT_LIMIT) chunks.push(chunk);
-  });
-  return { text: () => Buffer.concat(chunks).toString("utf8"), over: () => bytes > OUTPUT_LIMIT };
-}
-
-/**
- * Runs the docker CLI as its own process-group leader, so Ctrl+C in the terminal never kills it
- * mid-request. At its deadline the CLI is killed, and the command settles only once it has exited.
- * Each pipe is capped, and stderr is redacted whole before its tail is taken.
- */
+/** Runs the docker CLI as an ordinary awaited child. Stderr is redacted whole before its tail is taken. */
 export function dockerCli(binary: string, secrets: RunSecrets): DockerCommand {
-  return (args, timeoutMs) => new Promise((resolve, reject) => {
-    const command = `docker ${args.slice(0, 2).join(" ")}`;
-    const child = spawn(binary, args.slice(), { detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    const stdout = capture(child.stdout);
-    const stderr = capture(child.stderr);
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
-    child.once("error", error => { clearTimeout(timer); reject(new Error(`${command} could not start: ${error.message}`)); });
-    child.once("close", (code, signal) => {
-      clearTimeout(timer);
-      if (timedOut) return reject(new Error(`${command} gave no answer within ${timeoutMs} ms and was killed`));
-      if (stdout.over() || stderr.over()) return reject(new Error(`${command} wrote more than ${OUTPUT_LIMIT} bytes to one pipe`));
-      if (code === 0) return resolve({ stdout: stdout.text(), stderr: stderr.text() });
+  return async args => {
+    try {
+      return await run(binary, args.slice(), { maxBuffer: OUTPUT_LIMIT });
+    } catch (error) {
       const tail = secrets.tail(600);
-      tail.write(stderr.text().trim());
-      reject(new Error(`${command} ${code === null ? `killed by ${String(signal)}` : `exited ${code}`}: ${tail.read()}`));
-    });
-  });
+      tail.write(String(Reflect.get(Object(error), "stderr") ?? "").trim());
+      throw new Error(`docker ${args.slice(0, 2).join(" ")} failed (${String(Reflect.get(Object(error), "code") ?? "error")}): ${tail.read()}`);
+    }
+  };
 }
 
 export interface LabOptions {
@@ -82,7 +56,6 @@ export interface LabOptions {
   readonly bun: string;
   readonly matrixDir: string;
   readonly secrets: RunSecrets;
-  readonly signal: AbortSignal;
   readonly docker?: DockerCommand;
 }
 
@@ -99,7 +72,6 @@ export interface Lab {
   logs(role: Role, since?: string): Promise<string[]>;
   fixtureOpen(): Promise<number | null>;
   pgSessions(): Promise<number | null>;
-  close(): Promise<string[]>;
 }
 
 async function openssl(args: readonly string[]): Promise<void> {
@@ -128,8 +100,8 @@ function lines(text: string): string[] {
 }
 
 async function usedSubnets(command: DockerCommand): Promise<string[]> {
-  const networks = lines((await command(["network", "ls", "-q"], 60_000)).stdout);
-  const docked = networks.length ? (await command(["network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"].concat(networks), 60_000)).stdout : "";
+  const networks = lines((await command(["network", "ls", "-q"])).stdout);
+  const docked = networks.length ? (await command(["network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"].concat(networks))).stdout : "";
   const { stdout: routes } = await run("ip", ["-4", "route", "show"], { timeout: 10_000 });
   const { stdout: addresses } = await run("ip", ["-4", "-o", "addr", "show"], { timeout: 10_000 });
   const routed = routes.split("\n").map(line => line.split(" ")[0] ?? "").filter(value => value.includes("/"));
@@ -152,10 +124,9 @@ async function certificates(dir: string): Promise<void> {
   await chmod(key("ca"), 0o600);
 }
 
-async function until<T>(label: string, ms: number, signal: AbortSignal, probe: () => Promise<T | undefined>): Promise<T> {
+async function until<T>(label: string, ms: number, probe: () => Promise<T | undefined>): Promise<T> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    signal.throwIfAborted();
     const value = await probe().catch(() => undefined);
     if (value !== undefined) return value;
     await Bun.sleep(250);
@@ -164,25 +135,28 @@ async function until<T>(label: string, ms: number, signal: AbortSignal, probe: (
 }
 
 /** Removes every container (with its anonymous volumes), network and volume matching a label filter, then lists what is left. */
-async function removeLabelled(command: DockerCommand, filter: string, problems: string[]): Promise<string[]> {
-  const list = (args: readonly string[]) => command(args.concat(["--filter", filter]), 60_000).then(result => lines(result.stdout), (error: unknown) => {
+async function removeLabelled(command: DockerCommand, filter: string, problems: string[]): Promise<{ removed: string[]; left: string[] }> {
+  const list = (args: readonly string[]) => command(args.concat(["--filter", filter])).then(result => lines(result.stdout), (error: unknown) => {
     problems.push(`could not list ${args.slice(0, 2).join(" ")}: ${String(error)}`);
     return [];
   });
-  const remove = (label: string, args: readonly string[]) => command(args, 120_000).then(() => undefined, (error: unknown) => { problems.push(`${label}: ${String(error)}`); });
-  // rm -v removes only the containers' anonymous volumes; a named volume goes only if it carries the label.
-  const containers = await list(["ps", "-a", "-q"]);
-  if (containers.length) await remove("remove containers", ["rm", "-f", "-v"].concat(containers));
-  const networks = await list(["network", "ls", "-q"]);
-  if (networks.length) await remove("remove network", ["network", "rm"].concat(networks));
-  const volumes = await list(["volume", "ls", "-q"]);
-  if (volumes.length) await remove("remove volumes", ["volume", "rm"].concat(volumes));
-  const left: string[] = [];
-  for (const kind of [["ps", "-a", "-q"], ["network", "ls", "-q"], ["volume", "ls", "-q"]]) {
-    const names = await list(kind);
-    if (names.length) left.push(`${kind[0] === "ps" ? "containers" : `${kind[0]}s`} ${names.join(" ")}`);
+  const remove = (label: string, args: readonly string[]) => command(args).then(() => undefined, (error: unknown) => { problems.push(`${label}: ${String(error)}`); });
+  const kinds = [{ name: "containers", list: ["ps", "-a", "-q"], remove: ["rm", "-f", "-v"] }, { name: "networks", list: ["network", "ls", "-q"], remove: ["network", "rm"] },
+    { name: "volumes", list: ["volume", "ls", "-q"], remove: ["volume", "rm"] }];
+  const removed: string[] = [];
+  // In this order: rm -v removes only the containers' anonymous volumes; a named volume goes only if it carries the label.
+  for (const kind of kinds) {
+    const names = await list(kind.list);
+    if (!names.length) continue;
+    await remove(`remove ${kind.name}`, kind.remove.concat(names));
+    removed.push(`${kind.name} ${names.join(" ")}`);
   }
-  return left;
+  const left: string[] = [];
+  for (const kind of kinds) {
+    const names = await list(kind.list);
+    if (names.length) left.push(`${kind.name} ${names.join(" ")}`);
+  }
+  return { removed, left };
 }
 
 function alive(pid: number): boolean {
@@ -194,85 +168,35 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Removes, by exact owner label, the resources of earlier drivers on this host whose process is gone. */
-async function removeStale(command: DockerCommand): Promise<void> {
+/**
+ * Removes, by exact owner label, the resources of earlier drivers on this host whose process is gone,
+ * and returns what it removed. A live owner PID, even a reused one, keeps its resources.
+ */
+export async function removeDeadOwners(command: DockerCommand): Promise<string[]> {
   const owners = new Set<string>();
   for (const kind of [["ps", "-a"], ["network", "ls"], ["volume", "ls"]]) {
-    const { stdout } = await command(kind.concat(["--filter", `label=${OWNER_LABEL}`, "--format", `{{.Label "${OWNER_LABEL}"}}`]), 60_000);
+    const { stdout } = await command(kind.concat(["--filter", `label=${OWNER_LABEL}`, "--format", `{{.Label "${OWNER_LABEL}"}}`]));
     for (const owner of lines(stdout)) owners.add(owner);
   }
   const host = hostname();
+  const removed: string[] = [];
   for (const owner of owners) {
     const [ownerHost, pid] = [owner.slice(0, owner.lastIndexOf(":")), Number(owner.slice(owner.lastIndexOf(":") + 1))];
     if (ownerHost !== host || !Number.isSafeInteger(pid) || pid <= 0 || alive(pid)) continue;
     const problems: string[] = [];
-    const left = await removeLabelled(command, `label=${OWNER_LABEL}=${owner}`, problems);
-    if (problems.length || left.length) throw new Error(`could not remove resources of dead owner ${owner}: ${problems.concat(left).join("; ")}`);
+    const found = await removeLabelled(command, `label=${OWNER_LABEL}=${owner}`, problems);
+    if (problems.length || found.left.length) throw new Error(`could not remove resources of dead owner ${owner}: ${problems.concat(found.left).join("; ")}`);
+    removed.push(`${owner}: ${found.removed.join("; ")}`);
   }
-}
-
-/**
- * Owns one run's docker work. Every docker command the lab issues (the stale-owner sweep, creates,
- * reads) is tracked: none starts once the run is aborted or closing, and close waits for those in
- * flight before it sweeps and reports, so no lab command runs after the report. Cleanup is
- * confirmed only when every create exited 0: a failed create may still be committed by the Engine
- * (Docker exits 125 both for a rejection and for a lost response), so it is reported, as is a
- * failed stale-owner sweep.
- */
-class LabResources {
-  private readonly inflight = new Set<Promise<unknown>>();
-  private readonly failures: string[] = [];
-  private closing: Promise<string[]> | undefined;
-  private readonly filter: string;
-  constructor(private readonly command: DockerCommand, readonly id: string, private readonly signal: AbortSignal) {
-    this.filter = `label=${LAB_LABEL}=${id}`;
-  }
-  /** Labels every resource of this run carries. */
-  labels(): string[] {
-    return ["--label", `${LAB_LABEL}=${this.id}`, "--label", `${OWNER_LABEL}=${hostname()}:${process.pid}`];
-  }
-  /** A docker command whose failure says nothing about cleanup. */
-  run(args: readonly string[], timeoutMs: number): Promise<DockerResult> {
-    return this.track(() => this.command(args, timeoutMs));
-  }
-  create(args: readonly string[]): Promise<DockerResult> {
-    return this.track(() => this.command(args, CREATE_MS), error => `cleanup unconfirmed, the Engine may still commit this create: ${String(error)}`);
-  }
-  removeStale(): Promise<void> {
-    return this.track(() => removeStale(this.command), error => `stale-owner sweep failed: ${String(error)}`);
-  }
-  close(): Promise<string[]> {
-    this.closing ??= this.sweep();
-    return this.closing;
-  }
-  private async track<T>(work: () => Promise<T>, failure?: (error: unknown) => string): Promise<T> {
-    if (this.closing) throw new Error("lab is closing");
-    this.signal.throwIfAborted();
-    const pending = work();
-    this.inflight.add(pending);
-    try {
-      return await pending;
-    } catch (error) {
-      if (failure) this.failures.push(failure(error));
-      throw error;
-    } finally {
-      this.inflight.delete(pending);
-    }
-  }
-  private async sweep(): Promise<string[]> {
-    await Promise.allSettled(Array.from(this.inflight));
-    const problems = this.failures.slice();
-    const left = await removeLabelled(this.command, this.filter, problems);
-    return problems.concat(left.map(names => `${names} left for run ${this.id}`));
-  }
+  return removed;
 }
 
 /** Creates the lab network on the first candidate /24 that overlaps no docker network, route or address. */
-async function createNetwork(resources: LabResources, name: string): Promise<string> {
-  const used = await usedSubnets((args, timeoutMs) => resources.run(args, timeoutMs));
+async function createNetwork(command: DockerCommand, labels: readonly string[], name: string): Promise<string> {
+  const used = await usedSubnets(command);
   const octet = OCTETS.find(candidate => !used.some(other => overlaps(`172.31.${candidate}.0/24`, other)));
   if (octet === undefined) throw new Error("No free /24 in 172.31.200.0-172.31.249.0 for the relay matrix lab");
-  await resources.create(["network", "create", "--subnet", `172.31.${octet}.0/24`, "--gateway", `172.31.${octet}.1`].concat(resources.labels(), [name]));
+  await command(["network", "create", "--subnet", `172.31.${octet}.0/24`, "--gateway", `172.31.${octet}.1`].concat(labels, [name]));
   return `172.31.${octet}.0/24`;
 }
 
@@ -283,16 +207,22 @@ const PG_SCRIPT = "install -o postgres -m 600 /certs/db.key /tmp/db.key && insta
   "-c log_connections=on -c log_disconnections=on -c log_min_messages=debug1 -c 'log_line_prefix=%m [%p] '";
 
 export async function startLab(options: LabOptions, owner: { add(close: () => Promise<void>): void }): Promise<Lab> {
-  const resources = new LabResources(options.docker ?? dockerCli("docker", options.secrets), randomBytes(4).toString("hex"), options.signal);
-  owner.add(async () => { const problems = await resources.close(); if (problems.length) throw new Error(problems.join("; ")); });
-  const command: DockerCommand = (args, timeoutMs) => resources.run(args, timeoutMs);
-  await resources.removeStale();
+  const command = options.docker ?? dockerCli("docker", options.secrets);
+  await removeDeadOwners(command);
+  const id = randomBytes(4).toString("hex");
+  const labels = ["--label", `${LAB_LABEL}=${id}`, "--label", `${OWNER_LABEL}=${hostname()}:${process.pid}`];
+  owner.add(async () => {
+    const problems: string[] = [];
+    const { left } = await removeLabelled(command, `label=${LAB_LABEL}=${id}`, problems);
+    const all = problems.concat(left.map(names => `${names} left for run ${id}`));
+    if (all.length) throw new Error(all.join("; "));
+  });
   const { dir, secrets } = options;
   const pgPassword = randomBytes(18).toString("hex");
   const tokenSecret = randomBytes(32).toString("hex");
   secrets.add(pgPassword);
   secrets.add(tokenSecret);
-  const prefix = `relay-bw-${resources.id}`;
+  const prefix = `relay-bw-${id}`;
   const names: Record<Role, string> = { pg: `${prefix}-pg`, fixture: `${prefix}-fixture`, canary: `${prefix}-canary` };
   const network = `${prefix}-net`;
 
@@ -303,11 +233,11 @@ export async function startLab(options: LabOptions, owner: { add(close: () => Pr
   await writeFile(join(dir, "pg-password"), pgPassword, { mode: 0o600 });
   await writeFile(join(dir, "pg_hba.conf"), "local all all trust\nhostssl all all 0.0.0.0/0 scram-sha-256\nhost all all 0.0.0.0/0 reject\n", { mode: 0o644 });
 
-  const subnet = await createNetwork(resources, network);
+  const subnet = await createNetwork(command, labels, network);
   const base = subnet.slice(0, subnet.lastIndexOf(".") + 1);
   const addresses: LabAddresses = { pg: `${base}10`, canary: `${base}20`, fixture: `${base}30` };
   const container = (role: Role, args: readonly string[]) =>
-    resources.create(["run", "-d", "--name", names[role]].concat(resources.labels(), ["--network", network, "--ip", addresses[role]], args));
+    command(["run", "-d", "--name", names[role]].concat(labels, ["--network", network, "--ip", addresses[role]], args));
   // PGDATA on tmpfs: the image's VOLUME would otherwise leave an anonymous volume behind.
   await container("pg", ["-e", "POSTGRES_PASSWORD_FILE=/tmp/pg-password", "-e", "POSTGRES_USER=waffle", "-e", "POSTGRES_DB=waffle",
     "--tmpfs", "/var/lib/postgresql/data", "-v", `${join(dir, "certs")}:/certs:ro`, "-v", `${join(dir, "pg-password")}:/secrets/pg-password:ro`,
@@ -318,18 +248,18 @@ export async function startLab(options: LabOptions, owner: { add(close: () => Pr
 
   const logs = async (role: Role, since?: string) => {
     const window = since ? ["--since", since] : [];
-    const { stdout, stderr } = await command(["logs"].concat(window, [names[role]]), 30_000);
+    const { stdout, stderr } = await command(["logs"].concat(window, [names[role]]));
     return lines(stdout).concat(lines(stderr));
   };
-  const psql = async (sql: string) => (await command(["exec", names.pg, "psql", "-U", "waffle", "-d", "waffle", "-tAc", sql], 30_000)).stdout.trim();
-  const ready = (role: Role) => until(names[role], 120_000, options.signal, async () => (await logs(role)).some(line => line.includes('"event":"listening"')) || undefined);
+  const psql = async (sql: string) => (await command(["exec", names.pg, "psql", "-U", "waffle", "-d", "waffle", "-tAc", sql])).stdout.trim();
+  const ready = (role: Role) => until(names[role], 120_000, async () => (await logs(role)).some(line => line.includes('"event":"listening"')) || undefined);
   await ready("canary");
   await ready("fixture");
-  await until(names.pg, 180_000, options.signal, async () => await command(["exec", names.pg, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "waffle"], 15_000).then(() => true, () => undefined));
+  await until(names.pg, 180_000, async () => await command(["exec", names.pg, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "waffle"]).then(() => true, () => undefined));
   const pgLogLevel = await psql("SHOW log_min_messages").catch(() => null);
 
   return {
-    id: resources.id, subnet, addresses, pgPassword, pgLogLevel, tokenSecret, tokenSecretPath, caPath: join(dir, "certs", "ca.crt"), logs, close: () => resources.close(),
+    id, subnet, addresses, pgPassword, pgLogLevel, tokenSecret, tokenSecretPath, caPath: join(dir, "certs", "ca.crt"), logs,
     fixtureOpen: () => new Promise(resolve => {
       let text = "";
       const socket = createConnection({ host: addresses.fixture, port: 16 });

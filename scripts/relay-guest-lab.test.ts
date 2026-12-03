@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createSocket } from "node:dgram";
 import { hostname } from "node:os";
@@ -23,29 +23,18 @@ afterEach(async () => { for (const dir of scratches.splice(0)) await rm(dir, { r
 interface FakeResource { kind: "container" | "network" | "volume"; name: string; label: string | null; volumes: string[]; anonymous?: boolean }
 
 /**
- * An in-memory docker for the lab owner. A gate can hold any create until the test releases it.
- * PostgreSQL without a tmpfs PGDATA gets an anonymous volume. `rm -v` removes a container's anonymous
+ * An in-memory docker for the lab owner. PostgreSQL without a tmpfs PGDATA gets an anonymous volume. `rm -v` removes a container's anonymous
  * volumes and leaves named ones, as Docker does.
  */
 class FakeDocker {
   readonly calls: string[][] = [];
   readonly resources = new Map<string, FakeResource>();
-  readonly gates = new Map<string, PromiseWithResolvers<void>>();
   failRun: ((args: readonly string[]) => Error | undefined) | undefined;
   readonly refuse = new Set<string>();
   private volumeCount = 0;
-  hold(match: string): PromiseWithResolvers<void> {
-    const gate = Promise.withResolvers<void>();
-    this.gates.set(match, gate);
-    return gate;
-  }
-  pending(match: string): boolean {
-    return this.calls.some(call => call.join(" ").includes(match));
-  }
   readonly command: DockerCommand = async args => {
     this.calls.push(args.slice());
     const line = args.join(" ");
-    for (const [match, gate] of this.gates) if (line.includes(match)) await gate.promise;
     if (this.refuse.has(line)) throw new Error(`${line} refused`);
     return this.answer(args);
   };
@@ -98,8 +87,8 @@ class FakeDocker {
   }
 }
 
-async function labOptions(docker: FakeDocker, controller = new AbortController()) {
-  return { dir: join(await scratch(), "lab"), bun: "/usr/bin/true", matrixDir: "/tmp", secrets: new RunSecrets(), signal: controller.signal, docker: docker.command };
+async function labOptions(docker: FakeDocker) {
+  return { dir: join(await scratch(), "lab"), bun: "/usr/bin/true", matrixDir: "/tmp", secrets: new RunSecrets(), docker: docker.command };
 }
 
 async function until(probe: () => boolean, ms = 2000): Promise<void> {
@@ -148,28 +137,6 @@ describe("relay matrix lab ownership", () => {
     expect(problems).toContain(`volumes run-stuck left for run ${lab.id}`);
   });
 
-  for (const stage of ["network create", "--name relay-bw-"] as const) {
-    test(`an interrupt during ${stage === "network create" ? "network" : "container"} creation waits for the create, then removes it`, async () => {
-      const docker = new FakeDocker();
-      const gate = docker.hold(stage);
-      const controller = new AbortController();
-      const owner = new Owner();
-      const starting = startLab(await labOptions(docker, controller), owner);
-      starting.catch(() => {});
-      await until(() => docker.pending(stage));
-      controller.abort(new Error("interrupted by SIGTERM"));
-      let closed = false;
-      const closing = owner.close().then(problems => { closed = true; return problems; });
-      await Bun.sleep(100);
-      expect(closed).toBe(false);
-      gate.resolve();
-      expect(await closing).toEqual([]);
-      await expect(starting).rejects.toThrow();
-      expect(Array.from(docker.resources.keys())).toEqual([]);
-      const creates = docker.calls.filter(call => call[0] === "run" || call.slice(0, 2).join(" ") === "network create");
-      expect(creates).toHaveLength(stage === "network create" ? 1 : 2);
-    });
-  }
 });
 
 describe("relay matrix evidence redaction", () => {
@@ -254,7 +221,7 @@ async function serve(mode: "clean" | "exit23" | "ignore") {
   const [tcp, udp] = [await freePort(), await freeUdpPort()];
   const owner = new Owner();
   const server = startServer({ argv: [process.execPath, script, String(tcp), String(udp), mode, secret], env: process.env, tcpPort: tcp, udpPort: udp,
-    secrets, signal: new AbortController().signal, graceMs: 1000 }, owner);
+    secrets, graceMs: 1000 }, owner);
   await server.ready();
   await until(() => server.log().includes(" end"));
   expect(await owner.close()).toEqual([]);
@@ -274,6 +241,24 @@ describe("relay server supervision", () => {
   test("a non-zero exit after SIGTERM fails qualification", async () => {
     const { verdict } = await serve("exit23");
     expect(verdict?.reason).toBe("server exited with code 23 after SIGTERM");
+  });
+
+  test("a server command that fails to spawn is never signalled, and the run records it as an early exit", async () => {
+    const kills = spyOn(ChildProcess.prototype, "kill");
+    const groupKills = spyOn(process, "kill");
+    try {
+      const owner = new Owner();
+      const server = startServer({ argv: [join(await scratch(), "missing-relay")], env: process.env, tcpPort: await freePort(), udpPort: await freeUdpPort(), secrets: new RunSecrets(), graceMs: 1000 }, owner);
+      await expect(server.ready()).rejects.toThrow("server exited with signal spawn-error before it was ready");
+      expect(await owner.close()).toEqual([]);
+      expect(server.shutdown()).toMatchObject({ runningAtStop: false, code: null, signal: "spawn-error" });
+      expect(evaluateShutdown(server.shutdown())[0]?.reason).toBe("server exited before the matrix stopped it");
+      expect(kills).not.toHaveBeenCalled();
+      expect(groupKills).not.toHaveBeenCalled();
+    } finally {
+      kills.mockRestore();
+      groupKills.mockRestore();
+    }
   });
 
   test("a server killed after its grace is cleaned up but fails qualification", async () => {
@@ -321,60 +306,25 @@ process.exit(9);
 });
 
 /**
- * A docker CLI stub over a file-backed Engine. A call whose argv contains STUB_HOLD records its
- * request and waits for the test's answer: "fail" makes it exit 1 with an Engine error, anything
- * else lets it proceed (so a held create commits only after the answer, and killing the CLI first
- * does not cancel it, as with real Docker). STUB_MODE "exit125" commits a container and then exits
- * 125, like a CLI that lost the Engine's response; "redact" fails a run with a secret.
+ * A docker CLI stub over a file-backed Engine: one file per resource, holding its labels. STUB_MODE
+ * "redact" makes `run` fail with the secret in STUB_STATE/secret followed by a long diagnostic.
  */
 const DOCKER_STUB = `
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const state = process.env.STUB_STATE ?? "";
-const mode = process.env.STUB_MODE ?? "";
 const args = process.argv.slice(2);
-const calls = join(state, "calls");
-const pgid = Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(process.pid)]).stdout.toString().trim();
-appendFileSync(calls, "call " + process.pid + " " + pgid + " " + args.join(" ") + "\\n");
 const values = (flag: string) => args.flatMap((arg, index) => args[index - 1] === flag ? [arg] : []);
 const store = join(state, "resources");
 mkdirSync(store, { recursive: true });
-const commit = (kind: string, name: string, labels: string[]) => writeFileSync(join(store, kind + "." + name), JSON.stringify(labels));
+const commit = (kind: string, name: string) => writeFileSync(join(store, kind + "." + name), JSON.stringify(values("--label")));
 const [first, second] = args;
-const hold = process.env.STUB_HOLD;
-if (hold && args.join(" ").includes(hold)) {
-  writeFileSync(join(state, "request"), JSON.stringify({ name: args.at(-1) ?? "", labels: values("--label") }));
-  // A stub whose test already removed its Engine directory gives up instead of waiting forever.
-  while (!existsSync(join(state, "answer"))) {
-    if (!existsSync(state)) process.exit(1);
-    Bun.sleepSync(20);
-  }
-  appendFileSync(calls, "answered " + args.join(" ") + "\\n");
-  if (readFileSync(join(state, "answer"), "utf8") === "fail") {
-    process.stderr.write("Error response from daemon: held request failed\\n");
-    process.exit(1);
-  }
+if (first === "run" && process.env.STUB_MODE === "redact") {
+  process.stderr.write("Error response from daemon: invalid password " + readFileSync(join(state, "secret"), "utf8") + " " + "x".repeat(570));
+  process.exit(1);
 }
-if (first === "network" && second === "create") {
-  const name = args.at(-1) ?? "";
-  commit("network", name, values("--label"));
-  console.log(name);
-  process.exit(0);
-}
-if (first === "run") {
-  const name = values("--name")[0] ?? "";
-  if (mode === "redact") {
-    process.stderr.write("Error response from daemon: invalid password " + readFileSync(join(state, "secret"), "utf8") + " " + "x".repeat(570));
-    process.exit(1);
-  }
-  commit("container", name, values("--label"));
-  if (mode === "exit125") {
-    process.stderr.write("error during connect: EOF\\n");
-    process.exit(125);
-  }
-  console.log(name);
-  process.exit(0);
-}
+if (first === "network" && second === "create") commit("network", args.at(-1) ?? "");
+if (first === "run") commit("container", values("--name")[0] ?? "");
 const kind = first === "ps" ? "container" : (first === "network" || first === "volume") && second === "ls" ? first : undefined;
 if (kind) {
   const filter = values("--filter")[0]?.slice("label=".length);
@@ -384,7 +334,6 @@ if (kind) {
     if (filter && !labels.some(label => label === filter || label.startsWith(filter + "="))) continue;
     console.log(key ? (labels.find(label => label.startsWith(key + "="))?.slice(key.length + 1) ?? "") : file.slice(kind.length + 1));
   }
-  process.exit(0);
 }
 const removed = first === "rm" ? ["container", args.slice(1).filter(arg => !arg.startsWith("-"))] as const
   : (first === "network" || first === "volume") && second === "rm" ? [first, args.slice(2)] as const : undefined;
@@ -393,231 +342,74 @@ if (first === "logs") console.log('{"event":"listening"}');
 if (first === "exec") console.log("debug1");
 `;
 
-/** Writes the stub and a `docker` launcher that execs it, so the stub keeps the launcher's PID and process group. */
-async function dockerStub(dir: string): Promise<string> {
-  await writeFile(join(dir, "docker-stub.ts"), DOCKER_STUB);
-  const launcher = join(dir, "docker");
-  await writeFile(launcher, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(dir, "docker-stub.ts"))} "$@"\n`, { mode: 0o755 });
-  return launcher;
-}
-
-const STUB_ENV = ["STUB_STATE", "STUB_MODE", "STUB_HOLD"] as const;
-
-/** A stub Engine in a fresh scratch directory; its settings go into this process's env (dockerCli children inherit it) until restore. */
-async function stubEngine(mode: string, hold = ""): Promise<{ dir: string; state: string; stub: string; resources(): Promise<string[]>; release(answer?: string): Promise<void>; restore(): void }> {
+/** A stub Engine in a fresh scratch directory, with a `docker` launcher in its own bin directory. */
+async function stubEngine(mode = ""): Promise<{ dir: string; state: string; bin: string; stub: string; resources(): Promise<string[]> }> {
   const dir = await scratch();
   const state = join(dir, "engine");
+  const bin = join(dir, "bin");
   await mkdir(join(state, "resources"), { recursive: true });
-  const previous = STUB_ENV.map(name => process.env[name]);
-  Object.assign(process.env, { STUB_STATE: state, STUB_MODE: mode, STUB_HOLD: hold });
-  return { dir, state, stub: await dockerStub(dir), resources: async () => (await readdir(join(state, "resources"))).toSorted(),
-    release: answer => writeFile(join(state, "answer"), answer ?? "", { flag: "wx" }).catch(() => {}),
-    restore() {
-      STUB_ENV.forEach((name, index) => {
-        const value = previous[index];
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      });
-    } };
+  await mkdir(bin);
+  await writeFile(join(dir, "docker-stub.ts"), DOCKER_STUB);
+  const stub = join(bin, "docker");
+  await writeFile(stub, `#!/bin/sh\nSTUB_STATE=${JSON.stringify(state)} STUB_MODE=${JSON.stringify(mode)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(dir, "docker-stub.ts"))} "$@"\n`, { mode: 0o755 });
+  return { dir, state, bin, stub, resources: async () => (await readdir(join(state, "resources"))).toSorted() };
 }
 
 const OWNER = "dev.bun-wasm.relay-matrix.owner";
 
 function deadPid(): number {
-  const child = Bun.spawnSync(["true"]);
-  return child.pid;
+  return Bun.spawnSync(["true"]).pid;
 }
 
-/** Starts a matrix driver as its own process group (a terminal's foreground job) whose lab uses the stub CLI. */
-async function driverRun(engine: { dir: string; state: string; stub: string }) {
-  const modules = join(engine.dir, "node_modules");
-  await mkdir(join(modules, "pg"), { recursive: true });
-  await writeFile(join(modules, "pg/package.json"), JSON.stringify({ name: "pg", version: "8.16.3" }));
-  const marker = join(engine.dir, "interrupted");
-  const driver = join(engine.dir, "driver.ts");
-  const matrix = join(import.meta.dir, "../web/tests/relay-matrix");
-  await writeFile(driver, `
-import { writeFileSync } from "node:fs";
-import { main } from ${JSON.stringify(join(matrix, "run.ts"))};
-import { dockerCli, startLab } from ${JSON.stringify(join(matrix, "lab.ts"))};
-const [stub, marker, ...argv] = process.argv.slice(2);
-process.on("SIGINT", () => writeFileSync(marker, "SIGINT"));
-process.exit(await main(argv, { startLab: (options, owner) => startLab({ ...options, docker: dockerCli(stub, options.secrets) }, owner) }));
-`);
-  const output = join(engine.dir, "out");
-  const child = spawn(process.execPath, [driver, engine.stub, marker, "--wasm", "/nonexistent/bun.wasm", "--pg-modules", modules, "--output", output, "--", "server", "{config}"],
-    { detached: true, stdio: "ignore", env: { ...process.env, STUB_STATE: engine.state, STUB_MODE: "", STUB_HOLD: "network create", RELAY_MATRIX_SCRATCH: engine.dir } });
-  const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
-  return { child, exited, marker, output };
+/** Resources of a dead driver on this host, a live one (this test), another host, and one without an owner label. */
+async function seedOwners(state: string): Promise<void> {
+  const dead = deadPid();
+  const seed: [string, string[]][] = [
+    ["container.dead-c", ["dev.bun-wasm.relay-matrix.run=old", `${OWNER}=${hostname()}:${dead}`]],
+    ["network.dead-n", ["dev.bun-wasm.relay-matrix.run=old", `${OWNER}=${hostname()}:${dead}`]],
+    ["volume.dead-v", ["dev.bun-wasm.relay-matrix.run=old", `${OWNER}=${hostname()}:${dead}`]],
+    ["container.live-c", ["dev.bun-wasm.relay-matrix.run=live", `${OWNER}=${hostname()}:${process.pid}`]],
+    ["container.other-host-c", ["dev.bun-wasm.relay-matrix.run=far", `${OWNER}=elsewhere.invalid:${dead}`]],
+    ["container.unowned-c", ["dev.bun-wasm.relay-matrix.run=bare"]],
+  ];
+  for (const [file, labels] of seed) await writeFile(join(state, "resources", file), JSON.stringify(labels));
 }
 
-/**
- * Ends a driver test without signalling anything the test does not own: the gate is released so a
- * held stub CLI finishes on its own, and the driver's process group is killed only while the
- * driver, its leader, is a live child of this test.
- */
-async function reap(engine: { release(answer?: string): Promise<void> }, child: ReturnType<typeof spawn>): Promise<void> {
-  await engine.release();
-  if (child.exitCode === null && child.signalCode === null) signalGroup(child, "SIGKILL");
-}
+const KEPT = ["container.live-c", "container.other-host-c", "container.unowned-c"];
 
-/** Signals the process group a live, owned child leads; a child that has exited is never signalled by its old PID. */
-function signalGroup(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
-  if (child.exitCode !== null || child.signalCode !== null) throw new Error(`driver already exited (${String(child.exitCode ?? child.signalCode)})`);
-  process.kill(-(child.pid ?? 0), signal);
-}
-
-describe("relay matrix docker CLI", () => {
+describe("relay matrix docker CLI and recovery", () => {
   test("docker stderr is redacted before its tail is taken", async () => {
     const engine = await stubEngine("redact");
     const secret = "a1b2c3d4e5f60718293a4b5c6d7e8f901234";
     await writeFile(join(engine.state, "secret"), secret);
     const secrets = new RunSecrets();
     secrets.add(secret);
-    try {
-      const error = await dockerCli(engine.stub, secrets)(["run", "-d", "--name", "x"], 10_000).then(() => undefined, (failure: unknown) => String(failure));
-      expect(error).toContain("docker run -d exited 1: ");
-      expect(error).toContain("[redacted run secret]");
-      expect(fragments(secret).filter(piece => error?.includes(piece))).toEqual([]);
-    } finally {
-      engine.restore();
-    }
+    const error = await dockerCli(engine.stub, secrets)(["run", "-d", "--name", "x"]).then(() => undefined, (failure: unknown) => String(failure));
+    expect(error).toContain("docker run -d failed (1): ");
+    expect(error).toContain("[redacted run secret]");
+    expect(fragments(secret).filter(piece => error?.includes(piece))).toEqual([]);
   });
 
-  test("a create whose CLI exits 125 after the Engine committed it leaves cleanup unconfirmed, and teardown still removes it", async () => {
-    const engine = await stubEngine("exit125");
+  test("a new lab first removes, by exact owner label, only the resources of dead drivers on this host; a live owner PID keeps its resources", async () => {
+    const engine = await stubEngine();
+    await seedOwners(engine.state);
     const owner = new Owner();
-    try {
-      const options = { dir: join(engine.dir, "lab"), bun: "/usr/bin/true", matrixDir: "/tmp", secrets: new RunSecrets(), signal: new AbortController().signal };
-      await expect(startLab({ ...options, docker: dockerCli(engine.stub, options.secrets) }, owner)).rejects.toThrow("exited 125");
-      const problems = await owner.close();
-      expect(problems).toHaveLength(1);
-      expect(problems[0]).toContain("cleanup unconfirmed, the Engine may still commit this create: Error: docker run -d exited 125: error during connect: EOF");
-      expect(await engine.resources()).toEqual([]);
-    } finally {
-      engine.restore();
-    }
+    const options = { dir: join(engine.dir, "lab"), bun: "/usr/bin/true", matrixDir: "/tmp", secrets: new RunSecrets() };
+    await startLab({ ...options, docker: dockerCli(engine.stub, options.secrets) }, owner);
+    expect((await engine.resources()).filter(file => !KEPT.includes(file)).every(file => file.includes("relay-bw-"))).toBe(true);
+    expect(await owner.close()).toEqual([]);
+    expect(await engine.resources()).toEqual(KEPT);
   });
 
-  test("a new lab removes, by exact owner label, only the resources of dead drivers on this host", async () => {
-    const engine = await stubEngine("");
-    const dead = deadPid();
-    const seed: [string, string[]][] = [
-      ["container.dead-c", [`dev.bun-wasm.relay-matrix.run=old`, `${OWNER}=${hostname()}:${dead}`]],
-      ["network.dead-n", [`dev.bun-wasm.relay-matrix.run=old`, `${OWNER}=${hostname()}:${dead}`]],
-      ["volume.dead-v", [`dev.bun-wasm.relay-matrix.run=old`, `${OWNER}=${hostname()}:${dead}`]],
-      ["container.live-c", [`dev.bun-wasm.relay-matrix.run=live`, `${OWNER}=${hostname()}:${process.pid}`]],
-      ["container.other-host-c", [`dev.bun-wasm.relay-matrix.run=far`, `${OWNER}=elsewhere.invalid:${dead}`]],
-      ["container.unowned-c", [`dev.bun-wasm.relay-matrix.run=bare`]],
-    ];
-    for (const [file, labels] of seed) await writeFile(join(engine.state, "resources", file), JSON.stringify(labels));
-    const owner = new Owner();
-    try {
-      const options = { dir: join(engine.dir, "lab"), bun: "/usr/bin/true", matrixDir: "/tmp", secrets: new RunSecrets(), signal: new AbortController().signal };
-      await startLab({ ...options, docker: dockerCli(engine.stub, options.secrets) }, owner);
-      expect(await owner.close()).toEqual([]);
-      expect(await engine.resources()).toEqual(["container.live-c", "container.other-host-c", "container.unowned-c"]);
-    } finally {
-      engine.restore();
-    }
-  });
-
-  test("Ctrl+C to the driver's process group leaves docker creates running; teardown waits for the Engine and removes the resource", async () => {
-    const engine = await stubEngine("");
-    engine.restore();
-    const run = await driverRun(engine);
-    try {
-      await until(() => existsSync(join(engine.state, "request")), 60_000);
-      signalGroup(run.child, "SIGINT");
-      await until(() => existsSync(run.marker), 10_000);
-      // The Engine commits the network only now, after the terminal interrupt.
-      await engine.release();
-      expect(await Promise.race([run.exited, Bun.sleep(60_000).then(() => "hung")])).toBe(1);
-    } finally {
-      await reap(engine, run.child);
-    }
-    const calls = readFileSync(join(engine.state, "calls"), "utf8").split("\n");
-    const create = calls.find(line => line.includes(" network create "))?.split(" ") ?? [];
-    expect(create[2]).not.toBe(String(run.child.pid));
-    expect(calls.some(line => line.startsWith("answered "))).toBe(true);
-    expect(await engine.resources()).toEqual([]);
-    const result: unknown = JSON.parse(readFileSync(join(run.output, "result.json"), "utf8"));
-    expect(Reflect.get(Object(result), "cleanupProblems")).toEqual([]);
-    expect(String(Reflect.get(Object(result), "failure"))).toContain("interrupted by SIGINT");
-  });
-
-  test("after a driver is killed outright mid-create, the next lab on the host removes what its CLI went on to create", async () => {
-    const engine = await stubEngine("");
-    engine.restore();
-    const run = await driverRun(engine);
-    let request: { name: string; labels: string[] } | undefined;
-    try {
-      await until(() => existsSync(join(engine.state, "request")), 60_000);
-      signalGroup(run.child, "SIGKILL");
-      await run.exited;
-      request = JSON.parse(readFileSync(join(engine.state, "request"), "utf8"));
-      // The detached CLI outlives the driver and gets the Engine's answer: the network now exists, owned by a dead PID.
-      await engine.release();
-      await until(() => readdirSync(join(engine.state, "resources")).length > 0, 10_000);
-    } finally {
-      await reap(engine, run.child);
-    }
-    expect(request?.labels).toContain(`${OWNER}=${hostname()}:${run.child.pid}`);
-    expect(await engine.resources()).toEqual([`network.${request?.name}`]);
-    Object.assign(process.env, { STUB_STATE: engine.state, STUB_MODE: "", STUB_HOLD: "" });
-    const owner = new Owner();
-    try {
-      const options = { dir: join(engine.dir, "next-lab"), bun: "/usr/bin/true", matrixDir: "/tmp", secrets: new RunSecrets(), signal: new AbortController().signal };
-      await startLab({ ...options, docker: dockerCli(engine.stub, options.secrets) }, owner);
-      expect(await owner.close()).toEqual([]);
-      expect(await engine.resources()).toEqual([]);
-    } finally {
-      engine.restore();
-    }
-  });
-
-  test("an interrupt during the stale-owner sweep: teardown waits for it, reports its failure, and no docker command follows the report", async () => {
-    const engine = await stubEngine("", "rm -f -v dead-c");
-    await writeFile(join(engine.state, "resources", "container.dead-c"), JSON.stringify([`dev.bun-wasm.relay-matrix.run=old`, `${OWNER}=${hostname()}:${deadPid()}`]));
-    const controller = new AbortController();
-    const owner = new Owner();
-    try {
-      const options = { dir: join(engine.dir, "lab"), bun: "/usr/bin/true", matrixDir: "/tmp", secrets: new RunSecrets(), signal: controller.signal };
-      const starting = startLab({ ...options, docker: dockerCli(engine.stub, options.secrets) }, owner);
-      starting.catch(() => {});
-      await until(() => existsSync(join(engine.state, "request")), 10_000);
-      controller.abort(new Error("interrupted by SIGINT"));
-      let closed = false;
-      const closing = owner.close().then(problems => { closed = true; return problems; });
-      await Bun.sleep(200);
-      expect(closed).toBe(false);
-      await engine.release("fail");
-      const problems = await closing;
-      const callsAtReport = readFileSync(join(engine.state, "calls"), "utf8");
-      expect(problems).toHaveLength(1);
-      expect(problems[0]).toContain("stale-owner sweep failed");
-      expect(problems[0]).toContain("held request failed");
-      await expect(starting).rejects.toThrow();
-      await Bun.sleep(300);
-      expect(readFileSync(join(engine.state, "calls"), "utf8")).toBe(callsAtReport);
-    } finally {
-      await engine.release();
-      engine.restore();
-    }
-  });
-
-  test("a docker command that outlives its deadline is killed, and it has exited before the command settles", async () => {
-    const engine = await stubEngine("", "logs stalled");
-    try {
-      const error = await dockerCli(engine.stub, new RunSecrets())(["logs", "stalled"], 500).then(() => "resolved", (failure: unknown) => String(failure));
-      expect(error).toContain("docker logs stalled gave no answer within 500 ms and was killed");
-      const pid = Number(/^call (\d+) /m.exec(readFileSync(join(engine.state, "calls"), "utf8"))?.[1]);
-      // Signal 0 only asks whether the process exists; nothing is sent to it.
-      expect(() => process.kill(pid, 0)).toThrow();
-    } finally {
-      await engine.release();
-      engine.restore();
-    }
+  test("`run.ts clean` removes the resources of dead owners on this host and prints them", async () => {
+    const engine = await stubEngine();
+    await seedOwners(engine.state);
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../web/tests/relay-matrix/run.ts"), "clean"],
+      { stdout: "pipe", stderr: "pipe", env: { ...process.env, PATH: `${engine.bin}:${process.env.PATH ?? ""}` } });
+    const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+    expect(code).toBe(0);
+    expect(stdout).toMatch(/^removed [^\n]+:\d+: containers dead-c; networks dead-n; volumes dead-v\n$/);
+    expect(await engine.resources()).toEqual(KEPT);
   });
 });
 

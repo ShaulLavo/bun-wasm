@@ -42,9 +42,43 @@ The TypeScript server runs from an npm install of `@waffle-os/relay` with
 
 This is a PC command, not a CI job. It needs Docker, a built guest and a server build, and it
 qualifies a server rather than a bun-wasm change. CI runs the verdict rules
-(`scripts/relay-guest-matrix.test.ts`) and the lab, interruption, redaction and server-shutdown
-rules against a fake Docker, a Docker CLI stub over a test-held Engine and a stub server
-(`scripts/relay-guest-lab.test.ts`).
+(`scripts/relay-guest-matrix.test.ts`) and the lab, recovery, redaction and server-shutdown rules
+against a fake Docker, a Docker CLI stub and a stub server (`scripts/relay-guest-lab.test.ts`).
+
+## Threat model and non-goals
+
+These are binding for the lab. Reviews hold the lab to them, and do not ask for machinery
+for anything listed as a non-goal.
+
+The lab is a manual qualification tool, run by an operator on a held host. It is not CI, and
+nothing else depends on it running unattended.
+
+Goals:
+
+- **Normal path.** The lab creates its resources, the matrix runs, and teardown removes them by
+  exact label and verifies that nothing is left. A failed teardown or verification is reported
+  and fails the run. This is the only teardown the lab owns.
+- **Recovery.** Every resource carries `dev.bun-wasm.relay-matrix.run=<run>` and
+  `dev.bun-wasm.relay-matrix.owner=<host>:<pid>`. Before it creates anything, the lab removes the
+  resources whose owner on this host is dead, by exact owner label and never by prune. An owner
+  PID that is alive, even a reused one, keeps its resources.
+- **Redaction.** No generated secret reaches `result.json`, `summary.md`, `server.log` or stderr.
+
+Non-goals:
+
+- In-process handling of interrupts, signals or a hung Docker CLI. The driver installs no signal
+  handlers and sets no Docker deadlines. Ctrl+C, SIGTERM or a stuck Engine ends or stalls the
+  run with default behaviour, and the next start or `clean` recovers.
+- Confirming cleanup after an abnormal exit. A run that did not reach its normal teardown makes
+  no claim about what it left; recovery removes it later.
+
+To recover without starting a run:
+
+```sh
+bun web/tests/relay-matrix/run.ts clean
+```
+
+It removes every lab resource on this host whose owner is dead and prints what it removed.
 
 ## Lab
 
@@ -57,38 +91,13 @@ The driver starts a disposable Docker lab on the first free /24 in 172.31.200.0 
 | .20 | `relay-bw-<run>-canary` | Denied destination: logs any accepted connection on 443 and 5432 |
 | .30 | `relay-bw-<run>-fixture` | HTTP 80, HTTPS 443, HTTPS 8443 with a certificate for another name, sink 9, silent 13, control 16 |
 
-Every container and the network carry two labels: `dev.bun-wasm.relay-matrix.run=<run>` and
-`dev.bun-wasm.relay-matrix.owner=<host>:<driver pid>`. Each Docker CLI runs in its own process
-group, so Ctrl+C in the terminal reaches only the driver and never cuts a create off from the
-Engine's answer. Once the run is interrupted or finishing, no new Docker create starts. Teardown
-first waits for creates already in flight, then removes the containers (with their anonymous
-volumes), network and volumes that carry the run's label, and checks that no container, network
-or volume of the run is left. It removes no volume by mount, so a named volume that is not the
-run's survives.
-
-Cleanup is confirmed only when every create exited 0 and teardown then removed everything with
-the run's label. A create that exited non-zero, was killed or gave no answer in time may still be
-committed by the Engine (Docker exits 125 both when the Engine rejects a request and when its
-response is lost), so teardown reports cleanup as unconfirmed and the run fails. A Docker command
-that outlives its deadline is killed, and settles only once its CLI has exited.
-
-Before it creates anything, the driver removes the resources of earlier drivers on the same host
-whose PID is no longer running, by their exact owner label and never by prune. Resources of a
-live driver, of another host, or without an owner label are left alone. This sweep, like every
-other Docker command the lab issues, is tracked: none starts once the run is interrupted or
-finishing, teardown waits for those in flight before it reports, and a failed sweep is a cleanup
-problem.
+Every container and the network carry the run and owner labels above. Docker CLIs run as
+ordinary awaited children. Teardown removes the containers (with their anonymous volumes), network
+and volumes that carry the run's label, then checks that no container, network or volume of the
+run is left. It removes no volume by mount, so a named volume that is not the run's survives.
 
 The certificates, PostgreSQL password and token secret are generated per run in the run's scratch
-directory, which is removed at the end. It is created under `RELAY_MATRIX_SCRATCH` when set,
-otherwise `/work/tmp` or the system temporary directory.
-
-### Non-goals
-
-- Teardown after the driver is killed outright (SIGKILL, a crash of the host): no in-process
-  cleanup can run then, and a detached Docker CLI may still complete its create. Those resources
-  carry the dead driver's owner label, and the next driver on the host removes them at startup.
-- Telling an Engine rejection from a lost response. Both are reported as unconfirmed.
+directory under `/work/tmp` (or the system temporary directory), which is removed at the end.
 
 The server listens on loopback and reaches the lab by address through `connect` overrides. The
 config raises the admission limits (`maxConnections`, `maxConnectionsPerSubject`,
@@ -97,8 +106,7 @@ config raises the admission limits (`maxConnections`, `maxConnectionsPerSubject`
 ## Rows
 
 Each row asserts its outcome. A missing guest row, a missing field or missing target evidence
-fails the row. Every guest step has its own hang cap, each workload has a deadline, and the
-command has a 40-minute cap.
+fails the row. Every guest step has its own hang cap and each workload has a deadline.
 
 | Row | Passes when |
 | --- | --- |

@@ -3,6 +3,7 @@
 //
 //   bun web/tests/relay-matrix/run.ts --wasm ABS --pg-modules ABS --output ABS [--carriers websocket,webtransport] \
 //     -- <server argv, with {config} replaced by the generated `serve --config` JSON path>
+//   bun web/tests/relay-matrix/run.ts clean   # removes lab resources of dead owners on this host
 //
 // See docs/relay-guest-matrix.md. Exit status 0 means every row on every carrier passed and the lab,
 // server, page and browser were torn down.
@@ -17,7 +18,7 @@ import { chromium, type Browser } from "playwright";
 import { mintRelayToken } from "@waffle-os/relay/token";
 import { buildBrowserEntries } from "../../../scripts/browser-build.ts";
 import { RunSecrets } from "../../../tests/servers/tls.ts";
-import { startLab, type Lab, type LabOptions } from "./lab.ts";
+import { dockerCli, removeDeadOwners, startLab, type Lab, type LabOptions } from "./lab.ts";
 import { evaluate, evaluateCleanup, evaluateShutdown, type Carrier, type Evidence, type GuestRun, type Row, type Verdict, type Workload } from "./matrix.ts";
 import { startServer, type SupervisedServer } from "./server.ts";
 
@@ -26,7 +27,6 @@ const root = resolve(here, "../../..");
 const CARRIERS: readonly Carrier[] = ["websocket", "webtransport"];
 const WORKLOADS: readonly Workload[] = ["pg", "net"];
 const DEADLINES: Record<Workload, number> = { pg: 240_000, net: 600_000 };
-const COMMAND_DEADLINE_MS = 40 * 60_000;
 const HEADERS = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cache-Control": "no-store" };
 
 interface Options {
@@ -40,14 +40,10 @@ interface Options {
 /** Owns every resource the run creates; closes them in reverse order and reports each failure. */
 export class Owner {
   private readonly closers: (() => Promise<void>)[] = [];
-  private closed = false;
-  /** A resource acquired after close() (an interrupted run still unwinding) is closed at once. */
   add(close: () => Promise<void>): void {
-    if (this.closed) void close().catch(() => {});
-    else this.closers.push(close);
+    this.closers.push(close);
   }
   async close(): Promise<string[]> {
-    this.closed = true;
     const problems: string[] = [];
     for (const close of this.closers.splice(0).toReversed()) await close().catch((error: unknown) => { problems.push(String(error)); });
     return problems;
@@ -55,7 +51,7 @@ export class Owner {
 }
 
 function usage(message: string): never {
-  throw new Error(`${message}\nUsage: bun web/tests/relay-matrix/run.ts --wasm ABS --pg-modules ABS --output ABS [--carriers websocket,webtransport] -- <server argv with {config}>`);
+  throw new Error(`${message}\nUsage: bun web/tests/relay-matrix/run.ts --wasm ABS --pg-modules ABS --output ABS [--carriers websocket,webtransport] -- <server argv with {config}>\n   or: bun web/tests/relay-matrix/run.ts clean`);
 }
 
 export function parseArguments(argv: readonly string[]): Options {
@@ -237,28 +233,26 @@ interface Run {
   readonly options: Options;
   readonly owner: Owner;
   readonly secrets: RunSecrets;
-  readonly signal: AbortSignal;
   readonly dependencies: Dependencies;
   server?: SupervisedServer;
 }
 
 async function matrix(state: Run) {
-  const { options, owner, secrets, signal } = state;
+  const { options, owner, secrets } = state;
   const pg: unknown = JSON.parse(await readFile(join(options.pgModules, "pg/package.json"), "utf8"));
   if (Reflect.get(Object(pg), "version") !== "8.16.3") throw new Error("--pg-modules must hold pg 8.16.3");
-  // A driver killed outright cannot remove its scratch, so whoever kills it can choose where it goes.
-  const scratchRoot = process.env.RELAY_MATRIX_SCRATCH ?? (existsSync("/work/tmp") ? "/work/tmp" : tmpdir());
+  const scratchRoot = existsSync("/work/tmp") ? "/work/tmp" : tmpdir();
   const scratch = await mkdtemp(join(scratchRoot, "bun-wasm-relay-matrix-"));
   owner.add(() => rm(scratch, { recursive: true, force: true }));
   const labStarted = new Date().toISOString();
-  const lab = await state.dependencies.startLab({ dir: join(scratch, "lab"), bun: realpathSync(process.execPath), matrixDir: here, secrets, signal }, owner);
+  const lab = await state.dependencies.startLab({ dir: join(scratch, "lab"), bun: realpathSync(process.execPath), matrixDir: here, secrets }, owner);
   const [pagePort, relayPort, webtransportPort] = [await freeTcpPort(), await freeTcpPort(), await freeUdpPort()];
   const origin = `http://127.0.0.1:${pagePort}`;
   const configPath = join(scratch, "relay.json");
   await writeFile(configPath, JSON.stringify(relayConfig(lab, origin, relayPort, webtransportPort), null, 2), { mode: 0o600 });
   // Kept from spawn, so an early exit still leaves its output in server.log.
   state.server = startServer({ argv: options.server.map(arg => arg.replaceAll("{config}", configPath)), env: { ...process.env, WAFFLE_RELAY_TMPDIR: scratch },
-    tcpPort: relayPort, udpPort: webtransportPort, secrets, signal }, owner);
+    tcpPort: relayPort, udpPort: webtransportPort, secrets }, owner);
   await state.server.ready();
   const token = await mintRelayToken(lab.tokenSecret, { exp: Math.floor(Date.now() / 1000) + 3600, sub: "bun-wasm-relay-matrix" });
   secrets.add(token);
@@ -273,7 +267,6 @@ async function matrix(state: Run) {
       ? { PGPASSWORD: lab.pgPassword, MATRIX_APPLICATION: `relay-bw-${carrier}`, MATRIX_DENIED_HOST: lab.addresses.canary }
       : { MATRIX_SEED: String(randomBytes(4).readUInt32LE(0)), MATRIX_DENIED_HOST: lab.addresses.canary },
   });
-  signal.throwIfAborted();
   const server = Bun.serve({ hostname: "127.0.0.1", port: pagePort, fetch(request) {
     const path = new URL(request.url).pathname;
     const [, kind, carrier, workload] = path.split("/");
@@ -282,7 +275,6 @@ async function matrix(state: Run) {
     return file ? new Response(Bun.file(file), { headers: HEADERS }) : new Response(null, { status: 404 });
   } });
   owner.add(async () => { await server.stop(true); });
-  signal.throwIfAborted();
   const browser = await chromium.launch({ headless: true });
   owner.add(() => browser.close());
   const context: Context = { lab, browser, origin };
@@ -290,7 +282,6 @@ async function matrix(state: Run) {
   const runs: object[] = [];
   for (const carrier of options.carriers) {
     for (const workload of WORKLOADS) {
-      signal.throwIfAborted();
       const result = await runWorkload(context, carrier, workload);
       verdicts = verdicts.concat(result.verdicts);
       runs.push(result.record);
@@ -303,34 +294,26 @@ async function matrix(state: Run) {
   return { verdicts, runs, environment: { guestSha256: asset.core.sha256, guestBytes: asset.core.bytes, browser: `chromium ${userAgent}`, pg: "8.16.3", pgLogLevel: lab.pgLogLevel, labRun: lab.id, labSubnet: lab.subnet, server: options.server, relayEndpoint: `http://127.0.0.1:${relayPort}/`, webtransportPort } };
 }
 
-/** Resolves when the run is interrupted or exceeds its deadline; the signal stops new work. */
-function interruption(controller: AbortController): { done: Promise<never>; dispose(): void } {
-  const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(name => [name, () => controller.abort(new Error(`interrupted by ${name}`))] as const);
-  for (const [name, handler] of handlers) process.once(name, handler);
-  const timer = setTimeout(() => controller.abort(new Error(`command exceeded ${COMMAND_DEADLINE_MS} ms`)), COMMAND_DEADLINE_MS);
-  timer.unref();
-  const done = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
-  });
-  done.catch(() => {});
-  return { done, dispose() { clearTimeout(timer); for (const [name, handler] of handlers) process.removeListener(name, handler); } };
+/** `clean`: removes, by exact owner label, the lab resources of dead drivers on this host, and prints them. */
+async function clean(): Promise<number> {
+  const removed = await removeDeadOwners(dockerCli("docker", new RunSecrets()));
+  process.stdout.write(removed.length ? removed.map(line => `removed ${line}\n`).join("") : "nothing to remove\n");
+  return 0;
 }
 
-export async function main(argv: readonly string[], dependencies: Dependencies = { startLab }, controller = new AbortController()): Promise<number> {
+export async function main(argv: readonly string[], dependencies: Dependencies = { startLab }): Promise<number> {
+  if (argv.length === 1 && argv[0] === "clean") return clean();
   const options = parseArguments(argv);
   await mkdir(options.output, { recursive: true });
-  const state: Run = { options, owner: new Owner(), secrets: new RunSecrets(), signal: controller.signal, dependencies };
+  const state: Run = { options, owner: new Owner(), secrets: new RunSecrets(), dependencies };
   const started = Date.now();
-  const interrupted = interruption(controller);
   let result: Awaited<ReturnType<typeof matrix>> | undefined, failure: string | null = null;
   try {
-    result = await Promise.race([matrix(state), interrupted.done]);
+    result = await matrix(state);
   } catch (error) {
     failure = error instanceof Error ? error.stack ?? error.message : String(error);
   }
-  if (!controller.signal.aborted) controller.abort(new Error("run finished"));
   const cleanupProblems = await state.owner.close();
-  interrupted.dispose();
   const redact = (text: string) => state.secrets.redact(text);
   const shutdown = state.server?.shutdown() ?? null;
   const verdicts = (result?.verdicts ?? []).concat(result ? evaluateShutdown(shutdown) : []);

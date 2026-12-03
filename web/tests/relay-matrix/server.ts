@@ -17,7 +17,6 @@ export interface ServerOptions {
   readonly tcpPort: number;
   readonly udpPort: number;
   readonly secrets: RunSecrets;
-  readonly signal: AbortSignal;
   readonly graceMs?: number;
   readonly readyMs?: number;
 }
@@ -55,10 +54,9 @@ async function released(probe: () => Promise<boolean>): Promise<boolean> {
   return false;
 }
 
-async function waitReady(port: number, readyMs: number, signal: AbortSignal): Promise<true> {
+async function waitReady(port: number, readyMs: number): Promise<true> {
   const end = Date.now() + readyMs;
   while (Date.now() < end) {
-    signal.throwIfAborted();
     const body = await fetch(`http://127.0.0.1:${port}/readyz`).then(response => response.ok ? response.json() : undefined, () => undefined);
     if (body && Reflect.get(body, "webtransport") !== false) return true;
     await Bun.sleep(250);
@@ -67,7 +65,6 @@ async function waitReady(port: number, readyMs: number, signal: AbortSignal): Pr
 }
 
 export function startServer(options: ServerOptions, owner: { add(close: () => Promise<void>): void }): SupervisedServer {
-  options.signal.throwIfAborted();
   // A secret split across two writes of one pipe is only whole within that pipe, so each pipe has its own tail.
   const pipes = { stdout: options.secrets.tail(LOG_LIMIT), stderr: options.secrets.tail(LOG_LIMIT) };
   const child = spawn(options.argv[0] ?? "", options.argv.slice(1), { stdio: ["ignore", "pipe", "pipe"], env: options.env });
@@ -82,11 +79,13 @@ export function startServer(options: ServerOptions, owner: { add(close: () => Pr
   });
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
   let record: Shutdown | null = null;
+  // A failed spawn has no PID and is never signalled; only a started, still-running child is.
+  const running = () => typeof child.pid === "number" && child.pid > 0 && child.exitCode === null && child.signalCode === null;
   owner.add(async () => {
-    const runningAtStop = child.exitCode === null && child.signalCode === null;
+    const runningAtStop = running();
     if (runningAtStop) child.kill("SIGTERM");
     const exit = await Promise.race([exited, Bun.sleep(options.graceMs ?? 15_000).then(() => undefined)]);
-    if (!exit) child.kill("SIGKILL");
+    if (!exit && running()) child.kill("SIGKILL");
     const final = exit ?? await exited;
     record = { runningAtStop, exitedWithinGrace: Boolean(exit), code: final.code, signal: final.signal,
       tcpReleased: await released(() => tcpPortFree(options.tcpPort)), udpReleased: await released(() => udpPortFree(options.udpPort)) };
@@ -97,7 +96,7 @@ export function startServer(options: ServerOptions, owner: { add(close: () => Pr
     throw new Error(`server exited with ${how} before it was ready; output tail:\n${log().slice(-DIAGNOSTIC_LIMIT)}`);
   });
   early.catch(() => {});
-  const ready = Promise.race([early, waitReady(options.tcpPort, options.readyMs ?? 60_000, options.signal)]).then(() => undefined);
+  const ready = Promise.race([early, waitReady(options.tcpPort, options.readyMs ?? 60_000)]).then(() => undefined);
   ready.catch(() => {});
   return { ready: () => ready, log, shutdown: () => record };
 }
