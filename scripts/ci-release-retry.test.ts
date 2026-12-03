@@ -29,16 +29,18 @@ test.each([process.execPath, "node"])("%s retries a stalled body with a fresh de
   });
   try {
     const module = new URL("./ci-release-download.ts", import.meta.url).href;
+    // The attempt deadline must also cover the successful third attempt end to end (metadata,
+    // asset headers and body) in a cold process on a loaded runner. 150 ms did not on CI.
     const script = `const { releaseDownload } = await import(${JSON.stringify(module)});
       const response = await releaseDownload(${JSON.stringify(url)}, {
-        token: "fixture-token", cache: ${JSON.stringify(directory)}, attemptTimeoutMs: 150, timeoutMs: 3000,
+        token: "fixture-token", cache: ${JSON.stringify(directory)}, attemptTimeoutMs: 1500, timeoutMs: 20_000,
         sleep: async () => {}, fetch: async (url, init) => url === ${JSON.stringify(api)}
           ? Response.json({ assets: [{ name: "input.tgz", url: ${JSON.stringify(asset)} }] })
           : fetch(${JSON.stringify(server.url.href)}, init),
       });
       console.log(await response.text());`;
     const child = Bun.spawn([host, "--input-type=module", "--eval", script], {
-      signal: AbortSignal.timeout(4000), stdout: "pipe", stderr: "pipe",
+      signal: AbortSignal.timeout(30_000), stdout: "pipe", stderr: "pipe",
     });
     const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect(exit, stderr).toBe(0);
@@ -112,7 +114,7 @@ test.each([process.execPath, "node"])("%s removes uncached staging on consumptio
       console.log(JSON.stringify(await readdir(${JSON.stringify(directory)})));`;
     const child = Bun.spawn([host, "--input-type=module", "--eval", script], {
       env: { ...process.env, TMPDIR: directory, GITHUB_ACTIONS: "false" },
-      signal: AbortSignal.timeout(4000), stdout: "pipe", stderr: "pipe",
+      signal: AbortSignal.timeout(30_000), stdout: "pipe", stderr: "pipe",
     });
     const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect(exit, stderr).toBe(0);
