@@ -46,6 +46,13 @@ Selected release `0.0.155`, revision
 to `0.0.154`. Selected release `0.0.156`, revision
 `be2e58bebc094d5185f24f45ed2b7be27d985f30`, keeps all four files byte-identical
 to `0.0.155`.
+Selected release `0.0.172`, revision
+`dee4cd6a12c19196be619372e74912bfde82a8be`, changes only
+`browser/net/runtime.ts` from `0.0.168` (SHA-256
+`b95a8abda06ec0c6b00d105e9f3cb0be40dfeb216a92de6c4fcaa38d4dca6263`): its
+filesystem identity type now comes from the kernel's `vfs/runtime-bridge.ts`,
+and a network process owner may carry a cgroup. The projection adapter's
+anchors and insertions are unchanged.
 The exact installed source hashes and unique insertion anchors reject drift or
 incomplete installations. No provider source is edited.
 
