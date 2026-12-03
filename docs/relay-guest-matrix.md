@@ -83,8 +83,10 @@ It removes every lab resource on this host whose owner is dead and prints what i
 ## Lab
 
 The driver starts a disposable Docker lab on the first free /24 in 172.31.200.0 to
-172.31.249.0 that overlaps no Docker network, host address, or route in any IPv4 routing table
-(policy tables included; a bare host route counts as its /32):
+172.31.249.0 that overlaps no Docker network, host address, or route of any type in any IPv4
+routing table (policy and local tables included, broadcast and local routes too; a bare host route
+counts as its /32). Only the default route is ignored; any other prefix, however wide, blocks the
+candidates it covers:
 
 | Address | Container | Role |
 | --- | --- | --- |

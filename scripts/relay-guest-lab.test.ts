@@ -527,8 +527,22 @@ describe("relay matrix evidence boundaries", () => {
     const ip = async (args: readonly string[]) => { asked.push(args.slice()); return args.includes("all") ? main + policy : main; };
     const routed = await hostRoutedSubnets(ip);
     expect(asked).toEqual([["-4", "route", "show", "table", "all"]]);
-    expect(routed).toEqual(["10.0.0.0/8", "172.31.200.0/24", "172.31.201.7/32", "172.31.203.1/32"]);
-    expect(freeSubnet(routed)).toBe("172.31.202.0/24");
+    expect(routed).toEqual(["10.0.0.0/8", "172.31.200.0/24", "172.31.201.7/32", "172.31.202.255/32", "172.31.203.1/32"]);
+    expect(freeSubnet(routed)).toBe("172.31.204.0/24");
+  });
+
+  test("a local-table broadcast or local route inside a candidate /24 blocks it, since it would take precedence over the lab's route", () => {
+    const routes = (line: string) => `default via 192.168.1.1 dev eth0\n${line}\n`;
+    for (const line of [
+      "broadcast 172.31.200.255 dev br0 table local proto kernel scope link src 172.31.200.1",
+      "local 172.31.200.1 dev br0 table local proto kernel scope host src 172.31.200.1",
+      "blackhole 172.31.200.0/25 table 7",
+      "unreachable 172.31.200.128/25",
+      "prohibit 172.31.200.9",
+    ]) expect(freeSubnet(routedSubnets(routes(line)))).toBe("172.31.201.0/24");
+    // Only `default` is left out; any other prefix, however wide, blocks every candidate it covers.
+    expect(routedSubnets(routes("172.16.0.0/12 via 10.1.1.1 dev wg0"))).toEqual(["172.16.0.0/12"]);
+    expect(freeSubnet(routedSubnets(routes("172.16.0.0/12 via 10.1.1.1 dev wg0")))).toBeUndefined();
   });
 
   test("the final canary count runs after the relay stops and before the lab is removed, so a late accept fails the run", async () => {

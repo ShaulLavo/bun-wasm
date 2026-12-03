@@ -99,16 +99,16 @@ function lines(text: string): string[] {
   return text.split("\n").map(line => line.trim()).filter(Boolean);
 }
 
-const ROUTE_TYPES = new Set(["unicast", "local", "multicast", "throw", "unreachable", "prohibit", "blackhole", "nat", "anycast"]);
+const ROUTE_TYPES = new Set(["unicast", "local", "broadcast", "multicast", "throw", "unreachable", "prohibit", "blackhole", "nat", "anycast"]);
 
 /**
- * Destinations in `ip -4 route show table all` output: a bare address is a /32 host route,
- * `default` is left out, and so are broadcast entries, which name an address rather than a route.
+ * Destinations in `ip -4 route show table all` output, of every route type: a local or broadcast
+ * route inside the lab's /24 would take precedence over the lab's own route. A bare address is a
+ * /32 host route. Only `default` is left out; any other prefix, however wide, counts.
  */
 export function routedSubnets(routes: string): string[] {
   return lines(routes).flatMap(line => {
     const words = line.split(/\s+/);
-    if (words[0] === "broadcast") return [];
     const destination = (ROUTE_TYPES.has(words[0] ?? "") ? words[1] : words[0]) ?? "";
     if (/^\d+\.\d+\.\d+\.\d+\/\d+$/.test(destination)) return [destination];
     return /^\d+\.\d+\.\d+\.\d+$/.test(destination) ? [`${destination}/32`] : [];
