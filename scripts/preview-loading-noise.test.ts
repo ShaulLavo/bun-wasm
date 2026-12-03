@@ -15,6 +15,8 @@ test("matches WebKit's cancelled loading-status poll at the root and under /sand
   expect(isCancelledLoadingStatusPoll(pageError(`Fetch API cannot load http://127.0.0.1:44729/__preview/.loading/${id}/status due to access control checks.`))).toBe(true);
   // Playwright's own split of the CI message: name "Fetch API cannot load http", message "/127.0.0.1…".
   expect(isCancelledLoadingStatusPoll({ name: "Fetch API cannot load http", message: `/127.0.0.1:36821/sandbox/__preview/.loading/${id}/status due to access control checks.` })).toBe(true);
+  // The deploy-upgrade test's page error in CI run 47215881892, at the root.
+  expect(isCancelledLoadingStatusPoll({ name: "Fetch API cannot load http", message: "/127.0.0.1:42377/__preview/.loading/fa1e1ff7-6d40-4fad-9394-06713ea610ae/status due to access control checks." })).toBe(true);
 });
 
 test("rejects an application error that only ends like the WebKit diagnostic", () => {
