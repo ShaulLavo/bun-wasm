@@ -806,20 +806,24 @@ void (async () => {
   };
   let timeoutError: Error | undefined;
   let finalizing: Promise<void> | undefined;
+  const deadline = performance.now() + watchdogMs;
+  // Latches the deadline error once, from the timer or from a late finalizer.
+  const expire = () => {
+    if (timeoutError) return;
+    watchdogExpired = true;
+    const running = currentIdentity ? `${currentIdentity.engine}/${currentIdentity.route}/${currentIdentity.name}` : activePhase;
+    timeoutError = new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}`);
+  };
   // One bounded teardown and one publication for both the normal and the watchdog path.
   const finalize = () => finalizing ??= (async () => {
     activePhase = "teardown";
     await boundedDestroy();
-    // Armed through teardown: a deadline that passes while it runs still latches its error.
     clearTimeout(watchdog);
+    // A timer callback can run late; the monotonic deadline decides.
+    if (performance.now() >= deadline) expire();
     publish(timeoutError ?? fatalError);
   })();
-  const watchdog = setTimeout(() => {
-    watchdogExpired = true;
-    const running = currentIdentity ? `${currentIdentity.engine}/${currentIdentity.route}/${currentIdentity.name}` : activePhase;
-    timeoutError = new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}`);
-    void finalize();
-  }, watchdogMs);
+  const watchdog = setTimeout(() => { expire(); void finalize(); }, watchdogMs);
   try {
     const runEngineMatrix = async () => {
       activePhase = "functional matrix";
