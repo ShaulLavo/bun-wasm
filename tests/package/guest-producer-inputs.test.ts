@@ -4,7 +4,7 @@ import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { prepareGuestBuildInputs, verifyGuestBuildReceipt, writeGuestBuildReceipt } from "../../scripts/guest-build-receipt.ts";
-import { hash } from "../../scripts/guest-source-manifest.ts";
+import { hash, programRepositoryPaths } from "../../scripts/guest-source-manifest.ts";
 import { captureProgramInputs, parseProgramReceipt, record } from "../../scripts/guest-core-receipt.ts";
 import { fixtureGit, receiptCli, withCliReceiptFixture, withReceiptFixture } from "./guest-receipt-fixture.ts";
 import { quickjsPair } from "./quickjs-plan-fixture.ts";
@@ -657,16 +657,23 @@ test("TLS source drift changes the core inputs without invalidating separate eng
   });
 });
 
+async function commitFiles(root: string, files: Record<string, string>, message: string) {
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  fixtureGit(root, "add", "-f", ...Object.keys(files));
+  fixtureGit(root, "commit", "-m", message);
+}
+
 test("modules a JSC build script includes with #[path] change only the JSC inputs", async () => {
   await withReceiptFixture(async options => {
     const root = options.repository;
-    await mkdir(join(root, "crates/bunwasm-jsc"), { recursive: true });
-    await mkdir(join(root, "crates/bunwasm-runtime/build"), { recursive: true });
-    await writeFile(join(root, "crates/bunwasm-jsc/build.rs"), '#[path = "../bunwasm-runtime/build/bun_version.rs"]\nmod bun_version;\nfn main() {}\n');
-    await writeFile(join(root, "crates/bunwasm-runtime/build/bun_version.rs"), '#[path = "version_text.rs"]\nmod version_text;\n');
-    await writeFile(join(root, "crates/bunwasm-runtime/build/version_text.rs"), "pub fn parse() {}\n");
-    fixtureGit(root, "add", "crates");
-    fixtureGit(root, "commit", "-m", "JSC build script with shared modules");
+    await commitFiles(root, {
+      "crates/bunwasm-jsc/build.rs": '#[path = "../bunwasm-runtime/build/bun_version.rs"]\nmod bun_version;\nfn main() {}\n',
+      "crates/bunwasm-runtime/build/bun_version.rs": '#[path = "version_text.rs"]\nmod version_text;\n',
+      "crates/bunwasm-runtime/build/version_text.rs": "pub fn parse() {}\n",
+    }, "JSC build script with shared modules");
     const jsc = () => captureProgramInputs({ ...options, build: "jsc" }, "jsc");
     const quickjs = () => captureProgramInputs({ ...options, build: "quickjs" }, "quickjs");
     const [jscBefore, quickjsBefore] = await Promise.all([jsc(), quickjs()]);
@@ -682,13 +689,71 @@ test("modules a JSC build script includes with #[path] change only the JSC input
   });
 });
 
-test("a build script include outside the repository is refused", async () => {
+// The JSC side's lib.rs include!s the shared side modules, which reach two QuickJS files
+// (one through value_natives.rs) that no listed JSC path covers.
+test("QuickJS modules the JSC side compiles through include! are JSC inputs", async () => {
   await withReceiptFixture(async options => {
     const root = options.repository;
-    await mkdir(join(root, "crates/bunwasm-jsc"), { recursive: true });
-    await writeFile(join(root, "crates/bunwasm-jsc/build.rs"), '#[path = "../../../outside.rs"]\nmod outside;\nfn main() {}\n');
-    fixtureGit(root, "add", "crates");
-    fixtureGit(root, "commit", "-m", "escaping include");
-    await expect(captureProgramInputs({ ...options, build: "jsc" }, "jsc")).rejects.toThrow("Build script include escapes the repository: crates/bunwasm-jsc/build.rs -> ../../../outside.rs");
+    await commitFiles(root, {
+      "crates/bunwasm-engine-jsc/src/lib.rs": 'include!("../../bunwasm-engine-quickjs/src/side_modules.rs");\nmod vm;\n',
+      "crates/bunwasm-engine-jsc/src/vm.rs": "pub fn run() {}\n",
+      "crates/bunwasm-engine-quickjs/src/side_modules.rs": '#[allow(dead_code)]\n#[path = "rejection_queue.rs"]\nmod rejection_queue;\n#[path = "value_natives.rs"]\nmod value_natives;\n',
+      "crates/bunwasm-engine-quickjs/src/rejection_queue.rs": "pub fn queue() {}\n",
+      "crates/bunwasm-engine-quickjs/src/value_natives.rs": '#[path = "runtime_js_measurement.rs"]\nmod measurement;\n',
+      "crates/bunwasm-engine-quickjs/src/runtime_js_measurement.rs": "pub fn measure() {}\n",
+    }, "JSC side with the shared side modules");
+    const jsc = () => captureProgramInputs({ ...options, build: "jsc" }, "jsc");
+    let previous = (await jsc()).contentSha256;
+    // Leaf files first: a delta replaces a file's text, dropping what it referenced.
+    for (const path of ["crates/bunwasm-engine-quickjs/src/rejection_queue.rs", "crates/bunwasm-engine-quickjs/src/runtime_js_measurement.rs", "crates/bunwasm-engine-quickjs/src/side_modules.rs"]) {
+      await committedDelta(root, path);
+      const current = (await jsc()).contentSha256;
+      expect(current, path).not.toBe(previous);
+      previous = current;
+    }
   });
+});
+
+test("an absolute #[path] is resolved as absolute, not under the including file", async () => {
+  await withReceiptFixture(async options => {
+    const root = options.repository;
+    const jsc = () => captureProgramInputs({ ...options, build: "jsc" }, "jsc");
+    // An in-tree file sits where joining the absolute path onto the crate would land.
+    await commitFiles(root, {
+      "crates/bunwasm-jsc/build.rs": '#[path = "/external.rs"]\nmod external;\nfn main() {}\n',
+      "crates/bunwasm-jsc/external.rs": "pub fn decoy() {}\n",
+    }, "absolute include outside the repository");
+    await expect(jsc()).rejects.toThrow("Rust source reference escapes the repository: crates/bunwasm-jsc/build.rs -> /external.rs");
+    await commitFiles(root, {
+      "crates/bunwasm-jsc/build.rs": `#[path = ${JSON.stringify(join(root, "crates/shared/absolute.rs"))}]\nmod absolute;\nfn main() {}\n`,
+      "crates/shared/absolute.rs": "pub fn shared() {}\n",
+    }, "absolute include inside the repository");
+    const before = (await jsc()).contentSha256;
+    await committedDelta(root, "crates/shared/absolute.rs");
+    expect((await jsc()).contentSha256).not.toBe(before);
+  });
+});
+
+for (const [label, target, message] of [
+  ["outside the repository", "../../../outside.rs", "Rust source reference escapes the repository: crates/bunwasm-jsc/build.rs -> ../../../outside.rs"],
+  ["to an uncommitted file", "../../private/generated.rs", "Rust source reference is not a committed file: crates/bunwasm-jsc/build.rs -> ../../private/generated.rs"],
+  ["into imported Bun source", "../../vendor/bun/src/input.rs", "The jsc program reaches imported Bun source its receipt does not inventory: vendor/bun/src/input.rs"],
+] as const) test(`a Rust source reference ${label} is refused`, async () => {
+  await withReceiptFixture(async options => {
+    const root = options.repository;
+    await mkdir(join(root, "private"), { recursive: true });
+    await writeFile(join(root, "private/generated.rs"), "pub fn generated() {}\n");
+    await commitFiles(root, { "crates/bunwasm-jsc/build.rs": `#[path = ${JSON.stringify(target)}]\nmod referenced;\nfn main() {}\n` }, `reference ${label}`);
+    await expect(captureProgramInputs({ ...options, build: "jsc" }, "jsc")).rejects.toThrow(message);
+  });
+});
+
+test("this repository's JSC receipt covers the shared modules its side and build scripts compile", () => {
+  const repository = new URL("../..", import.meta.url).pathname;
+  expect(programRepositoryPaths(repository, "jsc", false)).toEqual(expect.arrayContaining([
+    "crates/bunwasm-engine-quickjs/src/rejection_queue.rs",
+    "crates/bunwasm-engine-quickjs/src/runtime_js_measurement.rs",
+    "crates/bunwasm-runtime/build/bun_version.rs",
+    "crates/bunwasm-runtime/build/engine_pin.rs",
+  ]));
 });
