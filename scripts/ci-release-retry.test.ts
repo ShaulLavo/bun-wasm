@@ -68,8 +68,9 @@ test("three timed-out headers fail and remove staging instead of caching partial
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test.each(["caller", "overall"])("%s cancellation stops the current attempt without retrying", async kind => {
+test.serial.each(["caller", "overall"])("%s cancellation stops the current attempt without retrying", async kind => {
   // Each abort fires only once the first request is in flight, so staging time can't move it.
+  // Serial: the AbortSignal.timeout stub spans an await and must not reach concurrent tests.
   const controller = new AbortController();
   const overall = new AbortController();
   const timeout = AbortSignal.timeout;
