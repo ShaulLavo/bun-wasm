@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -106,7 +106,48 @@ test("removal refuses a directory its checkout no longer registers", () => {
   expect(readFileSync(join(tree.path, "theirs.txt"), "utf8")).toBe("kept\n");
 });
 
-test("SIGTERM to a process holding a disposable tree removes the tree and its registration", async () => {
+const HANG_CAP = 60_000;
+
+// A dead pid: a process that has already exited and been reaped.
+const deadPid = () => Bun.spawnSync(["true"]).pid;
+const registrations = (checkout: string) => git(checkout, "worktree", "list", "--porcelain");
+const addWorktree = (checkout: string, path: string) => git(checkout, "worktree", "add", "--detach", "--quiet", path, "HEAD");
+
+test("a registered tree whose owner has exited is swept on the next create", () => {
+  const { checkout, cache, parent } = fixture();
+  const stale = join(parent, `bun-wasm-disposable-checkout-${deadPid()}-stale1`);
+  const missing = join(parent, `bun-wasm-disposable-checkout-${deadPid()}-stale2`);
+  addWorktree(checkout, stale);
+  addWorktree(checkout, missing);
+  rmSync(missing, { recursive: true });
+  const tree = create(checkout, cache, parent);
+  expect(existsSync(stale)).toBe(false);
+  expect(registrations(checkout)).not.toContain(stale);
+  expect(registrations(checkout)).not.toContain(missing);
+  tree.remove();
+}, HANG_CAP);
+
+test("a tree whose owner is alive, and a worktree without the prefix, are left alone", async () => {
+  const { checkout, cache, parent } = fixture();
+  const owner = Bun.spawn(["sleep", "600"]);
+  try {
+    const live = join(parent, `bun-wasm-disposable-checkout-${owner.pid}-live`);
+    const unprefixed = join(parent, `checkout-${deadPid()}-other`);
+    addWorktree(checkout, live);
+    addWorktree(checkout, unprefixed);
+    create(checkout, cache, parent).remove();
+    for (const path of [live, unprefixed]) {
+      expect(existsSync(path)).toBe(true);
+      expect(registrations(checkout)).toContain(path);
+    }
+  } finally {
+    owner.kill("SIGKILL");
+    await owner.exited;
+  }
+}, HANG_CAP);
+
+// SIGKILL cannot be caught: recovery at the next create covers every way a run can end early.
+test("a tree left by a process killed with SIGKILL is swept by the next run", async () => {
   const { checkout, cache, parent } = fixture();
   const holder = `
     import { disposableCheckout } from ${JSON.stringify(join(import.meta.dir, "disposable-checkout.ts"))};
@@ -114,43 +155,18 @@ test("SIGTERM to a process holding a disposable tree removes the tree and its re
     console.log(tree.path);
     setInterval(() => {}, 1000);
   `;
-  const child = Bun.spawn([process.execPath, "-e", holder], { cwd: parent, env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache }, stdout: "pipe", stderr: "pipe" });
-  const worktree = (await firstLine(child.stdout)).trim();
-  expect(git(checkout, "worktree", "list", "--porcelain")).toContain(worktree);
-  child.kill("SIGTERM");
+  const child = Bun.spawn([process.execPath, "-e", holder], { cwd: parent, env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache }, stdout: "pipe", stderr: "inherit" });
+  const left = (await firstLine(child.stdout)).trim();
+  child.kill("SIGKILL");
   await child.exited;
-  expect(child.signalCode).toBe("SIGTERM");
-  expect(await new Response(child.stderr).text()).toBe("");
-  expect(existsSync(worktree)).toBe(false);
+  expect(existsSync(left)).toBe(true);
+  expect(registrations(checkout)).toContain(left);
+  const next = create(checkout, cache, parent);
+  expect(existsSync(left)).toBe(false);
+  expect(registrations(checkout)).not.toContain(left);
+  next.remove();
   expect(readdirSync(parent)).toEqual([]);
-  expect(git(checkout, "worktree", "list", "--porcelain")).not.toContain(worktree);
-});
-
-// A process blocked in a synchronous gate gets the signal only after the gate returns and its teardown removes the tree.
-for (const target of ["process", "group"] as const) test(`SIGTERM to the ${target} during a synchronous gate still terminates it, without leaving the tree`, async () => {
-  const { checkout, cache, parent } = fixture();
-  const holder = `
-    import { spawnSync } from "node:child_process";
-    import { disposableCheckout } from ${JSON.stringify(join(import.meta.dir, "disposable-checkout.ts"))};
-    const tree = disposableCheckout(${JSON.stringify(checkout)}, { parent: ${JSON.stringify(parent)}, installs: [] });
-    console.log(tree.path);
-    spawnSync("sleep", ["2"]);
-    tree.remove();
-  `;
-  // Its own process group, so the group signal reaches the gate's child as well.
-  const child = spawn(process.execPath, ["-e", holder], { cwd: parent, env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-  const exited = new Promise<NodeJS.Signals | null>(done => child.once("exit", (_code, signal) => done(signal)));
-  let stderr = "";
-  child.stderr.on("data", chunk => { stderr += chunk; });
-  const worktree = (await firstLine(child.stdout)).trim();
-  // Wait until the gate is in flight.
-  while (Bun.spawnSync(["pgrep", "-P", String(child.pid), "sleep"]).exitCode !== 0) await Bun.sleep(10);
-  process.kill(target === "group" ? -child.pid! : child.pid!, "SIGTERM");
-  expect(await exited).toBe("SIGTERM");
-  expect(stderr).toBe("");
-  expect(existsSync(worktree)).toBe(false);
-  expect(git(checkout, "worktree", "list", "--porcelain")).not.toContain(worktree);
-});
+}, HANG_CAP);
 
 test("each install root gets its own dependencies, and every dependency path resolves inside the worktree", () => {
   const { checkout, cache, parent } = fixture();
