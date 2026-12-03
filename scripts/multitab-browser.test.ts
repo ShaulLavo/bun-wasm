@@ -226,7 +226,8 @@ function isPreviewReadyForHmr(needle: string): boolean {
   try {
     const win = frame?.contentWindow;
     const text = frame?.contentDocument?.body?.textContent ?? "";
-    return Boolean(win && Reflect.get(win, "__testHmrConnected") === true && text.includes(needle));
+    // A document marked before an ownership move still reports the connection it had then.
+    return Boolean(win && Reflect.get(win, "__testHmrConnected") === true && Reflect.get(win, "__beforeHandoff") !== true && text.includes(needle));
   } catch {
     return false;
   }
@@ -478,19 +479,30 @@ for (const browserName of browsers) {
       // and the reloaded tab boots from the cached engine at once, so Tab 2 and the reloaded Tab 1 race
       // for ownership. Either may win: exactly one owner with the dev server up, the other attached
       // as a follower without ownershipLost, and both previews still live.
+      await tab2.evaluate(() => {
+        const win = document.querySelector<HTMLIFrameElement>("#preview")?.contentWindow;
+        if (win) Reflect.set(win, "__beforeHandoff", true);
+      });
       await tab1.reload();
       const { owner, follower } = await waitForSingleOwner({ tab1, tab2 });
       await waitForSandboxReady(tab1);
       expect(await tab1.evaluate(() => Reflect.get(globalThis, "sandbox").fs.ownershipLost)).toBe(false);
       expect(await tab2.evaluate(() => Reflect.get(globalThis, "sandbox").fs.ownershipLost)).toBe(false);
-      // Both previews reload against the new owner. Each must reconnect Vite HMR, including the one
-      // whose socket opened while ownership moved between the tabs.
+      // Both previews reload against the new owner. Each new document must reconnect Vite HMR,
+      // including one whose socket opened while ownership moved, and take a live update.
       await Promise.all([waitForPreviewReadyForHmr(tab1, marker1), waitForPreviewReadyForHmr(tab2, marker1)]);
+      await Promise.all([clickPreviewCounter(tab1, "count is 1"), clickPreviewCounter(tab2, "count is 1")]);
+      const markerHandoff = `post-handoff-${browserName}-${Date.now()}`;
+      await editSandboxFile(owner, markerHandoff);
+      await Promise.all([waitForPreviewText(tab1, markerHandoff), waitForPreviewText(tab2, markerHandoff)]);
+      const handoffCounters = await Promise.all([tab1, tab2].map((tab) => tab.evaluate(() =>
+        document.querySelector<HTMLIFrameElement>("#preview")?.contentDocument?.querySelector("button.counter")?.textContent ?? "")));
+      expect(handoffCounters).toEqual(["count is 1", "count is 1"]);
 
       // Close the current owner -> the surviving tab must become owner and serve a fresh edit!
       await owner.close();
       await waitForSandboxRole(follower, "owner", { follower });
-      await waitForPreviewReadyForHmr(follower, marker1);
+      await waitForPreviewReadyForHmr(follower, markerHandoff);
       const marker2 = `post-failover-${browserName}-${Date.now()}`;
       await editSandboxFile(follower, marker2);
       await waitForPreviewText(follower, marker2);

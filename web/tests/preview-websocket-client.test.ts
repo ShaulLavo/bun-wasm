@@ -392,65 +392,62 @@ test("a socket whose IDE tab closed its port fails at once where the browser rep
   expect(preview.intervals).toEqual([null]);
 });
 
-test("an upgrade a tab accepted and then dropped without a word moves to a new tunnel and opens there", async () => {
+/** The 101 response the fixture tunnel sends for its request, as bytes. */
+async function switchingProtocols(tunnel: Tunnel): Promise<Uint8Array> {
+  const key = /^sec-websocket-key:\s*(\S+)\r?$/im.exec(await tunnel.request)?.[1];
+  if (!key) throw new Error("Missing fixture handshake key");
+  const accept = createHash("sha1").update(key + websocketGuid).digest("base64");
+  return encoder.encode(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
+}
+
+test("an upgrade a tab accepted and then dropped without a word fails at the handshake deadline", async () => {
   const preview = fixture("http://localhost:4179/sandbox/__preview/r/ws-fixture/5173/", 5173);
   const socket = new preview.context.WebSocket("ws://localhost:4179/sandbox/__preview/r/ws-fixture/5173/?token=fixture", ["vite-hmr"]);
-  const first = preview.tunnels[0]!;
-  const request = await first.request;
+  const tunnel = preview.tunnels[0]!;
+  await tunnel.request;
   // The serving tab took the tunnel, then its dev server stopped while ownership moved. Firefox and
-  // Safari report nothing on the port, so only the deadline notices.
-  first.port.postMessage({ type: "accepted" });
+  // Safari report nothing on the port, so only the deadline settles the attempt for Vite to retry.
+  tunnel.port.postMessage({ type: "accepted" });
   await Bun.sleep(0);
   expect(socket.readyState).toBe(0);
-  preview.expireDeadlines();
-  await first.end;
-  expect(preview.tunnels).toHaveLength(2);
-  expect(preview.routes[1]).toEqual(preview.routes[0]);
-  const second = preview.tunnels[1]!;
-  expect(await second.request).toBe(request);
-  const open = opened(socket);
-  await second.accept("vite-hmr");
-  await open;
-  expect(socket.protocol).toBe("vite-hmr");
-});
-
-test("an upgrade no tunnel answers fails after its last attempt", async () => {
-  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
-  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
-  await preview.tunnels[0]!.request;
   const close = closed(socket);
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    expect(preview.tunnels).toHaveLength(attempt);
-    await preview.tunnels[attempt - 1]!.request;
-    preview.expireDeadlines();
-  }
+  preview.expireDeadlines();
   await close;
-  expect(preview.tunnels).toHaveLength(3);
+  await tunnel.end;
+  expect(preview.tunnels).toHaveLength(1);
   expect(socket.readyState).toBe(3);
 });
 
-test("a refused upgrade fails at once instead of moving to a new tunnel", async () => {
+test("a response whose header stalls fails at the handshake deadline", async () => {
   const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
   const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
   const tunnel = preview.tunnels[0]!;
-  await tunnel.request;
+  const response = await switchingProtocols(tunnel);
+  tunnel.port.postMessage({ type: "data", chunk: response.slice(0, 12) });
+  await Bun.sleep(0);
+  expect(socket.readyState).toBe(0);
+  expect(preview.intervals).toEqual([]);
   const close = closed(socket);
-  tunnel.reject();
+  preview.expireDeadlines();
   await close;
-  expect(preview.tunnels).toHaveLength(1);
+  expect(socket.readyState).toBe(3);
 });
 
-test("on a preview origin an upgrade moves to a new tunnel with the same fields", async () => {
-  const preview = fixture(ROOT_ORIGIN, 5173, true);
-  const socket = new preview.context.WebSocket(`wss://${new URL(ROOT_ORIGIN).host}/hmr?token=fixture`);
-  const first = await preview.tunnels[0]!.rootOpen;
-  preview.expireDeadlines();
-  expect(preview.routes).toEqual([{ type: "bunwasm-preview-socket" }, { type: "bunwasm-preview-socket" }]);
-  const second = preview.tunnels[1]!;
-  expect(await second.rootOpen).toEqual(first);
+test("a response header split across chunks opens the socket and ends the deadline", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  const response = await switchingProtocols(tunnel);
   const open = opened(socket);
-  await second.acceptRoot();
+  // The split falls inside the blank line that ends the header.
+  tunnel.port.postMessage({ type: "data", chunk: response.slice(0, response.length - 2) });
+  await Bun.sleep(0);
+  expect(socket.readyState).toBe(0);
+  tunnel.port.postMessage({ type: "data", chunk: response.slice(response.length - 2) });
   await open;
+  preview.expireDeadlines();
+  await delivered(socket, tunnel);
+  expect(socket.readyState).toBe(1);
 });
 
 test("the server's answer, not the tab's acceptance, ends the handshake deadline", async () => {
