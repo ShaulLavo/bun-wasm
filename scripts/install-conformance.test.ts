@@ -2181,6 +2181,55 @@ async function devDependencyGitUrlsKeepReleasesEligible(target: InstallFixtureTa
   }
 }
 
+// A manifest cache entry written by an earlier packument adapter generation may lack
+// releases the current adapter keeps. It must be refetched, not revalidated with a 304.
+async function olderAdapterManifestCacheIsRefetched(target: InstallFixtureTarget) {
+  const scratch = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-cache-generation-"));
+  const releases = [packageFixture("cache-generation", "1.0.0"), packageFixture("cache-generation", "1.1.0")];
+  let published = 1;
+  const revalidations: (string | undefined)[] = [];
+  const server = createServer((req, res) => {
+    const release = releases.find(item => req.url === `/tarballs/${item.manifest.version}.tgz`);
+    if (release) return res.end(release.archive);
+    if (req.url !== "/cache-generation") return res.writeHead(404).end();
+    revalidations.push(req.headers["if-none-match"]);
+    // The registry document is unchanged, so a conditional request gets a 304.
+    const headers = { etag: "\"cache-generation\"", "cache-control": "public, max-age=0" };
+    if (req.headers["if-none-match"] === headers.etag) return res.writeHead(304, headers).end();
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const versions = Object.fromEntries(releases.slice(0, published).map(item => [item.manifest.version, { ...item.manifest, dist: { tarball: `${base}/tarballs/${item.manifest.version}.tgz`, integrity: item.integrity } }]));
+    res.writeHead(200, headers).end(JSON.stringify({ name: "cache-generation", "dist-tags": { latest: releases[published - 1]!.manifest.version }, versions }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const registry = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    const project = join(scratch, "project");
+    mkdirSync(project);
+    writeFileSync(join(project, "package.json"), JSON.stringify({ name: "cache-generation-app", dependencies: { "cache-generation": "^1.0.0" } }));
+    await runPm(target, project, ["install"], { NPM_CONFIG_REGISTRY: registry });
+    assert.equal(readVersion(join(project, "node_modules/cache-generation/package.json")), "1.0.0");
+    // Stand in for an entry the previous adapter wrote: same bytes, upstream header.
+    const upstreamHeader = "#!/usr/bin/env bun\nbun-npm-manifest-cache-v0.0.8\n";
+    const entries = readdirSync(join(project, "cache")).filter(name => name.endsWith(".npm"));
+    assert.equal(entries.length, 1, "expected one cached manifest");
+    const entry = readFileSync(join(project, "cache", entries[0]!));
+    entry.write(upstreamHeader, 0, "latin1");
+    writeFileSync(join(project, "cache", entries[0]!), entry);
+
+    published = 2;
+    rmSync(join(project, "node_modules"), { recursive: true, force: true });
+    rmSync(join(project, "bun.lock"), { force: true });
+    await runPm(target, project, ["install"], { NPM_CONFIG_REGISTRY: registry });
+    assert.equal(readVersion(join(project, "node_modules/cache-generation/package.json")), "1.1.0");
+    assert.equal(revalidations.at(-1), undefined, "older-generation cache entry was revalidated");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 for (const target of installFixtureTargets()) {
   test(`workspace $pkg overrides, catalogs, and isolated linker replay (${target.engine})`, () => workspaceIsolatedOverridesAndCatalogs(target), 120_000);
   test(`.npmrc scoped auth, 302 release tarballs, file:, and npm: aliases (${target.engine})`, () => npmrcRedirectAliasesAndLocalFiles(target), 120_000);
@@ -2192,4 +2241,5 @@ for (const target of installFixtureTargets()) {
   test(`CLI routing (-- install, --conditions) and upstream platform-mismatch parity (${target.engine})`, () => cliRoutingAndUpstreamPlatformParity(target), 240_000);
   test(`bun x active leases, transitive refresh, and cache rm coordination (${target.engine})`, () => bunxActiveLeaseAndTransitiveRefresh(target), 240_000);
   test(`devDependency Git URLs keep registry releases resolvable (${target.engine})`, () => devDependencyGitUrlsKeepReleasesEligible(target), 120_000);
+  test(`manifest cache entries from an older adapter generation are refetched (${target.engine})`, () => olderAdapterManifestCacheIsRefetched(target), 120_000);
 }

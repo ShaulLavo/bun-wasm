@@ -267,10 +267,7 @@ fn apply_version_pins(
 const ROOT_PACKUMENT_FIELDS: [&str; 6] =
     ["error", "name", "modified", "dist-tags", "time", "versions"];
 
-/// Fields upstream `PackageManifest::parse` reads from a registry version. It
-/// never installs a registry package's `devDependencies`, so they are pruned
-/// before validation instead of rejecting releases over their dev tooling.
-const VERSION_PACKUMENT_FIELDS: [&str; 16] = [
+const VERSION_PACKUMENT_FIELDS: [&str; 17] = [
     "name",
     "version",
     "dist",
@@ -278,6 +275,7 @@ const VERSION_PACKUMENT_FIELDS: [&str; 16] = [
     "directories",
     "dependencies",
     "optionalDependencies",
+    "devDependencies",
     "peerDependencies",
     "peerDependenciesMeta",
     "bundleDependencies",
@@ -396,6 +394,9 @@ fn sanitize_dist_tarball(meta: &mut Map<String, Value>) -> Result<bool, ()> {
     Ok(true)
 }
 
+/// Checks URL specifiers in the groups upstream installs from a registry release.
+/// `devDependencies` stays in the metadata for `bun pm view` and the credential
+/// scan, but a registry release's dev tooling never decides whether it resolves.
 fn validate_dependency_urls(meta: &Map<String, Value>) -> Result<(), ()> {
     const DEP_FIELDS: [&str; 3] = ["dependencies", "optionalDependencies", "peerDependencies"];
     for field in DEP_FIELDS {
@@ -854,12 +855,8 @@ mod tests {
         assert!(adapt_packument_with_secrets("only-bad", &raw_bad, &[]).is_err());
     }
 
-    #[test]
-    fn keeps_releases_whose_dev_dependencies_name_git_urls() {
-        // acorn-import-attributes 1.9.2-1.9.5 (required by nitropack 2.x) pin
-        // test262 to a GitHub commit in devDependencies. Registry installs never
-        // read devDependencies, so those releases must stay resolvable.
-        let packument = json!({
+    fn acorn_import_attributes(dev_url: &str) -> Value {
+        json!({
             "name": "acorn-import-attributes",
             "dist-tags": { "latest": "1.9.5" },
             "versions": {
@@ -867,24 +864,30 @@ mod tests {
                     "name": "acorn-import-attributes",
                     "version": "1.9.5",
                     "peerDependencies": { "acorn": "^8" },
-                    "devDependencies": {
-                        "@babel/core": "^7.15.0",
-                        "test262": "https://github.com/tc39/test262#47ab262658cd97ae35c9a537808cac18fa4ab567"
-                    },
+                    "devDependencies": { "@babel/core": "^7.15.0", "test262": dev_url },
                     "dist": {
                         "tarball": "https://registry.npmjs.org/acorn-import-attributes/-/acorn-import-attributes-1.9.5.tgz"
                     }
                 }
             }
-        });
+        })
+    }
+
+    #[test]
+    fn keeps_releases_whose_dev_dependencies_name_git_urls() {
+        // acorn-import-attributes 1.9.2-1.9.5 (required by nitropack 2.x) pin
+        // test262 to a GitHub commit in devDependencies. Registry installs never
+        // read devDependencies, so those releases must stay resolvable.
+        let git_ref = "https://github.com/tc39/test262#47ab262658cd97ae35c9a537808cac18fa4ab567";
+        let packument = acorn_import_attributes(git_ref);
         let raw = serde_json::to_vec(&packument).unwrap();
-        let adapted = adapt_packument_with_secrets("acorn-import-attributes", &raw, &[])
+        let effective = adapt_packument_with_secrets("acorn-import-attributes", &raw, &[])
             .expect("dev-only URLs must not reject the packument")
-            .expect("devDependencies should be pruned");
-        let parsed: Value = serde_json::from_slice(&adapted).unwrap();
+            .unwrap_or(raw);
+        let parsed: Value = serde_json::from_slice(&effective).unwrap();
         let release = &parsed["versions"]["1.9.5"];
         assert_eq!(release["peerDependencies"]["acorn"], "^8");
-        assert!(release.get("devDependencies").is_none());
+        assert_eq!(release["devDependencies"]["test262"], git_ref);
 
         // The same URL in an installed dependency group still drops the release.
         let mut installed = packument.clone();
@@ -894,6 +897,22 @@ mod tests {
         assert!(
             adapt_packument_with_secrets("acorn-import-attributes", &raw_installed, &[]).is_err()
         );
+    }
+
+    #[test]
+    fn rejects_credentials_echoed_in_dev_dependencies() {
+        // `bun pm view` prints the selected release, devDependencies included.
+        for dev_url in [
+            "https://packages.example/test262.tgz#fixture-secret",
+            "https://packages.example/:_authToken=other/test262.tgz",
+        ] {
+            let raw = serde_json::to_vec(&acorn_import_attributes(dev_url)).unwrap();
+            assert!(
+                adapt_packument_with_secrets("acorn-import-attributes", &raw, &["fixture-secret"])
+                    .is_err(),
+                "{dev_url}"
+            );
+        }
     }
 
     #[test]

@@ -375,9 +375,10 @@ Package redirects containing userinfo, queries or embedded npm authentication
 reject before the next request. Browser redirects whose destination is opaque
 reject because the destination cannot be checked.
 Authentication values never become part of `bun.lock`, diagnostics or host traces.
-Metadata fields that installation never reads, including each release's
-`devDependencies`, are dropped before these checks. A release whose installed
-dependency groups or tarball carry an unsupported URL is left out of resolution.
+A release whose tarball, `dependencies`, `optionalDependencies` or
+`peerDependencies` carry an unsupported URL is left out of resolution. URLs in a
+registry release's `devDependencies` never affect resolution, since installs do
+not read them; credential checks still cover them because `bun pm view` prints them.
 Metadata responses containing credential-bearing
 URLs or configured authentication values are not cached. Unsafe metadata cache
 entries are discarded before reuse. The lock writer checks decoded metadata
