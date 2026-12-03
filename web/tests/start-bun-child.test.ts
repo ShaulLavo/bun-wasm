@@ -51,3 +51,11 @@ test("rejects and unregisters a child that cannot start", async () => {
   await expect(started).rejects.toThrow(/ENOENT/);
   expect(children).toEqual([]);
 });
+
+// "exit" can fire before stdout is drained. Here the child exits at once while a grandchild holds
+// its stdout open and writes later, so only waiting for the streams to close sees that output.
+test("rejects with stdout written after the child exits without readiness", async () => {
+  const late = `setTimeout(() => console.log("done"), 200)`;
+  const source = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(late)}], { stdio: ["ignore", "inherit", "inherit"] }).unref()`;
+  await expect(startBunChild(children, tmpdir(), script(source), /ready/)).rejects.toThrow(/exited 0: done\n$/);
+});
