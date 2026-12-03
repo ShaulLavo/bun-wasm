@@ -18,6 +18,7 @@ import { engineInterruptionTransport } from "./engine-interruption-transport";
 import { createRuntimeEngineScope, type EngineInterruptionChild as Child, type EngineInterruptionRoute, type EngineInterruptionScope, type EngineSignal, type EngineSignalDelivery } from "./engine-interruption-scope";
 import { FunctionalCases, selectInterruptionEngines, interruptionCore, nativePollingEngines, nativeMatchesPollingEngines, nativeMatchesStopProofName, nativeStopProofName, stopProofName, assertGuestQuiescence, waitFunctionalCondition, type FunctionalCaseIdentity } from "./engine-interruption-cases";
 import { CooperativeWorkerStop } from "./engine-interruption-stop";
+import { inflightCalls, trackCall } from "./engine-interruption-inflight";
 
 interface CaseResources {
   workers: Set<ObservedWorker>;
@@ -29,7 +30,7 @@ let currentIdentity: FunctionalCaseIdentity | undefined;
 /** What runs outside a case: setup, the case matrix, a benchmark or teardown. */
 let activePhase = "setup";
 const functional = new FunctionalCases();
-Object.assign(globalThis, { engineInterruptionProgress: () => ({ currentIdentity, activePhase, outcomes: functional.outcomes }) });
+Object.assign(globalThis, { engineInterruptionProgress: () => ({ currentIdentity, activePhase, inflight: inflightCalls(), outcomes: functional.outcomes }) });
 function captureContext(read: () => unknown): unknown {
   try { return read(); } catch (error) { return { diagnosticError: String(error) }; }
 }
@@ -121,7 +122,7 @@ function destroy(): Promise<void> {
     for (const owned of Array.from(scopes)) {
       try { await owned.dispose(); } catch (error) { destroyErrors.push(String(error)); }
     }
-    try { await runtime?.dispose(); } catch (error) { destroyErrors.push(String(error)); }
+    try { if (runtime) { const owner = runtime; await trackCall("runtime.dispose (destroy)", () => owner.dispose()); } } catch (error) { destroyErrors.push(String(error)); }
     globalThis.Worker = NativeWorker;
   })();
 }
@@ -144,19 +145,20 @@ async function boundedDestroy(): Promise<void> {
   const expired = new Promise<boolean>(resolve => { timer = setTimeout(resolve, teardownBoundMs, false); });
   const settled = await Promise.race([destroy().then(() => true, (error: unknown) => { destroyErrors.push(String(error)); return true; }), expired]);
   clearTimeout(timer);
-  if (!settled) destroyErrors.push(`owned teardown did not settle within ${teardownBoundMs} ms`);
+  if (!settled) destroyErrors.push(`owned teardown did not settle within ${teardownBoundMs} ms; awaiting ${JSON.stringify(inflightCalls())}`);
 }
 async function fixtureRuntime(): Promise<Runtime> {
   if (destroyed) throw new Error("engine interruption harness was destroyed");
   const owner = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
   runtime = owner;
   try {
-    await owner.filesystem.mkdirp("/home/user"); await owner.filesystem.flush();
+    await trackCall("filesystem.mkdirp(/home/user)", () => owner.filesystem.mkdirp("/home/user"));
+    await trackCall("filesystem.flush", () => owner.filesystem.flush());
     return owner;
   } catch (error) { await disposeRuntime(owner); throw error; }
 }
 async function disposeRuntime(owner: Runtime | undefined): Promise<void> {
-  try { await owner?.dispose(); }
+  try { if (owner) await trackCall("runtime.dispose", () => owner.dispose()); }
   finally { if (runtime === owner) runtime = undefined; }
 }
 const decoder = new TextDecoder();
@@ -228,6 +230,16 @@ async function scope(
       context.final ??= captureContext(context.read);
       const children = Array.from(base.children.values());
       const errors: unknown[] = [];
+      // A guest publishes its status before it finishes exiting, and its own cleanup may still
+      // hold filesystem sections. Its "exit" message is Waffle's acknowledgement and reap. A
+      // native stop before that message leaves a section Waffle never sees close, and
+      // runtime.dispose() waits for it forever. Let every settled guest finish exiting first.
+      for (const child of children) {
+        const worker = guestWorkers.get(child.pid);
+        if (!worker || worker.exitObserved || base.wait(child) === -2) continue;
+        try { await until(() => worker.exitObserved, `guest ${child.pid} exit message after status ${base.wait(child)}`); }
+        catch (error) { errors.push(error); }
+      }
       for (const child of children) {
         try { guestWorkers.get(child.pid)?.forceTerminate(); } catch (error) { errors.push(error); }
       }
@@ -812,7 +824,7 @@ void (async () => {
     if (timeoutError) return;
     watchdogExpired = true;
     const running = currentIdentity ? `${currentIdentity.engine}/${currentIdentity.route}/${currentIdentity.name}` : activePhase;
-    timeoutError = new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}`);
+    timeoutError = new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}; awaiting ${JSON.stringify(inflightCalls())}`);
   };
   // One bounded teardown and one publication for both the normal and the watchdog path.
   const finalize = () => finalizing ??= (async () => {

@@ -12,6 +12,7 @@ import { bunLauncher, preview1Launcher } from "../src/bun-launcher";
 import type { ProcessExit } from "waffle/adapter/host";
 import type { Runtime, ProcessService } from "waffle";
 import type { Engine } from "../src/bun-executor";
+import { trackCall } from "./engine-interruption-inflight";
 
 // The case families retain their names/counters; both now use the generic transport.
 export type EngineInterruptionRoute = "legacy" | "runtimeProcess";
@@ -58,7 +59,8 @@ export async function createRuntimeEngineScope(module: WebAssembly.Module, engin
   function dispose(): Promise<void> {
     return disposal ??= (async () => {
       const errors: unknown[] = [];
-      try { if (rootPid !== undefined) await service?.rootExit(rootPid, 0); } catch (error) { errors.push(error); }
+      const owner = service, pid = rootPid;
+      try { if (pid !== undefined && owner) await trackCall("service.rootExit", () => owner.rootExit(pid, 0)); } catch (error) { errors.push(error); }
       try { descriptors.dispose(); } catch (error) { errors.push(error); }
       try { fs?.dispose(); } catch (error) { errors.push(error); }
       for (const identity of identities) try { filesystem.revoke(identity); } catch (error) { errors.push(error); }
@@ -74,8 +76,8 @@ export async function createRuntimeEngineScope(module: WebAssembly.Module, engin
     runtime.registerAdapter(adapter === "preview1" ? "preview1" : `bun:${engine}`,
       adapter === "preview1" ? preview1Launcher({ workerUrl }) : bunLauncher(engine, { runtime, workerUrl, notificationWorkerUrl: "./notification-worker.js", loadPm }));
     const executable = "/usr/libexec/engine-probe";
-    await filesystem.mkdirp("/usr/libexec");
-    await filesystem.writeFile(executable, new Uint8Array([1]));
+    await trackCall("filesystem.mkdirp(/usr/libexec)", () => filesystem.mkdirp("/usr/libexec"));
+    await trackCall("filesystem.writeFile(engine-probe)", () => filesystem.writeFile(executable, new Uint8Array([1])));
     runtime.registerProgram(executable, { module, adapter: adapter === "preview1" ? "preview1" : `bun:${engine}`, cooperative: true });
     for (const fd of [0, 1, 2]) {
       const installed = descriptors.open({ kind: "terminal", read: () => 0,
@@ -88,11 +90,12 @@ export async function createRuntimeEngineScope(module: WebAssembly.Module, engin
       import() { throw new Error("unexpected non-terminal test token"); },
       discard() { throw new Error("unexpected non-terminal test token"); },
     } });
-    service = await runtime.processes();
-    await service.adoptRuntimeRoot(root, { memory: [], output(fd, bytes) {
+    service = await trackCall("runtime.processes", () => runtime.processes());
+    const adopting = service;
+    await trackCall("service.adoptRuntimeRoot", () => adopting.adoptRuntimeRoot(root, { memory: [], output(fd, bytes) {
       if (!active) throw new Error("generic output has no test-owned child");
       if (fd === 2) active.stderr += decoder.decode(bytes); else active.stdout += decoder.decode(bytes);
-    } });
+    } }));
     const pageService = service;
     const pipeRegistry = attachPipePublicationRegistry(
       (root.data as { pipeRegistry: PipePublicationRegistryHandle }).pipeRegistry,
