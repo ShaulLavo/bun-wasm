@@ -4,11 +4,18 @@ import { createHash } from "node:crypto";
 import * as root from "bun-wasm";
 import * as assets from "bun-wasm/asset";
 
-import { Wasi } from "waffle/adapter/worker";
-import { noFilesystem } from "../../helpers/no-filesystem.ts";
+import { Wasi, type FileSystem } from "waffle/adapter/worker";
 import { instantiateLinkPlan, adoptLinkPlan } from "waffle/adapter/host";
 
 const [corePath, sidePath, smCorePath, smSidePath] = process.argv.slice(2);
+// This file runs alone from a scratch copy of the packed package. The guest has no preopens and
+// imports no path call, so any filesystem use is a fixture bug.
+const noFilesystem = new Proxy({} as FileSystem, {
+  get(_target, property) {
+    if (property === "locks" || property === "watches" || property === "machineId" || property === "then") return undefined;
+    return () => { throw new Error(`fixture guest touched the filesystem (${String(property)})`); };
+  },
+});
 if (!corePath || !sidePath || !smCorePath || !smSidePath) throw new Error("Expected QuickJS core, JSC side, and SpiderMonkey pair paths");
 const core = new Uint8Array(await readFile(corePath));
 const side = new Uint8Array(await readFile(sidePath));
