@@ -2162,6 +2162,101 @@ async function bunxActiveLeaseAndTransitiveRefresh(target: InstallFixtureTarget)
   }
 }
 
+// acorn-import-attributes 1.9.2+ (a nitropack dependency) pins test262 to a Git commit
+// in devDependencies. Registry installs never read them, so newer releases stay eligible.
+async function devDependencyGitUrlsKeepReleasesEligible(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-dev-url-"));
+  const registry = await createRegistry([
+    packageFixture("dev-git-url", "1.0.0"),
+    packageFixture("dev-git-url", "1.1.0", { devDependencies: { test262: "https://github.com/tc39/test262#47ab262658cd97ae35c9a537808cac18fa4ab567" } }),
+    packageFixture("uses-dev-git-url", "1.0.0", { dependencies: { "dev-git-url": "^1.1.0" } }),
+  ]);
+  try {
+    writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "conformance-dev-url", dependencies: { "uses-dev-git-url": "1.0.0" } }));
+    await runPm(target, directory, ["install"], { NPM_CONFIG_REGISTRY: registry.base });
+    assert.equal(readVersion(join(directory, "node_modules/dev-git-url/package.json")), "1.1.0");
+  } finally {
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+// `bun pm view` prints a release's devDependencies, so credential-bearing URLs and
+// non-commit fragments there still exclude the release while Git commit refs stay visible.
+async function viewKeepsDevDependencyCredentialsOut(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-view-dev-url-"));
+  const registry = await createRegistry([
+    packageFixture("dev-credentials", "1.0.0", { devDependencies: { tool: "https://fixture-user:fixture-password@127.0.0.1/tool.tgz" } }),
+    packageFixture("dev-credentials", "1.1.0", { devDependencies: { test262: "https://github.com/tc39/test262#47ab262658cd97ae35c9a537808cac18fa4ab567" } }),
+    packageFixture("dev-credentials", "1.2.0", { devDependencies: { tool: "https://127.0.0.1/callback#access_token=fixture-fragment-token&token_type=bearer" } }),
+  ]);
+  try {
+    writeFileSync(join(directory, "package.json"), "{}");
+    const env = { NPM_CONFIG_REGISTRY: registry.base };
+    const refused = await runPm(target, directory, ["pm", "view", "dev-credentials@1.0.0", "--json"], env, 1);
+    assert.doesNotMatch(refused, /fixture-password/);
+    const fragment = await runPm(target, directory, ["pm", "view", "dev-credentials@1.2.0", "--json"], env, 1);
+    assert.doesNotMatch(fragment, /fixture-fragment-token/);
+    const shown = await runPm(target, directory, ["pm", "view", "dev-credentials@1.1.0", "--json"], env);
+    assert.match(shown, /test262#47ab262658cd97ae35c9a537808cac18fa4ab567/);
+  } finally {
+    await registry.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+// A manifest cache entry written by an earlier packument adapter generation may lack
+// releases the current adapter keeps. It must be refetched, not revalidated with a 304.
+async function olderAdapterManifestCacheIsRefetched(target: InstallFixtureTarget) {
+  const project = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-cache-generation-"));
+  const releases = [packageFixture("cache-generation", "1.0.0"), packageFixture("cache-generation", "1.1.0")];
+  let published = 1;
+  const ifNoneMatch: (string | undefined)[] = [];
+  const server = createServer((req, res) => {
+    const release = releases.find(item => req.url === `/tarballs/${item.manifest.version}.tgz`);
+    if (release) return res.end(release.archive);
+    if (req.url !== "/cache-generation") return res.writeHead(404).end();
+    ifNoneMatch.push(req.headers["if-none-match"]);
+    // The registry document is unchanged, so a conditional request gets a 304.
+    const headers = { etag: "\"cache-generation\"", "cache-control": "public, max-age=0" };
+    if (req.headers["if-none-match"] === headers.etag) return res.writeHead(304, headers).end();
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const versions = Object.fromEntries(releases.slice(0, published).map(item => [item.manifest.version, { ...item.manifest, dist: { tarball: `${base}/tarballs/${item.manifest.version}.tgz`, integrity: item.integrity } }]));
+    res.writeHead(200, headers).end(JSON.stringify({ name: "cache-generation", "dist-tags": { latest: releases[published - 1]!.manifest.version }, versions }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const registry = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    writeFileSync(join(project, "package.json"), JSON.stringify({ name: "cache-generation-app", dependencies: { "cache-generation": "^1.0.0" } }));
+    await runPm(target, project, ["install"], { NPM_CONFIG_REGISTRY: registry });
+    assert.equal(readVersion(join(project, "node_modules/cache-generation/package.json")), "1.0.0");
+    const entries = readdirSync(join(project, "cache")).filter(name => name.endsWith(".npm"));
+    assert.equal(entries.length, 1, "expected one cached manifest");
+    const entryPath = join(project, "cache", entries[0]!);
+    const entry = readFileSync(entryPath);
+    const wasiHeader = "#!/usr/bin/env bun\nbun-npm-manifest-v0.0.8-wasi2\n";
+    assert.equal(entry.subarray(0, wasiHeader.length).toString("latin1"), wasiHeader);
+    // Stand in for an entry an older adapter wrote: same bytes, the header it used.
+    entry.write("#!/usr/bin/env bun\nbun-npm-manifest-cache-v0.0.8\n", 0, "latin1");
+    writeFileSync(entryPath, entry);
+
+    published = 2;
+    rmSync(join(project, "node_modules"), { recursive: true, force: true });
+    rmSync(join(project, "bun.lock"), { force: true });
+    const before = ifNoneMatch.length;
+    await runPm(target, project, ["install"], { NPM_CONFIG_REGISTRY: registry });
+    assert.equal(readVersion(join(project, "node_modules/cache-generation/package.json")), "1.1.0");
+    const requests = ifNoneMatch.slice(before);
+    assert.ok(requests.length > 0, "older-generation cache entry was used without a request");
+    assert.deepEqual(requests.filter(value => value !== undefined), [], "older-generation cache entry was revalidated");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    rmSync(project, { recursive: true, force: true });
+  }
+}
+
 for (const target of installFixtureTargets()) {
   test(`workspace $pkg overrides, catalogs, and isolated linker replay (${target.engine})`, () => workspaceIsolatedOverridesAndCatalogs(target), 120_000);
   test(`.npmrc scoped auth, 302 release tarballs, file:, and npm: aliases (${target.engine})`, () => npmrcRedirectAliasesAndLocalFiles(target), 120_000);
@@ -2172,4 +2267,7 @@ for (const target of installFixtureTargets()) {
   test(`default native launcher runs root postinstall and honors --ignore-scripts (${target.engine})`, () => defaultNativeLauncherRootPostinstall(target), 120_000);
   test(`CLI routing (-- install, --conditions) and upstream platform-mismatch parity (${target.engine})`, () => cliRoutingAndUpstreamPlatformParity(target), 240_000);
   test(`bun x active leases, transitive refresh, and cache rm coordination (${target.engine})`, () => bunxActiveLeaseAndTransitiveRefresh(target), 240_000);
+  test(`devDependency Git URLs keep registry releases resolvable (${target.engine})`, () => devDependencyGitUrlsKeepReleasesEligible(target), 120_000);
+  test(`bun pm view keeps devDependency credentials out and shows Git refs (${target.engine})`, () => viewKeepsDevDependencyCredentialsOut(target), 120_000);
+  test(`manifest cache entries from an older adapter generation are refetched (${target.engine})`, () => olderAdapterManifestCacheIsRefetched(target), 120_000);
 }

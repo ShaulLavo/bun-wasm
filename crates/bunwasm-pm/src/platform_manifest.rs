@@ -394,34 +394,52 @@ fn sanitize_dist_tarball(meta: &mut Map<String, Value>) -> Result<bool, ()> {
     Ok(true)
 }
 
+/// Dependency groups whose URL specifiers decide whether a registry release stays
+/// eligible, and whether a Git commit fragment is allowed. Upstream never installs a
+/// registry release's `devDependencies`, so a `#<commit>` pin there is fine, but
+/// `bun pm view` prints them, so any other fragment, query or userinfo still drops
+/// the release.
+const DEP_URL_FIELDS: [(&str, bool); 4] = [
+    ("dependencies", false),
+    ("optionalDependencies", false),
+    ("peerDependencies", false),
+    ("devDependencies", true),
+];
+
+/// A Git object name: abbreviated or full SHA-1, or full SHA-256.
+fn is_git_commit_fragment(fragment: &str) -> bool {
+    (7..=64).contains(&fragment.len()) && fragment.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn unsupported_dependency_url(value: &str, allow_commit_fragment: bool) -> bool {
+    if !value.starts_with("http://") && !value.starts_with("https://") {
+        return false;
+    }
+    if contains_embedded_npm_auth(value) {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(value) else {
+        return true;
+    };
+    !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed
+            .fragment()
+            .is_some_and(|fragment| !allow_commit_fragment || !is_git_commit_fragment(fragment))
+}
+
 fn validate_dependency_urls(meta: &Map<String, Value>) -> Result<(), ()> {
-    const DEP_FIELDS: [&str; 4] = [
-        "dependencies",
-        "optionalDependencies",
-        "devDependencies",
-        "peerDependencies",
-    ];
-    for field in DEP_FIELDS {
+    for (field, allow_commit_fragment) in DEP_URL_FIELDS {
         let Some(map) = meta.get(field).and_then(Value::as_object) else {
             continue;
         };
-        for value in map.values().filter_map(Value::as_str) {
-            if !value.starts_with("http://") && !value.starts_with("https://") {
-                continue;
-            }
-            if contains_embedded_npm_auth(value) {
-                return Err(());
-            }
-            let Ok(parsed) = url::Url::parse(value) else {
-                return Err(());
-            };
-            if !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.query().is_some()
-                || parsed.fragment().is_some()
-            {
-                return Err(());
-            }
+        if map
+            .values()
+            .filter_map(Value::as_str)
+            .any(|value| unsupported_dependency_url(value, allow_commit_fragment))
+        {
+            return Err(());
         }
     }
     Ok(())
@@ -855,6 +873,71 @@ mod tests {
         });
         let raw_bad = serde_json::to_vec(&only_unsafe).unwrap();
         assert!(adapt_packument_with_secrets("only-bad", &raw_bad, &[]).is_err());
+    }
+
+    fn acorn_import_attributes(dev_url: &str) -> Value {
+        json!({
+            "name": "acorn-import-attributes",
+            "dist-tags": { "latest": "1.9.5" },
+            "versions": {
+                "1.9.5": {
+                    "name": "acorn-import-attributes",
+                    "version": "1.9.5",
+                    "peerDependencies": { "acorn": "^8" },
+                    "devDependencies": { "@babel/core": "^7.15.0", "test262": dev_url },
+                    "dist": {
+                        "tarball": "https://registry.npmjs.org/acorn-import-attributes/-/acorn-import-attributes-1.9.5.tgz"
+                    }
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn keeps_releases_whose_dev_dependencies_name_git_urls() {
+        // acorn-import-attributes 1.9.2-1.9.5 (required by nitropack 2.x) pin
+        // test262 to a GitHub commit in devDependencies. Registry installs never
+        // read devDependencies, so those releases must stay resolvable.
+        let git_ref = "https://github.com/tc39/test262#47ab262658cd97ae35c9a537808cac18fa4ab567";
+        let packument = acorn_import_attributes(git_ref);
+        let raw = serde_json::to_vec(&packument).unwrap();
+        let effective = adapt_packument_with_secrets("acorn-import-attributes", &raw, &[])
+            .expect("dev-only URLs must not reject the packument")
+            .unwrap_or(raw);
+        let parsed: Value = serde_json::from_slice(&effective).unwrap();
+        let release = &parsed["versions"]["1.9.5"];
+        assert_eq!(release["peerDependencies"]["acorn"], "^8");
+        assert_eq!(release["devDependencies"]["test262"], git_ref);
+
+        // The same URL in an installed dependency group still drops the release.
+        let mut installed = packument.clone();
+        installed["versions"]["1.9.5"]["dependencies"] =
+            installed["versions"]["1.9.5"]["devDependencies"].clone();
+        let raw_installed = serde_json::to_vec(&installed).unwrap();
+        assert!(
+            adapt_packument_with_secrets("acorn-import-attributes", &raw_installed, &[]).is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_credentials_echoed_in_dev_dependencies() {
+        // `bun pm view` prints the selected release, devDependencies included.
+        for dev_url in [
+            "https://packages.example/test262.tgz#fixture-secret",
+            "https://packages.example/:_authToken=other/test262.tgz",
+            "https://fixture-user:fixture-password@packages.example/test262.tgz",
+            "https://packages.example/test262.tgz?token=fixture-password",
+            "https://packages.example/callback#access_token=fixture-password&token_type=bearer",
+            // Only a Git commit fragment is allowed, not other Git ref syntax.
+            "https://github.com/tc39/test262#semver:^1.0.0",
+        ] {
+            let raw = serde_json::to_vec(&acorn_import_attributes(dev_url)).unwrap();
+            assert!(
+                adapt_packument_with_secrets("acorn-import-attributes", &raw, &["fixture-secret"])
+                    .is_err(),
+                "{dev_url}"
+            );
+        }
     }
 
     #[test]
