@@ -69,12 +69,15 @@ run's survives.
 Cleanup is confirmed only when every create exited 0 and teardown then removed everything with
 the run's label. A create that exited non-zero, was killed or gave no answer in time may still be
 committed by the Engine (Docker exits 125 both when the Engine rejects a request and when its
-response is lost), so teardown reports cleanup as unconfirmed and the run fails. A timed-out CLI is
-not killed; it finishes on its own.
+response is lost), so teardown reports cleanup as unconfirmed and the run fails. A Docker command
+that outlives its deadline is killed, and settles only once its CLI has exited.
 
 Before it creates anything, the driver removes the resources of earlier drivers on the same host
 whose PID is no longer running, by their exact owner label and never by prune. Resources of a
-live driver, of another host, or without an owner label are left alone.
+live driver, of another host, or without an owner label are left alone. This sweep, like every
+other Docker command the lab issues, is tracked: none starts once the run is interrupted or
+finishing, teardown waits for those in flight before it reports, and a failed sweep is a cleanup
+problem.
 
 The certificates, PostgreSQL password and token secret are generated per run in the run's scratch
 directory, which is removed at the end. It is created under `RELAY_MATRIX_SCRATCH` when set,

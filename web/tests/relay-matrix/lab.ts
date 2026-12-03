@@ -53,8 +53,8 @@ function capture(stream: NodeJS.ReadableStream): { text(): string; over(): boole
 
 /**
  * Runs the docker CLI as its own process-group leader, so Ctrl+C in the terminal never kills it
- * mid-request. The timeout only ends this wait: the CLI is left to finish on its own. Each pipe is
- * capped, and stderr is redacted whole before its tail is taken.
+ * mid-request. At its deadline the CLI is killed, and the command settles only once it has exited.
+ * Each pipe is capped, and stderr is redacted whole before its tail is taken.
  */
 export function dockerCli(binary: string, secrets: RunSecrets): DockerCommand {
   return (args, timeoutMs) => new Promise((resolve, reject) => {
@@ -62,15 +62,12 @@ export function dockerCli(binary: string, secrets: RunSecrets): DockerCommand {
     const child = spawn(binary, args.slice(), { detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const stdout = capture(child.stdout);
     const stderr = capture(child.stderr);
-    const timer = setTimeout(() => {
-      child.stdout.destroy();
-      child.stderr.destroy();
-      child.unref();
-      reject(new Error(`${command} gave no answer within ${timeoutMs} ms`));
-    }, timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
     child.once("error", error => { clearTimeout(timer); reject(new Error(`${command} could not start: ${error.message}`)); });
     child.once("close", (code, signal) => {
       clearTimeout(timer);
+      if (timedOut) return reject(new Error(`${command} gave no answer within ${timeoutMs} ms and was killed`));
       if (stdout.over() || stderr.over()) return reject(new Error(`${command} wrote more than ${OUTPUT_LIMIT} bytes to one pipe`));
       if (code === 0) return resolve({ stdout: stdout.text(), stderr: stderr.text() });
       const tail = secrets.tail(600);
@@ -215,14 +212,16 @@ async function removeStale(command: DockerCommand): Promise<void> {
 }
 
 /**
- * Owns one run's docker resources. Creates refuse to start once the run is aborted or closing;
- * close waits for creates already in flight, so nothing it should remove can appear afterwards.
- * Cleanup is confirmed only when every create exited 0: a failed create may still be committed by
- * the Engine (Docker exits 125 both for a rejection and for a lost response), so it is reported.
+ * Owns one run's docker work. Every docker command the lab issues (the stale-owner sweep, creates,
+ * reads) is tracked: none starts once the run is aborted or closing, and close waits for those in
+ * flight before it sweeps and reports, so no lab command runs after the report. Cleanup is
+ * confirmed only when every create exited 0: a failed create may still be committed by the Engine
+ * (Docker exits 125 both for a rejection and for a lost response), so it is reported, as is a
+ * failed stale-owner sweep.
  */
 class LabResources {
   private readonly inflight = new Set<Promise<unknown>>();
-  private readonly unconfirmed: string[] = [];
+  private readonly failures: string[] = [];
   private closing: Promise<string[]> | undefined;
   private readonly filter: string;
   constructor(private readonly command: DockerCommand, readonly id: string, private readonly signal: AbortSignal) {
@@ -232,35 +231,45 @@ class LabResources {
   labels(): string[] {
     return ["--label", `${LAB_LABEL}=${this.id}`, "--label", `${OWNER_LABEL}=${hostname()}:${process.pid}`];
   }
-  async create(args: readonly string[]): Promise<DockerResult> {
-    if (this.closing) throw new Error("lab is closing");
-    this.signal.throwIfAborted();
-    const pending = this.command(args, CREATE_MS);
-    this.inflight.add(pending);
-    try {
-      return await pending;
-    } catch (error) {
-      this.unconfirmed.push(String(error));
-      throw error;
-    } finally {
-      this.inflight.delete(pending);
-    }
+  /** A docker command whose failure says nothing about cleanup. */
+  run(args: readonly string[], timeoutMs: number): Promise<DockerResult> {
+    return this.track(() => this.command(args, timeoutMs));
+  }
+  create(args: readonly string[]): Promise<DockerResult> {
+    return this.track(() => this.command(args, CREATE_MS), error => `cleanup unconfirmed, the Engine may still commit this create: ${String(error)}`);
+  }
+  removeStale(): Promise<void> {
+    return this.track(() => removeStale(this.command), error => `stale-owner sweep failed: ${String(error)}`);
   }
   close(): Promise<string[]> {
     this.closing ??= this.sweep();
     return this.closing;
   }
+  private async track<T>(work: () => Promise<T>, failure?: (error: unknown) => string): Promise<T> {
+    if (this.closing) throw new Error("lab is closing");
+    this.signal.throwIfAborted();
+    const pending = work();
+    this.inflight.add(pending);
+    try {
+      return await pending;
+    } catch (error) {
+      if (failure) this.failures.push(failure(error));
+      throw error;
+    } finally {
+      this.inflight.delete(pending);
+    }
+  }
   private async sweep(): Promise<string[]> {
     await Promise.allSettled(Array.from(this.inflight));
-    const problems = this.unconfirmed.map(message => `cleanup unconfirmed, the Engine may still commit this create: ${message}`);
+    const problems = this.failures.slice();
     const left = await removeLabelled(this.command, this.filter, problems);
     return problems.concat(left.map(names => `${names} left for run ${this.id}`));
   }
 }
 
 /** Creates the lab network on the first candidate /24 that overlaps no docker network, route or address. */
-async function createNetwork(resources: LabResources, command: DockerCommand, name: string): Promise<string> {
-  const used = await usedSubnets(command);
+async function createNetwork(resources: LabResources, name: string): Promise<string> {
+  const used = await usedSubnets((args, timeoutMs) => resources.run(args, timeoutMs));
   const octet = OCTETS.find(candidate => !used.some(other => overlaps(`172.31.${candidate}.0/24`, other)));
   if (octet === undefined) throw new Error("No free /24 in 172.31.200.0-172.31.249.0 for the relay matrix lab");
   await resources.create(["network", "create", "--subnet", `172.31.${octet}.0/24`, "--gateway", `172.31.${octet}.1`].concat(resources.labels(), [name]));
@@ -274,10 +283,10 @@ const PG_SCRIPT = "install -o postgres -m 600 /certs/db.key /tmp/db.key && insta
   "-c log_connections=on -c log_disconnections=on -c log_min_messages=debug1 -c 'log_line_prefix=%m [%p] '";
 
 export async function startLab(options: LabOptions, owner: { add(close: () => Promise<void>): void }): Promise<Lab> {
-  const command = options.docker ?? dockerCli("docker", options.secrets);
-  await removeStale(command);
-  const resources = new LabResources(command, randomBytes(4).toString("hex"), options.signal);
+  const resources = new LabResources(options.docker ?? dockerCli("docker", options.secrets), randomBytes(4).toString("hex"), options.signal);
   owner.add(async () => { const problems = await resources.close(); if (problems.length) throw new Error(problems.join("; ")); });
+  const command: DockerCommand = (args, timeoutMs) => resources.run(args, timeoutMs);
+  await resources.removeStale();
   const { dir, secrets } = options;
   const pgPassword = randomBytes(18).toString("hex");
   const tokenSecret = randomBytes(32).toString("hex");
@@ -294,7 +303,7 @@ export async function startLab(options: LabOptions, owner: { add(close: () => Pr
   await writeFile(join(dir, "pg-password"), pgPassword, { mode: 0o600 });
   await writeFile(join(dir, "pg_hba.conf"), "local all all trust\nhostssl all all 0.0.0.0/0 scram-sha-256\nhost all all 0.0.0.0/0 reject\n", { mode: 0o644 });
 
-  const subnet = await createNetwork(resources, command, network);
+  const subnet = await createNetwork(resources, network);
   const base = subnet.slice(0, subnet.lastIndexOf(".") + 1);
   const addresses: LabAddresses = { pg: `${base}10`, canary: `${base}20`, fixture: `${base}30` };
   const container = (role: Role, args: readonly string[]) =>
