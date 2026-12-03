@@ -165,7 +165,6 @@ export async function runtimeSizeReport() {
   const previewSocketScript = await previewWebsocketScript();
   const layers = await Promise.all([
     layer("core", ["waffle:core/index.ts"], CORE_BUDGET_KIB),
-    layer("fs", ["waffle:fs/index.ts"], 6),
     layer("net", ["waffle:browser/net/host.ts", "waffle:browser/net/helper.ts", "waffle:browser/preview.ts"], 14),
     layer("proc", ["waffle:proc/index.ts"], 8),
     layer("proc-stub", ["waffle:proc/stub.ts", "waffle:proc/outcome.ts"], 1),
@@ -187,7 +186,7 @@ export async function runtimeSizeReport() {
     const serviceWorker = await bytes(sw.outputs[0]!);
     applications[name] = { beforeUnsplit: await application(name, false, serviceWorker), afterSplit: await application(name, true, serviceWorker) };
   }
-  return { method: "Same-source before/after splitting. gzip level 9; maps excluded. Layer closures export all public symbols, include transitive dependencies and overlap (not additive). Initial graph lists statically reachable request URLs with a scoped worker, counting root/scoped chunk copies separately regardless of SW proxy/cache reuse. The two-registration cold estimate adds a second classic SW fetch; neither estimate is a network capture. No WASM or app dist is read/built. Budgets for fs/net/proc are guides; only core is gated.", layers, applications };
+  return { method: "Same-source before/after splitting. gzip level 9; maps excluded. Layer closures export all public symbols, include transitive dependencies and overlap (not additive). Initial graph lists statically reachable request URLs with a scoped worker, counting root/scoped chunk copies separately regardless of SW proxy/cache reuse. The two-registration cold estimate adds a second classic SW fetch; neither estimate is a network capture. No WASM or app dist is read/built. Budgets for net/proc are guides; only core is gated. Waffle gates its own filesystem kernel worker, and the application rows count fs-worker.js.", layers, applications };
 }
 
 if (import.meta.main) {
