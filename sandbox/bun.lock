@@ -13,12 +13,12 @@
         "@codemirror/view": "^6.43.14",
         "@remix-run/component": "1.1.0",
         "@waffle-os/base": "0.0.25",
-        "@waffle-os/runtime": "0.0.167",
+        "@waffle-os/runtime": "0.0.168",
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/xterm": "^6.0.0",
         "bash-web": "https://registry.npmjs.org/bash-web/-/bash-web-0.0.115.tgz",
         "codemirror": "^6.0.2",
-        "waffle": "npm:@waffle-os/runtime@0.0.167",
+        "waffle": "npm:@waffle-os/runtime@0.0.168",
       },
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -128,7 +128,7 @@
 
     "@waffle-os/ripgrep": ["@waffle-os/ripgrep@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-5tdWKrMM+YKf6BRuYJLwduCRodT5G1TYXwfEBGucHQUvwavXUzgffbaVBxU0T/jrskCt0kkUxgDy9RG+S39buA=="],
 
-    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.167", "", {}, "sha512-oEO45KGoD+ROCS6U/oV29kwHK96MA9o5tYvCldysRMPM6U3c83hEk+u3g+cvIVsp6Iwl3E/wPflZN0r7EGHtPg=="],
+    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.168", "", {}, "sha512-57zuO4JD6Dp+eygvjbhwuBW9q5eutfBjLQxUtmR/emyskcWhdHHxqQiLEGA3BChMxz5dpuFRF6nvbFsACML+0g=="],
 
     "@waffle-os/sed": ["@waffle-os/sed@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-i6Hyu0KC1/mHR50RN947yTsMoA3KftucXPT804GklrmSjzsxhNycdgi9KDU5dF9c0Q1KDhgINflOP4H3wINHsg=="],
 
@@ -264,7 +264,7 @@
 
     "w3c-keyname": ["w3c-keyname@2.2.8", "", {}, "sha512-dpojBhNsCNN7T82Tm7k26A6G9ML3NkhDsnw9n/eoxSRlVBB4CEtIQ/KTCLI2Fwf3ataSXRhYFkQi3SlnFwPvPQ=="],
 
-    "waffle": ["@waffle-os/runtime@0.0.167", "", {}, "sha512-oEO45KGoD+ROCS6U/oV29kwHK96MA9o5tYvCldysRMPM6U3c83hEk+u3g+cvIVsp6Iwl3E/wPflZN0r7EGHtPg=="],
+    "waffle": ["@waffle-os/runtime@0.0.168", "", {}, "sha512-57zuO4JD6Dp+eygvjbhwuBW9q5eutfBjLQxUtmR/emyskcWhdHHxqQiLEGA3BChMxz5dpuFRF6nvbFsACML+0g=="],
 
     "which-typed-array": ["which-typed-array@1.1.24", "", { "dependencies": { "available-typed-arrays": "^1.0.7", "call-bind": "^1.0.9", "call-bound": "^1.0.4", "for-each": "^0.3.5", "get-proto": "^1.0.1", "gopd": "^1.2.0", "has-tostringtag": "^1.0.2" } }, "sha512-wk4Mf4pR5mRP7eYuuTBCIQ9d0ud2Fv2jRLQpfgnRjbOxAFHmjKFValgTpitVKzJJS8ajnYQV2Du1SZ8j6b/EUQ=="],
 
