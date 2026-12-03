@@ -69,19 +69,24 @@ test("three timed-out headers fail and remove staging instead of caching partial
 });
 
 test.each(["caller", "overall"])("%s cancellation stops the current attempt without retrying", async kind => {
+  // Each abort fires only once the first request is in flight, so staging time can't move it.
   const controller = new AbortController();
+  const overall = new AbortController();
+  const timeout = AbortSignal.timeout;
+  if (kind === "overall") AbortSignal.timeout = () => overall.signal;
   let calls = 0;
   const download = (_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
     calls++;
     init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+    if (kind === "caller") controller.abort();
+    else overall.abort(new DOMException("The operation timed out.", "TimeoutError"));
   });
-  const timer = setTimeout(() => controller.abort(), 30);
   try {
     await expect(releaseDownload(url, { token: "fixture-token", cache: undefined, fetch: download,
-      signal: controller.signal, timeoutMs: kind === "overall" ? 15 : 3000,
+      signal: controller.signal,
     })).rejects.toThrow("request failed");
     expect(calls).toBe(1);
-  } finally { clearTimeout(timer); }
+  } finally { AbortSignal.timeout = timeout; }
 });
 
 test("metadata body failures retry, but invalid metadata fails immediately", async () => {
