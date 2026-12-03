@@ -62,11 +62,14 @@ With Cloudflare authentication available to the pinned Wrangler, publish:
 (cd site && bun run deploy)
 ```
 
-This command builds both apps and the pinned shell guests, deploys the preview
-Worker and then the site Worker, and waits for the ordinary live URLs to match the
-local build. It checks both template catalogs and engine manifests as well as the
-page and worker files, and that a preview host serves this build's preview service
-worker. Run builds through the execution host's normal build scheduler.
+This command builds both apps and the pinned shell guests, then runs `site/deploy.ts`.
+That script records the version each Worker is serving, deploys the preview Worker,
+and waits until a preview host answers exactly as this build would: the service
+worker, the relay, the framed bootstrap and the top-level refusal. Only then does it
+deploy the site Worker and wait for the ordinary live URLs to match the local build,
+including both template catalogs and engine manifests as well as the page and worker
+files. If any step fails, it rolls both Workers back to the recorded versions and
+exits non-zero. Run builds through the execution host's normal build scheduler.
 
 The sandbox picker and template payload build use
 `sandbox/src/template-catalog.ts`, which includes every entry from
@@ -133,7 +136,8 @@ To inspect the current deployment or restore a previous version:
 (cd site && bun run wrangler rollback <previous-version-id> --config wrangler.preview.jsonc)
 ```
 
-Roll the two Workers back together when a release changed the preview protocol.
+`site/deploy.ts` prints both recorded versions before it deploys. Roll the two Workers back
+together when a release changed the preview protocol.
 
 ## Preview origins
 

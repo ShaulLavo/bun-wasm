@@ -19,6 +19,8 @@ export interface SandboxRootOutcome {
   url: string;
   status: "pass" | "fail";
   initialMs?: number;
+  reloadMs?: number;
+  databases?: string[];
   error?: string;
 }
 export interface SmokeReport {

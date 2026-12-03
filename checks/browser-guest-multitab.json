@@ -7,6 +7,8 @@
     "sandbox/src/dev-server-coordinator.ts",
     "sandbox/src/editor.ts",
     "sandbox/src/app.tsx",
+    "sandbox/src/preview-owner.ts",
+    "sandbox/src/preview-pane.tsx",
     "sandbox/src/template.ts",
     "sandbox/src/workspace-index.ts",
     "sandbox/src/workspace-eviction.ts",

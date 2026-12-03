@@ -108,30 +108,42 @@ command:
 | --- | --- |
 | startup | the sandbox page shows its preview bar |
 | install | the preview bar moves past "installing dependencies…" |
-| dev | the preview bar shows the listening address, `localhost:<port>/` |
+| dev | the preview bar shows the listening address, `localhost:<port>/`, and says this tab serves it on the case's engine |
 | render | the template's heading appears inside the "App preview" frame |
 | click | a native tap on the preview's counter changes it from 0 to 1 |
 | cleanup | the case's tab is closed and the ordinary group is back as it was |
 
 The editor also shows the template source, heading included, so render matches
-only text inside the preview frame. A sandbox error status ends the case. After
-the three cases pass, the runner checks the site root `/` the same way, as a
-visitor opens it, and records it as `sandboxRoot`.
+only text inside the preview frame. A tab that opens a workspace already running in
+another tab shows that tab's dev server, which may run on another engine. The preview
+bar tells assistive technology which it is ("served by this tab on QuickJS" or
+"served by another tab"), so dev passes only for a server the case's own tab runs on
+the requested engine. A sandbox error status ends the case. After the three cases
+pass, the runner checks the site root `/` the same way, as a visitor opens it, and
+records it as `sandboxRoot`.
 
 `open` always adds a tab at the end of the selected group, and the tab overview
-shows that end, so the case's tab is the group's newest card. Cleanup closes that
-card only after it proves the group grew by exactly one tab and the newest card is
-the sandbox. It then proves the count and the cards before it are unchanged.
-Sandbox tabs that other runs left behind stay open.
+shows that end. Safari shows only card titles, so the case refuses to start when the
+group's newest tab already has the sandbox's title. Cleanup then closes the newest card
+only after it proves the group grew by exactly one tab, the cards before it are the
+recorded ones, and the newest title changed. Any insertion elsewhere would leave the
+recorded newest title last. The case's tab closes whatever its title, so a page that
+failed to load is cleaned up too. Cleanup then proves the count and the remaining cards
+are unchanged, and it leaves the tab overview even when it fails. Sandbox tabs that
+other runs left behind stay open.
 
-This mode checks what a phone user gets, but not the guest's own exit status or
-the terminal transcript. Those come from the Chrome smoke
-(`scripts/chrome-live-smoke.ts`) and from local mode, whose observer reads the page.
+This mode checks what a phone user gets, but not the guest's own exit status, the
+terminal transcript, or whether workspace edits survive a revisit. Those come from
+the Chrome smoke (`scripts/chrome-live-smoke.ts`) and from local mode, whose observer
+reads the page. After its three cases pass, local mode opens the prepared root `/`,
+writes a flushed workspace file, reopens `/` in the same Safari profile and reads the
+file back. It records that check as `sandboxRoot`.
 
 ## Read the result and finish cleanup
 
-Read `<output>/result.json`. `status` is `green` only when all three cases pass,
-their cleanup succeeds, and the host and guest fingerprints still match. `failedPhase`
+Read `<output>/result.json`. `status` is `green` only after the run finishes, when
+all three cases and the `sandboxRoot` check pass, their cleanup succeeds, and the host
+and guest fingerprints still match. `failedPhase`
 names the first failure. Each case retains its phases, actual durations, failures,
 source identity, browser identity, and cleanup evidence. Logs and native command
 evidence are under `<output>/logs`. A render failure that starts with "Safari never

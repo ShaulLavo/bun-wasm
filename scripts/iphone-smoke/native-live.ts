@@ -2,9 +2,12 @@
 // script. Each case opens the real sandbox URL (`<site>?template=<id>&engine=<engine>`), so the page
 // runs on its real origin and its previews on their real preview origins. Every signal comes from
 // Safari's accessibility tree through the bound agent-device command: the sandbox's status line
-// for startup, install and dev, the preview's own heading for render, and a native tap on the
-// preview's counter for click. Cleanup closes the one tab the case opened.
+// for startup, install and dev, the preview bar's note that this tab serves the preview on the
+// case's engine, the preview's own heading for render, and a native tap on the preview's counter
+// for click. Cleanup closes the one tab the case opened.
 import { boxId, type Box, type Framework } from "../goals-matrix/catalog";
+import { ENGINES, isEngine } from "../../web/src/engine-loader";
+import { previewOwnerText } from "../../sandbox/src/preview-owner";
 import type { Phase, PhaseResult } from "../goals-matrix/model";
 import { object } from "../goals-matrix/evidence";
 import { iphoneSafari } from "../goals-matrix/iphone-setup";
@@ -67,6 +70,17 @@ function subtree(nodes: readonly Node[], label: string): Node[] {
 export function serverText(nodes: readonly Node[]): string | undefined {
   const bar = subtree(nodes, "Preview, region").find(node => node.kind === "text" && typeof node.label === "string");
   return typeof bar?.label === "string" ? bar.label : undefined;
+}
+
+/** Every text in the preview bar: the server text, then who serves the preview. */
+function barTexts(nodes: readonly Node[]): string[] {
+  return nodeTexts(subtree(nodes, "Preview, region").filter(node => node.kind === "text"));
+}
+
+/** The note a tab serving its own preview on `engine` gives assistive technology. */
+export function ownerNote(engine: string): string {
+  if (!isEngine(engine)) throw new Error(`Unknown engine ${engine}`);
+  return previewOwnerText(ENGINES[engine].name);
 }
 
 /** Texts the app renders inside the preview frame. */
@@ -140,11 +154,12 @@ function ordinaryTabs(nodes: readonly Node[]): Tabs & { cards: ReturnType<typeof
  */
 export async function runNativeLiveCase(command: NativeCommand, item: NativeLiveCase, limits: NativeLimits, signal?: AbortSignal): Promise<SmokeCase> {
   const { box, framework, url } = item;
+  const owner = ownerNote(box.engine);
   const pollMs = limits.pollMs ?? 1500;
   const startedAt = new Date().toISOString();
   const phases: PhaseResult[] = [];
   const read: Read = async admission => snapshotNodes(await command(["snapshot", "--json"], admit(admission), admission.signal));
-  const describe = (nodes: Node[]) => JSON.stringify(serverText(nodes) ?? nodeTexts(nodes).slice(0, 12));
+  const describe = (nodes: Node[]) => JSON.stringify(serverText(nodes) === undefined ? nodeTexts(nodes).slice(0, 12) : barTexts(nodes));
   const server = (accept: (text: string) => boolean) => (nodes: Node[]) => {
     const text = serverText(nodes), status = sandboxStatus(nodes);
     if (failedStatus(status)) throw new Error(`Sandbox failed: ${status}`);
@@ -159,7 +174,9 @@ export async function runNativeLiveCase(command: NativeCommand, item: NativeLive
     }],
     // The sandbox runs `bun install` to completion before it starts the dev server.
     ["install", limits.installMs, async admission => ({ server: await until(read, server(text => !/^installing/.test(text) && !/^(?:loading|checking|waiting)/.test(text)), admission, pollMs, describe) })],
-    ["dev", limits.phaseMs, async admission => ({ url: await until(read, server(text => listening.test(text)), admission, pollMs, describe) })],
+    // A tab can show the dev server of another tab on the same workspace, on any engine; the case
+    // counts only a server this tab runs on the requested engine.
+    ["dev", limits.phaseMs, async admission => ({ owner, url: await until(read, nodes => barTexts(nodes).includes(owner) ? server(text => listening.test(text))(nodes) : undefined, admission, pollMs, describe) })],
     ["render", limits.phaseMs, async admission => ({ text: await until(read, nodes => previewTexts(nodes).find(text => text === framework.text), admission, pollMs, describe) })],
     ["click", limits.phaseMs, async admission => {
       const start = await until(read, nodes => counter(nodes, 0), admission, pollMs, describe);
@@ -181,31 +198,61 @@ export async function runNativeLiveCase(command: NativeCommand, item: NativeLive
 /** A listening dev server's address, as the preview bar shows it. */
 const listening = /^localhost:\d+\/$/;
 
+/**
+ * Records the ordinary group before the case opens its tab. Card titles are all Safari shows, so
+ * the case refuses to start when the newest tab already has the sandbox's title: its own tab would
+ * then look the same as that one.
+ */
 async function prepareOrdinary(command: NativeCommand, admission: Admission): Promise<Tabs> {
   const safari = iphoneSafari(command, admission);
   const nodes = await safari.ordinary(await safari.overview());
   const { count, labels } = ordinaryTabs(nodes);
   await safari.finish(nodes);
+  if (labels.at(-1) === sandboxTitle) throw new Error(`The newest Safari tab is already "${sandboxTitle}", so the case's tab could not be told apart from it; close or move that tab first`);
   return { count, labels };
 }
 
-/** Closes the case's tab, the group's newest, and proves the group is back to what it was. */
+/** Whether the shorter list is the end of the longer one: the overview shows only the group's newest cards. */
+function sameTail(seen: readonly string[], recorded: readonly string[]): boolean {
+  const length = Math.min(seen.length, recorded.length);
+  return JSON.stringify(seen.slice(seen.length - length)) === JSON.stringify(recorded.slice(recorded.length - length));
+}
+
+/**
+ * Closes the tab the case opened and proves the group is back to what it was. `open` adds one tab
+ * at the end of the group, so the case's tab is the newest card when there is exactly one more
+ * tab, the cards before it are the recorded ones, and the newest title differs from the recorded
+ * newest one (an insertion anywhere else would leave that title last). Its title does not matter,
+ * so a tab whose page failed to load closes the same way. The overview is closed even when this fails.
+ */
 async function closeCaseTab(command: NativeCommand, before: Tabs | undefined, admission: Admission): Promise<unknown> {
   const safari = iphoneSafari(command, admission);
   let nodes = await safari.ordinary(await safari.overview());
-  if (before) {
-    const opened = ordinaryTabs(nodes);
-    const last = opened.cards.at(-1);
-    if (opened.count !== before.count + 1 || last?.label !== sandboxTitle) throw new Error(`Cannot identify the case's Safari tab: ${before.count} tabs before, ${opened.count} now, last is ${JSON.stringify(last?.label)}`);
-    const close = opened.buttons.filter(button => button.label === "Close" && button.parentIndex === last.index);
-    if (close.length !== 1) throw new Error("Cannot identify the case tab's Close button");
-    nodes = (await safari.batch(close[0]!.ref)).nodes;
-    const after = ordinaryTabs(nodes);
-    const tail = before.labels.slice(-after.labels.length);
-    if (after.count !== before.count || JSON.stringify(after.labels.slice(-tail.length)) !== JSON.stringify(tail)) throw new Error("Safari tabs did not return to their state before the case");
+  let closed: string | null = null;
+  try {
+    if (before) ({ nodes, closed } = await closeNewest(safari, nodes, before));
+  } catch (error) {
+    await safari.snapshot().then(safari.finish).catch(exit => { throw new AggregateError([error, exit], "Case tab cleanup and Safari overview exit failed"); });
+    throw error;
   }
   await safari.finish(nodes);
-  return { browserClosed: true, foregroundStopped: true, previewClosed: true, tabClosed: before ? sandboxTitle : null };
+  return { browserClosed: true, foregroundStopped: true, previewClosed: true, tabClosed: closed };
+}
+
+async function closeNewest(safari: ReturnType<typeof iphoneSafari>, nodes: Node[], before: Tabs): Promise<{ nodes: Node[]; closed: string | null }> {
+  const opened = ordinaryTabs(nodes);
+  // The case failed before Safari added its tab.
+  if (opened.count === before.count && sameTail(opened.labels, before.labels)) return { nodes, closed: null };
+  const last = opened.cards.at(-1);
+  if (opened.count !== before.count + 1 || !last || last.label === before.labels.at(-1) || !sameTail(opened.labels.slice(0, -1), before.labels)) {
+    throw new Error(`Cannot identify the case's Safari tab: ${before.count} tabs before, ${opened.count} now, newest ${JSON.stringify(before.labels.at(-1))} before and ${JSON.stringify(last?.label)} now`);
+  }
+  const close = opened.buttons.filter(button => button.label === "Close" && button.parentIndex === last.index);
+  if (close.length !== 1) throw new Error("Cannot identify the case tab's Close button");
+  const after = await safari.batch(close[0]!.ref);
+  const left = ordinaryTabs(after.nodes);
+  if (left.count !== before.count || !sameTail(left.labels, before.labels)) throw new Error("Safari tabs did not return to their state before the case");
+  return { nodes: after.nodes, closed: last.label };
 }
 
 /** A case is green only with every smoke phase passing, in order, and a native tap that changed the counter. */

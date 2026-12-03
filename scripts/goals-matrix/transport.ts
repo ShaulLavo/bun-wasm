@@ -143,8 +143,11 @@ export function createPageTransport(context: Pick<BrowserContext, "newPage">, ho
     page = preview;
     await preview.goto(url, { timeout: timeoutMs, waitUntil: "domcontentloaded" });
     admit(admission);
-    previewTarget = framedPreviewUrl(url) === null ? preview : await framedPreview(preview);
-    page = previewTarget;
+    const target = framedPreviewUrl(url) === null ? preview : await framedPreview(preview);
+    // A frame that resolves after the phase was cancelled must not take back a target `useHost` reset.
+    admit(admission);
+    previewTarget = target;
+    page = target;
   }
   async function framedPreview(tab: Page): Promise<Frame> {
     const element = await tab.waitForSelector("iframe", { timeout: timeoutMs });

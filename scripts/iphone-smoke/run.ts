@@ -18,6 +18,7 @@ import { StepFailure, completedCase, pendingCase, unsafeToContinue, type Sandbox
 import { smokeCases } from "./cases";
 import { liveFetch, liveSource, withLiveRoot, type LiveFetch } from "./live";
 import { runNativeLiveCase, sandboxCaseURL, type NativeLiveCase } from "./native-live";
+import { runIphoneSandboxRoot } from "./sandbox-root";
 import { ownedCommand } from "../goals-matrix/lifetime";
 import type { NativeCommand } from "../goals-matrix/iphone-cleanup";
 
@@ -32,6 +33,8 @@ interface SmokeIO {
   verify(config: SmokeOptions, programs: readonly Selection[], source: Source, get: LiveFetch): Promise<void>;
   /** Live mode: one case on the deployed site, driven natively with no observer. */
   liveCase(config: SmokeOptions, item: NativeLiveCase, beforeNative: (signal: AbortSignal) => Promise<unknown>, signal?: AbortSignal): Promise<SmokeCase>;
+  /** Local mode: the root sandbox keeps a workspace write across a revisit. */
+  persistence(config: SmokeOptions, beforeNative: (signal: AbortSignal) => Promise<unknown>, signal?: AbortSignal): Promise<SandboxRootOutcome>;
 }
 function select(box: Box): Selection {
   const framework = frameworks.find(item => item.id === box.framework);
@@ -107,10 +110,14 @@ const defaultIO: SmokeIO = {
     saveNative: orderedAppender(join(config.matrix.output, "logs", `${box.framework}-${box.engine}.native.jsonl`)) }),
   liveCase: (config, item, beforeNative, signal) => runNativeLiveCase(admittedCommand(config, `${item.box.framework}-${item.box.engine}${item.root ? "-root" : ""}`, beforeNative), item,
     { phaseMs: phaseTimeoutMs, installMs: installTimeoutMs, cleanupMs: cleanupTimeoutMs }, signal),
+  persistence: (config, beforeNative, signal) => runIphoneSandboxRoot(() => createIphoneTransport({ control: config.control, agent: config.agent, deviceUDID,
+    timeoutMs: phaseTimeoutMs, cleanupTimeoutMs, beforeNative, tabJournal: safariTabJournal(),
+    saveNative: orderedAppender(join(config.matrix.output, "logs", "sandbox-root.native.jsonl")) }), signal),
 };
+/** A report turns green only once the run has finished, final verification included. */
 async function save(report: SmokeReport): Promise<void> {
-  const sandboxOk = report.sandboxRoot === undefined || report.sandboxRoot.status === "pass";
-  report.status = report.failures.length === 0 && sandboxOk && report.cases.every(result => result.status === "pass") ? "green" : "red";
+  const sandboxOk = report.sandboxRoot?.status === "pass";
+  report.status = report.finishedAt !== null && report.failures.length === 0 && sandboxOk && report.cases.every(result => result.status === "pass") ? "green" : "red";
   report.failedPhase = report.cases.flatMap(result => result.failures)[0]?.phase
     ?? (report.sandboxRoot?.status === "fail" ? "sandbox-root" : null)
     ?? report.failures[0]?.phase
@@ -140,12 +147,15 @@ export async function runSmoke(config: SmokeOptions, overrides: Partial<SmokeIO>
     });
     await cases(config, report, io, ticket, selections, signal);
     signal?.throwIfAborted();
-    if (config.target.mode === "live" && report.cases.every(result => result.status === "pass")) {
-      report.sandboxRoot = await sandboxRoot(config, config.target.url, io, ticket, signal);
+    if (report.cases.every(result => result.status === "pass")) {
+      report.sandboxRoot = config.target.mode === "live"
+        ? await sandboxRoot(config, config.target.url, io, ticket, signal)
+        : await io.persistence(config, nativeSignal => io.admission(config.thread, ticket, nativeSignal), signal);
       await save(report);
     }
     signal?.throwIfAborted();
     await io.verify(config, programs, source, io.fetch);
+    signal?.throwIfAborted();
   } catch (error) {
     const phase = signal?.aborted ? "interruption" : error instanceof StepFailure ? error.phase : "prerequisite";
     report.failures.push({ phase, error: String(error) });

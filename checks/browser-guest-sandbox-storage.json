@@ -13,6 +13,7 @@
     "sandbox/src/editor-pane.tsx",
     "sandbox/src/file-tree.tsx",
     "sandbox/src/main.ts",
+    "sandbox/src/preview-owner.ts",
     "sandbox/src/preview-pane.tsx",
     "sandbox/src/startup-output.ts",
     "sandbox/src/style.css",

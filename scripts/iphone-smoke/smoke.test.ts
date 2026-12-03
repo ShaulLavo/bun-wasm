@@ -199,6 +199,8 @@ test.each([undefined, "startup", "install", "dev", "render", "click", "cleanup",
 type FixtureOptions = {
   fail?: Scenario;
   controller?: AbortController;
+  /** Cancels the run without the controller's abort during the last case's cleanup. */
+  signal?: AbortSignal;
   overrides?: Parameters<typeof runSmoke>[1];
   onNavigate?(url: string): void;
   readyProfile?(box: Box): PlaygroundProfile;
@@ -248,9 +250,9 @@ async function withFixtures(config: ReturnType<typeof smokeOptions>, entered: st
   const run = async (index: number): Promise<Awaited<ReturnType<typeof runSmoke>>> => {
     const box = smokeCases[index];
     const preflight = options.preflight ? {} : { qualify: async () => {}, verify: async () => {} };
-    if (!box) return runSmoke(config, { ...preflight, admission: async () => "ticket", ...options.overrides,
+    if (!box) return runSmoke(config, { ...preflight, admission: async () => "ticket", persistence: async () => ({ url: "http://127.0.0.1/", status: "pass" }), ...options.overrides,
       transport: async (_config, selected) => fixtureTransport(transports, entered, selected, options),
-    }, options.controller?.signal);
+    }, options.signal ?? options.controller?.signal);
     return withPlayground(frameworkFor(box), 0, async transport => { transports.push(transport); return run(index + 1); });
   };
   return run(0);
@@ -267,6 +269,25 @@ async function cleanupFixture(options: FixtureOptions, caseNumber: number): Prom
   if (caseNumber === 3) options.controller?.abort(new Error("cancelled during final cleanup"));
   await options.afterCleanup?.(caseNumber);
 }
+test("local mode reports red when the root sandbox loses its workspace write on revisit", async () => {
+  await scratch(async root => {
+    const result = await withFixtures(smokeOptions(argumentsFor(root)), [], { overrides: {
+      persistence: async () => ({ url: "http://127.0.0.1/", status: "fail", error: "Root sandbox marker did not persist across revisit" }),
+    } });
+    expect(result.cases.every(value => value.status === "pass")).toBe(true);
+    expect(result).toMatchObject({ status: "red", failedPhase: "sandbox-root" });
+  });
+});
+test("a run cancelled during final verification never ends green", async () => {
+  await scratch(async root => {
+    const controller = new AbortController();
+    const result = await withFixtures(smokeOptions(argumentsFor(root)), [], { signal: controller.signal, overrides: {
+      verify: async () => { controller.abort(new Error("cancelled during verification")); },
+    } });
+    expect(result).toMatchObject({ status: "red", failures: [{ phase: "interruption" }] });
+    expect((await Bun.file(result.reportPath).json()).status).toBe("red");
+  });
+});
 test("missing engine manifest records an exact prerequisite and never touches a device", async () => {
   await scratch(async root => {
     const config = smokeOptions(argumentsFor(root));
