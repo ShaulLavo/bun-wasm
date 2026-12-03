@@ -148,7 +148,6 @@
     "web/src/playground/preview-links.ts",
     "web/src/playground/program-profile.ts",
     "web/src/playground/terminal-pane.tsx",
-    "web/src/shared-fs.ts",
     "web/src/terminal-copy.ts",
     "web/src/terminal-links.ts",
     "web/src/terminal-mount.ts",

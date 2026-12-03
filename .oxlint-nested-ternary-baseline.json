@@ -481,12 +481,6 @@
     "scripts/storage-document-browser.test.ts": [
       "a618b69dd09533b2"
     ],
-    "scripts/storage-fs-metadata.ts": [
-      "eec8f29f57299d31"
-    ],
-    "scripts/storage-fs-observation.ts": [
-      "fe4e58ffc60c1862"
-    ],
     "scripts/stream-polyfill-node-hooks.ts": [
       "1201084ad13e1338"
     ],
@@ -639,9 +633,6 @@
     "web/tests/browser-engine-interruption.ts": [
       "7088ad9a290ff95c"
     ],
-    "web/tests/browser-persistence.ts": [
-      "483c090a2bb5662d"
-    ],
     "web/tests/browser-process-hosted.ts": [
       "0be74277031cdfa0"
     ],
@@ -664,10 +655,6 @@
     ],
     "web/tests/engine-interruption-scope.test.ts": [
       "3b17f3b7588626f7"
-    ],
-    "web/tests/filesystem-bench-main.ts": [
-      "3121eef24d3698b8",
-      "f25f05881a6d169e"
     ],
     "web/tests/fixtures/node-install-fetch.ts": [
       "735b8e4ed6360885"
@@ -699,13 +686,6 @@
     ],
     "web/tests/node-signals.test.ts": [
       "a6dbefd8d53f0541"
-    ],
-    "web/tests/persistence-browser-main.ts": [
-      "e2d7abf42a084d2e"
-    ],
-    "web/tests/persistence-browser-worker.ts": [
-      "219e392fd99079ef",
-      "97741d9ab7744aea"
     ],
     "web/tests/playground-profile.test.ts": [
       "85ac3d3d429ce6a6"

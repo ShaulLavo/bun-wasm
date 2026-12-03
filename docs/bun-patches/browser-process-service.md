@@ -1,7 +1,7 @@
 ## Browser process service
 
 Class **Host feature**, **original adapters** in `waffle/proc/`,
-`web/src/{bun-executor,bun-launcher,subprocess-broker,worker,runner,shared-fs}.ts`,
+`web/src/{bun-executor,bun-launcher,subprocess-broker,worker,runner}.ts`,
 `web/src/engine-host.js`, `web/src/net/{host,trampoline}.ts`,
 `web/scripts/{node-host,node-spawn,node-signals,node-process}.ts`, the `node-host.mjs` entry, `waffle/core/wasi.ts`,
 `crates/bunwasm-host/src/{main,slots}.rs`,

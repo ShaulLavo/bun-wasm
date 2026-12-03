@@ -8,7 +8,6 @@
     "sandbox/index.html",
     "sandbox/src/sandbox.ts",
     "sandbox/src/template.ts",
-    "sandbox/src/workspace-storage.ts",
     "web/_headers",
     "web/serve.ts",
     "web/src/bun-launcher.ts",

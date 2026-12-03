@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { instrumentConsumerPreview, instrumentHelper, instrumentProjection, instrumentRoutedWorker, instrumentRouter, instrumentSandbox, instrumentWorker, verifySource } from "./storage-routing-build-source";
 import release from "./waffle-release-inputs.json";
@@ -35,4 +35,15 @@ export function verifyRoutingInstallation(runtime: string): void {
   const metadata: unknown = JSON.parse(readFileSync(join(runtime, "package.json"), "utf8"));
   if (!metadata || typeof metadata !== "object" || !("version" in metadata) || metadata.version !== release.version) throw Error(`Storage routing requires the complete installed Waffle ${release.version}`);
   for (const name of Object.keys(transforms)) verifySource(name, readFileSync(join(runtime, name), "utf8"));
+}
+export function storageRoutingPlugin(runtimePath: () => string): Bun.BunPlugin {
+  return { name: "storage-routing", setup(build) {
+    const installed = resolve(runtimePath());
+    const runtimeRoots = Array.from(new Set([installed, realpathSync(installed)]));
+    verifyRoutingInstallation(installed);
+    build.onLoad({ filter: /(?:\/(?:web|sandbox)\/src\/(?:main|sandbox|sw|sw-routing|preview)|\/(?:waffle|@waffle-os\/runtime)\/browser\/(?:preview|service-worker|net\/(?:helper|runtime)))\.ts$/ }, ({ path }) => {
+      const contents = routingObservationSource(path, readFileSync(path, "utf8"), runtimeRoots);
+      return contents === undefined ? undefined : { contents, loader: "ts" };
+    });
+  } };
 }

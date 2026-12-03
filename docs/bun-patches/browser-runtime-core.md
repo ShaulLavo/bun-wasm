@@ -29,43 +29,11 @@ WASI ENOSPC and the per-file page-table limit uses EFBIG. Owner-tagged locks let
 reclaim abandoned guest locks without changing allocator state. This is original bun-wasm code,
 not an adapted upstream allocator or filesystem. Path walking remains a local MemFS detail. Bun's
 reserved socket slot bridge stays configured by `web/`, not imported into the generic core.
-The persistence layer in `waffle/fs/{storage,indexeddb,persistent}.ts` is also an original adapter,
-not copied or translated from PGlite, SQLite, Emscripten, or another upstream. The storage spike
-informed its batched scheduling and crash-safety requirements. It adds immutable payloads,
-checksummed incremental metadata, dual base snapshots, strict atomic IndexedDB commits, lifetime
-Web Locks and lazy data hydration. Shared revision counters capture direct guest writes; clean
-persisted data can leave the pool without changing inode identity. The editor adapters wait for
-a durable checkpoint before marking a save complete, seed workspaces once, and explicitly reset
-sandbox templates. `waffle/core/wasi.ts` routes both preview1 sync calls through this boundary.
-The original worker/controller adapters in `waffle/fs/service.ts` and `web/src/shared-fs.ts`
-now send startup failures as plain message and stack fields before revoking pending requests.
-Unprintable rejection reasons and throwing stack getters still produce a diagnostic, and a
-failed diagnostic transfer still dispatches the worker error fallback.
-The playground catches startup rejection, displays the complete diagnostic, and enables Reload
-for ordinary filesystem failures as well as ownership loss. The original startup fault fixture
-checks the failed state, clicks Reload and requires a usable editor after navigation.
-OPFS waits for an occupied Web Lock, reports waiting in the UI and resumes automatically after
-the owner releases it. IndexedDB retains its default original takeover adapter. A new holder steals the lock, allocates a persisted epoch, and checks that epoch
-inside every write transaction. A displaced page stops persistence and preserves visible editor text.
-These changes extend bun-wasm's own adapters at `b14f536f`; no upstream implementation is copied.
-The conformance host forwards Waffle's packaged quota-control requests to real
-Chromium controls, keeping replies outside worker command dispatch. The
-[provider quota adapter](persistence-provider-quota.md) records the protocol,
-case isolation and native rejection, reset and error controls.
-The original persistence browser fixtures in `web/tests/persistence-browser-{main,worker}.ts`
-and their Playwright/Safari runners exercise these adapters without a wasm build.
-The worker routes only persistence command envelopes through its own message listener,
-preserving Waffle's nested lease-peer receiver during storage contract cases. This is
-original consumer protocol integration; no provider fixture or upstream code is changed.
-The corpus
-fixture retains only generated package-file sizes from the original local storage spike's
-`build-corpus.py` output, identified by its SHA-256 in `fixtures/persistence-corpus.json`.
-The worker reproduces the spike's original `fs-worker.js` synthetic seeded-word generator
-(SHA-256 `4ea7e6f89a64af1c53b3b5eb5deb30291ff9f2dbbf7222cdee03ca627fe6e3fc`),
-including its small-file seeds `17+i` and three large-file seeds `10033+i`. Local changes
-add browser-native payload-read counters, incremental checkpoint timings and full-byte
-integrity checks. This is original benchmark input, not copied package content or a Bun,
-Node, WebKit, PGlite, or SQLite implementation.
+Persistence, workspace ownership and storage now belong to Waffle's VFS kernel worker. The
+playground and sandbox open one single-owner workspace through `createRuntime({ filesystem })`
+with `storage`, `name`, `onBusy: "error"` and `workspaceOwnership`, and show Waffle's
+`WORKSPACE_BUSY` and ownership-loss states with Reload. `web/src/fs-worker.ts` only imports
+`waffle/workers/fs`. No Waffle filesystem code is copied or wrapped.
 Unbundled Node host adapters import Waffle's exported JavaScript memory helper through
 `waffle/core/memory-views`, so headless CLI workflows remain dependency-free.
 The original browser-build adapter resolves declared exports through the consuming app.

@@ -79,14 +79,14 @@ test("selected batches keep existing Storage/default cells and narrower engines"
     }
     return outputs.join("\n");
   };
-  verify([], ["10-storage", "11-multitab", "12-playground-demos", "default"], 4);
-  expect(verify([{ owner: "installer-links", engines: ["quickjs"] }], ["10-storage", "11-multitab", "12-playground-demos", "20-installer-links", "default"], 4)).toContain("needed=true\njsc=false");
+  verify([], ["10-storage", "11-workspace-owner", "12-playground-demos", "default"], 4);
+  expect(verify([{ owner: "installer-links", engines: ["quickjs"] }], ["10-storage", "11-workspace-owner", "12-playground-demos", "20-installer-links", "default"], 4)).toContain("needed=true\njsc=false");
   expect(browserCoverageOutputs([{ owner: "installer-links", engines: ["jsc"] }])).toContain("jsc=true");
-  verify(fullBrowserGuestSelection, ["10-storage", "11-multitab", "12-playground-demos", "20-installer-links", "21-subprocess-aliases", "22-preview-websocket-headers", "23-engine-interruption", "24-worker-modules", "25-terminal-stdin", "26-tools-integrity", "default"], 4);
+  verify(fullBrowserGuestSelection, ["10-storage", "11-workspace-owner", "12-playground-demos", "20-installer-links", "21-subprocess-aliases", "22-preview-websocket-headers", "23-engine-interruption", "24-worker-modules", "25-terminal-stdin", "26-tools-integrity", "default"], 4);
 });
 
-test("11-multitab dispatches chromium and firefox in parallel and propagates firefox failure nonzero", () => {
-  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-multitab-shard-"));
+test("11-workspace-owner dispatches chromium and firefox in parallel and propagates firefox failure nonzero", () => {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-workspace-owner-shard-"));
   cleanup.add(directory);
   mkdirSync(join(directory, "web"));
   writeFileSync(join(directory, "bun"), `#!/bin/bash
@@ -101,20 +101,20 @@ test("11-multitab dispatches chromium and firefox in parallel and propagates fir
       ...process.env,
       PATH: `${directory}:${process.env.PATH}`, GITHUB_WORKSPACE: directory, GITHUB_STEP_SUMMARY: summary,
       BUN_WASM_BROWSER_REPORT_DIR: reports, BUN_WASM_TEST_BROWSERS: "chromium", BROWSER_GUEST_SETUP_STARTED: started,
-      BROWSER_GUEST_BATCHES: JSON.stringify([{ name: "11-multitab", group: "storage", jobSeconds: 600, commandSeconds: 900 }]),
+      BROWSER_GUEST_BATCHES: JSON.stringify([{ name: "11-workspace-owner", group: "storage", jobSeconds: 600, commandSeconds: 900 }]),
     },
   });
   expect(result.status, result.stderr).toBe(1);
   const lines = readFileSync(join(directory, "commands"), "utf8").trim().split("\n").toSorted();
-  expect(lines).toEqual(["chromium 1 11-multitab", "firefox 1 11-multitab"]);
-  expect(readFileSync(summary, "utf8")).toContain("chromium:11-multitab | 0\n");
-  expect(readFileSync(summary, "utf8")).toContain("firefox:11-multitab | 1\n");
+  expect(lines).toEqual(["chromium 1 11-workspace-owner", "firefox 1 11-workspace-owner"]);
+  expect(readFileSync(summary, "utf8")).toContain("chromium:11-workspace-owner | 0\n");
+  expect(readFileSync(summary, "utf8")).toContain("firefox:11-workspace-owner | 1\n");
 });
 
-test("changing only sandbox/src/dev-server-coordinator.ts selects browser-guest via 11-multitab inputs", () => {
-  const manifest = JSON.parse(readFileSync(new URL("../checks/browser-guest-multitab.json", import.meta.url), "utf8")) as { inputs?: string[] };
-  expect(manifest.inputs).toContain("sandbox/src/dev-server-coordinator.ts");
-  expect(needsRust(["sandbox/src/dev-server-coordinator.ts"])).toBe(true);
+test("changing only web/src/page-mode.ts selects browser-guest via 11-workspace-owner inputs", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../checks/browser-guest-workspace-owner.json", import.meta.url), "utf8")) as { inputs?: string[] };
+  expect(manifest.inputs).toContain("web/src/page-mode.ts");
+  expect(needsRust(["web/src/page-mode.ts"])).toBe(true);
 });
 
 test.each([0, 1, 124])("the actual CI batch runner keeps independent results when the first command exits %s", firstStatus => {

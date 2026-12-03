@@ -30,11 +30,11 @@ export interface ModeMemoryFinding {
  * persistent IndexedDB filesystem.
  */
 const MODE_MEMORY_ALLOWLIST: Readonly<Record<string, readonly AllowlistRule[]>> = {
-  "scripts/multitab-browser.test.ts": [
+  "scripts/workspace-owner-browser.test.ts": [
     {
       scope: "verifyMemoryModePreviewIsolation",
       count: 2,
-      reason: "Verifies same-port preview body isolation between two ?mode=memory tabs alongside persistent multi-tab tests.",
+      reason: "Verifies same-port preview body isolation between two ?mode=memory tabs alongside the persistent workspace-owner test.",
     },
   ],
   "web/tests/browser-editor.ts": [
