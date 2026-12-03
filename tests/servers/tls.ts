@@ -21,7 +21,7 @@ export class RunSecrets {
     this.sorted = Array.from(this.forms).sort((a, b) => b.length - a.length);
   }
   renderings(): readonly string[] { return this.sorted; }
-  redact(text: string): string { return this.sorted.reduce((redacted, form) => redacted.split(form).join("[redacted run secret]"), text); }
+  redact(text: string): string { return this.sorted.reduce((redacted, form) => redacted.split(form).join(REDACTED), text); }
   tail(limit: number): RedactedTail { return new RedactedTail(this, limit); }
 }
 function byteRenderings(bytes: Uint8Array): string[] {
@@ -29,43 +29,58 @@ function byteRenderings(bytes: Uint8Array): string[] {
   return [buffer.toString("hex"), buffer.toString("base64"), buffer.toString("base64url"), Array.from(bytes).join(","), Array.from(bytes).join(", "),
     Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join(" "), inspect(buffer), inspect(bytes), inspect(new Uint8Array(bytes))];
 }
+const REDACTED = "[redacted run secret]";
 function prefixOverlap(text: string, form: string): number {
   for (let length = Math.min(text.length, form.length - 1); length > 0; length--) if (text.endsWith(form.slice(0, length))) return length;
   return 0;
 }
-function firstSecret(text: string, forms: readonly string[]): { index: number; form: string } | undefined {
-  let found: { index: number; form: string } | undefined;
-  for (const form of forms) {
-    const index = text.indexOf(form);
-    if (index >= 0 && (!found || index < found.index)) found = { index, form };
-  }
-  return found;
+/** Every occurrence of every form, leftmost first and longest first at one index: one indexOf pass per form. */
+function occurrences(text: string, forms: readonly string[]): { index: number; length: number }[] {
+  const found: { index: number; length: number }[] = [];
+  for (const form of forms) for (let index = text.indexOf(form); index >= 0; index = text.indexOf(form, index + 1)) found.push({ index, length: form.length });
+  return found.sort((a, b) => a.index - b.index || b.length - a.length);
 }
-/** Commit only secret-safe text; a possible split value stays in a bounded raw suffix. */
+/**
+ * A bounded, redacted tail of a stream, in time linear in its input. Each write redacts the carried
+ * text plus the chunk, commits everything a later chunk cannot extend into a secret, and carries
+ * at most the longest form's length minus one. Reads mask a carried secret prefix as if the stream ended.
+ */
 class RedactedTail {
-  private committed = "";
-  private pending = "";
+  private readonly committed: string[] = [];
+  private committedLength = 0;
+  private carry = "";
   constructor(private readonly secrets: RunSecrets, private readonly limit: number) {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("A diagnostic tail needs a positive limit");
   }
   write(chunk: string): void {
-    let text = this.pending + chunk;
-    this.pending = "";
+    const text = this.carry + chunk;
     const forms = this.secrets.renderings();
-    while (text.length) {
-      const boundary = forms.reduce((cut, form) => Math.min(cut, text.length - prefixOverlap(text, form)), text.length);
-      const match = firstSecret(text, forms);
-      if (!match || boundary <= match.index) {
-        this.commit(text.slice(0, boundary));
-        this.pending = text.slice(boundary);
-        return;
-      }
-      this.commit(text.slice(0, match.index) + "[redacted run secret]");
-      text = text.slice(match.index + match.form.length);
+    // A secret starting before `cut` lies wholly inside `text`; one starting later may continue in the next chunk.
+    const cut = Math.max(0, text.length - Math.max(0, (forms[0]?.length ?? 1) - 1));
+    const parts: string[] = [];
+    let last = 0;
+    for (const match of occurrences(text, forms)) {
+      if (match.index >= cut) break;
+      if (match.index < last) continue;
+      parts.push(text.slice(last, match.index), REDACTED);
+      last = match.index + match.length;
     }
+    const keep = Math.max(last, cut);
+    parts.push(text.slice(last, keep));
+    this.carry = text.slice(keep);
+    this.commit(parts.join(""));
   }
-  read(): string { return this.secrets.redact(this.committed + this.pending).slice(-this.limit); }
-  private commit(text: string): void { this.committed = (this.committed + text).slice(-this.limit); }
+  read(): string {
+    const text = this.secrets.redact(this.committed.join("") + this.carry);
+    const overlap = this.secrets.renderings().reduce((most, form) => Math.max(most, prefixOverlap(text, form)), 0);
+    return (overlap ? `${text.slice(0, -overlap)}${REDACTED}` : text).slice(-this.limit);
+  }
+  private commit(text: string): void {
+    if (!text) return;
+    this.committed.push(text);
+    this.committedLength += text.length;
+    while (this.committed.length > 1 && this.committedLength - (this.committed[0]?.length ?? 0) >= this.limit) this.committedLength -= this.committed.shift()?.length ?? 0;
+  }
 }
 
 export const PI_POSTGRES_IMAGE = "docker.io/library/postgres@sha256:7a8050e52090c5f77effbe7e0cbed4a0587306776c3f26dc99933a63c619eaf1";

@@ -9,6 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../bunwasm-runtime/build/bun_version.rs"]
+mod bun_version;
 #[path = "../bunwasm-cli/max_memory.rs"]
 mod max_memory;
 
@@ -20,7 +22,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BUN_WASM_PROGRAM_PROFILE");
     println!("cargo:rerun-if-changed=cpp/helpers.cpp");
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    bun_version(&manifest);
+    bun_version::emit(&manifest.join("../../vendor/bun"));
     if target != "wasm32-wasip1" {
         // Host builds (cargo check, tests of pure-Rust parts) link nothing.
         return;
@@ -162,20 +164,4 @@ fn compile_helpers(sdk: &Path, sysroot: &Path, obj: &Path, manifest: &Path, out:
         .status()
         .unwrap();
     assert!(status.success());
-}
-
-fn bun_version(manifest: &Path) {
-    let package_json = manifest.join("../../vendor/bun/package.json");
-    println!("cargo:rerun-if-changed={}", package_json.display());
-    let version = fs::read_to_string(&package_json)
-        .ok()
-        .and_then(|text| {
-            let start = text.find("\"version\"")?;
-            let rest = &text[start + 9..];
-            let open = rest.find('"')? + 1;
-            let close = rest[open..].find('"')? + open;
-            Some(rest[open..close].to_owned())
-        })
-        .unwrap_or_else(|| "0.0.0".to_owned());
-    println!("cargo:rustc-env=BUNWASM_BUN_VERSION={version}");
 }

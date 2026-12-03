@@ -125,6 +125,7 @@ blocking while a matching program family or reviewed Bash source is unpublished.
 | --- | --- |
 | The browser engine or module loading | [The browser engine](engine-browser.md) |
 | Network or process functions | [Host ABI](host-abi.md) |
+| Relay server qualification | [Relay guest matrix](relay-guest-matrix.md) |
 | JavaScriptCore | [JavaScriptCore for wasm32-wasip1](jsc-build.md), [A portable backend for Bun's Rust host functions](bun-jsc-backend.md) |
 | The installer | [Installing npm packages](install.md), [Installer fixtures](install-fixtures.md) |
 | Publishing a guest | [Guest artifact publishing](guest-publishing.md) |
