@@ -41,6 +41,7 @@
     "web/package.json",
     "web/bun.lock",
     "web/tests/playground.mjs",
+    "web/tests/start-bun-child.ts",
     "web/tests/navigate-test-page.ts",
     "package.json",
     "bun.lock",

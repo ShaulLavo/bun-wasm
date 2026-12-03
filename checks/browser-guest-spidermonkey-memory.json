@@ -19,6 +19,7 @@
     "scripts/goals-matrix/scoped-transport.ts",
     "scripts/goals-matrix/scope.ts",
     "web/tests/playground.mjs",
+    "web/tests/start-bun-child.ts",
     ".github/actions/native-setup/action.yml",
     ".github/actions/native-seed/action.yml",
     ".github/actions/native-production/action.yml"

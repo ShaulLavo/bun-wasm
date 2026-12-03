@@ -671,6 +671,19 @@ for (const ownCode of [23, 137, 143]) for (const acceptance of [0, -71]) {
   });
 }
 
+type SyncTimeoutResult = { error?: unknown; exitedDueToTimeout?: boolean; exitCode: number | null; signalCode: string | null; success: boolean };
+
+/** A timeout's single SIGKILL lost to ordinary exit 143: the result keeps that exit and every descriptor is closed. */
+function expectTimeoutKeepsExit143(result: SyncTimeoutResult, fake: ReturnType<typeof service>) {
+  expect(result.error).toBeUndefined();
+  expect(result.exitedDueToTimeout).toBe(true);
+  expect(result.exitCode).toBe(143);
+  expect(result.signalCode).toBeNull();
+  expect(result.success).toBe(false);
+  expect(fake.calls.filter((call) => call.startsWith("kill:"))).toEqual(["kill:9"]);
+  expect(fake.open()).toBe(0);
+}
+
 test("spawnSync timeout SIGKILL losing to ordinary exit 143 does not relabel it", () => {
   let now = 0;
   const fake = service({ now: () => now++ });
@@ -682,13 +695,7 @@ test("spawnSync timeout SIGKILL losing to ordinary exit 143 does not relabel it"
     return -71; // runtime_proc ESRCH, not a legacy child-slot errno
   };
   const result = module.spawnSync(["bun", "late-timeout"], { timeout: 1, killSignal: "SIGKILL" });
-  expect(result.error).toBeUndefined();
-  expect(result.exitedDueToTimeout).toBe(true);
-  expect(result.exitCode).toBe(143);
-  expect(result.signalCode).toBeNull();
-  expect(result.success).toBe(false);
-  expect(fake.calls.filter((call) => call.startsWith("kill:"))).toEqual(["kill:9"]);
-  expect(fake.open()).toBe(0);
+  expectTimeoutKeepsExit143(result, fake);
 });
 
 test("async SIGKILL cannot overwrite ordinary exit 143 while publication is delayed", async () => {
@@ -749,13 +756,7 @@ test("spawnSync timeout requests one SIGKILL while ordinary exit 143 awaits publ
     stdio: ["inherit", "pipe", "inherit"], timeout: 1, killSignal: "SIGKILL",
   });
   expect(polls).toBe(5);
-  expect(result.error).toBeUndefined();
-  expect(result.exitedDueToTimeout).toBe(true);
-  expect(result.exitCode).toBe(143);
-  expect(result.signalCode).toBeNull();
-  expect(result.success).toBe(false);
-  expect(fake.calls.filter((call) => call.startsWith("kill:"))).toEqual(["kill:9"]);
-  expect(fake.open()).toBe(0);
+  expectTimeoutKeepsExit143(result, fake);
 });
 
 const maxBufferOutcomes: { outcome: ProcessExit; exitCode: number | null; signalCode: string | null }[] = [
