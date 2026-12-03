@@ -53,7 +53,7 @@ export function iphoneSafari(command: NativeCommand, admission: Admission) {
   async function batch(target?: string): Promise<ReturnType<typeof safariBatch>> {
     const read = { command: "snapshot", input: { interactiveOnly: true } };
     const steps = target === undefined ? [read] : [
-      { command: "press", input: { target: { kind: "ref", ref: target }, settle: true } }, read,
+      { command: "press", input: { ref: target, settle: true } }, read,
     ];
     const output = await command(["batch", "--steps", JSON.stringify(steps), "--on-error", "stop", "--json"], admit(admission), admission.signal);
     admit(admission);

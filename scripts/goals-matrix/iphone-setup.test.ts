@@ -45,8 +45,8 @@ const args=process.argv.slice(2);
 await appendFile(${JSON.stringify(log)},JSON.stringify(args)+'\\n');
 if(args[0]==='batch') {
   const steps=JSON.parse(args[2]);
-  if(steps.some(step=>step.input.target?.ref==='@e18'||step.input.target?.ref==='@e15')) await writeFile(${JSON.stringify(switched)},'selected');
-  if(steps.some(step=>['@e20','@e25'].includes(step.input.target?.ref))) await writeFile(${JSON.stringify(exited)},'exited');
+  if(steps.some(step=>step.input.ref==='@e18'||step.input.ref==='@e15')) await writeFile(${JSON.stringify(switched)},'selected');
+  if(steps.some(step=>['@e20','@e25'].includes(step.input.ref))) await writeFile(${JSON.stringify(exited)},'exited');
   const snapshot=existsSync(${JSON.stringify(exited)})?${JSON.stringify(afterExit)}:existsSync(${JSON.stringify(switched)})?${JSON.stringify(selected)}:${JSON.stringify(initial)};
   console.log(JSON.stringify({success:true,data:{total:steps.length,executed:steps.length,results:steps.map((step,index)=>({step:index+1,command:step.command,ok:true,data:step.command==='snapshot'?snapshot:{}}))}}));
 }
@@ -141,8 +141,8 @@ test("Safari setup closes only exact, unambiguous journal entries and uses a new
   try {
     await prepareIphoneSafari(async args => {
       if (args[0] !== "batch") return "Opened";
-      const steps: { command: string; input: { target?: { ref: string } } }[] = JSON.parse(args[2]!);
-      targets.push(steps[0]?.input.target?.ref);
+      const steps: { command: string; input: { ref?: string } }[] = JSON.parse(args[2]!);
+      targets.push(steps[0]?.input.ref);
       return tabBatch(snapshots.shift(), steps.map(step => step.command), presses.shift());
     }, scope, { titles, closed: async title => { closed.push(title); } });
     expect(targets).toEqual([undefined, "@e2", "@e8", "@e100"]);
@@ -217,11 +217,11 @@ test.each(["opens the menu", "leaves the page visible"])("setup proves each Safa
   try {
     await prepareIphoneSafari(async args => {
       if (args[0] !== "batch") return "Opened";
-      const steps: { command: string; input: { settle?: boolean; target?: { kind: string; ref?: string } } }[] = JSON.parse(args[2]!);
-      if (missedFirstTap && steps.some(step => step.input.target?.kind === "selector")) throw new Error("All Tabs is absent when the first More tap leaves the page visible");
+      const steps: { command: string; input: { settle?: boolean; ref?: string; selector?: string } }[] = JSON.parse(args[2]!);
+      if (missedFirstTap && steps.some(step => step.input.selector !== undefined)) throw new Error("All Tabs is absent when the first More tap leaves the page visible");
       const next = expected.shift()!;
       expect(steps.map(step => step.command)).toEqual(next.target ? ["press", "snapshot"] : ["snapshot"]);
-      if (next.target) expect(steps[0]?.input).toEqual({ target: { kind: "ref", ref: next.target }, settle: true });
+      if (next.target) expect(steps[0]?.input).toEqual({ ref: next.target, settle: true });
       return tabBatch(next.snapshot, steps.map(step => step.command));
     }, scope);
     expect(expected).toHaveLength(0);
@@ -238,8 +238,8 @@ test.each(["still shows page controls", "shows a menu with an ambiguous All Tabs
   try {
     await expect(prepareIphoneSafari(async args => {
       if (args[0] !== "batch") return "Opened";
-      const steps: { command: string; input: { target?: { ref: string } } }[] = JSON.parse(args[2]!);
-      if (steps[0]?.input.target) targets.push(steps[0].input.target.ref);
+      const steps: { command: string; input: { ref?: string; selector?: string } }[] = JSON.parse(args[2]!);
+      if (steps[0]?.command === "press") targets.push(steps[0].input.ref ?? `selector:${steps[0].input.selector}`);
       return tabBatch(targets.length === 0 ? page : last, steps.map(step => step.command));
     }, scope)).rejects.toThrow("Safari More menu did not expose its All Tabs control");
     expect(targets).toEqual(last === page ? ["@e101", "@e101"] : ["@e101"]);
