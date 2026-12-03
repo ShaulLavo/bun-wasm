@@ -68,10 +68,15 @@ async function print(headPath: string, basePath?: string): Promise<void> {
   }
   const base = await readSizes(basePath);
   console.log("| Bundle | Merge base (B) | PR head (B) | Delta (B) |\n| --- | ---: | ---: | ---: |");
-  for (const [name, after] of head) {
+  const empty = { minified: 0, gzip: 0 };
+  for (const name of new Set(Array.from(base.keys()).concat(Array.from(head.keys())))) {
     const before = base.get(name);
-    if (!before) throw new Error(`Missing merge-base measurement for ${name}`);
-    console.log(`| ${name} | ${pair(before)} | ${pair(after)} | ${signed(after.minified - before.minified)} / ${signed(after.gzip - before.gzip)} |`);
+    const after = head.get(name);
+    const beforeLabel = before ? pair(before) : "—";
+    const afterLabel = after ? pair(after) : "—";
+    const minified = (after ?? empty).minified - (before ?? empty).minified;
+    const gzip = (after ?? empty).gzip - (before ?? empty).gzip;
+    console.log(`| ${name} | ${beforeLabel} | ${afterLabel} | ${signed(minified)} / ${signed(gzip)} |`);
   }
 }
 
