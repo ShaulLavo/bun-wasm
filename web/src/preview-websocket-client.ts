@@ -16,6 +16,15 @@ const connections = new Set<Connection>();
 const streams = new Map<number, { port: MessagePort; authority: string }>();
 let constructingAuthority: string | undefined;
 let nextStream = 1;
+/**
+ * How long one tunnel may wait for the server's answer to an upgrade. A tab can take a tunnel and then
+ * drop it without a word (its dev server stopped while ownership moved, or the tab went away), and only
+ * Chromium reports that port as closed. Nothing has reached the server's app yet, so the upgrade moves
+ * to a new tunnel, which the service worker routes to whichever tab serves now. Vite never retries an
+ * attempt that does not settle and retries a failed one only once, so this end does it.
+ */
+const HANDSHAKE_MS = 5_000;
+const HANDSHAKE_ATTEMPTS = 3;
 
 function concatBytes(chunks: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(chunks.reduce((size, bytes) => size + bytes.length, 0));
@@ -42,27 +51,40 @@ class Connection {
   onEnd: (() => void) | null = null;
   onClose: (() => void) | null = null;
   onError: ((error: Error) => void) | null = null;
-  private port: MessagePort;
+  private port!: MessagePort;
   private readonly authority: string;
   private sending = Promise.resolve();
-  private timer: ReturnType<typeof setTimeout>;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private attempts = 0;
+  /** The upgrade as sent, replayed on a new tunnel until the server answers it. */
+  private upgrade: Uint8Array | ReturnType<typeof rootOpen> | null = null;
+  private serverAnswered = false;
   private acceptInput: string | null = null;
   private upgrading = true;
   private answered = false;
   private missedPings = 0;
   private pinger: ReturnType<typeof setInterval> | undefined;
-  private readonly peerGone = () => this.fail("The IDE tab serving this preview went away");
+  private readonly peerGone = () => this.lost("The IDE tab serving this preview went away");
 
   constructor(handle: number) {
     const stream = streams.get(handle);
     if (!stream) throw new Error("Missing preview stream");
     streams.delete(handle);
-    const { port, authority } = stream;
-    this.port = port;
-    this.authority = authority;
+    this.authority = stream.authority;
     connections.add(this);
-    this.timer = setTimeout(() => this.fail("Preview WebSocket connection timed out"), 10000);
-    port.onmessage = (event: MessageEvent<unknown>) => this.receive(event.data);
+    this.attach(stream.port);
+  }
+
+  private attach(port: MessagePort): void {
+    this.port = port;
+    this.answered = false;
+    this.attempts++;
+    this.timer = setTimeout(() => this.lost("Preview WebSocket handshake timed out"), HANDSHAKE_MS);
+    // A port this connection let go of only waits for an answer that lets it close (see release()).
+    port.onmessage = (event: MessageEvent<unknown>) => {
+      if (port === this.port && !this.closed) this.receive(event.data);
+      else port.close();
+    };
     // Chromium reports a port whose other end's tab is gone. watchPeer() covers the other browsers.
     port.addEventListener("close", this.peerGone);
   }
@@ -71,9 +93,10 @@ class Connection {
     if (!message || typeof message !== "object" || !("type" in message)) return;
     this.answered = true;
     this.missedPings = 0;
-    if (this.closed) { this.port.close(); return; }
-    if (message.type === "accepted") { clearTimeout(this.timer); this.watchPeer(); return; }
-    if (message.type === "data" && "chunk" in message && message.chunk instanceof Uint8Array) { this.onData?.(message.chunk); return; }
+    // "accepted" only says a tab took the tunnel. The server's first bytes settle the handshake.
+    if (message.type === "accepted") return;
+    if (message.type === "ping") { this.port.postMessage({ type: "pong" }); return; }
+    if (message.type === "data" && "chunk" in message && message.chunk instanceof Uint8Array) { this.settle(); this.onData?.(message.chunk); return; }
     if (message.type === "end") { this.onEnd?.(); this.destroy(); return; }
     if (message.type === "error") this.fail("Preview server stopped or refused the connection");
   }
@@ -83,12 +106,29 @@ class Connection {
     this.destroy();
   }
 
+  /** The tunnel went silent or away. Until the server answered, the upgrade moves to a new tunnel. */
+  private lost(reason: string): void {
+    if (this.closed) return;
+    if (this.serverAnswered || !this.upgrade || this.attempts >= HANDSHAKE_ATTEMPTS) { this.fail(reason); return; }
+    clearTimeout(this.timer);
+    this.release();
+    this.attach(openTunnel());
+    this.sendUpgrade();
+  }
+
+  private settle(): void {
+    if (this.serverAnswered) return;
+    this.serverAnswered = true;
+    clearTimeout(this.timer);
+    this.watchPeer();
+  }
+
   /**
-   * On a preview origin the other end is the IDE tab itself, and a port gives no sign when that tab
-   * crashed or closed. An open socket asks it now and then, and fails once it stops answering.
+   * The other end is the IDE tab serving this preview, and only Chromium reports when that tab
+   * crashed, closed or dropped the tunnel. An open socket asks it now and then, and fails once it
+   * stops answering.
    */
   private watchPeer(): void {
-    if (!rootOrigin || this.pinger !== undefined) return;
     this.pinger = setInterval(() => {
       if (this.missedPings >= SOCKET_MISSED_PINGS) { this.fail("The IDE tab serving this preview stopped answering"); return; }
       this.missedPings++;
@@ -107,8 +147,15 @@ class Connection {
     const upgrade = this.upgrading ? await this.upgradeRequest(bytes) : null;
     this.queue.shift();
     if (this.closed) return;
-    if (upgrade instanceof Uint8Array) bytes = upgrade;
-    else if (upgrade) { this.port.postMessage(upgrade); return; }
+    if (!upgrade) { this.port.postMessage({ type: "data", chunk: bytes }, [bytes.buffer]); return; }
+    this.upgrade = upgrade;
+    this.sendUpgrade();
+  }
+
+  private sendUpgrade(): void {
+    const upgrade = this.upgrade;
+    if (!(upgrade instanceof Uint8Array)) { this.port.postMessage(upgrade); return; }
+    const bytes = upgrade.slice();
     this.port.postMessage({ type: "data", chunk: bytes }, [bytes.buffer]);
   }
 
@@ -127,6 +174,15 @@ class Connection {
       .replace(/\r\n\r\n$/, () => `\r\norigin: ${location.origin}\r\n\r\n`));
   }
 
+  /** Ends the current tunnel. */
+  private release(): void {
+    this.port.removeEventListener("close", this.peerGone);
+    this.port.postMessage({ type: "end" });
+    // On a preview origin the other end travels page, service worker, IDE page. WebKit terminates the
+    // process of a page that closes a port whose other end is still in transit, so wait for an answer.
+    if (!rootOrigin || this.answered) this.port.close();
+  }
+
   startReading(): void {}
   end(): void { this.sending = this.sending.then(() => this.destroy()); }
   destroy(): void {
@@ -136,12 +192,8 @@ class Connection {
     if (this.acceptInput) accepts.delete(this.acceptInput);
     clearTimeout(this.timer);
     if (this.pinger !== undefined) clearInterval(this.pinger);
-    this.port.removeEventListener("close", this.peerGone);
     this.queue.length = 0;
-    this.port.postMessage({ type: "end" });
-    // On a preview origin the other end travels page, service worker, IDE page. WebKit terminates the
-    // process of a page that closes a port whose other end is still in transit, so wait for an answer.
-    if (!rootOrigin || this.answered) this.port.close();
+    this.release();
     this.onClose?.();
   }
 }
@@ -158,18 +210,23 @@ function rootOpen(request: string): { type: "open"; url: string; method: string;
   return { type: "open", url: new URL(target, location.origin).href, method, headers };
 }
 
-function connect(): number {
-  if (constructingAuthority === undefined) throw new Error("Missing preview request authority");
+/** A new tunnel to the tab serving this preview, routed by the service worker. */
+function openTunnel(): MessagePort {
   const channel = new MessageChannel();
-  const handle = nextStream++;
-  streams.set(handle, { port: channel.port1, authority: constructingAuthority });
   const controller = navigator.serviceWorker.controller;
-  if (!controller) { channel.port2.close(); return handle; }
-  if (rootOrigin) { controller.postMessage({ type: SW_SOCKET }, [channel.port2]); return handle; }
+  if (!controller) { channel.port2.close(); return channel.port1; }
+  if (rootOrigin) { controller.postMessage({ type: SW_SOCKET }, [channel.port2]); return channel.port1; }
   controller.postMessage(
     previewRoute ? { type: "preview-socket", port: previewPort, route: previewRoute } : { type: "preview-socket", port: previewPort },
     [channel.port2],
   );
+  return channel.port1;
+}
+
+function connect(): number {
+  if (constructingAuthority === undefined) throw new Error("Missing preview request authority");
+  const handle = nextStream++;
+  streams.set(handle, { port: openTunnel(), authority: constructingAuthority });
   return handle;
 }
 

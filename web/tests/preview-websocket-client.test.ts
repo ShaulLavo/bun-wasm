@@ -99,6 +99,8 @@ class PreviewFixture {
   private pagehide: (() => void) | null = null;
   /** The interval timers the script started, run by hand: `null` once cleared. */
   readonly intervals: ((() => void) | null)[] = [];
+  /** Handshake deadlines the script set, run by hand. Shorter timers run as usual. */
+  readonly deadlines: { run: () => void; cleared: boolean }[] = [];
 
   /** `root`: the script runs as the page shim of a preview origin (preview-origin/page-shim.ts). */
   constructor(origin: string, previewPort: number, root = false) {
@@ -132,14 +134,28 @@ class PreviewFixture {
       addEventListener: (type: string, listener: () => void) => { if (type === "pagehide") this.pagehide = listener; },
       URL, Headers, EventTarget, Event, MessageEvent, CloseEvent, ErrorEvent, DOMException, Blob,
       TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, MessageChannel,
-      crypto, btoa, setTimeout, clearTimeout, queueMicrotask,
-    };
-    // Only a preview origin's socket watches its peer. A mounted preview's script finds no interval timer at all.
-    if (root) Object.assign(this.context, {
+      crypto, btoa, queueMicrotask,
+      setTimeout: (run: () => void, ms = 0) => {
+        if (ms < 1_000) return setTimeout(run, ms);
+        return { deadline: this.deadlines.push({ run, cleared: false }) - 1 };
+      },
+      clearTimeout: (id: unknown) => {
+        if (id && typeof id === "object" && "deadline" in id && typeof id.deadline === "number") this.deadlines[id.deadline]!.cleared = true;
+        else clearTimeout(id as ReturnType<typeof setTimeout>);
+      },
       setInterval: (run: () => void) => this.intervals.push(run),
       clearInterval: (id: number | undefined) => { if (id !== undefined) this.intervals[id - 1] = null; },
-    });
+    };
     runInNewContext(script, this.context);
+  }
+
+  /** Runs every handshake deadline that is still pending. */
+  expireDeadlines(): void {
+    for (const deadline of this.deadlines.slice()) {
+      if (deadline.cleared) continue;
+      deadline.cleared = true;
+      deadline.run();
+    }
   }
 
   /** Lets every running interval timer fire once. */
@@ -371,6 +387,102 @@ test("a socket whose IDE tab closed its port fails at once where the browser rep
   const { socket, tunnel } = await openRootSocket(preview);
   const close = closed(socket);
   tunnel.port.close();
+  await close;
+  expect(socket.readyState).toBe(3);
+  expect(preview.intervals).toEqual([null]);
+});
+
+test("an upgrade a tab accepted and then dropped without a word moves to a new tunnel and opens there", async () => {
+  const preview = fixture("http://localhost:4179/sandbox/__preview/r/ws-fixture/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/sandbox/__preview/r/ws-fixture/5173/?token=fixture", ["vite-hmr"]);
+  const first = preview.tunnels[0]!;
+  const request = await first.request;
+  // The serving tab took the tunnel, then its dev server stopped while ownership moved. Firefox and
+  // Safari report nothing on the port, so only the deadline notices.
+  first.port.postMessage({ type: "accepted" });
+  await Bun.sleep(0);
+  expect(socket.readyState).toBe(0);
+  preview.expireDeadlines();
+  await first.end;
+  expect(preview.tunnels).toHaveLength(2);
+  expect(preview.routes[1]).toEqual(preview.routes[0]);
+  const second = preview.tunnels[1]!;
+  expect(await second.request).toBe(request);
+  const open = opened(socket);
+  await second.accept("vite-hmr");
+  await open;
+  expect(socket.protocol).toBe("vite-hmr");
+});
+
+test("an upgrade no tunnel answers fails after its last attempt", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  await preview.tunnels[0]!.request;
+  const close = closed(socket);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    expect(preview.tunnels).toHaveLength(attempt);
+    await preview.tunnels[attempt - 1]!.request;
+    preview.expireDeadlines();
+  }
+  await close;
+  expect(preview.tunnels).toHaveLength(3);
+  expect(socket.readyState).toBe(3);
+});
+
+test("a refused upgrade fails at once instead of moving to a new tunnel", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  await tunnel.request;
+  const close = closed(socket);
+  tunnel.reject();
+  await close;
+  expect(preview.tunnels).toHaveLength(1);
+});
+
+test("on a preview origin an upgrade moves to a new tunnel with the same fields", async () => {
+  const preview = fixture(ROOT_ORIGIN, 5173, true);
+  const socket = new preview.context.WebSocket(`wss://${new URL(ROOT_ORIGIN).host}/hmr?token=fixture`);
+  const first = await preview.tunnels[0]!.rootOpen;
+  preview.expireDeadlines();
+  expect(preview.routes).toEqual([{ type: "bunwasm-preview-socket" }, { type: "bunwasm-preview-socket" }]);
+  const second = preview.tunnels[1]!;
+  expect(await second.rootOpen).toEqual(first);
+  const open = opened(socket);
+  await second.acceptRoot();
+  await open;
+});
+
+test("the server's answer, not the tab's acceptance, ends the handshake deadline", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  const open = opened(socket);
+  tunnel.port.postMessage({ type: "accepted" });
+  await tunnel.accept();
+  await open;
+  preview.expireDeadlines();
+  await delivered(socket, tunnel);
+  expect(socket.readyState).toBe(1);
+});
+
+test("a mounted preview socket answers its tab's pings and fails once the tab stops answering its own", async () => {
+  const preview = fixture("http://localhost:4179/__preview/5173/", 5173);
+  const socket = new preview.context.WebSocket("ws://localhost:4179/__preview/5173/");
+  const tunnel = preview.tunnels[0]!;
+  const open = opened(socket);
+  await tunnel.accept();
+  await open;
+  expect(preview.intervals.length).toBe(1);
+  const pong = new Promise<unknown>(resolve => { tunnel.port.onmessage = event => resolve(event.data); });
+  tunnel.port.postMessage({ type: "ping" });
+  expect(await pong).toEqual({ type: "pong" });
+  // The tab went away and its port stays silent, as it does in Firefox and Safari.
+  const close = closed(socket);
+  preview.tick();
+  preview.tick();
+  expect(socket.readyState).toBe(1);
+  preview.tick();
   await close;
   expect(socket.readyState).toBe(3);
   expect(preview.intervals).toEqual([null]);

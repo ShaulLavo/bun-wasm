@@ -483,7 +483,9 @@ for (const browserName of browsers) {
       await waitForSandboxReady(tab1);
       expect(await tab1.evaluate(() => Reflect.get(globalThis, "sandbox").fs.ownershipLost)).toBe(false);
       expect(await tab2.evaluate(() => Reflect.get(globalThis, "sandbox").fs.ownershipLost)).toBe(false);
-      await Promise.all([waitForPreviewText(tab1, marker1), waitForPreviewText(tab2, marker1)]);
+      // Both previews reload against the new owner. Each must reconnect Vite HMR, including the one
+      // whose socket opened while ownership moved between the tabs.
+      await Promise.all([waitForPreviewReadyForHmr(tab1, marker1), waitForPreviewReadyForHmr(tab2, marker1)]);
 
       // Close the current owner -> the surviving tab must become owner and serve a fresh edit!
       await owner.close();
