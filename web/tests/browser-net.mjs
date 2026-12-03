@@ -3,7 +3,7 @@
 // Starts web/serve.ts and a local fixture server on another origin (no public internet), drives
 // the terminal through `playground` (main.ts), and kills everything it started on exit.
 // PLAYWRIGHT=<path to playwright/index.mjs> overrides the project's installed package.
-import { spawn } from "node:child_process";
+import { startBunChild } from "./start-bun-child.ts";
 import { navigateTestPage } from "./navigate-test-page.ts";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -41,20 +41,7 @@ async function cleanup() {
 }
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => void cleanup().then(() => process.exit(130)));
 
-/** Spawns `bun <args>` and resolves with the first stdout line matching `re`. */
-function start(args, re, env = {}) {
-  const child = spawn("bun", args, { cwd: web, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "inherit"] });
-  children.push(child);
-  return new Promise((resolve, reject) => {
-    let out = "";
-    child.stdout.on("data", (d) => {
-      out += d;
-      const m = re.exec(out);
-      if (m) resolve(m);
-    });
-    child.on("exit", (code) => reject(new Error(`bun ${args.join(" ")} exited ${code}: ${out}`)));
-  });
-}
+const start = (args, re, env) => startBunChild(children, web, args, re, env);
 
 // The fixture server: CORS-enabled routes, plus /nocors without CORS headers.
 const fixture = join(scratch, "fixture.ts");
