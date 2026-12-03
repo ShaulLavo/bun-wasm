@@ -66,7 +66,7 @@ const previewRequests: { name: string; path: string; headers: Record<string, str
   { name: "top-level refusal", path: "/", headers: { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" } },
 ];
 
-const comparedHeaders = ["content-type", "content-security-policy", "cross-origin-embedder-policy", "cross-origin-resource-policy", "service-worker-allowed"];
+const comparedHeaders = ["cache-control", "content-type", "content-security-policy", "cross-origin-embedder-policy", "cross-origin-resource-policy", "service-worker-allowed"];
 
 async function describe(response: Response): Promise<string> {
   const headers = comparedHeaders.map(name => `${name}: ${response.headers.get(name) ?? ""}`);
