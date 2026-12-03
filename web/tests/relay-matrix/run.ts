@@ -255,8 +255,10 @@ async function matrix(state: Run) {
   const origin = `http://127.0.0.1:${pagePort}`;
   const configPath = join(scratch, "relay.json");
   await writeFile(configPath, JSON.stringify(relayConfig(lab, origin, relayPort, webtransportPort), null, 2), { mode: 0o600 });
-  state.server = await startServer({ argv: options.server.map(arg => arg.replaceAll("{config}", configPath)), env: { ...process.env, WAFFLE_RELAY_TMPDIR: scratch },
+  // Kept from spawn, so an early exit still leaves its output in server.log.
+  state.server = startServer({ argv: options.server.map(arg => arg.replaceAll("{config}", configPath)), env: { ...process.env, WAFFLE_RELAY_TMPDIR: scratch },
     tcpPort: relayPort, udpPort: webtransportPort, secrets, signal }, owner);
+  await state.server.ready();
   const token = await mintRelayToken(lab.tokenSecret, { exp: Math.floor(Date.now() / 1000) + 3600, sub: "bun-wasm-relay-matrix" });
   secrets.add(token);
   const { served, asset } = await pagePrepared(options, scratch, origin);

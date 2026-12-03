@@ -1,8 +1,9 @@
 // Disposable docker lab for the relay guest matrix: PostgreSQL 17 with TLS, the target fixture and
 // the denied-destination canary on one private /24. Every resource is named relay-bw-<run>-* and
-// labelled with the run id. Teardown waits for creates already in flight, then removes the run's
-// containers (with their anonymous volumes), network and labelled volumes, and verifies all are gone.
-import { execFile } from "node:child_process";
+// labelled with the run id. Docker CLIs run in their own process group, so a terminal Ctrl+C reaches
+// only this driver. Teardown waits for creates already in flight, then removes the run's containers
+// (with their anonymous volumes), network and labelled volumes, and verifies all are gone.
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -34,14 +35,36 @@ export interface DockerResult {
 /** Runs one docker command. Its error names the subcommand and stderr tail, never the full argv. */
 export type DockerCommand = (args: readonly string[], timeoutMs: number) => Promise<DockerResult>;
 
-const docker: DockerCommand = async (args, timeoutMs) => {
-  try {
-    return await run("docker", args.slice(), { timeout: timeoutMs, maxBuffer: 64 << 20 });
-  } catch (error) {
-    const stderr = String(Reflect.get(Object(error), "stderr") ?? "").trim().slice(-600);
-    throw new Error(`docker ${args.slice(0, 2).join(" ")} failed (${String(Reflect.get(Object(error), "code") ?? "error")}): ${stderr}`);
-  }
-};
+/** A docker command that ended without the Engine's answer: whatever it asked for may still happen. */
+class UnconfirmedDockerError extends Error {
+  override readonly name = "UnconfirmedDockerError";
+}
+
+/**
+ * Runs the docker CLI as its own process-group leader, so Ctrl+C in the terminal never kills it
+ * mid-request. Stderr is redacted whole before its tail is taken.
+ */
+export function dockerCli(binary: string, secrets: RunSecrets): DockerCommand {
+  return (args, timeoutMs) => new Promise((resolve, reject) => {
+    const command = `docker ${args.slice(0, 2).join(" ")}`;
+    const child = spawn(binary, args.slice(), { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
+    child.once("error", error => { clearTimeout(timer); reject(new Error(`${command} could not start: ${error.message}`)); });
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      const out = Buffer.concat(stdout).toString("utf8");
+      if (code === 0) return resolve({ stdout: out, stderr: Buffer.concat(stderr).toString("utf8") });
+      const tail = secrets.redact(Buffer.concat(stderr).toString("utf8").trim()).slice(-600);
+      if (timedOut || signal) return reject(new UnconfirmedDockerError(`${command} ${timedOut ? `timed out after ${timeoutMs} ms` : `killed by ${signal}`}: ${tail}`));
+      reject(new Error(`${command} failed (${String(code)}): ${tail}`));
+    });
+  });
+}
 
 export interface LabOptions {
   readonly dir: string;
@@ -132,9 +155,11 @@ async function until<T>(label: string, ms: number, signal: AbortSignal, probe: (
 /**
  * Owns one run's docker resources. Creates refuse to start once the run is aborted or closing;
  * close waits for creates already in flight, so nothing it should remove can appear afterwards.
+ * A create that ended without the Engine's answer leaves cleanup unconfirmed.
  */
 class LabResources {
   private readonly inflight = new Set<Promise<unknown>>();
+  private readonly unconfirmed: string[] = [];
   private closing: Promise<string[]> | undefined;
   private readonly filter: string;
   constructor(private readonly command: DockerCommand, readonly id: string, private readonly signal: AbortSignal) {
@@ -145,7 +170,15 @@ class LabResources {
     this.signal.throwIfAborted();
     const pending = this.command(args, CREATE_MS);
     this.inflight.add(pending);
-    try { return await pending; } finally { this.inflight.delete(pending); }
+    try {
+      return await pending;
+    } catch (error) {
+      // By name, so an injected DockerCommand can report the same condition.
+      if (error instanceof Error && error.name === "UnconfirmedDockerError") this.unconfirmed.push(error.message);
+      throw error;
+    } finally {
+      this.inflight.delete(pending);
+    }
   }
   closingOrAborted(): boolean {
     return Boolean(this.closing) || this.signal.aborted;
@@ -165,35 +198,21 @@ class LabResources {
   }
   private async sweep(): Promise<string[]> {
     await Promise.allSettled(Array.from(this.inflight));
-    const problems: string[] = [];
+    const problems = this.unconfirmed.map(message => `cleanup unconfirmed, a create may still complete: ${message}`);
+    // rm -v removes only the containers' anonymous volumes; a named volume is removed only if it carries this run's label.
     const containers = await this.list(["ps", "-a", "-q"], problems);
-    const volumes = new Set<string>();
-    for (const container of containers) {
-      const mounts = await this.command(["inspect", "-f", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}", container], 30_000).then(result => result.stdout, () => "");
-      for (const volume of mounts.split(/\s+/).filter(Boolean)) volumes.add(volume);
-    }
     if (containers.length) await this.attempt(problems, "remove containers", ["rm", "-f", "-v"].concat(containers));
     const networks = await this.list(["network", "ls", "-q"], problems);
     if (networks.length) await this.attempt(problems, "remove network", ["network", "rm"].concat(networks));
-    for (const volume of await this.list(["volume", "ls", "-q"], problems)) volumes.add(volume);
-    await this.removeVolumes(Array.from(volumes), problems);
-    return problems.concat(await this.verify(Array.from(volumes)));
+    const volumes = await this.list(["volume", "ls", "-q"], problems);
+    if (volumes.length) await this.attempt(problems, "remove volumes", ["volume", "rm"].concat(volumes));
+    return problems.concat(await this.verify());
   }
-  private async removeVolumes(volumes: readonly string[], problems: string[]): Promise<void> {
-    for (const volume of volumes) {
-      const exists = await this.command(["volume", "inspect", volume], 30_000).then(() => true, () => false);
-      if (exists) await this.attempt(problems, `remove volume ${volume}`, ["volume", "rm", volume]);
-    }
-  }
-  private async verify(volumes: readonly string[]): Promise<string[]> {
+  private async verify(): Promise<string[]> {
     const problems: string[] = [];
     for (const kind of [["ps", "-a", "-q"], ["network", "ls", "-q"], ["volume", "ls", "-q"]]) {
       const left = await this.list(kind, problems);
       if (left.length) problems.push(`${kind[0] === "ps" ? "containers" : `${kind[0]}s`} left for run ${this.id}: ${left.join(" ")}`);
-    }
-    for (const volume of volumes) {
-      const exists = await this.command(["volume", "inspect", volume], 30_000).then(() => true, () => false);
-      if (exists) problems.push(`volume ${volume} of run ${this.id} still exists`);
     }
     return problems;
   }
@@ -221,7 +240,7 @@ const PG_SCRIPT = "install -o postgres -m 600 /certs/db.key /tmp/db.key && insta
   "-c log_connections=on -c log_disconnections=on -c log_min_messages=debug1 -c 'log_line_prefix=%m [%p] '";
 
 export async function startLab(options: LabOptions, owner: { add(close: () => Promise<void>): void }): Promise<Lab> {
-  const command = options.docker ?? docker;
+  const command = options.docker ?? dockerCli("docker", options.secrets);
   const resources = new LabResources(command, randomBytes(4).toString("hex"), options.signal);
   owner.add(async () => { const problems = await resources.close(); if (problems.length) throw new Error(problems.join("; ")); });
   const { dir, secrets } = options;

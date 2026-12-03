@@ -1,14 +1,15 @@
-// Supervises the relay server under test: starts its command, waits for /readyz, keeps its output
-// only as redacted text, and on stop sends SIGTERM and records how it exited and whether its TCP
-// and WebTransport UDP listeners were released. A forced kill still cleans up, but its record fails
-// qualification (see evaluateShutdown).
+// Supervises the relay server under test: starts its command, waits for /readyz, keeps each output
+// pipe as its own redacted text, and on stop sends SIGTERM and records how it exited and whether its
+// TCP and WebTransport UDP listeners were released. A forced kill still cleans up, but its record
+// fails qualification (see evaluateShutdown).
 import { spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { createServer } from "node:net";
 import type { RunSecrets } from "../../../tests/servers/tls.ts";
 import type { Shutdown } from "./matrix.ts";
 
-const LOG_LIMIT = 16 << 20;
+const LOG_LIMIT = 8 << 20;
+const DIAGNOSTIC_LIMIT = 4000;
 
 export interface ServerOptions {
   readonly argv: readonly string[];
@@ -22,7 +23,9 @@ export interface ServerOptions {
 }
 
 export interface SupervisedServer {
-  /** The server's combined output, redacted as it arrived. */
+  /** Resolves once /readyz answers; rejects with the redacted output tail if the server exits first. */
+  ready(): Promise<void>;
+  /** The server's stdout and stderr, each redacted on its own pipe before they are joined. */
   log(): string;
   /** The shutdown record, once the owner stopped the server. */
   shutdown(): Shutdown | null;
@@ -63,18 +66,21 @@ async function waitReady(port: number, readyMs: number, signal: AbortSignal): Pr
   throw new Error(`server on 127.0.0.1:${port} not ready within ${readyMs} ms`);
 }
 
-export async function startServer(options: ServerOptions, owner: { add(close: () => Promise<void>): void }): Promise<SupervisedServer> {
+export function startServer(options: ServerOptions, owner: { add(close: () => Promise<void>): void }): SupervisedServer {
   options.signal.throwIfAborted();
-  const output = options.secrets.tail(LOG_LIMIT);
+  // A secret split across two writes of one pipe is only whole within that pipe, so each pipe has its own tail.
+  const pipes = { stdout: options.secrets.tail(LOG_LIMIT), stderr: options.secrets.tail(LOG_LIMIT) };
   const child = spawn(options.argv[0] ?? "", options.argv.slice(1), { stdio: ["ignore", "pipe", "pipe"], env: options.env });
-  for (const stream of [child.stdout, child.stderr]) {
-    stream.setEncoding("utf8");
-    stream.on("data", (chunk: string) => output.write(chunk));
+  for (const name of ["stdout", "stderr"] as const) {
+    child[name].setEncoding("utf8");
+    child[name].on("data", (chunk: string) => pipes[name].write(chunk));
   }
+  const log = () => `## stdout\n${pipes.stdout.read()}\n## stderr\n${pipes.stderr.read()}\n`;
   const exited = new Promise<{ code: number | null; signal: string | null }>(resolve => {
     child.once("error", () => resolve({ code: null, signal: "spawn-error" }));
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
   let record: Shutdown | null = null;
   owner.add(async () => {
     const runningAtStop = child.exitCode === null && child.signalCode === null;
@@ -85,7 +91,13 @@ export async function startServer(options: ServerOptions, owner: { add(close: ()
     record = { runningAtStop, exitedWithinGrace: Boolean(exit), code: final.code, signal: final.signal,
       tcpReleased: await released(() => tcpPortFree(options.tcpPort)), udpReleased: await released(() => udpPortFree(options.udpPort)) };
   });
-  const ready = await Promise.race([exited.then(() => false), waitReady(options.tcpPort, options.readyMs ?? 60_000, options.signal)]);
-  if (!ready) throw new Error("server exited before it was ready; see server.log");
-  return { log: () => output.read(), shutdown: () => record };
+  const early = exited.then(async exit => {
+    await Promise.race([closed, Bun.sleep(1000)]);
+    const how = exit.code === null ? `signal ${String(exit.signal)}` : `code ${exit.code}`;
+    throw new Error(`server exited with ${how} before it was ready; output tail:\n${log().slice(-DIAGNOSTIC_LIMIT)}`);
+  });
+  early.catch(() => {});
+  const ready = Promise.race([early, waitReady(options.tcpPort, options.readyMs ?? 60_000, options.signal)]).then(() => undefined);
+  ready.catch(() => {});
+  return { ready: () => ready, log, shutdown: () => record };
 }

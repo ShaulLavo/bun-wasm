@@ -174,6 +174,8 @@ describe("relay guest matrix verdicts", () => {
   test("the missing-Terminate control passes only when the server recorded the EOF", () => {
     const unseen = { ...evidence(), pgLog: evidence().pgLog.filter(line => !line.includes("unexpected EOF")) };
     expect(failures(evaluate(run("pg", pgRows()), unseen))).toEqual(["pg-no-terminate-control: server did not record the missing Terminate"]);
+    const reset = { ...unseen, pgLog: unseen.pgLog.concat([`2026-12-03 00:00:01.050 UTC [${controlPid}] LOG:  could not receive data from client: Connection reset by peer`]) };
+    expect(failures(evaluate(run("pg", pgRows()), reset))).toEqual(["pg-no-terminate-control: server did not record the missing Terminate"]);
     expect(failures(evaluate(run("pg", replace(pgRows(), "pg-no-terminate-control", { pid: controlPid, closedWithoutTerminate: false })), evidence()))).toEqual(["pg-no-terminate-control: the guest did not close TLS without Terminate"]);
   });
 

@@ -29,9 +29,12 @@ For the native server, pass its binary instead: `-- /abs/waffle-relay serve --co
 when every row passed on every carrier, the server stopped cleanly and the teardown checks held.
 It writes `result.json` (every verdict with its guest row, target evidence summary and run
 metadata), `summary.md` (the table) and `server.log`. The PostgreSQL password, token secret and
-token are registered for redaction when they are generated, the server's output is redacted as it
-arrives, and nothing is written before redaction. The password reaches PostgreSQL through a
-mounted file, never a command line.
+token are registered for redaction when they are generated. Each output pipe (the server's stdout
+and stderr, and Docker's stderr) is redacted on its own and only then clipped or joined, and nothing
+is written before redaction. `server.log` is kept from the moment the server starts, so a server
+that exits before it is ready still leaves its output there, and the failure in `result.json`
+quotes its redacted tail. The password reaches PostgreSQL through a mounted file, never a command
+line.
 
 The TypeScript server runs from an npm install of `@waffle-os/relay` with
 `@fails-components/webtransport` and `@fails-components/webtransport-transport-http3-quiche`
@@ -40,7 +43,8 @@ The TypeScript server runs from an npm install of `@waffle-os/relay` with
 This is a PC command, not a CI job. It needs Docker, a built guest and a server build, and it
 qualifies a server rather than a bun-wasm change. CI runs the verdict rules
 (`scripts/relay-guest-matrix.test.ts`) and the lab, interruption, redaction and server-shutdown
-rules against a fake Docker and a stub server (`scripts/relay-guest-lab.test.ts`).
+rules against a fake Docker, a Docker CLI stub over a test-held Engine and a stub server
+(`scripts/relay-guest-lab.test.ts`).
 
 ## Lab
 
@@ -53,10 +57,15 @@ The driver starts a disposable Docker lab on the first free /24 in 172.31.200.0 
 | .20 | `relay-bw-<run>-canary` | Denied destination: logs any accepted connection on 443 and 5432 |
 | .30 | `relay-bw-<run>-fixture` | HTTP 80, HTTPS 443, HTTPS 8443 with a certificate for another name, sink 9, silent 13, control 16 |
 
-Every container and the network carry the label `dev.bun-wasm.relay-matrix.run=<run>`. Once the
-run is interrupted or finishing, no new Docker create starts. Teardown first waits for creates
-already in flight, then removes the containers (with their anonymous volumes), network and volumes
-that carry the run's label, and checks that no container, network or volume of the run is left. The certificates, PostgreSQL password and token secret are generated per run
+Every container and the network carry the label `dev.bun-wasm.relay-matrix.run=<run>`. Each
+Docker CLI runs in its own process group, so Ctrl+C in the terminal reaches only the driver and
+never cuts a create off from the Engine's answer. Once the run is interrupted or finishing, no new
+Docker create starts. Teardown first waits for creates already in flight, then removes the
+containers (with their anonymous volumes), network and volumes that carry the run's label, and
+checks that no container, network or volume of the run is left. It removes no volume by mount, so
+a named volume that is not the run's survives. A create that timed out or was killed before the
+Engine answered makes the teardown report unconfirmed. The certificates, PostgreSQL password and
+token secret are generated per run
 in the run's scratch directory, which is removed at the end.
 
 The server listens on loopback and reaches the lab by address through `connect` overrides. The
@@ -75,7 +84,7 @@ command has a 40-minute cap.
 | `pg-200k` | 200,000 rows arrive and their ordered digest matches |
 | `pg-error-then-query` | `SELECT 1/0` fails with `22012`, then the same connection answers 42 |
 | `pg-end` | `client.end()` resolves, PostgreSQL logs at `debug1` (where a close without Terminate logs `unexpected EOF on client connection`), and the server logged the TLS session and its disconnection for that backend with no EOF or reset line |
-| `pg-no-terminate-control` | a session that closes TLS without Terminate is recorded by the server as an unexpected EOF, so `pg-end` can fail |
+| `pg-no-terminate-control` | a session that closes TLS without Terminate is recorded by the server as `unexpected EOF on client connection` (a reset line does not count), so `pg-end` can fail |
 | `pg-missing-ca` | the connection fails with an untrusted-issuer code |
 | `pg-wrong-password` | `28P01`, and the server logged the failed authentication |
 | `pg-denied` | `EACCES` for the canary's address, and the canary accepted nothing |

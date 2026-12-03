@@ -197,7 +197,8 @@ function noTerminateControl(row: Row, evidence: Evidence): string | undefined {
   const level = pgLevel(evidence);
   if (level) return level;
   const lines = evidence.pgLog.filter(line => line.includes(`[${row.pid}]`));
-  return lines.some(line => PG_UNCLEAN.test(line)) ? undefined : "server did not record the missing Terminate";
+  // Only this message shows PostgreSQL saw the close without Terminate; a reset proves nothing about it.
+  return lines.some(line => line.includes("unexpected EOF on client connection")) ? undefined : "server did not record the missing Terminate";
 }
 
 function wrongPassword(row: Row, evidence: Evidence): string | undefined {
