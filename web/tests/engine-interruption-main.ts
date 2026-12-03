@@ -18,6 +18,7 @@ import { engineInterruptionTransport } from "./engine-interruption-transport";
 import { createRuntimeEngineScope, type EngineInterruptionChild as Child, type EngineInterruptionRoute, type EngineInterruptionScope, type EngineSignal, type EngineSignalDelivery } from "./engine-interruption-scope";
 import { FunctionalCases, selectInterruptionEngines, interruptionCore, nativePollingEngines, nativeMatchesPollingEngines, nativeMatchesStopProofName, nativeStopProofName, stopProofName, assertGuestQuiescence, waitFunctionalCondition, type FunctionalCaseIdentity } from "./engine-interruption-cases";
 import { CooperativeWorkerStop } from "./engine-interruption-stop";
+import { inflightCalls, trackCall } from "./engine-interruption-inflight";
 
 interface CaseResources {
   workers: Set<ObservedWorker>;
@@ -29,7 +30,7 @@ let currentIdentity: FunctionalCaseIdentity | undefined;
 /** What runs outside a case: setup, the case matrix, a benchmark or teardown. */
 let activePhase = "setup";
 const functional = new FunctionalCases();
-Object.assign(globalThis, { engineInterruptionProgress: () => ({ currentIdentity, activePhase, outcomes: functional.outcomes }) });
+Object.assign(globalThis, { engineInterruptionProgress: () => ({ currentIdentity, activePhase, inflight: inflightCalls(), outcomes: functional.outcomes }) });
 function captureContext(read: () => unknown): unknown {
   try { return read(); } catch (error) { return { diagnosticError: String(error) }; }
 }
@@ -121,7 +122,8 @@ function destroy(): Promise<void> {
     for (const owned of Array.from(scopes)) {
       try { await owned.dispose(); } catch (error) { destroyErrors.push(String(error)); }
     }
-    try { await runtime?.dispose(); } catch (error) { destroyErrors.push(String(error)); }
+    const owner = runtime;
+    if (owner) await trackCall("runtime.dispose (destroy)", () => owner.dispose()).catch((error: unknown) => { destroyErrors.push(String(error)); });
     globalThis.Worker = NativeWorker;
   })();
 }
@@ -144,19 +146,20 @@ async function boundedDestroy(): Promise<void> {
   const expired = new Promise<boolean>(resolve => { timer = setTimeout(resolve, teardownBoundMs, false); });
   const settled = await Promise.race([destroy().then(() => true, (error: unknown) => { destroyErrors.push(String(error)); return true; }), expired]);
   clearTimeout(timer);
-  if (!settled) destroyErrors.push(`owned teardown did not settle within ${teardownBoundMs} ms`);
+  if (!settled) destroyErrors.push(`owned teardown did not settle within ${teardownBoundMs} ms; awaiting ${JSON.stringify(inflightCalls())}`);
 }
 async function fixtureRuntime(): Promise<Runtime> {
   if (destroyed) throw new Error("engine interruption harness was destroyed");
   const owner = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
   runtime = owner;
   try {
-    await owner.filesystem.mkdirp("/home/user"); await owner.filesystem.flush();
+    await trackCall("filesystem.mkdirp(/home/user)", () => owner.filesystem.mkdirp("/home/user"));
+    await trackCall("filesystem.flush", () => owner.filesystem.flush());
     return owner;
   } catch (error) { await disposeRuntime(owner); throw error; }
 }
 async function disposeRuntime(owner: Runtime | undefined): Promise<void> {
-  try { await owner?.dispose(); }
+  try { if (owner) await trackCall("runtime.dispose", () => owner.dispose()); }
   finally { if (runtime === owner) runtime = undefined; }
 }
 const decoder = new TextDecoder();
@@ -180,6 +183,15 @@ function assertDeferredHandledSignal(worker: ObservedWorker): void {
   equal(evidence.pendingLostAtCheckpoint, 0, "mode4 never consumes the shared pending bit");
   equal(evidence.handledBeforeLoopFinished, 0, "no mode0 dequeue before synchronous CPU work yields");
   equal(evidence.checkpointNonzero, 0, "mode4 is a non-dequeue fatal checkpoint");
+}
+/** A guest publishes its status before it finishes exiting, and a busy or signaled guest may
+ * never post its "exit" acknowledgement at all. Its own cleanup can still hold filesystem
+ * sections. A native stop inside one leaves a section Waffle never sees close, and
+ * runtime.dispose() waits for it forever. Revoke and drain first, as Waffle does. */
+async function quiesceGuestFilesystems(base: EngineInterruptionScope, children: readonly Child[], errors: unknown[]): Promise<void> {
+  for (const child of children) {
+    try { await base.quiesceFilesystem(child); } catch (error) { errors.push(error); }
+  }
 }
 async function scope(
   module: WebAssembly.Module,
@@ -228,6 +240,7 @@ async function scope(
       context.final ??= captureContext(context.read);
       const children = Array.from(base.children.values());
       const errors: unknown[] = [];
+      await quiesceGuestFilesystems(base, children, errors);
       for (const child of children) {
         try { guestWorkers.get(child.pid)?.forceTerminate(); } catch (error) { errors.push(error); }
       }
@@ -752,8 +765,8 @@ async function loadCandidate(engine: Engine, name: string, prefix = "/") {
 async function testBrowserPmInstall(browserModule: WebAssembly.Module, pmModule: WebAssembly.Module): Promise<void> {
   const owned = await scope(browserModule, "browser", "legacy", "bun", async () => pmModule);
   try {
-    await owned.filesystem.writeFile("/home/user/package.json", JSON.stringify({ name: "pm-acceptance", dependencies: {} }));
-    await owned.filesystem.flush();
+    await trackCall("filesystem.writeFile(package.json)", () => owned.filesystem.writeFile("/home/user/package.json", JSON.stringify({ name: "pm-acceptance", dependencies: {} })));
+    await trackCall("filesystem.flush", () => owned.filesystem.flush());
     const child = owned.spawnArgs(["bun", "install"]);
     await owned.exit(child, 0);
     const worker = guestWorkers.get(child.pid);
@@ -812,7 +825,7 @@ void (async () => {
     if (timeoutError) return;
     watchdogExpired = true;
     const running = currentIdentity ? `${currentIdentity.engine}/${currentIdentity.route}/${currentIdentity.name}` : activePhase;
-    timeoutError = new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}`);
+    timeoutError = new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}; awaiting ${JSON.stringify(inflightCalls())}`);
   };
   // One bounded teardown and one publication for both the normal and the watchdog path.
   const finalize = () => finalizing ??= (async () => {

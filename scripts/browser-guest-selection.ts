@@ -232,6 +232,7 @@ const ownerInputs = {
     "web/tests/engine-interruption-benchmark.ts",
     "web/tests/engine-interruption-cases.ts",
     "web/tests/engine-interruption-guests.ts",
+    "web/tests/engine-interruption-inflight.ts",
     "web/tests/engine-interruption-main.ts",
     "web/tests/engine-interruption-page.ts",
     "web/tests/engine-interruption-preview1.ts",
