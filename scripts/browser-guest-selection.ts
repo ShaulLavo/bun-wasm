@@ -165,7 +165,8 @@ const ownerInputs = {
     "web/tests/foreground.ts",
     "web/tests/navigate-test-page.ts",
     "web/tests/playground-cleanup.ts",
-    "web/tests/playground.mjs"
+    "web/tests/playground.mjs",
+    "web/tests/start-bun-child.ts"
   ],
   "subprocess": [
     "tests/fixtures/lint-fmt-config/expected.txt",
@@ -191,7 +192,8 @@ const ownerInputs = {
     "web/tests/foreground.ts",
     "web/tests/navigate-test-page.ts",
     "web/tests/playground-cleanup.ts",
-    "web/tests/playground.mjs"
+    "web/tests/playground.mjs",
+    "web/tests/start-bun-child.ts"
   ],
   "preview-websocket": [
     "web/src/preview-websocket-client.ts",
@@ -218,6 +220,7 @@ const ownerInputs = {
     "tests/fixtures/net-ws-builtin/expected.txt",
     "tests/fixtures/net-ws-builtin/index.js",
     "web/tests/browser-net.mjs",
+    "web/tests/start-bun-child.ts",
     "web/tests/fixture-output.ts",
     "web/tests/foreground.ts",
     "web/tests/navigate-test-page.ts"
@@ -251,7 +254,8 @@ const ownerInputs = {
     "web/tests/foreground.ts",
     "web/tests/navigate-test-page.ts",
     "web/tests/playground-cleanup.ts",
-    "web/tests/playground.mjs"
+    "web/tests/playground.mjs",
+    "web/tests/start-bun-child.ts"
   ],
   "terminal-stdin": [
     "web/tests/browser-playground-stdin.ts",
@@ -259,7 +263,8 @@ const ownerInputs = {
     "web/tests/navigate-test-page.ts",
     "web/tests/playground-cleanup.ts",
     "web/tests/playground-stdin.ts",
-    "web/tests/playground.mjs"
+    "web/tests/playground.mjs",
+    "web/tests/start-bun-child.ts"
   ],
   "tools-integrity": [
     "web/tests/browser-tools.ts",
@@ -271,6 +276,7 @@ const ownerInputs = {
     "web/tests/navigate-test-page.ts",
     "web/tests/playground-cleanup.ts",
     "web/tests/playground.mjs",
+    "web/tests/start-bun-child.ts",
     "src/bun-adapter.ts",
     "src/executable-marker.ts",
     "src/package-continuation-installation.ts",
