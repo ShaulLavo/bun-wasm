@@ -213,8 +213,8 @@ jobs:
         run: |
           base="$GITHUB_SHA"
           if [[ -n "$PR_HEAD" ]]; then
-            git fetch --no-tags --unshallow origin "$BASE_TIP" "$PR_HEAD"
-            base=$(git merge-base "$BASE_TIP" "$PR_HEAD")
+            base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_TIP...${PR_HEAD}?per_page=1" --jq .merge_base_commit.sha)
+            [[ "$base" =~ ^[0-9a-f]{40}$ ]]
           fi
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       - name: Cache exact bundle size baseline
@@ -239,6 +239,9 @@ jobs:
           trap cleanup EXIT
           measure() {
             local commit="$1" output="$2"
+            if ! git cat-file -e "$commit^{commit}"; then
+              git fetch --no-tags --depth=1 origin "$commit"
+            fi
             if [[ "$(git rev-parse "$commit^{tree}")" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
               cp "$current" "$output"
               return
