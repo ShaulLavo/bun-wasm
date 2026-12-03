@@ -27,7 +27,7 @@ function handler(port: number) {
   return (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", "http://fixture");
     const seed = Number(url.searchParams.get("seed") ?? 0) >>> 0;
-    log({ event: "http", port, method: request.method, path: url.pathname, remotePort: request.socket.remotePort });
+    log({ event: "http", port, method: request.method, path: url.pathname, seed: url.searchParams.has("seed") ? seed : null, remotePort: request.socket.remotePort ?? null });
     if (url.pathname.startsWith("/bytes/")) {
       const body = payload(Number(url.pathname.slice(7)), seed);
       response.writeHead(200, { "content-type": "application/octet-stream", "content-length": body.byteLength });

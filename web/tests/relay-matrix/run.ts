@@ -6,10 +6,9 @@
 //
 // See docs/relay-guest-matrix.md. Exit status 0 means every row on every carrier passed and the lab,
 // server, page and browser were torn down.
-import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
-import { createWriteStream, existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,8 +16,10 @@ import { isAbsolute, join, resolve } from "node:path";
 import { chromium, type Browser } from "playwright";
 import { mintRelayToken } from "@waffle-os/relay/token";
 import { buildBrowserEntries } from "../../../scripts/browser-build.ts";
-import { startLab, type Lab } from "./lab.ts";
-import { evaluate, evaluateCleanup, type Carrier, type Evidence, type GuestRun, type Row, type Verdict, type Workload } from "./matrix.ts";
+import { RunSecrets } from "../../../tests/servers/tls.ts";
+import { startLab, type Lab, type LabOptions } from "./lab.ts";
+import { evaluate, evaluateCleanup, evaluateShutdown, type Carrier, type Evidence, type GuestRun, type Row, type Verdict, type Workload } from "./matrix.ts";
+import { startServer, type SupervisedServer } from "./server.ts";
 
 const here = import.meta.dir;
 const root = resolve(here, "../../..");
@@ -37,7 +38,7 @@ interface Options {
 }
 
 /** Owns every resource the run creates; closes them in reverse order and reports each failure. */
-class Owner {
+export class Owner {
   private readonly closers: (() => Promise<void>)[] = [];
   private closed = false;
   /** A resource acquired after close() (an interrupted run still unwinding) is closed at once. */
@@ -110,14 +111,6 @@ function freeUdpPort(): Promise<number> {
   });
 }
 
-function tcpPortFree(port: number): Promise<boolean> {
-  return new Promise(resolveFree => {
-    const server = createServer();
-    server.once("error", () => resolveFree(false));
-    server.listen(port, "127.0.0.1", () => server.close(() => resolveFree(true)));
-  });
-}
-
 interface Destination {
   readonly host: string;
   readonly port: number;
@@ -141,50 +134,6 @@ function relayConfig(lab: Lab, origin: string, relayPort: number, webtransportPo
   };
 }
 
-interface Server {
-  readonly child: ChildProcess;
-  readonly exited: Promise<{ code: number | null; signal: string | null }>;
-}
-
-async function startServer(options: Options, configPath: string, scratch: string, relayPort: number, owner: Owner, shutdown: { result?: Record<string, unknown> }): Promise<Server> {
-  const argv = options.server.map(arg => arg.replaceAll("{config}", configPath));
-  const log = createWriteStream(join(options.output, "server.log"));
-  const child = spawn(argv[0] ?? "", argv.slice(1), { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WAFFLE_RELAY_TMPDIR: scratch } });
-  child.stdout?.pipe(log, { end: false });
-  child.stderr?.pipe(log, { end: false });
-  const exited = new Promise<{ code: number | null; signal: string | null }>(resolveExit => {
-    child.once("error", () => resolveExit({ code: null, signal: "spawn-error" }));
-    child.once("exit", (code, signal) => resolveExit({ code, signal }));
-  });
-  owner.add(async () => {
-    const graceful = child.exitCode === null && child.signalCode === null;
-    if (graceful) child.kill("SIGTERM");
-    const exit = await Promise.race([exited, Bun.sleep(15_000).then(() => undefined)]);
-    if (!exit) child.kill("SIGKILL");
-    const final = exit ?? await exited;
-    log.end();
-    shutdown.result = { signalSent: graceful ? "SIGTERM" : null, exitedWithinGrace: Boolean(exit), ...final, portReleased: await tcpPortFree(relayPort) };
-    if (!shutdown.result.portReleased) throw new Error(`relay port ${relayPort} still bound after shutdown`);
-  });
-  const ready = await Promise.race([exited.then(() => false), waitReady(relayPort)]);
-  if (!ready) throw new Error(`server exited before it was ready; see ${join(options.output, "server.log")}`);
-  return { child, exited };
-}
-
-async function waitReady(port: number): Promise<boolean> {
-  const end = Date.now() + 60_000;
-  while (Date.now() < end) {
-    const body = await fetch(`http://127.0.0.1:${port}/readyz`).then(response => response.ok ? response.json() : undefined, () => undefined);
-    if (body && Reflect.get(body, "webtransport") !== false) return true;
-    await Bun.sleep(250);
-  }
-  throw new Error(`server on 127.0.0.1:${port} not ready within 60 s`);
-}
-
-function redactor(secrets: readonly string[]): (text: string) => string {
-  return text => secrets.filter(Boolean).reduce((value, secret) => value.split(secret).join("[redacted]"), text);
-}
-
 function parseRows(stdout: string): { rows: Row[]; unparsed: string[] } {
   const rows: Row[] = [], unparsed: string[] = [];
   for (const line of stdout.split("\n").filter(Boolean)) {
@@ -199,16 +148,16 @@ function fixtureEvents(lines: readonly string[]): Row[] {
 
 async function evidenceSince(lab: Lab, since: string): Promise<Evidence> {
   const canary = fixtureEvents(await lab.logs("canary", since));
-  return { fixture: fixtureEvents(await lab.logs("fixture", since)), pgLog: await lab.logs("pg", since), canaryAccepts: canary.filter(event => event.event === "accept").length };
+  return { fixture: fixtureEvents(await lab.logs("fixture", since)), pgLog: await lab.logs("pg", since), pgLogLevel: lab.pgLogLevel, canaryAccepts: canary.filter(event => event.event === "accept").length };
 }
 
-/** client.end() returns before the server logs the disconnection; wait for that line, bounded. */
+/** The guest returns before the server logs its disconnections; wait for both backends' lines, bounded. */
 async function settlePg(lab: Lab, since: string, rows: readonly Row[]): Promise<void> {
-  const pid = rows.find(row => row.row === "pg-end")?.pid;
-  if (typeof pid !== "number") return;
+  const pids = rows.filter(row => row.row === "pg-end" || row.row === "pg-no-terminate-control").map(row => row.pid).filter(pid => typeof pid === "number");
   const end = Date.now() + 15_000;
-  while (Date.now() < end) {
-    if ((await lab.logs("pg", since)).some(line => line.includes(`[${pid}]`) && line.includes("disconnection"))) return;
+  while (pids.length && Date.now() < end) {
+    const log = await lab.logs("pg", since);
+    if (pids.every(pid => log.some(line => line.includes(`[${pid}]`) && line.includes("disconnection")))) return;
     await Bun.sleep(250);
   }
 }
@@ -256,14 +205,15 @@ async function runWorkload(context: Context, carrier: Carrier, workload: Workloa
 }
 
 function summary(verdicts: readonly Verdict[], carriers: readonly Carrier[]): string {
-  const names = Array.from(new Set(verdicts.map(verdict => verdict.row)));
+  const names = Array.from(new Set(verdicts.filter(verdict => verdict.carrier !== "server").map(verdict => verdict.row)));
+  const server = verdicts.filter(verdict => verdict.carrier === "server").map(verdict => `\n${verdict.row}: ${verdict.pass ? "pass" : `**FAIL**: ${verdict.reason}`}`);
   const cell = (name: string, carrier: Carrier) => {
     const found = verdicts.find(verdict => verdict.row === name && verdict.carrier === carrier);
     if (!found) return "not run";
     return found.pass ? "pass" : `**FAIL**: ${found.reason}`;
   };
   const header = `| Row | ${carriers.join(" | ")} |\n| --- | ${carriers.map(() => "---").join(" | ")} |`;
-  return [header].concat(names.map(name => `| ${name} | ${carriers.map(carrier => cell(name, carrier)).join(" | ")} |`)).join("\n");
+  return [header].concat(names.map(name => `| ${name} | ${carriers.map(carrier => cell(name, carrier)).join(" | ")} |`), server).join("\n");
 }
 
 async function pagePrepared(options: Options, scratch: string, origin: string) {
@@ -278,22 +228,37 @@ async function pagePrepared(options: Options, scratch: string, origin: string) {
   return { served, asset };
 }
 
-async function matrix(options: Options, owner: Owner, secrets: string[], shutdown: { result?: Record<string, unknown> }) {
+/** What main needs from the outside world; tests replace the lab. */
+export interface Dependencies {
+  readonly startLab: (options: LabOptions, owner: Owner) => Promise<Lab>;
+}
+
+interface Run {
+  readonly options: Options;
+  readonly owner: Owner;
+  readonly secrets: RunSecrets;
+  readonly signal: AbortSignal;
+  readonly dependencies: Dependencies;
+  server?: SupervisedServer;
+}
+
+async function matrix(state: Run) {
+  const { options, owner, secrets, signal } = state;
   const pg: unknown = JSON.parse(await readFile(join(options.pgModules, "pg/package.json"), "utf8"));
   if (Reflect.get(Object(pg), "version") !== "8.16.3") throw new Error("--pg-modules must hold pg 8.16.3");
   const scratchRoot = existsSync("/work/tmp") ? "/work/tmp" : tmpdir();
   const scratch = await mkdtemp(join(scratchRoot, "bun-wasm-relay-matrix-"));
   owner.add(() => rm(scratch, { recursive: true, force: true }));
   const labStarted = new Date().toISOString();
-  const lab = await startLab(join(scratch, "lab"), realpathSync(process.execPath), here, owner);
-  secrets.push(lab.pgPassword, lab.tokenSecret);
+  const lab = await state.dependencies.startLab({ dir: join(scratch, "lab"), bun: realpathSync(process.execPath), matrixDir: here, secrets, signal }, owner);
   const [pagePort, relayPort, webtransportPort] = [await freeTcpPort(), await freeTcpPort(), await freeUdpPort()];
   const origin = `http://127.0.0.1:${pagePort}`;
   const configPath = join(scratch, "relay.json");
   await writeFile(configPath, JSON.stringify(relayConfig(lab, origin, relayPort, webtransportPort), null, 2), { mode: 0o600 });
-  await startServer(options, configPath, scratch, relayPort, owner, shutdown);
+  state.server = await startServer({ argv: options.server.map(arg => arg.replaceAll("{config}", configPath)), env: { ...process.env, WAFFLE_RELAY_TMPDIR: scratch },
+    tcpPort: relayPort, udpPort: webtransportPort, secrets, signal }, owner);
   const token = await mintRelayToken(lab.tokenSecret, { exp: Math.floor(Date.now() / 1000) + 3600, sub: "bun-wasm-relay-matrix" });
-  secrets.push(token);
+  secrets.add(token);
   const { served, asset } = await pagePrepared(options, scratch, origin);
   const pgSeeds = (await files(options.pgModules)).map(path => [`node_modules/${path}`, join(options.pgModules, path)] as const);
   const guestFiles: (readonly [string, string])[] = [["ca.pem", lab.caPath], ["guest-pg.ts", join(here, "guest-pg.ts")], ["guest-net.ts", join(here, "guest-net.ts")]];
@@ -305,6 +270,7 @@ async function matrix(options: Options, owner: Owner, secrets: string[], shutdow
       ? { PGPASSWORD: lab.pgPassword, MATRIX_APPLICATION: `relay-bw-${carrier}`, MATRIX_DENIED_HOST: lab.addresses.canary }
       : { MATRIX_SEED: String(randomBytes(4).readUInt32LE(0)), MATRIX_DENIED_HOST: lab.addresses.canary },
   });
+  signal.throwIfAborted();
   const server = Bun.serve({ hostname: "127.0.0.1", port: pagePort, fetch(request) {
     const path = new URL(request.url).pathname;
     const [, kind, carrier, workload] = path.split("/");
@@ -313,6 +279,7 @@ async function matrix(options: Options, owner: Owner, secrets: string[], shutdow
     return file ? new Response(Bun.file(file), { headers: HEADERS }) : new Response(null, { status: 404 });
   } });
   owner.add(async () => { await server.stop(true); });
+  signal.throwIfAborted();
   const browser = await chromium.launch({ headless: true });
   owner.add(() => browser.close());
   const context: Context = { lab, browser, origin };
@@ -320,6 +287,7 @@ async function matrix(options: Options, owner: Owner, secrets: string[], shutdow
   const runs: object[] = [];
   for (const carrier of options.carriers) {
     for (const workload of WORKLOADS) {
+      signal.throwIfAborted();
       const result = await runWorkload(context, carrier, workload);
       verdicts = verdicts.concat(result.verdicts);
       runs.push(result.record);
@@ -329,38 +297,47 @@ async function matrix(options: Options, owner: Owner, secrets: string[], shutdow
     verdicts = verdicts.concat(evaluateCleanup(carrier, { ...(await settleCleanup(lab)), canaryAccepts }));
   }
   const userAgent = await browser.version();
-  return { verdicts, runs, environment: { guestSha256: asset.core.sha256, guestBytes: asset.core.bytes, browser: `chromium ${userAgent}`, pg: "8.16.3", labRun: lab.id, labSubnet: lab.subnet, server: options.server, relayEndpoint: `http://127.0.0.1:${relayPort}/`, webtransportPort } };
+  return { verdicts, runs, environment: { guestSha256: asset.core.sha256, guestBytes: asset.core.bytes, browser: `chromium ${userAgent}`, pg: "8.16.3", pgLogLevel: lab.pgLogLevel, labRun: lab.id, labSubnet: lab.subnet, server: options.server, relayEndpoint: `http://127.0.0.1:${relayPort}/`, webtransportPort } };
 }
 
-async function main(argv: readonly string[]): Promise<number> {
+/** Resolves when the run is interrupted or exceeds its deadline; the signal stops new work. */
+function interruption(controller: AbortController): { done: Promise<never>; dispose(): void } {
+  const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(name => [name, () => controller.abort(new Error(`interrupted by ${name}`))] as const);
+  for (const [name, handler] of handlers) process.once(name, handler);
+  const timer = setTimeout(() => controller.abort(new Error(`command exceeded ${COMMAND_DEADLINE_MS} ms`)), COMMAND_DEADLINE_MS);
+  timer.unref();
+  const done = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+  });
+  done.catch(() => {});
+  return { done, dispose() { clearTimeout(timer); for (const [name, handler] of handlers) process.removeListener(name, handler); } };
+}
+
+export async function main(argv: readonly string[], dependencies: Dependencies = { startLab }, controller = new AbortController()): Promise<number> {
   const options = parseArguments(argv);
   await mkdir(options.output, { recursive: true });
-  const owner = new Owner();
-  const secrets: string[] = [];
-  const shutdown: { result?: Record<string, unknown> } = {};
+  const state: Run = { options, owner: new Owner(), secrets: new RunSecrets(), signal: controller.signal, dependencies };
   const started = Date.now();
-  const abort = new Promise<never>((_, reject) => {
-    const stop = (reason: string) => reject(new Error(reason));
-    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => stop(`interrupted by ${signal}`));
-    setTimeout(() => stop(`command exceeded ${COMMAND_DEADLINE_MS} ms`), COMMAND_DEADLINE_MS).unref();
-  });
+  const interrupted = interruption(controller);
   let result: Awaited<ReturnType<typeof matrix>> | undefined, failure: string | null = null;
   try {
-    result = await Promise.race([matrix(options, owner, secrets, shutdown), abort]);
+    result = await Promise.race([matrix(state), interrupted.done]);
   } catch (error) {
     failure = error instanceof Error ? error.stack ?? error.message : String(error);
   }
-  const cleanupProblems = await owner.close();
-  const redact = redactor(secrets);
-  const verdicts = result?.verdicts ?? [];
+  if (!controller.signal.aborted) controller.abort(new Error("run finished"));
+  const cleanupProblems = await state.owner.close();
+  interrupted.dispose();
+  const redact = (text: string) => state.secrets.redact(text);
+  const shutdown = state.server?.shutdown() ?? null;
+  const verdicts = (result?.verdicts ?? []).concat(result ? evaluateShutdown(shutdown) : []);
   const failed = verdicts.filter(verdict => !verdict.pass);
   const pass = !failure && !cleanupProblems.length && verdicts.length > 0 && !failed.length;
-  const record = { pass, startedAt: new Date(started).toISOString(), seconds: Math.round((Date.now() - started) / 1000), carriers: options.carriers, failure, cleanupProblems, serverShutdown: shutdown.result ?? null,
+  const record = { pass, startedAt: new Date(started).toISOString(), seconds: Math.round((Date.now() - started) / 1000), carriers: options.carriers, failure, cleanupProblems, serverShutdown: shutdown,
     environment: result?.environment ?? null, verdicts, runs: result?.runs ?? [] };
   await writeFile(join(options.output, "result.json"), `${redact(JSON.stringify(record, null, 2))}\n`);
   await writeFile(join(options.output, "summary.md"), `${redact(summary(verdicts, options.carriers))}\n`);
-  const server = await readFile(join(options.output, "server.log"), "utf8").catch(() => "");
-  if (server) await writeFile(join(options.output, "server.log"), redact(server));
+  if (state.server) await writeFile(join(options.output, "server.log"), redact(state.server.log()));
   process.stderr.write(`${pass ? "PASS" : "FAIL"}: ${verdicts.length - failed.length}/${verdicts.length} rows pass in ${record.seconds} s; ${join(options.output, "result.json")}\n`);
   for (const verdict of failed) process.stderr.write(`  ${verdict.carrier} ${verdict.row}: ${redact(verdict.reason ?? "")}\n`);
   if (failure) process.stderr.write(`${redact(failure)}\n`);

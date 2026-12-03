@@ -26,17 +26,21 @@ bun /work/heavy-runner/current/run.js --host local --class browser relay-bw-matr
 
 For the native server, pass its binary instead: `-- /abs/waffle-relay serve --config '{config}'`.
 `--carriers websocket` or `--carriers webtransport` runs one carrier. The command exits 0 only
-when every row passed on every carrier and the teardown checks held. It writes `result.json`
-(every verdict with its guest row, target evidence summary and run metadata), `summary.md` (the
-table) and `server.log`. Secrets are redacted from all three.
+when every row passed on every carrier, the server stopped cleanly and the teardown checks held.
+It writes `result.json` (every verdict with its guest row, target evidence summary and run
+metadata), `summary.md` (the table) and `server.log`. The PostgreSQL password, token secret and
+token are registered for redaction when they are generated, the server's output is redacted as it
+arrives, and nothing is written before redaction. The password reaches PostgreSQL through a
+mounted file, never a command line.
 
 The TypeScript server runs from an npm install of `@waffle-os/relay` with
 `@fails-components/webtransport` and `@fails-components/webtransport-transport-http3-quiche`
 1.6.11 beside it, under Node.
 
 This is a PC command, not a CI job. It needs Docker, a built guest and a server build, and it
-qualifies a server rather than a bun-wasm change. `scripts/relay-guest-matrix.test.ts` checks the
-verdict rules in CI (`checks/web-relay-guest-matrix.json`).
+qualifies a server rather than a bun-wasm change. CI runs the verdict rules
+(`scripts/relay-guest-matrix.test.ts`) and the lab, interruption, redaction and server-shutdown
+rules against a fake Docker and a stub server (`scripts/relay-guest-lab.test.ts`).
 
 ## Lab
 
@@ -45,13 +49,14 @@ The driver starts a disposable Docker lab on the first free /24 in 172.31.200.0 
 
 | Address | Container | Role |
 | --- | --- | --- |
-| .10 | `relay-bw-<run>-pg` | PostgreSQL 17.2 with TLS, logging connections and disconnections |
+| .10 | `relay-bw-<run>-pg` | PostgreSQL 17.2 with TLS, PGDATA on tmpfs, logging connections, disconnections and `debug1` |
 | .20 | `relay-bw-<run>-canary` | Denied destination: logs any accepted connection on 443 and 5432 |
 | .30 | `relay-bw-<run>-fixture` | HTTP 80, HTTPS 443, HTTPS 8443 with a certificate for another name, sink 9, silent 13, control 16 |
 
-Every container and the network carry the label `dev.bun-wasm.relay-matrix.run=<run>`.
-Teardown removes a resource only when its label matches the run, then checks that nothing with
-that label is left. The certificates, PostgreSQL password and token secret are generated per run
+Every container and the network carry the label `dev.bun-wasm.relay-matrix.run=<run>`. Once the
+run is interrupted or finishing, no new Docker create starts. Teardown first waits for creates
+already in flight, then removes the containers (with their anonymous volumes), network and volumes
+that carry the run's label, and checks that no container, network or volume of the run is left. The certificates, PostgreSQL password and token secret are generated per run
 in the run's scratch directory, which is removed at the end.
 
 The server listens on loopback and reaches the lab by address through `connect` overrides. The
@@ -69,12 +74,13 @@ command has a 40-minute cap.
 | `pg-tls` | `pg_stat_ssl` reports TLSv1.3 for the session |
 | `pg-200k` | 200,000 rows arrive and their ordered digest matches |
 | `pg-error-then-query` | `SELECT 1/0` fails with `22012`, then the same connection answers 42 |
-| `pg-end` | `client.end()` resolves, and the server logged the TLS session and its disconnection for that backend with no EOF or reset line |
+| `pg-end` | `client.end()` resolves, PostgreSQL logs at `debug1` (where a close without Terminate logs `unexpected EOF on client connection`), and the server logged the TLS session and its disconnection for that backend with no EOF or reset line |
+| `pg-no-terminate-control` | a session that closes TLS without Terminate is recorded by the server as an unexpected EOF, so `pg-end` can fail |
 | `pg-missing-ca` | the connection fails with an untrusted-issuer code |
 | `pg-wrong-password` | `28P01`, and the server logged the failed authentication |
 | `pg-denied` | `EACCES` for the canary's address, and the canary accepted nothing |
-| `http-1MB`, `https-5MB`, `https-64MiB` | byte count and the offset-sensitive digest match, and the target served the request |
-| `https-redirect` | 302, then 200 from a second connection with a different source port at the target |
+| `http-1MB`, `https-5MB`, `https-64MiB` | byte count and the offset-sensitive digest match, and the target logged the request with its seed |
+| `https-redirect` | 302, then 200; the target logged both requests with the seed and two different, present source ports |
 | `https-upload-3MiB` | the target's length and digest match the body sent |
 | `https-cert-mismatch` | `ERR_TLS_CERT_ALTNAME_INVALID` |
 | `https-refused` | `ECONNREFUSED` |
@@ -82,9 +88,10 @@ command has a 40-minute cap.
 | `https-denied` | `EACCES`, and the canary accepted nothing |
 | `idle-timeout` | the guest's 3 s timeout fires on an open, silent connection, and the target sees the guest's teardown |
 | `cancel-then-download` | a 50 MB download is destroyed after 1 MB without an error, then a new 1 MB download matches |
-| `https-8-concurrent` | 8 parallel downloads with distinct seeds all match |
+| `https-8-concurrent` | 8 parallel downloads with distinct seeds all match, each with its own target request |
 | `upload-8MiB-end-1` to `-5` | `socket.end(body)` closes cleanly and the target logged EOF with exactly 8 MiB and this trial's digest |
 | `pg-run`, `net-run` | the guest exited 0, reported every row once and reported done |
 | `pg-carrier`, `net-carrier` | every opened stream used the forced carrier, and at least the expected number opened |
 | `cleanup-fixture`, `cleanup-pg` | after both workloads, the fixture has no open connection and PostgreSQL has no client session |
 | `denied-canary` | the canary accepted nothing during the whole run |
+| `server-shutdown` | the server was still running at the end, exited 0 within 15 s of SIGTERM, and released its TCP and WebTransport UDP ports. A forced kill still cleans up but fails |

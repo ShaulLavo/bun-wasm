@@ -1,24 +1,55 @@
 // Disposable docker lab for the relay guest matrix: PostgreSQL 17 with TLS, the target fixture and
 // the denied-destination canary on one private /24. Every resource is named relay-bw-<run>-* and
-// labelled with the run id; teardown removes only resources whose label matches this run.
+// labelled with the run id. Teardown waits for creates already in flight, then removes the run's
+// containers (with their anonymous volumes), network and labelled volumes, and verifies all are gone.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { RunSecrets } from "../../../tests/servers/tls.ts";
 
 const run = promisify(execFile);
-const LABEL = "dev.bun-wasm.relay-matrix.run";
+const LAB_LABEL = "dev.bun-wasm.relay-matrix.run";
 const POSTGRES = "postgres:17.2-alpine3.21@sha256:7e5df973a74872482e320dcbdeb055e178d6f42de0558b083892c50cda833c96";
 const DEBIAN = "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e";
 /** Candidate third octets in 172.31.0.0/16; 251 belongs to the earlier relay-qual lab. */
 const OCTETS = Array.from({ length: 50 }, (_, index) => 200 + index);
+const CREATE_MS = 600_000;
 
 interface LabAddresses {
   readonly pg: string;
   readonly canary: string;
   readonly fixture: string;
+}
+
+type Role = "pg" | "fixture" | "canary";
+
+export interface DockerResult {
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** Runs one docker command. Its error names the subcommand and stderr tail, never the full argv. */
+export type DockerCommand = (args: readonly string[], timeoutMs: number) => Promise<DockerResult>;
+
+const docker: DockerCommand = async (args, timeoutMs) => {
+  try {
+    return await run("docker", args.slice(), { timeout: timeoutMs, maxBuffer: 64 << 20 });
+  } catch (error) {
+    const stderr = String(Reflect.get(Object(error), "stderr") ?? "").trim().slice(-600);
+    throw new Error(`docker ${args.slice(0, 2).join(" ")} failed (${String(Reflect.get(Object(error), "code") ?? "error")}): ${stderr}`);
+  }
+};
+
+export interface LabOptions {
+  readonly dir: string;
+  readonly bun: string;
+  readonly matrixDir: string;
+  readonly secrets: RunSecrets;
+  readonly signal: AbortSignal;
+  readonly docker?: DockerCommand;
 }
 
 export interface Lab {
@@ -27,6 +58,7 @@ export interface Lab {
   readonly addresses: LabAddresses;
   readonly caPath: string;
   readonly pgPassword: string;
+  readonly pgLogLevel: string | null;
   readonly tokenSecretPath: string;
   readonly tokenSecret: string;
   /** Log lines of one lab container, optionally only those written at or after `since` (RFC 3339). */
@@ -34,13 +66,6 @@ export interface Lab {
   fixtureOpen(): Promise<number | null>;
   pgSessions(): Promise<number | null>;
   close(): Promise<string[]>;
-}
-
-type Role = "pg" | "fixture" | "canary";
-
-async function docker(args: readonly string[], timeout = 120_000): Promise<string> {
-  const { stdout } = await run("docker", args.slice(), { timeout, maxBuffer: 64 << 20 });
-  return stdout.trim();
 }
 
 async function openssl(args: readonly string[]): Promise<void> {
@@ -64,26 +89,18 @@ function overlaps(left: string, right: string): boolean {
   return ((a.base & mask) >>> 0) === ((b.base & mask) >>> 0);
 }
 
-async function usedSubnets(): Promise<string[]> {
-  const networks = (await docker(["network", "ls", "-q"])).split("\n").filter(Boolean);
-  const docked = networks.length ? await docker(["network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"].concat(networks)) : "";
+function lines(text: string): string[] {
+  return text.split("\n").map(line => line.trim()).filter(Boolean);
+}
+
+async function usedSubnets(command: DockerCommand): Promise<string[]> {
+  const networks = lines((await command(["network", "ls", "-q"], 60_000)).stdout);
+  const docked = networks.length ? (await command(["network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"].concat(networks), 60_000)).stdout : "";
   const { stdout: routes } = await run("ip", ["-4", "route", "show"], { timeout: 10_000 });
   const { stdout: addresses } = await run("ip", ["-4", "-o", "addr", "show"], { timeout: 10_000 });
   const routed = routes.split("\n").map(line => line.split(" ")[0] ?? "").filter(value => value.includes("/"));
   const assigned = Array.from(addresses.matchAll(/inet (\d+\.\d+\.\d+\.\d+\/\d+)/g), match => match[1] ?? "");
   return docked.split(/\s+/).filter(Boolean).concat(routed, assigned);
-}
-
-/** Creates the lab network on the first candidate /24 that overlaps no docker network, route or address. */
-async function createNetwork(name: string, id: string): Promise<string> {
-  const used = await usedSubnets();
-  for (const octet of OCTETS) {
-    const subnet = `172.31.${octet}.0/24`;
-    if (used.some(other => overlaps(subnet, other))) continue;
-    const created = await docker(["network", "create", "--subnet", subnet, "--gateway", `172.31.${octet}.1`, "--label", `${LABEL}=${id}`, name]).then(() => true, () => false);
-    if (created) return subnet;
-  }
-  throw new Error("No free /24 in 172.31.200.0-172.31.249.0 for the relay matrix lab");
 }
 
 async function certificates(dir: string): Promise<void> {
@@ -101,9 +118,10 @@ async function certificates(dir: string): Promise<void> {
   await chmod(key("ca"), 0o600);
 }
 
-async function until<T>(label: string, ms: number, probe: () => Promise<T | undefined>): Promise<T> {
+async function until<T>(label: string, ms: number, signal: AbortSignal, probe: () => Promise<T | undefined>): Promise<T> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
+    signal.throwIfAborted();
     const value = await probe().catch(() => undefined);
     if (value !== undefined) return value;
     await Bun.sleep(250);
@@ -111,78 +129,144 @@ async function until<T>(label: string, ms: number, probe: () => Promise<T | unde
   throw new Error(`${label} not ready within ${ms} ms`);
 }
 
-/** Removes one container or network only when its run label is ours. Returns a problem or undefined. */
-async function removeOwned(kind: "container" | "network", name: string, id: string): Promise<string | undefined> {
-  const format = kind === "container" ? `{{index .Config.Labels "${LABEL}"}}` : `{{index .Labels "${LABEL}"}}`;
-  const label = await docker([kind, "inspect", "-f", format, name], 30_000).catch(() => undefined);
-  if (label === undefined) return undefined;
-  if (label !== id) return `${kind} ${name} is not owned by run ${id}; left in place`;
-  const removed = await docker(kind === "container" ? ["rm", "-f", name] : ["network", "rm", name], 60_000).then(() => true, () => false);
-  return removed ? undefined : `${kind} ${name} could not be removed`;
+/**
+ * Owns one run's docker resources. Creates refuse to start once the run is aborted or closing;
+ * close waits for creates already in flight, so nothing it should remove can appear afterwards.
+ */
+class LabResources {
+  private readonly inflight = new Set<Promise<unknown>>();
+  private closing: Promise<string[]> | undefined;
+  private readonly filter: string;
+  constructor(private readonly command: DockerCommand, readonly id: string, private readonly signal: AbortSignal) {
+    this.filter = `label=${LAB_LABEL}=${id}`;
+  }
+  async create(args: readonly string[]): Promise<DockerResult> {
+    if (this.closing) throw new Error("lab is closing");
+    this.signal.throwIfAborted();
+    const pending = this.command(args, CREATE_MS);
+    this.inflight.add(pending);
+    try { return await pending; } finally { this.inflight.delete(pending); }
+  }
+  closingOrAborted(): boolean {
+    return Boolean(this.closing) || this.signal.aborted;
+  }
+  close(): Promise<string[]> {
+    this.closing ??= this.sweep();
+    return this.closing;
+  }
+  private async list(args: readonly string[], problems: string[]): Promise<string[]> {
+    return this.command(args.concat(["--filter", this.filter]), 60_000).then(result => lines(result.stdout), (error: unknown) => {
+      problems.push(`could not list ${args.slice(0, 2).join(" ")}: ${String(error)}`);
+      return [];
+    });
+  }
+  private async attempt(problems: string[], label: string, args: readonly string[]): Promise<void> {
+    await this.command(args, 120_000).catch((error: unknown) => { problems.push(`${label}: ${String(error)}`); });
+  }
+  private async sweep(): Promise<string[]> {
+    await Promise.allSettled(Array.from(this.inflight));
+    const problems: string[] = [];
+    const containers = await this.list(["ps", "-a", "-q"], problems);
+    const volumes = new Set<string>();
+    for (const container of containers) {
+      const mounts = await this.command(["inspect", "-f", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}", container], 30_000).then(result => result.stdout, () => "");
+      for (const volume of mounts.split(/\s+/).filter(Boolean)) volumes.add(volume);
+    }
+    if (containers.length) await this.attempt(problems, "remove containers", ["rm", "-f", "-v"].concat(containers));
+    const networks = await this.list(["network", "ls", "-q"], problems);
+    if (networks.length) await this.attempt(problems, "remove network", ["network", "rm"].concat(networks));
+    for (const volume of await this.list(["volume", "ls", "-q"], problems)) volumes.add(volume);
+    await this.removeVolumes(Array.from(volumes), problems);
+    return problems.concat(await this.verify(Array.from(volumes)));
+  }
+  private async removeVolumes(volumes: readonly string[], problems: string[]): Promise<void> {
+    for (const volume of volumes) {
+      const exists = await this.command(["volume", "inspect", volume], 30_000).then(() => true, () => false);
+      if (exists) await this.attempt(problems, `remove volume ${volume}`, ["volume", "rm", volume]);
+    }
+  }
+  private async verify(volumes: readonly string[]): Promise<string[]> {
+    const problems: string[] = [];
+    for (const kind of [["ps", "-a", "-q"], ["network", "ls", "-q"], ["volume", "ls", "-q"]]) {
+      const left = await this.list(kind, problems);
+      if (left.length) problems.push(`${kind[0] === "ps" ? "containers" : `${kind[0]}s`} left for run ${this.id}: ${left.join(" ")}`);
+    }
+    for (const volume of volumes) {
+      const exists = await this.command(["volume", "inspect", volume], 30_000).then(() => true, () => false);
+      if (exists) problems.push(`volume ${volume} of run ${this.id} still exists`);
+    }
+    return problems;
+  }
 }
 
-export async function startLab(dir: string, bun: string, matrixDir: string, owner: { add(close: () => Promise<void>): void }): Promise<Lab> {
-  const id = randomBytes(4).toString("hex");
-  const prefix = `relay-bw-${id}`;
+/** Creates the lab network on the first candidate /24 that overlaps no docker network, route or address. */
+async function createNetwork(resources: LabResources, command: DockerCommand, name: string): Promise<string> {
+  const used = await usedSubnets(command);
+  for (const octet of OCTETS) {
+    const subnet = `172.31.${octet}.0/24`;
+    if (used.some(other => overlaps(subnet, other))) continue;
+    const created = await resources.create(["network", "create", "--subnet", subnet, "--gateway", `172.31.${octet}.1`, "--label", `${LAB_LABEL}=${resources.id}`, name]).then(() => true, (error: unknown) => {
+      if (resources.closingOrAborted()) throw error;
+      return false;
+    });
+    if (created) return subnet;
+  }
+  throw new Error("No free /24 in 172.31.200.0-172.31.249.0 for the relay matrix lab");
+}
+
+const PG_SCRIPT = "install -o postgres -m 600 /certs/db.key /tmp/db.key && install -o postgres -m 644 /certs/db.crt /tmp/db.crt && " +
+  "install -o postgres -m 600 /secrets/pg-password /tmp/pg-password && " +
+  "exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/db.crt -c ssl_key_file=/tmp/db.key -c hba_file=/etc/pg_hba.conf " +
+  // debug1 records "unexpected EOF on client connection" when a client closes without Terminate.
+  "-c log_connections=on -c log_disconnections=on -c log_min_messages=debug1 -c 'log_line_prefix=%m [%p] '";
+
+export async function startLab(options: LabOptions, owner: { add(close: () => Promise<void>): void }): Promise<Lab> {
+  const command = options.docker ?? docker;
+  const resources = new LabResources(command, randomBytes(4).toString("hex"), options.signal);
+  owner.add(async () => { const problems = await resources.close(); if (problems.length) throw new Error(problems.join("; ")); });
+  const { dir, secrets } = options;
+  const pgPassword = randomBytes(18).toString("hex");
+  const tokenSecret = randomBytes(32).toString("hex");
+  secrets.add(pgPassword);
+  secrets.add(tokenSecret);
+  const prefix = `relay-bw-${resources.id}`;
   const names: Record<Role, string> = { pg: `${prefix}-pg`, fixture: `${prefix}-fixture`, canary: `${prefix}-canary` };
   const network = `${prefix}-net`;
-  const created: string[] = [];
-  let closed: Promise<string[]> | undefined;
-  const close = () => {
-    closed ??= (async () => {
-      const problems: string[] = [];
-      for (const name of created.toReversed()) {
-        const problem = await removeOwned("container", name, id);
-        if (problem) problems.push(problem);
-      }
-      const networkProblem = await removeOwned("network", network, id);
-      if (networkProblem) problems.push(networkProblem);
-      const left = await docker(["ps", "-a", "-q", "--filter", `label=${LABEL}=${id}`]).catch(() => "unknown");
-      if (left) problems.push(`containers left for run ${id}: ${left}`);
-      const leftNetwork = await docker(["network", "ls", "-q", "--filter", `label=${LABEL}=${id}`]).catch(() => "unknown");
-      if (leftNetwork) problems.push(`network left for run ${id}: ${leftNetwork}`);
-      return problems;
-    })();
-    return closed;
-  };
-  owner.add(async () => { const problems = await close(); if (problems.length) throw new Error(problems.join("; ")); });
 
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await certificates(dir);
-  const pgPassword = randomBytes(18).toString("hex");
-  const tokenSecret = randomBytes(32).toString("hex");
   const tokenSecretPath = join(dir, "token-secret");
   await writeFile(tokenSecretPath, `${tokenSecret}\n`, { mode: 0o600 });
+  await writeFile(join(dir, "pg-password"), pgPassword, { mode: 0o600 });
   await writeFile(join(dir, "pg_hba.conf"), "local all all trust\nhostssl all all 0.0.0.0/0 scram-sha-256\nhost all all 0.0.0.0/0 reject\n", { mode: 0o644 });
 
-  const subnet = await createNetwork(network, id);
+  const subnet = await createNetwork(resources, command, network);
   const base = subnet.slice(0, subnet.lastIndexOf(".") + 1);
   const addresses: LabAddresses = { pg: `${base}10`, canary: `${base}20`, fixture: `${base}30` };
-  const container = async (role: Role, args: readonly string[]) => {
-    created.push(names[role]);
-    await docker(["run", "-d", "--name", names[role], "--label", `${LABEL}=${id}`, "--network", network, "--ip", addresses[role]].concat(args), 600_000);
-  };
-  await container("pg", ["-e", `POSTGRES_PASSWORD=${pgPassword}`, "-e", "POSTGRES_USER=waffle", "-e", "POSTGRES_DB=waffle",
-    "-v", `${join(dir, "certs")}:/certs:ro`, "-v", `${join(dir, "pg_hba.conf")}:/etc/pg_hba.conf:ro`, "--entrypoint", "sh", POSTGRES, "-c",
-    "install -o postgres -m 600 /certs/db.key /tmp/db.key && install -o postgres -m 644 /certs/db.crt /tmp/db.crt && " +
-    "exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/db.crt -c ssl_key_file=/tmp/db.key -c hba_file=/etc/pg_hba.conf " +
-    "-c log_connections=on -c log_disconnections=on -c 'log_line_prefix=%m [%p] '"]);
-  const bunMount = ["-v", `${bun}:/usr/local/bin/bun:ro`, "-v", `${matrixDir}:/matrix:ro`];
+  const container = (role: Role, args: readonly string[]) =>
+    resources.create(["run", "-d", "--name", names[role], "--label", `${LAB_LABEL}=${resources.id}`, "--network", network, "--ip", addresses[role]].concat(args));
+  // PGDATA on tmpfs: the image's VOLUME would otherwise leave an anonymous volume behind.
+  await container("pg", ["-e", "POSTGRES_PASSWORD_FILE=/tmp/pg-password", "-e", "POSTGRES_USER=waffle", "-e", "POSTGRES_DB=waffle",
+    "--tmpfs", "/var/lib/postgresql/data", "-v", `${join(dir, "certs")}:/certs:ro`, "-v", `${join(dir, "pg-password")}:/secrets/pg-password:ro`,
+    "-v", `${join(dir, "pg_hba.conf")}:/etc/pg_hba.conf:ro`, "--entrypoint", "sh", POSTGRES, "-c", PG_SCRIPT]);
+  const bunMount = ["-v", `${options.bun}:/usr/local/bin/bun:ro`, "-v", `${options.matrixDir}:/matrix:ro`];
   await container("canary", bunMount.concat([DEBIAN, "bun", "/matrix/canary.ts"]));
   await container("fixture", bunMount.concat(["-v", `${join(dir, "certs")}:/certs:ro`, DEBIAN, "bun", "/matrix/fixture-server.ts"]));
 
   const logs = async (role: Role, since?: string) => {
     const window = since ? ["--since", since] : [];
-    const { stdout, stderr } = await run("docker", ["logs"].concat(window, [names[role]]), { timeout: 30_000, maxBuffer: 64 << 20 });
-    return stdout.split("\n").concat(stderr.split("\n")).filter(Boolean);
+    const { stdout, stderr } = await command(["logs"].concat(window, [names[role]]), 30_000);
+    return lines(stdout).concat(lines(stderr));
   };
-  const ready = (role: Role, text: string) => until(`${names[role]}`, 120_000, async () => (await logs(role)).some(line => line.includes(text)) || undefined);
-  await ready("canary", '"event":"listening"');
-  await ready("fixture", '"event":"listening"');
-  await until(names.pg, 180_000, async () => await docker(["exec", names.pg, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "waffle"], 15_000).then(() => true, () => undefined));
+  const psql = async (sql: string) => (await command(["exec", names.pg, "psql", "-U", "waffle", "-d", "waffle", "-tAc", sql], 30_000)).stdout.trim();
+  const ready = (role: Role) => until(names[role], 120_000, options.signal, async () => (await logs(role)).some(line => line.includes('"event":"listening"')) || undefined);
+  await ready("canary");
+  await ready("fixture");
+  await until(names.pg, 180_000, options.signal, async () => await command(["exec", names.pg, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "waffle"], 15_000).then(() => true, () => undefined));
+  const pgLogLevel = await psql("SHOW log_min_messages").catch(() => null);
 
   return {
-    id, subnet, addresses, pgPassword, tokenSecret, tokenSecretPath, caPath: join(dir, "certs", "ca.crt"), logs, close,
+    id: resources.id, subnet, addresses, pgPassword, pgLogLevel, tokenSecret, tokenSecretPath, caPath: join(dir, "certs", "ca.crt"), logs, close: () => resources.close(),
     fixtureOpen: () => new Promise(resolve => {
       let text = "";
       const socket = createConnection({ host: addresses.fixture, port: 16 });
@@ -195,8 +279,7 @@ export async function startLab(dir: string, bun: string, matrixDir: string, owne
       });
     }),
     pgSessions: async () => {
-      const count = await docker(["exec", names.pg, "psql", "-U", "waffle", "-d", "waffle", "-tAc",
-        "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()"], 30_000).catch(() => "");
+      const count = await psql("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()").catch(() => "");
       return /^\d+$/.test(count) ? Number(count) : null;
     },
   };

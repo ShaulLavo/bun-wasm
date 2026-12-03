@@ -60,6 +60,24 @@ async function session(client: { query(text: string): Promise<{ rows: Record<str
   }
 }
 
+/** Control: close TLS without sending Terminate. The server must record it, proving pg-end's evidence can fail. */
+async function noTerminateControl(): Promise<void> {
+  const row = "pg-no-terminate-control";
+  const client = new Client({ ...base, ...verified });
+  client.on("error", () => {});
+  try {
+    await bounded("control connect", 30_000, client.connect());
+    const result: { rows: { pid?: unknown }[] } = await bounded("control pid", 30_000, client.query("SELECT pg_backend_pid() AS pid"));
+    const stream: { end(): void; once(event: string, listener: () => void): void } = client.connection.stream;
+    const closed = new Promise<void>(resolve => stream.once("close", resolve));
+    stream.end();
+    await bounded("control close", 15_000, closed);
+    out({ row, pid: result.rows[0]?.pid ?? null, closedWithoutTerminate: true });
+  } catch (error) {
+    out({ row, closedWithoutTerminate: false, error: failure(error) });
+  }
+}
+
 async function rejected(row: string, options: Record<string, unknown>): Promise<void> {
   const client = new Client({ ...base, ...options });
   const started = performance.now();
@@ -75,6 +93,7 @@ async function rejected(row: string, options: Record<string, unknown>): Promise<
 
 process.on("uncaughtException", error => out({ row: "uncaught", error: failure(error) }));
 await verifiedSession();
+await noTerminateControl();
 await rejected("pg-missing-ca", { ssl: true });
 await rejected("pg-wrong-password", { ...verified, password: "matrix-wrong-password" });
 await rejected("pg-denied", { host: process.env.MATRIX_DENIED_HOST, ssl: false, connectionTimeoutMillis: 10_000 });

@@ -25,6 +25,8 @@ export interface Evidence {
   readonly fixture: readonly Row[];
   /** PostgreSQL log lines written while this run was active. */
   readonly pgLog: readonly string[];
+  /** PostgreSQL's `log_min_messages`; a missing Terminate is only logged at debug1 or below. */
+  readonly pgLogLevel: string | null;
   /** Connections the denied-destination canary accepted while this run was active. */
   readonly canaryAccepts: number;
 }
@@ -35,8 +37,19 @@ export interface Cleanup {
   readonly canaryAccepts: number;
 }
 
+/** How the server under test stopped when the driver sent SIGTERM. */
+export interface Shutdown {
+  /** The server was still running when the matrix finished and stopped it. */
+  readonly runningAtStop: boolean;
+  readonly exitedWithinGrace: boolean;
+  readonly code: number | null;
+  readonly signal: string | null;
+  readonly tcpReleased: boolean;
+  readonly udpReleased: boolean;
+}
+
 export interface Verdict {
-  readonly carrier: Carrier;
+  readonly carrier: Carrier | "server";
   readonly row: string;
   readonly pass: boolean;
   readonly reason: string | null;
@@ -47,8 +60,10 @@ const UNTRUSTED_ISSUER = ["UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "UNABLE_TO_VERIFY
 const PG_UNCLEAN = /could not receive data from client|unexpected EOF on client connection|connection reset by peer|could not send data to client/i;
 const MIB = 1 << 20;
 export const SINK_TRIALS = 5;
-/** Streams that must open on the forced carrier: PostgreSQL verified, missing CA and wrong password. */
-const MIN_STREAMS: Record<Workload, number> = { pg: 3, net: 23 };
+/** Streams that must open on the forced carrier: PostgreSQL verified, no-Terminate control, missing CA and wrong password. */
+const MIN_STREAMS: Record<Workload, number> = { pg: 4, net: 23 };
+const DEBUG_LEVELS = ["debug1", "debug2", "debug3", "debug4", "debug5"];
+const SHA256 = /^[0-9a-f]{64}$/;
 
 type Check = (row: Row, evidence: Evidence) => string | undefined;
 
@@ -84,8 +99,9 @@ function denied(row: Row, evidence: Evidence): string | undefined {
   return evidence.canaryAccepts === 0 ? undefined : `denied destination accepted ${evidence.canaryAccepts} connection(s)`;
 }
 
-function served(evidence: Evidence, port: number, path: string): boolean {
-  return evidence.fixture.some(event => event.event === "http" && event.port === port && event.path === path);
+/** The index of the target's request event for this port, path and seed, or -1. */
+function served(evidence: Evidence, port: number, path: string, seed: unknown, after = -1): number {
+  return evidence.fixture.findIndex((event, index) => index > after && event.event === "http" && event.port === port && event.path === path && event.seed === seed);
 }
 
 function download(size: number, port: number): Check {
@@ -93,7 +109,7 @@ function download(size: number, port: number): Check {
     if (row.status !== 200) return `status ${String(row.status)}`;
     if (row.length !== size) return `received ${String(row.length)} of ${size} bytes`;
     if (typeof row.seed !== "number" || row.sha256 !== payloadDigest(size, row.seed)) return "digest mismatch";
-    return served(evidence, port, `/bytes/${size}`) ? undefined : "target never served the request";
+    return served(evidence, port, `/bytes/${size}`, row.seed) >= 0 ? undefined : `target never served this request (port ${port}, /bytes/${size}, seed ${row.seed})`;
   };
 }
 
@@ -101,16 +117,18 @@ function redirect(row: Row, evidence: Evidence): string | undefined {
   if (row.first !== 302) return `first status ${String(row.first)}`;
   if (row.location !== `https://fixture.internal.test/bytes/1000?seed=${String(row.seed)}`) return `unexpected location ${String(row.location)}`;
   if (row.status !== 200 || row.length !== 1000 || typeof row.seed !== "number" || row.sha256 !== payloadDigest(1000, row.seed)) return "redirected download incomplete or corrupt";
-  const first = evidence.fixture.findIndex(event => event.event === "http" && event.path === "/redirect");
-  const second = evidence.fixture.findIndex((event, index) => index > first && event.event === "http" && event.port === 443 && event.path === "/bytes/1000");
+  const first = served(evidence, 443, "/redirect", row.seed);
+  const second = served(evidence, 443, "/bytes/1000", row.seed, first);
   if (first < 0 || second < 0) return "target did not log both requests";
   const ports = [evidence.fixture[first]?.remotePort, evidence.fixture[second]?.remotePort];
+  if (!ports.every(port => typeof port === "number" && port > 0)) return "target did not log the source port of both requests";
   return ports[0] !== ports[1] ? undefined : "redirect reused the first connection";
 }
 
 function upload(row: Row, evidence: Evidence): string | undefined {
   const sent = field(row, "sent.sha256"), length = field(row, "sent.length");
   if (row.status !== 200 || length !== 3 * MIB) return `status ${String(row.status)}, sent ${String(length)}`;
+  if (typeof sent !== "string" || !SHA256.test(sent)) return "the sent body has no sha256";
   if (field(row, "echoed.sha256") !== sent || field(row, "echoed.length") !== length) return "target digest differs from the sent body";
   return evidence.fixture.some(event => event.event === "upload" && event.sha256 === sent && event.length === length) ? undefined : "target never logged the upload";
 }
@@ -157,13 +175,29 @@ function pgTls(row: Row): string | undefined {
   return typeof row.pid === "number" ? undefined : "missing backend pid";
 }
 
+function pgLevel(evidence: Evidence): string | undefined {
+  return DEBUG_LEVELS.includes(evidence.pgLogLevel ?? "") ? undefined : `PostgreSQL logs at ${String(evidence.pgLogLevel)}, which does not record a missing Terminate`;
+}
+
+/** A clean end is a Terminate: at debug1, a TLS close without one logs "unexpected EOF on client connection". */
 function pgEnd(row: Row, evidence: Evidence): string | undefined {
   if (row.ended !== true || typeof row.pid !== "number") return "client.end() did not resolve";
+  const level = pgLevel(evidence);
+  if (level) return level;
   const lines = evidence.pgLog.filter(line => line.includes(`[${row.pid}]`));
   if (!lines.some(line => line.includes("connection authorized") && line.includes("SSL enabled"))) return "server never logged the TLS session";
   if (!lines.some(line => line.includes("disconnection: session time"))) return "server never logged the disconnection";
   const unclean = lines.find(line => PG_UNCLEAN.test(line));
   return unclean ? `server logged an unclean end: ${unclean}` : undefined;
+}
+
+/** Proves the server-side evidence works: a TLS close without Terminate must be recorded. */
+function noTerminateControl(row: Row, evidence: Evidence): string | undefined {
+  if (row.closedWithoutTerminate !== true || typeof row.pid !== "number") return "the guest did not close TLS without Terminate";
+  const level = pgLevel(evidence);
+  if (level) return level;
+  const lines = evidence.pgLog.filter(line => line.includes(`[${row.pid}]`));
+  return lines.some(line => PG_UNCLEAN.test(line)) ? undefined : "server did not record the missing Terminate";
 }
 
 function wrongPassword(row: Row, evidence: Evidence): string | undefined {
@@ -177,6 +211,7 @@ const PG_CHECKS: Record<string, Check> = {
   "pg-200k": row => row.rows === 200_000 && row.sha256 === pg200kDigest() ? undefined : `rows ${String(row.rows)}, digest ${row.sha256 === pg200kDigest() ? "matches" : "differs"}`,
   "pg-error-then-query": row => errorCode(row) === "22012" && row.answer === 42 ? undefined : `error ${String(errorCode(row))}, then ${String(row.answer)}`,
   "pg-end": pgEnd,
+  "pg-no-terminate-control": noTerminateControl,
   "pg-missing-ca": expectCode(UNTRUSTED_ISSUER),
   "pg-wrong-password": wrongPassword,
   "pg-denied": denied,
@@ -218,7 +253,7 @@ function carrierVerdict(run: GuestRun): string | undefined {
   return run.carriers.length >= minimum ? undefined : `${run.carriers.length} streams reported a carrier, expected at least ${minimum}`;
 }
 
-function verdict(carrier: Carrier, row: string, reason: string | undefined, observed: Row | null): Verdict {
+function verdict(carrier: Carrier | "server", row: string, reason: string | undefined, observed: Row | null): Verdict {
   return { carrier, row, pass: reason === undefined, reason: reason ?? null, observed };
 }
 
@@ -238,6 +273,21 @@ export function evaluate(run: GuestRun, evidence: Evidence): Verdict[] {
 }
 
 /** After both workloads on one carrier: nothing left open at the targets, and no denied accept. */
+/** The server must stop on SIGTERM with exit 0 within its grace and release both listeners. */
+export function evaluateShutdown(shutdown: Shutdown | null): Verdict[] {
+  const reason = shutdownFailure(shutdown);
+  return [verdict("server", "server-shutdown", reason, shutdown ? { ...shutdown } : null)];
+}
+
+function shutdownFailure(shutdown: Shutdown | null): string | undefined {
+  if (!shutdown) return "no shutdown record";
+  if (!shutdown.runningAtStop) return "server exited before the matrix stopped it";
+  if (!shutdown.exitedWithinGrace) return "server did not exit within its SIGTERM grace and was killed";
+  if (shutdown.code !== 0 || shutdown.signal !== null) return `server exited with ${shutdown.signal ? `signal ${shutdown.signal}` : `code ${String(shutdown.code)}`} after SIGTERM`;
+  if (!shutdown.tcpReleased) return "relay TCP port still bound after shutdown";
+  return shutdown.udpReleased ? undefined : "WebTransport UDP port still bound after shutdown";
+}
+
 export function evaluateCleanup(carrier: Carrier, cleanup: Cleanup): Verdict[] {
   const observed = { ...cleanup };
   return [

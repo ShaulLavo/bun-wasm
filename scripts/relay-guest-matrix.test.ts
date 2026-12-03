@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { CHECKS, SINK_TRIALS, evaluate, evaluateCleanup, pg200kDigest, type Evidence, type GuestRun, type Row } from "../web/tests/relay-matrix/matrix.ts";
+import { CHECKS, SINK_TRIALS, evaluate, evaluateCleanup, evaluateShutdown, pg200kDigest, type Evidence, type GuestRun, type Row } from "../web/tests/relay-matrix/matrix.ts";
 import { payload, payloadDigest } from "../web/tests/relay-matrix/payload.ts";
 import { parseArguments } from "../web/tests/relay-matrix/run.ts";
 
 const MIB = 1 << 20;
 const pid = 4242;
+const controlPid = 4244;
+const UP = "c".repeat(64);
 const download = (size: number, seed: number) => ({ status: 200, seed, length: size, sha256: payloadDigest(size, seed) });
 const sinkDigest = (trial: number) => `${"ab".repeat(31)}${trial.toString(16).padStart(2, "0")}`;
 
@@ -14,6 +16,7 @@ function pgRows(): Row[] {
     { row: "pg-200k", rows: 200_000, sha256: pg200kDigest() },
     { row: "pg-error-then-query", error: { code: "22012" }, answer: 42 },
     { row: "pg-end", ended: true, pid },
+    { row: "pg-no-terminate-control", pid: controlPid, closedWithoutTerminate: true },
     { row: "pg-missing-ca", connected: false, error: { code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY" } },
     { row: "pg-wrong-password", connected: false, error: { code: "28P01" } },
     { row: "pg-denied", connected: false, error: { code: "EACCES" } },
@@ -21,13 +24,15 @@ function pgRows(): Row[] {
   ];
 }
 
+const concurrentSeeds = Array.from({ length: 8 }, (_, index) => 10 + index);
+
 function netRows(): Row[] {
   const sinks: Row[] = Array.from({ length: SINK_TRIALS }, (_, index) => ({ row: `upload-8MiB-end-${index + 1}`, bytes: 8 * MIB, sha256: sinkDigest(index + 1), peerEnded: true, error: null }));
   const rows: Row[] = [
     { row: "http-1MB", ...download(1_000_000, 1) },
     { row: "https-5MB", ...download(5_000_000, 2) },
     { row: "https-redirect", first: 302, location: "https://fixture.internal.test/bytes/1000?seed=3", ...download(1000, 3) },
-    { row: "https-upload-3MiB", status: 200, sent: { length: 3 * MIB, sha256: "up" }, echoed: { length: 3 * MIB, sha256: "up" } },
+    { row: "https-upload-3MiB", status: 200, sent: { length: 3 * MIB, sha256: UP }, echoed: { length: 3 * MIB, sha256: UP } },
     { row: "https-cert-mismatch", error: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } },
     { row: "https-refused", error: { code: "ECONNREFUSED" } },
     { row: "https-dns-failure", error: { code: "ENOTFOUND" } },
@@ -35,36 +40,41 @@ function netRows(): Row[] {
     { row: "idle-timeout", connected: true, timedOut: true, bytes: 0, elapsedMs: 3010 },
     { row: "cancel-then-download", cancel: { received: 1_200_000, error: null }, after: download(1_000_000, 4) },
     { row: "https-64MiB", ...download(64 * MIB, 5) },
-    { row: "https-8-concurrent", downloads: Array.from({ length: 8 }, (_, index) => download(1_000_000, 10 + index)) },
+    { row: "https-8-concurrent", downloads: concurrentSeeds.map(seed => download(1_000_000, seed)) },
   ];
   return rows.concat(sinks, [{ row: "done" }]);
 }
 
+const http = (port: number, path: string, seed: number | null, remotePort = 50_000): Row => ({ event: "http", port, path, seed, remotePort });
+
 function evidence(): Evidence {
-  const http = (port: number, path: string, remotePort = 50_000): Row => ({ event: "http", port, path, remotePort });
   const sinks: Row[] = Array.from({ length: SINK_TRIALS }, (_, index) => ({ event: "sink-eof", bytes: 8 * MIB, sha256: sinkDigest(index + 1) }));
   const fixture: Row[] = [
-    http(80, "/bytes/1000000"), http(443, "/bytes/5000000"), http(443, "/redirect", 50_001), http(443, "/bytes/1000", 50_002),
-    { event: "upload", length: 3 * MIB, sha256: "up" }, http(443, "/bytes/1000000"), http(443, `/bytes/${64 * MIB}`),
+    http(80, "/bytes/1000000", 1), http(443, "/bytes/5000000", 2), http(443, "/redirect", 3, 50_001), http(443, "/bytes/1000", 3, 50_002),
+    { event: "upload", length: 3 * MIB, sha256: UP }, http(443, "/bytes/1000000", 4), http(443, `/bytes/${64 * MIB}`, 5),
     { event: "silent-accept", remotePort: 50_003 }, { event: "silent-eof", remotePort: 50_003 },
   ];
   return {
-    fixture: fixture.concat(sinks),
+    fixture: fixture.concat(concurrentSeeds.map(seed => http(443, "/bytes/1000000", seed)), sinks),
     pgLog: [
       `2026-12-03 00:00:00.000 UTC [${pid}] LOG:  connection authorized: user=waffle database=waffle application_name=relay-bw-websocket SSL enabled (protocol=TLSv1.3)`,
       `2026-12-03 00:00:01.000 UTC [${pid}] LOG:  disconnection: session time: 0:00:01.000 user=waffle database=waffle`,
+      `2026-12-03 00:00:01.050 UTC [${controlPid}] DEBUG:  unexpected EOF on client connection`,
+      `2026-12-03 00:00:01.060 UTC [${controlPid}] LOG:  disconnection: session time: 0:00:00.100 user=waffle database=waffle`,
       "2026-12-03 00:00:01.100 UTC [4243] FATAL:  password authentication failed for user \"waffle\"",
     ],
+    pgLogLevel: "debug1",
     canaryAccepts: 0,
   };
 }
 
 function run(workload: "pg" | "net", rows: Row[], overrides: Partial<GuestRun> = {}): GuestRun {
-  return { carrier: "webtransport", workload, rows, exitCode: 0, error: null, carriers: Array.from({ length: workload === "pg" ? 3 : 23 }, () => "webtransport"), ...overrides };
+  return { carrier: "webtransport", workload, rows, exitCode: 0, error: null, carriers: Array.from({ length: workload === "pg" ? 4 : 23 }, () => "webtransport"), ...overrides };
 }
 
 const failures = (verdicts: ReturnType<typeof evaluate>) => verdicts.filter(verdict => !verdict.pass).map(verdict => `${verdict.row}: ${verdict.reason}`);
 const replace = (rows: Row[], name: string, row: Row) => rows.map(item => item.row === name ? { row: name, ...row } : item);
+const withFixture = (change: (events: readonly Row[]) => Row[]): Evidence => ({ ...evidence(), fixture: change(evidence().fixture) });
 
 describe("relay guest matrix verdicts", () => {
   test("complete evidence passes every row on both workloads", () => {
@@ -86,8 +96,8 @@ describe("relay guest matrix verdicts", () => {
   });
 
   test("the carrier must be the forced one on every stream", () => {
-    expect(failures(evaluate(run("pg", pgRows(), { carriers: ["webtransport", "websocket", "webtransport"] }), evidence()))).toEqual(["pg-carrier: a stream used websocket"]);
-    expect(failures(evaluate(run("pg", pgRows(), { carriers: [] }), evidence()))).toEqual(["pg-carrier: 0 streams reported a carrier, expected at least 3"]);
+    expect(failures(evaluate(run("pg", pgRows(), { carriers: ["webtransport", "websocket", "webtransport", "webtransport"] }), evidence()))).toEqual(["pg-carrier: a stream used websocket"]);
+    expect(failures(evaluate(run("pg", pgRows(), { carriers: [] }), evidence()))).toEqual(["pg-carrier: 0 streams reported a carrier, expected at least 4"]);
   });
 
   test("a corrupt, short or reordered download fails", () => {
@@ -99,10 +109,40 @@ describe("relay guest matrix verdicts", () => {
     expect(failures(evaluate(run("net", replace(netRows(), "https-5MB", { ...download(5_000_000, 2), length: 4_999_999 })), evidence()))).toEqual(["https-5MB: received 4999999 of 5000000 bytes"]);
   });
 
+  test("a download needs its own target request event with its seed", () => {
+    const wrongSeed = withFixture(events => events.map(event => event.path === "/bytes/5000000" ? { ...event, seed: 99 } : event));
+    expect(failures(evaluate(run("net", netRows()), wrongSeed))).toEqual(["https-5MB: target never served this request (port 443, /bytes/5000000, seed 2)"]);
+    let dropped = false;
+    const sevenOfEight = withFixture(events => events.filter(event => {
+      if (dropped || event.seed !== 13) return true;
+      dropped = true;
+      return false;
+    }));
+    expect(failures(evaluate(run("net", netRows()), sevenOfEight))).toEqual(["https-8-concurrent: 1 of 8 failed: target never served this request (port 443, /bytes/1000000, seed 13)"]);
+  });
+
+  test("the redirect needs both target requests with numeric, distinct source ports", () => {
+    const reused = withFixture(events => events.map(event => event.path === "/bytes/1000" ? { ...event, remotePort: 50_001 } : event));
+    expect(failures(evaluate(run("net", netRows()), reused))).toEqual(["https-redirect: redirect reused the first connection"]);
+    const missingPort = withFixture(events => events.map(event => event.path === "/bytes/1000" ? { event: event.event, port: event.port, path: event.path, seed: event.seed } : event));
+    expect(failures(evaluate(run("net", netRows()), missingPort))).toEqual(["https-redirect: target did not log the source port of both requests"]);
+    const missingRedirect = withFixture(events => events.filter(event => event.path !== "/redirect"));
+    expect(failures(evaluate(run("net", netRows()), missingRedirect))).toEqual(["https-redirect: target did not log both requests"]);
+  });
+
+  test("the upload needs every digest field and a matching target event", () => {
+    const absent = replace(netRows(), "https-upload-3MiB", { status: 200, sent: { length: 3 * MIB }, echoed: { length: 3 * MIB } });
+    const noEvent = withFixture(events => events.map(event => event.event === "upload" ? { event: "upload", length: 3 * MIB } : event));
+    expect(failures(evaluate(run("net", absent), noEvent))).toEqual(["https-upload-3MiB: the sent body has no sha256"]);
+    expect(failures(evaluate(run("net", netRows()), noEvent))).toEqual(["https-upload-3MiB: target never logged the upload"]);
+    const unechoed = replace(netRows(), "https-upload-3MiB", { status: 200, sent: { length: 3 * MIB, sha256: UP }, echoed: { length: 3 * MIB } });
+    expect(failures(evaluate(run("net", unechoed), evidence()))).toEqual(["https-upload-3MiB: target digest differs from the sent body"]);
+  });
+
   test("an 8 MiB upload passes only on a target EOF with its own digest and length", () => {
-    const shortEof = { ...evidence(), fixture: evidence().fixture.map(event => event.sha256 === sinkDigest(2) ? { ...event, bytes: 8 * MIB - 1 } : event) };
+    const shortEof = withFixture(events => events.map(event => event.sha256 === sinkDigest(2) ? { ...event, bytes: 8 * MIB - 1 } : event));
     expect(failures(evaluate(run("net", netRows()), shortEof))).toEqual([`upload-8MiB-end-2: target EOF after ${8 * MIB - 1} bytes`]);
-    const missing = { ...evidence(), fixture: evidence().fixture.filter(event => event.sha256 !== sinkDigest(3)) };
+    const missing = withFixture(events => events.filter(event => event.sha256 !== sinkDigest(3)));
     expect(failures(evaluate(run("net", netRows()), missing))).toEqual(["upload-8MiB-end-3: no target EOF with this trial's digest"]);
   });
 
@@ -117,20 +157,28 @@ describe("relay guest matrix verdicts", () => {
     expect(failures(evaluate(run("pg", pgRows()), accepted))).toEqual(["pg-denied: denied destination accepted 1 connection(s)"]);
   });
 
-  test("client.end() needs a clean server-side disconnection for its backend", () => {
-    const unclean = { ...evidence(), pgLog: evidence().pgLog.concat([`2026-12-03 00:00:01.000 UTC [${pid}] LOG:  could not receive data from client: Connection reset by peer`]) };
-    expect(failures(evaluate(run("pg", pgRows()), unclean))[0]).toStartWith("pg-end: server logged an unclean end");
-    const silent = { ...evidence(), pgLog: evidence().pgLog.filter(line => !line.includes("disconnection")) };
+  test("client.end() needs a Terminate: a clean disconnection logged at a level that would show a missing one", () => {
+    const eof = { ...evidence(), pgLog: evidence().pgLog.concat([`2026-12-03 00:00:01.000 UTC [${pid}] DEBUG:  unexpected EOF on client connection`]) };
+    expect(failures(evaluate(run("pg", pgRows()), eof))[0]).toStartWith("pg-end: server logged an unclean end");
+    const reset = { ...evidence(), pgLog: evidence().pgLog.concat([`2026-12-03 00:00:01.000 UTC [${pid}] LOG:  could not receive data from client: Connection reset by peer`]) };
+    expect(failures(evaluate(run("pg", pgRows()), reset))[0]).toStartWith("pg-end: server logged an unclean end");
+    const silent = { ...evidence(), pgLog: evidence().pgLog.filter(line => !line.includes(`[${pid}] LOG:  disconnection`)) };
     expect(failures(evaluate(run("pg", pgRows()), silent))).toEqual(["pg-end: server never logged the disconnection"]);
+    const quiet = { ...evidence(), pgLogLevel: "warning" };
+    expect(failures(evaluate(run("pg", pgRows()), quiet))).toEqual([
+      "pg-end: PostgreSQL logs at warning, which does not record a missing Terminate",
+      "pg-no-terminate-control: PostgreSQL logs at warning, which does not record a missing Terminate",
+    ]);
   });
 
-  test("the redirect must open a new connection", () => {
-    const reused = { ...evidence(), fixture: evidence().fixture.map(event => event.path === "/bytes/1000" ? { ...event, remotePort: 50_001 } : event) };
-    expect(failures(evaluate(run("net", netRows()), reused))).toEqual(["https-redirect: redirect reused the first connection"]);
+  test("the missing-Terminate control passes only when the server recorded the EOF", () => {
+    const unseen = { ...evidence(), pgLog: evidence().pgLog.filter(line => !line.includes("unexpected EOF")) };
+    expect(failures(evaluate(run("pg", pgRows()), unseen))).toEqual(["pg-no-terminate-control: server did not record the missing Terminate"]);
+    expect(failures(evaluate(run("pg", replace(pgRows(), "pg-no-terminate-control", { pid: controlPid, closedWithoutTerminate: false })), evidence()))).toEqual(["pg-no-terminate-control: the guest did not close TLS without Terminate"]);
   });
 
   test("the idle row needs the target to see the guest's teardown", () => {
-    const lingering = { ...evidence(), fixture: evidence().fixture.filter(event => event.event !== "silent-eof") };
+    const lingering = withFixture(events => events.filter(event => event.event !== "silent-eof"));
     expect(failures(evaluate(run("net", netRows()), lingering))).toEqual(["idle-timeout: target saw neither FIN nor close after the guest destroyed its socket"]);
   });
 
@@ -138,6 +186,18 @@ describe("relay guest matrix verdicts", () => {
     expect(evaluateCleanup("websocket", { fixtureOpen: 0, pgSessions: 0, canaryAccepts: 0 }).every(verdict => verdict.pass)).toBe(true);
     const failed = evaluateCleanup("websocket", { fixtureOpen: 1, pgSessions: null, canaryAccepts: 2 }).filter(verdict => !verdict.pass).map(verdict => verdict.row);
     expect(failed).toEqual(["cleanup-fixture", "cleanup-pg", "denied-canary"]);
+  });
+
+  test("the server must stop on SIGTERM with exit 0 within grace and release both ports", () => {
+    const clean = { runningAtStop: true, exitedWithinGrace: true, code: 0, signal: null, tcpReleased: true, udpReleased: true };
+    const reasons = (shutdown: Parameters<typeof evaluateShutdown>[0]) => evaluateShutdown(shutdown).filter(verdict => !verdict.pass).map(verdict => verdict.reason);
+    expect(reasons(clean)).toEqual([]);
+    expect(reasons({ ...clean, code: 23 })).toEqual(["server exited with code 23 after SIGTERM"]);
+    expect(reasons({ ...clean, exitedWithinGrace: false, code: null, signal: "SIGKILL" })).toEqual(["server did not exit within its SIGTERM grace and was killed"]);
+    expect(reasons({ ...clean, runningAtStop: false })).toEqual(["server exited before the matrix stopped it"]);
+    expect(reasons({ ...clean, udpReleased: false })).toEqual(["WebTransport UDP port still bound after shutdown"]);
+    expect(reasons({ ...clean, tcpReleased: false })).toEqual(["relay TCP port still bound after shutdown"]);
+    expect(reasons(null)).toEqual(["no shutdown record"]);
   });
 });
 
