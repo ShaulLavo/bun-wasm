@@ -76,7 +76,8 @@ async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: 
   const previous = process.env.BUN_WASM_BROWSER_REPORT_DIR;
   const occupied = join(directory, "occupied");
   writeFileSync(occupied, "occupied");
-  process.env.BUN_WASM_BROWSER_REPORT_DIR = mode === "sink" ? occupied : join(directory, "reports");
+  const reportDirectory = mode === "sink" ? occupied : join(directory, "reports");
+  process.env.BUN_WASM_BROWSER_REPORT_DIR = reportDirectory;
   let documents = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -139,17 +140,24 @@ async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: 
       expect(report).toMatchObject({ pageState: { outcome: "ok", value: { readyState: "complete", status: null, published: false } } });
     }
     // The route is really gone: navigating to the same URL again runs none of the recorded handlers.
-    // Commit is enough: the publication fixture holds a resource, so load never fires.
-    await realGoto(target, { waitUntil: "commit" }).catch(() => {});
+    // Commit is enough: the publication fixture holds a resource, so load never fires. The cap stays well under the
+    // test's 30 s limit: when this navigation never commits (seen once on WebKit in CI), Playwright's default 30 s
+    // goto timeout would let the body outlive the test and run into the next one.
+    await realGoto(target, { waitUntil: "commit", timeout: 10_000 }).catch(() => {});
     expect(routes?.handled()).toBe(handledBefore);
   } finally {
     release();
     const stopped = await Promise.allSettled([browser?.close(), server.stop(true)]);
-    if (previous === undefined) delete process.env.BUN_WASM_BROWSER_REPORT_DIR;
-    else process.env.BUN_WASM_BROWSER_REPORT_DIR = previous;
+    // A body that outlived its timeout must not take the report directory from the test now running.
+    if (process.env.BUN_WASM_BROWSER_REPORT_DIR === reportDirectory) restoreReportDirectory(previous);
     rmSync(directory, { recursive: true, force: true });
     expect(stopped.filter(result => result.status === "rejected")).toEqual([]);
   }
+}
+
+function restoreReportDirectory(previous: string | undefined): void {
+  if (previous === undefined) delete process.env.BUN_WASM_BROWSER_REPORT_DIR;
+  else process.env.BUN_WASM_BROWSER_REPORT_DIR = previous;
 }
 
 type RouteHandler = Parameters<Page["route"]>[1];
