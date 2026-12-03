@@ -1,5 +1,5 @@
 // Tiny WASI guest assembled here: this smoke never needs dist/ or a Rust build.
-import { MemFS } from "../src/fs";
+import { FilesystemClient, type FilesystemConnection } from "waffle/adapter/host";
 import { memoryViews } from "waffle/adapter/worker";
 import { Wasi } from "waffle/adapter/worker";
 
@@ -42,16 +42,11 @@ function guest(): WebAssembly.Module {
   )));
 }
 
-function smoke(fallback: boolean): string {
-  const fs = new MemFS();
-  fs.writeFile("/sandbox/hello.txt", "browser host file");
-  fs.writeFile("/secret.txt", "outside preopen");
-  const cloned = new MemFS(structuredClone(fs.root));
-  equal(decoder.decode(cloned.readFile("/sandbox/hello.txt")), "browser host file", "cloned MemFS");
+function smoke(fs: FilesystemClient, fallback: boolean): string {
   let memory: WebAssembly.Memory;
   let output = "";
   const wasi = new Wasi({
-    args: ["smoke"], env: {}, fs: cloned, preopens: { "/sandbox": "/sandbox" },
+    args: ["smoke"], env: {}, fs, preopens: { "/sandbox": "/sandbox" },
     stdout(bytes) { output += decoder.decode(bytes); memory.grow(1); },
     stderr() { throw new Error("unexpected stderr"); },
     sleep() { throw new Error("unexpected blocking sleep"); },
@@ -95,7 +90,6 @@ function smoke(fallback: boolean): string {
   views.view().setUint32(8, 0xfeedbeef, true);
   equal(write(readOnlyFd, 0, 1, 8), 76, "write denied without descriptor rights");
   equal(views.view().getUint32(8, true), 0xfeedbeef, "denied write preserves output count");
-  equal(decoder.decode(cloned.readFile("/sandbox/hello.txt")), "browser host file", "denied write preserves file");
   return fallback ? "fallback memory views" : "native memory views";
 }
 
@@ -115,10 +109,13 @@ function unboundedMemory(): string {
   return "unbounded memory views";
 }
 
-try {
-  equal(self.crossOriginIsolated, true, "isolated browser worker");
-  equal(typeof SharedArrayBuffer, "function", "SharedArrayBuffer available");
-  self.postMessage({ ok: true, checks: [smoke(false), smoke(true), unboundedMemory()] });
-} catch (error) {
-  self.postMessage({ ok: false, error: error instanceof Error ? error.stack : String(error) });
-}
+self.onmessage = ({ data }: MessageEvent<FilesystemConnection>) => {
+  const fs = new FilesystemClient(data);
+  try {
+    equal(self.crossOriginIsolated, true, "isolated browser worker");
+    equal(typeof SharedArrayBuffer, "function", "SharedArrayBuffer available");
+    self.postMessage({ ok: true, checks: [smoke(fs, false), smoke(fs, true), unboundedMemory()] });
+  } catch (error) {
+    self.postMessage({ ok: false, error: error instanceof Error ? error.stack : String(error) });
+  } finally { fs.dispose(); }
+};

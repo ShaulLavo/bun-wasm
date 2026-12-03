@@ -12,12 +12,13 @@ try {
   // All generated files and the browser profile are task-owned and removed in finally.
   // Created synchronously, so no signal can arrive between creation and registration.
   const scratch = run.scratch = mkdtempSync(fileURLToPath(new URL("../node_modules/.browser-smoke-", import.meta.url)));
+  // The page owns Waffle's real filesystem kernel worker and hands the smoke worker a connection.
   const bundle = await Bun.build({
-    entrypoints: [fileURLToPath(new URL("./browser-smoke-worker.ts", import.meta.url))],
-    target: "browser", format: "esm", write: false,
+    entrypoints: ["./browser-smoke-main.ts", "./browser-smoke-worker.ts", "../src/fs-worker.ts"].map(path => fileURLToPath(new URL(path, import.meta.url))),
+    target: "browser", format: "esm", write: false, naming: "[name].js",
   });
   assert.equal(bundle.success, true, bundle.logs.map(String).join("\n"));
-  const worker = await bundle.outputs[0].text();
+  const scripts = new Map(await Promise.all(bundle.outputs.map(async output => [`/${output.path.split("/").at(-1)}`, await output.text()])));
   const server = run.server = Bun.serve({
     hostname: "127.0.0.1", port: Number(process.env.SMOKE_PORT ?? 4179),
     fetch(request) {
@@ -25,12 +26,12 @@ try {
       const headers = {
         "Cross-Origin-Opener-Policy": "same-origin",
         "Cross-Origin-Embedder-Policy": "require-corp",
-        "Content-Type": path === "/worker.js" ? "text/javascript" : "text/html",
+        "Content-Type": scripts.has(path) ? "text/javascript" : "text/html",
       };
       if (path === "/favicon.ico") return new Response(null, { status: 204, headers });
-      if (path === "/worker.js") return new Response(worker, { headers });
+      if (scripts.has(path)) return new Response(scripts.get(path), { headers });
       if (path !== "/") return new Response("Not found", { status: 404, headers });
-      return new Response("<!doctype html><title>Browser host smoke</title>", { headers });
+      return new Response('<!doctype html><title>Browser host smoke</title><script type="module" src="/browser-smoke-main.js"></script>', { headers });
     },
   });
   run.browserLaunch = chromium.launch({
@@ -49,16 +50,12 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
   await page.goto(`http://127.0.0.1:${server.port}/`, { waitUntil: "load" });
-  const result = await page.evaluate(() => new Promise((resolve, reject) => {
-    const worker = new Worker("/worker.js", { type: "module" });
-    const timer = setTimeout(() => { worker.terminate(); reject(new Error("Smoke worker timed out")); }, 20_000);
-    worker.onmessage = ({ data }) => { clearTimeout(timer); worker.terminate(); resolve(data); };
-    worker.onerror = (event) => { clearTimeout(timer); worker.terminate(); reject(new Error(event.message)); };
-  }));
+  await page.waitForFunction(() => Reflect.get(globalThis, "smokeResult"), undefined, { timeout: 20_000 });
+  const result = await page.evaluate(() => Reflect.get(globalThis, "smokeResult"));
   assert.equal(result.ok, true, result.error);
   assert.deepEqual(result.checks, ["native memory views", "fallback memory views", "unbounded memory views"]);
   assert.deepEqual(errors, []);
-  console.log(`Chromium ${browser.version()}: ${result.checks.join(", ")}; WASI stdout, memory growth, MemFS read, preopen confinement, descriptor rights, isolated worker passed`);
+  console.log(`Chromium ${browser.version()}: ${result.checks.join(", ")}; WASI stdout, memory growth, kernel file read, preopen confinement, descriptor rights, isolated worker passed`);
 } finally {
   await run.finish();
 }

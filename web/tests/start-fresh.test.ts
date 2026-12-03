@@ -4,96 +4,75 @@ import { settleQueuedDeletion, startFresh, unreadableWorkspace } from "../src/st
 const vfsError = (code: string) => Object.assign(new Error(code), { name: "VfsError", code, vfs: "indexeddb" });
 
 test("only a stored format Waffle cannot read offers Start fresh", () => {
-  expect(unreadableWorkspace(vfsError("INVALID_VFS_FORMAT"), { status: "opening" })).toBe(true);
-  expect(unreadableWorkspace(new Error("mkdirp failed", { cause: vfsError("INVALID_VFS_FORMAT") }), undefined)).toBe(true);
-  expect(unreadableWorkspace(new Error("other"), { status: "failed", error: vfsError("INVALID_VFS_FORMAT") })).toBe(true);
+  expect(unreadableWorkspace(vfsError("UNSUPPORTED_FORMAT"), { status: "opening" })).toBe(true);
+  expect(unreadableWorkspace(new Error("mkdirp failed", { cause: vfsError("UNSUPPORTED_FORMAT") }), undefined)).toBe(true);
+  expect(unreadableWorkspace(new Error("other"), { status: "failed", error: vfsError("UNSUPPORTED_FORMAT") })).toBe(true);
 });
 
 test("failures a retry can fix keep the workspace and offer no Start fresh", () => {
   // A filesystem worker that did not load (a blocked fetch, a deploy, offline), a lost IndexedDB
-  // connection, full storage, missing browser support: the same workspace opens on a retry.
+  // connection, full storage, a busy workspace, invalid settings: the same workspace opens on a retry.
   for (const error of [new Error("Failed to load worker script fs-worker.js"), new Error("Connection to Indexed Database server lost. Refresh the page to try again"),
-    new DOMException("full", "QuotaExceededError"), vfsError("UNSUPPORTED_VFS"), new RangeError("Out of memory")])
+    new DOMException("full", "QuotaExceededError"), vfsError("WORKSPACE_BUSY"), vfsError("INVALID_VFS_SETTINGS"), new RangeError("Out of memory")])
     expect(unreadableWorkspace(error, { status: "failed", error })).toBe(false);
   expect(unreadableWorkspace(new Error("engine missing"), { status: "ready" })).toBe(false);
 });
 
-type RemoveUnreadableResult =
-  | "deleted"
-  | "missing"
-  | "busy"
-  | "readable"
-  | { readonly status: "queued"; readonly settled: Promise<"deleted" | "missing"> };
+type Outcome = "success" | "blocked" | "blocked-then-success" | "error";
 
-function storage(removeUnreadable: () => Promise<RemoveUnreadableResult>) {
-  const calls: string[] = [];
+/** An IndexedDB factory whose deletion request ends as `outcome`, recording each call. */
+function databases(outcome: Outcome, calls: string[] = []) {
   return {
     calls,
-    waffle: {
-      removeUnreadable: async (selection: { mode: "fast"; name: string }) => {
-        calls.push(`delete-unreadable ${selection.mode} ${selection.name}`);
-        return removeUnreadable();
-      },
+    deleteDatabase(name: string) {
+      calls.push(`delete ${name}`);
+      const request = { error: null as DOMException | null } as unknown as IDBOpenDBRequest;
+      queueMicrotask(() => {
+        const fire = (handler: string) => (request as any)[handler]?.({ target: request });
+        if (outcome === "error") { Object.assign(request, { error: new DOMException("IndexedDB lost", "UnknownError") }); fire("onerror"); return; }
+        if (outcome === "success") { fire("onsuccess"); return; }
+        fire("onblocked");
+        if (outcome === "blocked-then-success") setTimeout(() => fire("onsuccess"), 5);
+      });
+      return request;
     },
   };
 }
 
-test("Start fresh disposes the failed runtime, then atomically resets an unreadable fast workspace", async () => {
-  const { calls, waffle } = storage(async () => "deleted");
-  expect(await startFresh(async () => { calls.push("dispose"); }, "bun-wasm-sandbox-vanilla", waffle)).toBe("deleted");
-  expect(calls).toEqual(["dispose", "delete-unreadable fast bun-wasm-sandbox-vanilla"]);
+test("Start fresh disposes the failed runtime, then deletes the old-format database by its name", async () => {
+  const factory = databases("success");
+  expect(await startFresh(async () => { factory.calls.push("dispose"); }, "bun-wasm-sandbox-vanilla", { databases: factory })).toBe("deleted");
+  expect(factory.calls).toEqual(["dispose", "delete bun-wasm-sandbox-vanilla"]);
 });
 
-test("a workspace another tab recovered in the meantime or already removed is kept", async () => {
-  const readable = storage(async () => "readable");
-  expect(await startFresh(undefined, "bun-wasm-workspace", readable.waffle)).toBe("readable");
-  expect(readable.calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
-  const missing = storage(async () => "missing");
-  expect(await startFresh(undefined, "bun-wasm-workspace", missing.waffle)).toBe("missing");
-  expect(missing.calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
-});
-
-test("Start fresh passes through busy and storage check errors", async () => {
-  const held = storage(async () => "busy");
-  expect(await startFresh(undefined, "bun-wasm-workspace", held.waffle)).toBe("busy");
-  expect(held.calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
-  const failing = storage(async () => { throw new Error("Connection to Indexed Database server lost"); });
-  await expect(startFresh(undefined, "bun-wasm-workspace", failing.waffle)).rejects.toThrow("Connection to Indexed Database server lost");
-  expect(failing.calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
-});
-
-test("Start fresh still resets when disposal fails, and passes a busy result through", async () => {
-  const { calls, waffle } = storage(async () => "busy");
+test("Start fresh still deletes when disposal fails", async () => {
+  const factory = databases("success");
   const warn = console.warn;
   console.warn = () => {};
   try {
-    expect(await startFresh(async () => { calls.push("dispose"); throw new Error("worker gone"); }, "bun-wasm-workspace", waffle)).toBe("busy");
+    expect(await startFresh(async () => { factory.calls.push("dispose"); throw new Error("worker gone"); }, "bun-wasm-workspace", { databases: factory })).toBe("deleted");
   } finally { console.warn = warn; }
-  expect(calls).toEqual(["dispose", "delete-unreadable fast bun-wasm-workspace"]);
+  expect(factory.calls).toEqual(["dispose", "delete bun-wasm-workspace"]);
 });
 
-test("Start fresh settles queued unreadable deletion", async () => {
-  const { calls, waffle } = storage(async () => ({
-    status: "queued",
-    settled: Promise.resolve("deleted"),
-  }));
-  expect(await startFresh(undefined, "bun-wasm-workspace", waffle)).toBe("deleted");
-  expect(calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
+test("a deletion another tab blocks briefly still completes", async () => {
+  const factory = databases("blocked-then-success");
+  expect(await startFresh(undefined, "bun-wasm-workspace", { databases: factory, queuedDeletionTimeoutMs: 5_000 })).toBe("deleted");
 });
 
-test("Start fresh reports busy without stalling when IndexedDB deletion stays queued", async () => {
-  const pending = new Promise<"deleted">(() => {});
-  const { calls, waffle } = storage(async () => ({ status: "queued", settled: pending }));
-  expect(await startFresh(undefined, "bun-wasm-workspace", waffle, { queuedDeletionTimeoutMs: 25 })).toBe("busy");
-  expect(calls).toEqual(["delete-unreadable fast bun-wasm-workspace"]);
+test("a deletion another tab keeps blocking reports busy without stalling", async () => {
+  const factory = databases("blocked");
+  expect(await startFresh(undefined, "bun-wasm-workspace", { databases: factory, queuedDeletionTimeoutMs: 25 })).toBe("busy");
+  expect(factory.calls).toEqual(["delete bun-wasm-workspace"]);
 });
 
-test("settleQueuedDeletion aborts immediately on AbortSignal and suppresses late rejections after timeout", async () => {
-  const controller = new AbortController();
+test("Start fresh passes a storage error through", async () => {
+  await expect(startFresh(undefined, "bun-wasm-workspace", { databases: databases("error") })).rejects.toThrow("IndexedDB lost");
+});
+
+test("settleQueuedDeletion suppresses a late rejection after reporting busy", async () => {
   const pending = Promise.withResolvers<"deleted">();
-  const wait = settleQueuedDeletion(pending.promise, 5_000, controller.signal);
-  controller.abort(new Error("cancelled"));
-  await expect(wait).rejects.toThrow("cancelled");
+  expect(await settleQueuedDeletion(pending.promise, 10)).toBe("busy");
   pending.reject(new Error("late failure after detach"));
-  await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  await new Promise<void>(resolve => setTimeout(resolve, 10));
 });

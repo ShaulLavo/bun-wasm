@@ -3,7 +3,7 @@ import { createRuntime, type Runtime, type RuntimeOptions, type ProcessService }
 import { BrowserProcessBroker } from "waffle/adapter/host";
 import { bunLauncher, preview1Launcher } from "../src/bun-launcher";
 import { DescriptorTable } from "waffle/adapter/worker";
-import { FilesystemClient, createProcessFilesystemIdentity, revokeFilesystem, reapFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
+import { FilesystemClient, createProcessFilesystemIdentity, revokeFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
 import { ProcessABI } from "waffle/adapter/worker";
 import { ProcessError, ProcessErrno, type ProcessExit, type SpawnRequest } from "waffle/adapter/host";
 import { readOutcome } from "waffle/adapter/host";
@@ -73,10 +73,10 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
       prepareSpawn: pid => {
         const filesystem = createProcessFilesystemIdentity(identity);
         try { pipes.registry.registerProcess(pid); }
-        catch (error) { revokeFilesystem(filesystem); reapFilesystem(filesystem); throw error; }
+        catch (error) { revokeFilesystem(filesystem); throw error; }
         return {
           data: { filesystem, pipeRegistry: pipes.registry.handle() },
-          cancel() { revokeFilesystem(filesystem); reapFilesystem(filesystem); pipes.registry.collectProcess(pid); },
+          cancel() { revokeFilesystem(filesystem); pipes.registry.collectProcess(pid); },
         };
       },
     });

@@ -1,7 +1,6 @@
 import { fixtureModule } from "./process-module-fixture.ts";
 import { expect, spyOn, test } from "bun:test";
 import { createRuntime } from "waffle";
-import { FilesystemService, MemoryBackend, type FilesystemConnection } from "waffle/adapter/host";
 import { FilesystemSection } from "waffle/adapter/host";
 import { createWorkerProcessTransport } from "waffle/adapter/host";
 import { DescriptorTable } from "waffle/adapter/worker";
@@ -11,9 +10,24 @@ import { startRun } from "../src/runner";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest } from "./notification-worker-fixture";
 
+/** Waits for `check`; the cap only stops a hang, since the real kernel worker starts in its own time. */
 async function until(check: () => boolean): Promise<void> {
-  for (let turn = 0; turn < 100; turn++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 0)); }
+  const deadline = performance.now() + 10_000;
+  while (performance.now() < deadline) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 1)); }
   throw new Error("worker startup did not complete");
+}
+
+/**
+ * A Worker constructor whose filesystem worker is Waffle's real kernel worker and whose other
+ * workers are `fake()`. `track` receives the kernel worker's terminate and returns its replacement.
+ */
+function routeFilesystemWorker(NativeWorker: typeof Worker, fake: () => object, track: (terminate: () => void) => () => void): typeof Worker {
+  return function (url: string | URL, options?: WorkerOptions) {
+    if (!String(url).includes("fs-worker")) return fake();
+    const worker = new NativeWorker(new URL(import.meta.resolve("waffle/workers/fs")), options);
+    worker.terminate = track(worker.terminate.bind(worker));
+    return worker;
+  } as unknown as typeof Worker;
 }
 
 const pidOf = (request?: RunRequest) => request?.runtimeProcess && workerProcessState(request.runtimeProcess).pid;
@@ -22,23 +36,27 @@ for (const alreadyFinishing of [false, true]) test(`page disposal fences two roo
   const previousWorker = globalThis.Worker;
   const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated");
-  const workers: FakeWorker[] = [], events: string[] = [], ports: MessagePort[] = [];
+  type Tracked = { readonly filesystem: boolean; readonly request?: RunRequest; terminated: number; onmessage?: FakeWorker["onmessage"] };
+  const workers: Tracked[] = [], events: string[] = [], ports: MessagePort[] = [];
   class FakeWorker {
     onmessage: ((event: MessageEvent<WorkerMessage>) => void) | null = null;
     request?: RunRequest;
     terminated = 0;
-    filesystem: boolean;
-    service = new FilesystemService(new MemoryBackend());
-    constructor(url: string | URL) { this.filesystem = String(url).includes("fs-worker"); workers.push(this); }
+    readonly filesystem = false;
+    constructor() { workers.push(this); }
     addEventListener() {}
-    postMessage(message: RunRequest | { connect: FilesystemConnection }) {
+    postMessage(message: RunRequest) {
       if (answerNotificationRelayDrop(this, message)) return;
       if (isNotificationBridgeRequest(message)) { ports.push(message.port); return; }
-      if ("connect" in message) { ports.push(message.connect.port); this.service.connect(message.connect); } else this.request = message;
+      this.request = message;
     }
-    terminate() { this.terminated++; events.push(this.filesystem ? "filesystem:stop" : "process:stop"); }
+    terminate() { this.terminated++; events.push("process:stop"); }
   }
-  globalThis.Worker = FakeWorker as unknown as typeof Worker;
+  globalThis.Worker = routeFilesystemWorker(previousWorker, () => new FakeWorker(), terminate => {
+    const tracked = { filesystem: true, terminated: 0 };
+    workers.push(tracked);
+    return () => { tracked.terminated++; events.push("filesystem:stop"); terminate(); };
+  });
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.test/") });
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: true });
   const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: "https://example.test/fs-worker.js" } });
@@ -97,17 +115,21 @@ for (const generic of [false, true]) test(`same-task page disposal owns an unadm
   const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated");
   const ports: MessagePort[] = [], workers: { filesystem: boolean; starts: number; stops: number }[] = [];
   class FakeWorker {
-    state: { filesystem: boolean; starts: number; stops: number };
+    state = { filesystem: false, starts: 0, stops: 0 };
     onmessage: ((event: MessageEvent) => void) | null = null;
-    constructor(url: string | URL) { this.state = { filesystem: String(url).includes("fs-worker"), starts: 0, stops: 0 }; workers.push(this.state); }
+    constructor() { workers.push(this.state); }
     addEventListener() {}
-    postMessage(message: { connect?: { port: MessagePort }; filesystem?: { port: MessagePort } }) {
-      if (message.connect) ports.push(message.connect.port);
-      else { this.state.starts++; if (message.filesystem) ports.push(message.filesystem.port); }
+    postMessage(message: { filesystem?: { port: MessagePort } }) {
+      this.state.starts++;
+      if (message.filesystem) ports.push(message.filesystem.port);
     }
     terminate() { this.state.stops++; }
   }
-  globalThis.Worker = FakeWorker as unknown as typeof Worker;
+  globalThis.Worker = routeFilesystemWorker(previousWorker, () => new FakeWorker(), terminate => {
+    const state = { filesystem: true, starts: 0, stops: 0 };
+    workers.push(state);
+    return () => { state.stops++; terminate(); };
+  });
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.test/") });
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: true });
   const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: "https://example.test/fs-worker.js" } });

@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
-import { MemFS } from "../src/fs";
 import { Wasi } from "waffle/adapter/worker";
-import { type WasiOptions } from "waffle/adapter/host";
+import { FilesystemClient, type WasiOptions } from "waffle/adapter/host";
+import { createTestKernelFilesystem } from "../../tests/helpers/kernel-filesystem.ts";
 
 const encoder = new TextEncoder();
 const signatures = {
@@ -73,14 +73,20 @@ function checkedExports(exports: WebAssembly.Exports): Calls {
 }
 
 const module = syscallModule();
-export function host(preopens: Record<string, string> = { "/allowed": "/allowed" }, options: Partial<WasiOptions> = {}) {
-  const fs = new MemFS();
-  fs.writeFile("/allowed/inside", "inside");
-  fs.mkdirp("/allowed/sub");
-  fs.writeFile("/outside", "outside");
-  fs.mkdirp("/outside-dir");
-  fs.writeFile("/allowed-sibling/secret", "secret");
-  const wasi = new Wasi({ args: [], env: {}, fs, preopens, stdout() {}, stderr() {}, sleep() {}, ...options });
+/**
+ * The syscall fixture over Waffle's real kernel filesystem. `fs` is the page side for seeding and
+ * checking files; the guest runs on its own connection. Callers dispose it.
+ */
+export async function host(preopens: Record<string, string> = { "/allowed": "/allowed" }, options: Partial<WasiOptions> = {}) {
+  const fs = createTestKernelFilesystem();
+  await fs.mkdirp("/allowed/sub");
+  await fs.writeFile("/allowed/inside", "inside");
+  await fs.writeFile("/outside", "outside");
+  await fs.mkdirp("/outside-dir");
+  await fs.mkdirp("/allowed-sibling");
+  await fs.writeFile("/allowed-sibling/secret", "secret");
+  const guest = new FilesystemClient(fs.fork());
+  const wasi = new Wasi({ args: [], env: {}, fs: guest, preopens, stdout() {}, stderr() {}, sleep() {}, ...options });
   const instance = new WebAssembly.Instance(module, wasi.imports(module));
   expect(wasi.start(instance)).toBe(0);
   const calls = checkedExports(instance.exports);
@@ -94,5 +100,8 @@ export function host(preopens: Record<string, string> = { "/allowed": "/allowed"
     const result = calls.path_open(fd, 0, 256, path(text), flags, (1n << 29n) - 1n, (1n << 29n) - 1n, 0, 1024);
     return { result, fd: view.getUint32(1024, true) };
   }
-  return { fs, calls, view, path, open };
+  async function dispose() {
+    wasi.descriptors.dispose(); guest.dispose(); await fs.dispose();
+  }
+  return { fs, calls, view, path, open, dispose };
 }

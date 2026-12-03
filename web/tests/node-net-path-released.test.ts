@@ -23,7 +23,7 @@ test("Node adapter uses released Runtime100 socket nodes, streams, half-close an
   const fail = (error: Error) => phase === "listening" ? listening.reject(error) : completion.reject(error);
   const timeout = setTimeout(() => fail(new Error("Released Node socket fixture timed out")), 4000);
   try {
-    await client.asyncCall("preopen", ["/"]);
+    client.preopen("/");
     await runtime.filesystem.mkdirp("/run");
     root = await runtime.filesystem.directoryHandle("/");
     helper = createBunNetworkHelper(await runtime.network(), ring, { pathScope: { filesystem: identity, directory: root.handle } });

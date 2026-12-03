@@ -143,6 +143,7 @@
         "tests/safari-{observers,open-descriptor-worker}.ts",
         "tests/worker-bootstrap-browser.ts",
         "tests/worker-bootstrap-browser-main.ts",
+        "tests/worker-bootstrap-browser-worker.ts",
         "tests/shared-wasm-memory-browser{,-main}.ts",
         "tests/explicit-profile-browser.ts",
         "tests/shared-wasm-agent/worker.ts",

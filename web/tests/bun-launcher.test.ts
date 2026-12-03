@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { createFilesystemConnection } from "waffle/adapter/host";
+import { createTestFilesystemConnection as createFilesystemConnection } from "../../tests/helpers/filesystem-identity.ts";
 import { workerControlFixture } from "./worker-control-fixture";
 import { processRuntimeFixture } from "./process-runtime-fixture";
 import { networkPathScopeFixture, socketDirectoryFixture } from "./socket-runtime-fixture";

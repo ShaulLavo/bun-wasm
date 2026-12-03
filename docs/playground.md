@@ -284,8 +284,7 @@ to the root's stdout/stderr through its terminal descriptions.
 
 Run `node --no-warnings web/tests/subprocess.mjs` for Node worker checks, or build
 web/ and run `bun web/tests/browser-subprocess.ts` for Chromium and WebKit
-checks across all three engines. `bun test web/tests/live-filesystem.test.ts` checks live
-filesystem visibility between processes. The artifact-free
+checks across all three engines. The artifact-free
 `bun web/tests/browser-process.ts chromium|firefox|webkit` gate exercises the generic supervisor
 and real workers, including cooperative CPU-loop signal handling and background jobs.
 Add `--artifact` to use the existing Bun light WASM for orphan-lifetime and capacity checks;

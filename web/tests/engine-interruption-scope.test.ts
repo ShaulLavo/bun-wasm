@@ -1,9 +1,6 @@
 import { terminalOutputFixture } from "./terminal-output-fixture";
 import { expect, test } from "bun:test";
 import { createRuntime, type Runtime } from "waffle";
-import { FilesystemService } from "waffle/adapter/host";
-import { MemoryBackend } from "waffle/adapter/host";
-import type { FilesystemConnection } from "waffle/adapter/host";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
 import { workerProcessState } from "waffle/adapter/host";
 import { createRuntimeEngineScope } from "./engine-interruption-scope";
@@ -14,11 +11,11 @@ import { preview1SignalClockGuest } from "./engine-interruption-preview1";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
 
 /** Keep production page ownership, allocator, filesystem admission and launchRuntime intact.
- * Only guest execution is fake; real filesystem admission uses the in-memory service.
+ * Only guest execution is fake; the filesystem is Waffle's real kernel worker over a memory root.
  */
 function runtimeRealm() {
   const NativeWorker = globalThis.Worker;
-  const workers: FakeWorker[] = [], filesystemWorkers: FakeWorker[] = [], notificationWorkers: FakeWorker[] = [];
+  const workers: FakeWorker[] = [], filesystemWorkers: { stopped: boolean; terminate(): void }[] = [], notificationWorkers: FakeWorker[] = [];
   const ports = new Set<MessagePort>(), closedPorts = new Set<MessagePort>();
   const filesystemURL = "https://example.test/filesystem-worker.js";
   let runtime: Runtime;
@@ -26,13 +23,11 @@ function runtimeRealm() {
   class FakeWorker {
     onmessage: ((event: MessageEvent<WorkerMessage>) => void) | null = null;
     onerror = null;
-    private readonly service = new FilesystemService(new MemoryBackend());
     request?: RunRequest;
     stopped = false;
     private readonly ownedPorts = new Set<MessagePort>();
     constructor(url: string | URL) {
-      const target = String(url) === filesystemURL ? filesystemWorkers : isNotificationWorkerUrl(url) ? notificationWorkers : workers;
-      target.push(this);
+      (isNotificationWorkerUrl(url) ? notificationWorkers : workers).push(this);
     }
     addEventListener() {}
     private own(port: MessagePort) {
@@ -43,23 +38,26 @@ function runtimeRealm() {
       }
       this.ownedPorts.add(port);
     }
-    postMessage(message: RunRequest | { connect: FilesystemConnection }) {
+    postMessage(message: RunRequest) {
       if (answerNotificationRelayDrop(this, message)) return;
       if (isNotificationBridgeRequest(message)) { this.own(message.port); return; }
-      if ("connect" in message) {
-        const service = message.connect.port;
-        this.own(service);
-        this.service.connect(message.connect);
-      } else {
-        this.request = message;
-        this.own(message.filesystem.port);
-      }
+      this.request = message;
+      this.own(message.filesystem.port);
     }
     terminate() {
       this.stopped = true;
-      this.service.dispose();
       for (const port of this.ownedPorts) { port.onmessage = null; port.close(); }
     }
+  }
+  /** The filesystem kernel worker is real; every guest and notification worker is fake. */
+  function routedWorker(url: string | URL, options?: WorkerOptions): Worker | FakeWorker {
+    if (String(url) !== filesystemURL) return new FakeWorker(url);
+    const worker = new NativeWorker(new URL(import.meta.resolve("waffle/workers/fs")), options);
+    const terminate = worker.terminate.bind(worker);
+    const tracked = { stopped: false, terminate() { tracked.stopped = true; terminate(); } };
+    filesystemWorkers.push(tracked);
+    worker.terminate = tracked.terminate;
+    return worker;
   }
   const restore = () => {
     // Emergency teardown cannot turn an ownership assertion green: assertions run before this.
@@ -69,7 +67,7 @@ function runtimeRealm() {
   };
   // Install constructor-failure cleanup before replacing a global or starting the page owner.
   try {
-    globalThis.Worker = FakeWorker as unknown as typeof Worker;
+    globalThis.Worker = routedWorker as unknown as typeof Worker;
     runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: filesystemURL } });
   } catch (error) { restore(); throw error; }
   return {

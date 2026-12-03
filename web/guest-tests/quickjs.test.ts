@@ -1,14 +1,29 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { SLOT_NAMES, installHostSlots } from "../src/net/trampoline";
 import { testCompose } from "./compose";
 import { readFileSync } from "node:fs";
-import { MemFS } from "../src/fs";
+import { FilesystemClient, type SharedFilesystem } from "waffle/adapter/host";
+import { createTestKernelFilesystem } from "../../tests/helpers/kernel-filesystem.ts";
 import { memoryViews } from "waffle/adapter/worker";
 import { HOST_CALL_FD } from "../src/net/trampoline";
 import { Wasi } from "waffle/adapter/worker";
 import { instantiateLinkPlan, prepareLinkPlan } from "waffle/adapter/host";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";
+
+const kernels: SharedFilesystem[] = [], clients: FilesystemClient[] = [];
+afterEach(async () => {
+  for (const client of clients.splice(0)) client.dispose();
+  await Promise.all(kernels.splice(0).map(kernel => kernel.dispose()));
+});
+/** A guest filesystem served by Waffle's real kernel worker over a memory root. */
+function kernelFilesystem(): FilesystemClient {
+  const kernel = createTestKernelFilesystem();
+  kernels.push(kernel);
+  const client = new FilesystemClient(kernel.fork());
+  clients.push(client);
+  return client;
+}
 
 const wasm = new URL("../../dist/bun.wasm", import.meta.url);
 const packageScripts = { handoff: () => -58 };
@@ -17,7 +32,7 @@ async function memoryGrowth(fallback: boolean) {
   const module = plan.entryModule;
   // The guest imports runtime_proc directly; this test never calls it.
   const runtimeProc = Object.fromEntries(WebAssembly.Module.imports(module).filter(entry => entry.module === "runtime_proc").map(entry => [entry.name, () => 0]));
-  const wasi = new Wasi({ hostCallFd: HOST_CALL_FD, args: ["bun", "--version"], env: {}, fs: new MemFS(), preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { runtime_proc: runtimeProc, bun_package_scripts: packageScripts } });
+  const wasi = new Wasi({ hostCallFd: HOST_CALL_FD, args: ["bun", "--version"], env: {}, fs: kernelFilesystem(), preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { runtime_proc: runtimeProc, bun_package_scripts: packageScripts } });
   const imports = wasi.imports(module);
   const group = instantiateLinkPlan(plan, { wasi, coreImports: imports, checkActive() {} });
   try {
@@ -53,7 +68,7 @@ test("installHostSlots fills bun.wasm's slot table", () => {
   const module = new WebAssembly.Module(readFileSync(bunWasm));
   // The guest imports runtime_proc directly; this test only inspects the slot table, so stub it.
   const runtimeProc = Object.fromEntries(WebAssembly.Module.imports(module).filter(entry => entry.module === "runtime_proc").map(entry => [entry.name, () => 0]));
-  const wasi = new Wasi({ args: ["bun"], env: {}, fs: new MemFS(), preopens: { "/": "/" }, stdout() {}, stderr() {}, sleep() {}, namespaces: { runtime_proc: runtimeProc, bun_package_scripts: packageScripts } });
+  const wasi = new Wasi({ args: ["bun"], env: {}, fs: kernelFilesystem(), preopens: { "/": "/" }, stdout() {}, stderr() {}, sleep() {}, namespaces: { runtime_proc: runtimeProc, bun_package_scripts: packageScripts } });
   const instance = new WebAssembly.Instance(module, wasi.imports(module));
   const pathCalls: number[][] = [];
   const installed = installHostSlots(instance, {
