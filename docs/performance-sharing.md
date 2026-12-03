@@ -19,12 +19,13 @@ For each workload, these selections cover all eight browser-engine cells:
 ```sh
 source env.sh
 export GOALS_CHROME_EXECUTABLE=/work/cache/google-chrome/opt/google/chrome/chrome
+# Fresh browser guests can install packages from npm, so these jobs pass --net host.
 # Set to a task-owned prepared pair and a new report destination.
 export PERF_PAIR=/work/tmp/your-owned-sharing-pair
 export PERF_RESULTS=/work/reports/your-owned-sharing-results
 for workload in next vite; do
   cells="${workload}-chrome-browser-split,${workload}-chrome-quickjs-split,${workload}-chrome-jsc-split,${workload}-chrome-spidermonkey-split,${workload}-firefox-browser-split,${workload}-firefox-quickjs-split,${workload}-firefox-jsc-split,${workload}-firefox-spidermonkey-split"
-  bun /work/heavy-runner/current/run.js --host local --class browser sharing-unshared -- \
+  bun /work/heavy-runner/current/run.js --host local --class browser --net host sharing-unshared -- \
     bun scripts/performance/lifecycle.ts --scratch="$PERF_PAIR" \
     --host="$PERF_PAIR/unshared/host" --prepared=/work/tmp/bun-wasm-perf-native-SMxcNK \
     --output="$PERF_RESULTS/$workload-unshared" --cells="$cells"
