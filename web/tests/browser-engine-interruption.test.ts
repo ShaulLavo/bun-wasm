@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { assertSafariCaseRows, selectSafariCaseNames } from "./browser-safari";
 import { interruptionProofs, nativeMatchesStopProofName, nativeStopProofName, stopProofName } from "./engine-interruption-cases";
-import { assertEngineInterruptionResult, busyPhaseUrl, mergePhaseResults } from "./engine-interruption-result";
+import { assertEngineInterruptionResult, busyPhaseUrl, mergePhaseResults, runPhasePages } from "./engine-interruption-result";
 import { collectRunnerCleanup, finishRunnerCleanup, runBrowserGate, type RunnerCleanup } from "./browser-engine-interruption";
 
 function green() {
@@ -231,6 +231,32 @@ test("a red or unsafe busy-stop page makes the merged result red or unsafe", () 
   const unsafe = mergePhaseResults(main, { ...busy, cleanup: { safe: false, activeWorkers: 1 }, unsafeCleanup: "busy guest still running" });
   expect(unsafe.cleanup.safe).toBe(false); expect(unsafe.cleanup.activeWorkers).toBe(1);
   expect(unsafe.unsafeCleanup).toBe("busy guest still running");
+});
+
+test("the busy-stop page runs only after a safe main page", async () => {
+  const { main, busy } = phases(), visited: string[] = [];
+  const merged = await runPhasePages("http://127.0.0.1:1/", async target => { visited.push(target); return target.includes("phase=busy") ? busy : main; }, () => visited.push("check"));
+  expect(visited).toEqual(["http://127.0.0.1:1/", "check", "http://127.0.0.1:1/?phase=busy"]);
+  expect(() => assertEngineInterruptionResult(merged, false, ["quickjs", "jsc"])).not.toThrow();
+  const unsafeMain = { ...main, ok: false, cleanup: { safe: false, activeWorkers: 1 }, unsafeCleanup: "main guest still running" };
+  visited.length = 0;
+  const kept = await runPhasePages("http://127.0.0.1:1/", async target => { visited.push(target); return unsafeMain; }, () => visited.push("check"));
+  expect(visited).toEqual(["http://127.0.0.1:1/"]); expect(kept).toBe(unsafeMain);
+});
+test("a busy-stop page that never returns keeps the main outcomes and fails the gate", async () => {
+  const { main } = phases();
+  const kept = await runPhasePages("http://127.0.0.1:1/", async target => {
+    if (target.includes("phase=busy")) throw new Error("waitForFunction: Timeout exceeded");
+    return main;
+  }, () => {});
+  expect(kept.ok).toBe(false); expect(kept.incomplete).toBe(true);
+  expect(kept.outcomes).toEqual(main.outcomes); expect(kept.checks).toEqual(main.checks);
+  expect(kept.error).toContain("busy-stop page: ");
+  expect(() => assertEngineInterruptionResult(kept, false, ["quickjs", "jsc"])).toThrow();
+});
+test("a runner stop between pages is not turned into a page result", async () => {
+  const { main } = phases();
+  await expect(runPhasePages("http://127.0.0.1:1/", async () => main, () => { throw new Error("engine interruption runner is stopping"); })).rejects.toThrow("stopping");
 });
 
 test("failed admission marks nominally green result RED and still closes before continuing", async () => {

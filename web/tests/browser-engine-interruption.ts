@@ -6,7 +6,7 @@ import { navigateTestPage } from "./navigate-test-page.ts";
 // Safari is actual desktop Safari via its existing WebDriver permission, not Playwright WebKit.
 // The same page/worker harness runs on the Mac fleet host; do not enable automation settings here.
 import assert from "node:assert/strict";
-import { assertEngineInterruptionResult, busyPhaseUrl, mergePhaseResults } from "./engine-interruption-result";
+import { assertEngineInterruptionResult, runPhasePages } from "./engine-interruption-result";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { tmpdir, availableParallelism, loadavg } from "node:os";
@@ -359,9 +359,7 @@ async function main(): Promise<boolean> {
             return safariScript(`const end=Date.now()+${benchmark ? 525_000 : functionalPageTimeoutMs}; while(!globalThis.engineInterruptionResult){if(Date.now()>end)throw Error('engine interruption page timed out');await new Promise(r=>setTimeout(r,25));} return globalThis.engineInterruptionResult;`);
           };
           // Navigating away ends the main page before the busy-guest stops load.
-          const main = await runSafariPage(url);
-          assertRunning();
-          result = mergePhaseResults(main, await runSafariPage(busyPhaseUrl(url)));
+          result = await runPhasePages(url, runSafariPage, assertRunning);
 
           return String(opened.capabilities.browserVersion);
           };
@@ -386,15 +384,16 @@ async function main(): Promise<boolean> {
                 await page.waitForFunction(() => (globalThis as any).engineInterruptionResult, undefined, { timeout: benchmark ? 530_000 : functionalPageTimeoutMs });
               } catch (error) {
                 // A page that never publishes its result still names the case it was running.
-                report.progress = await page.evaluate(() => (globalThis as any).engineInterruptionProgress?.() ?? null, undefined).catch(errorText);
+                report.progress = await Promise.race([
+                  page.evaluate(() => (globalThis as any).engineInterruptionProgress?.() ?? null, undefined).catch(errorText),
+                  Bun.sleep(5_000).then(() => "progress read did not return within 5 s"),
+                ]);
                 throw error;
               }
               return await page.evaluate(() => (globalThis as any).engineInterruptionResult);
             } finally { await context.close(); }
           };
-          const main = await runPage(url);
-          assertRunning();
-          result = mergePhaseResults(main, await runPage(busyPhaseUrl(url)));
+          result = await runPhasePages(url, runPage, assertRunning);
           result.pageErrors = pageErrors;
         }
         return { version, ...result };

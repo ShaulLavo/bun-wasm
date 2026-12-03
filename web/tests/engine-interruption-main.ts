@@ -26,8 +26,10 @@ interface CaseResources {
 }
 let currentCase: CaseResources | undefined;
 let currentIdentity: FunctionalCaseIdentity | undefined;
+/** What runs outside a case: setup, the case matrix, a benchmark or teardown. */
+let activePhase = "setup";
 const functional = new FunctionalCases();
-Object.assign(globalThis, { engineInterruptionProgress: () => ({ currentIdentity, outcomes: functional.outcomes }) });
+Object.assign(globalThis, { engineInterruptionProgress: () => ({ currentIdentity, activePhase, outcomes: functional.outcomes }) });
 function captureContext(read: () => unknown): unknown {
   try { return read(); } catch (error) { return { diagnosticError: String(error) }; }
 }
@@ -140,7 +142,7 @@ function errorWithStack(error: unknown): string | undefined {
 async function boundedDestroy(): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<boolean>(resolve => { timer = setTimeout(resolve, teardownBoundMs, false); });
-  const settled = await Promise.race([destroy().then(() => true, () => true), expired]);
+  const settled = await Promise.race([destroy().then(() => true, (error: unknown) => { destroyErrors.push(String(error)); return true; }), expired]);
   clearTimeout(timer);
   if (!settled) destroyErrors.push(`owned teardown did not settle within ${teardownBoundMs} ms`);
 }
@@ -277,7 +279,7 @@ async function runCase(identity: FunctionalCaseIdentity, body: () => Promise<unk
         evidence: snapshotProbe(worker.probe),
       })));
     });
-  } finally { currentCase = undefined; }
+  } finally { currentCase = undefined; currentIdentity = undefined; }
 }
 async function testDefault(module: WebAssembly.Module, engine: Engine, signal: 2 | 15, nestedHandler = false, route: EngineInterruptionRoute = "legacy"): Promise<void> {
   const owned = await scope(module, engine, route);
@@ -790,10 +792,7 @@ void (async () => {
   // Busy-guest stops run last, in their own fresh page: a busy guest that ever outlived its
   // proof would spin on in this page's process and starve every case after it.
   const busyPhase = new URLSearchParams(location.search).get("phase") === "busy";
-  let published = false;
   const publish = (error: unknown) => {
-    if (published) return;
-    published = true;
     const safe = functional.safe && destroyErrors.length === 0 && activeWorkers.size === 0 && !watchdogExpired;
     Object.assign(globalThis, { engineInterruptionResult: {
       ok: !error && functional.ok && safe,
@@ -805,13 +804,23 @@ void (async () => {
       unsafeCleanup: safe ? undefined : "case execution quiescence or owned resource cleanup is unproved",
     } });
   };
+  let timeoutError: Error | undefined;
+  let finalizing: Promise<void> | undefined;
+  // One bounded teardown and one publication for both the normal and the watchdog path.
+  const finalize = () => finalizing ??= (async () => {
+    activePhase = "teardown";
+    await boundedDestroy();
+    publish(timeoutError ?? fatalError);
+  })();
   const watchdog = setTimeout(() => {
     watchdogExpired = true;
-    const running = currentIdentity ? `${currentIdentity.engine}/${currentIdentity.route}/${currentIdentity.name}` : "no case";
-    void boundedDestroy().then(() => publish(new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}`)));
+    const running = currentIdentity ? `${currentIdentity.engine}/${currentIdentity.route}/${currentIdentity.name}` : activePhase;
+    timeoutError = new Error(`engine interruption watchdog expired after ${watchdogMs} ms while running ${running}`);
+    void finalize();
   }, watchdogMs);
   try {
     const runEngineMatrix = async () => {
+      activePhase = "functional matrix";
       truth(crossOriginIsolated, "engine interruption requires cross-origin isolation");
     const selected = selectInterruptionEngines(new URLSearchParams(location.search).get("engines") ?? undefined);
     const candidates: { engine: Engine; name: string }[] = selected.map(engine => ({ engine, name: interruptionCore(engine) }));
@@ -861,6 +870,7 @@ void (async () => {
     if (functional.ok && query.has("benchmark") && !busyPhase) {
       for (const { engine, name, hash, module } of modules) {
         if (engine === "browser") continue;
+        activePhase = `benchmark ${engine}`;
         let pristine: WebAssembly.Module | undefined, pristineSha256: string | undefined;
         let pristineArtifacts: Awaited<ReturnType<typeof loadCandidate>>["artifacts"] | undefined;
         if (query.has("baseline")) {
@@ -877,7 +887,7 @@ void (async () => {
       await runEngineMatrix();
   } catch (error) { fatalError = error; }
   finally {
-    await boundedDestroy(); clearTimeout(watchdog);
-    publish(fatalError);
+    clearTimeout(watchdog);
+    await finalize();
   }
 })();
