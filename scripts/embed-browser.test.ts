@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { chromium, webkit, type BrowserType } from "playwright";
+import { chromium, webkit, type BrowserType, type Page } from "playwright";
 import { buildBrowserEntries } from "./browser-build";
 import { verifySite } from "./browser-guest-site";
 import { packageFixture, tarEntry } from "../tests/install/registry.mjs";
@@ -89,10 +89,25 @@ function serve(out: string, guest: Uint8Array<ArrayBuffer>, pm: Uint8Array<Array
   return server;
 }
 
+/** The page's and its workers' latest console lines, including the step markers tests/embed/main.ts logs. */
+function recentConsole(page: Page): string[] {
+  const lines: string[] = [];
+  const started = performance.now();
+  const record = (source: string, text: string) => {
+    lines.push(`+${Math.round(performance.now() - started)}ms ${source}: ${text}`);
+    if (lines.length > 40) lines.shift();
+  };
+  page.on("console", message => record("page", message.text()));
+  page.on("worker", worker => worker.on("console", message => record(`worker ${new URL(worker.url()).pathname}`, message.text())));
+  page.on("crash", () => record("page", "crashed"));
+  return lines;
+}
+
 for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").split(",")) {
   test(`${name}: the embed guide's runBun example runs real Bun commands in a page`, async () => {
     const type = browsers[name];
     if (!type) throw new Error(`Unsupported browser ${name}`);
+    const started = performance.now();
     const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "bun-wasm-embed-"));
     let server: ReturnType<typeof serve> | undefined;
     const browser = await type.launch({ headless: true });
@@ -102,8 +117,15 @@ for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").spl
       const page = await browser.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
+      const consoleTail = recentConsole(page);
       await page.goto(`http://127.0.0.1:${server.port}/`);
-      await page.waitForFunction(() => Reflect.get(globalThis, "embedResult"), undefined, { timeout: 200_000 });
+      const loaded = Math.round(performance.now() - started);
+      // Waiting at most 180 s leaves the report time to print within the test's 240 s limit.
+      await page.waitForFunction(() => Reflect.get(globalThis, "embedResult"), undefined, { timeout: 180_000 }).catch((error: unknown) => {
+        // Print now: closing a stuck WebKit page can itself outlast the test's limit.
+        console.error(`The embed page loaded ${loaded} ms into the test and never finished. Its last ${consoleTail.length} console lines:\n${consoleTail.join("\n")}`);
+        throw error;
+      });
       const result = await page.evaluate(() => Reflect.get(globalThis, "embedResult"));
       expect(result.ok, result.error).toBe(true);
       expect(result.example.exitCode).toBe(0);
