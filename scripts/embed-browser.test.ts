@@ -3,14 +3,17 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { chromium, webkit, type BrowserType, type Page } from "playwright";
+import { chromium, webkit, type Browser, type BrowserType, type Page } from "playwright";
 import { buildBrowserEntries } from "./browser-build";
 import { verifySite } from "./browser-guest-site";
 import { packageFixture, tarEntry } from "../tests/install/registry.mjs";
 
 // Runs the embed guide's example (tests/embed/main.ts) in a real browser against the real guest.
 // The limit only catches a hang.
-setDefaultTimeout(240_000);
+const TEST_LIMIT_MS = 240_000;
+/** Bun abandons a test at its limit, so a hang anywhere is reported this long before it. */
+const REPORT_MARGIN_MS = 15_000;
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = resolve(import.meta.dir, "..");
 const browsers: Record<string, BrowserType> = { chromium, webkit };
@@ -89,43 +92,68 @@ function serve(out: string, guest: Uint8Array<ArrayBuffer>, pm: Uint8Array<Array
   return server;
 }
 
-/** The page's and its workers' latest console lines, including the step markers tests/embed/main.ts logs. */
-function recentConsole(page: Page): string[] {
-  const lines: string[] = [];
+/**
+ * Tracks the test's phase and the page's and its workers' latest console lines, including the
+ * step markers tests/embed/main.ts logs. The test's own timer prints them if the test is still
+ * running near its limit, because Playwright's own timeouts can stay pending while a renderer is
+ * blocked and closing a stuck browser can hang too.
+ */
+function progressReport() {
   const started = performance.now();
+  const lines: string[] = [];
+  let phase = "launch";
+  let phaseStarted = started;
+  const since = (at: number) => Math.round(performance.now() - at);
   const record = (source: string, text: string) => {
-    lines.push(`+${Math.round(performance.now() - started)}ms ${source}: ${text}`);
+    lines.push(`+${since(started)}ms ${source}: ${text}`);
     if (lines.length > 40) lines.shift();
   };
-  page.on("console", message => record("page", message.text()));
-  page.on("worker", worker => worker.on("console", message => record(`worker ${new URL(worker.url()).pathname}`, message.text())));
-  page.on("crash", () => record("page", "crashed"));
-  return lines;
+  const print = (why: string) => {
+    console.error(`${why} in ${phase}, ${since(phaseStarted)} ms into that phase and ${since(started)} ms into the test. The last ${lines.length} console lines:\n${lines.join("\n")}`);
+  };
+  const timer = setTimeout(() => print("The embed test is near its limit"), TEST_LIMIT_MS - REPORT_MARGIN_MS);
+  return {
+    enter(next: string) {
+      phase = next;
+      phaseStarted = performance.now();
+    },
+    watch(page: Page) {
+      page.on("console", message => {
+        const worker = message.worker();
+        record(worker ? `worker ${new URL(worker.url()).pathname}` : "page", message.text());
+      });
+      page.on("crash", () => record("page", "crashed"));
+    },
+    print,
+    stop() {
+      clearTimeout(timer);
+    },
+  };
 }
 
 for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").split(",")) {
   test(`${name}: the embed guide's runBun example runs real Bun commands in a page`, async () => {
     const type = browsers[name];
     if (!type) throw new Error(`Unsupported browser ${name}`);
-    const started = performance.now();
+    const report = progressReport();
     const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "bun-wasm-embed-"));
     let server: ReturnType<typeof serve> | undefined;
-    const browser = await type.launch({ headless: true });
+    let browser: Browser | undefined;
     try {
+      browser = await type.launch({ headless: true });
+      report.enter("bundle");
       await bundle(scratch);
       server = serve(scratch, guestBytes(), pmBytes());
+      report.enter("newPage");
       const page = await browser.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
-      const consoleTail = recentConsole(page);
+      report.watch(page);
+      report.enter("goto");
       await page.goto(`http://127.0.0.1:${server.port}/`);
-      const loaded = Math.round(performance.now() - started);
-      // Waiting at most 180 s leaves the report time to print within the test's 240 s limit.
-      await page.waitForFunction(() => Reflect.get(globalThis, "embedResult"), undefined, { timeout: 180_000 }).catch((error: unknown) => {
-        // Print now: closing a stuck WebKit page can itself outlast the test's limit.
-        console.error(`The embed page loaded ${loaded} ms into the test and never finished. Its last ${consoleTail.length} console lines:\n${consoleTail.join("\n")}`);
-        throw error;
-      });
+      report.enter("the page's scenarios");
+      await page.waitForFunction(() => Reflect.get(globalThis, "embedResult"), undefined, { timeout: 200_000 });
+      report.enter("checking the result");
       const result = await page.evaluate(() => Reflect.get(globalThis, "embedResult"));
       expect(result.ok, result.error).toBe(true);
       expect(result.example.exitCode).toBe(0);
@@ -161,10 +189,16 @@ for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").spl
       expect(result.published.tests.stderr).toContain("1 pass");
       expect(result.published.install.exitCode, result.published.install.stderr).toBe(0);
       expect(errors).toEqual([]);
+    } catch (error) {
+      // Print now: closing a stuck browser can itself outlast the test's limit.
+      report.print("The embed test failed");
+      throw error;
     } finally {
-      await browser.close();
+      report.enter("close");
+      await browser?.close();
       server?.stop(true);
       rmSync(scratch, { recursive: true, force: true });
+      report.stop();
     }
   });
 }
