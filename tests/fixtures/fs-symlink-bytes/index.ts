@@ -24,8 +24,10 @@ const text = fs.readlinkSync(link);
 console.log("default", typeof text, JSON.stringify(text), Buffer.from(text).toString("hex"));
 console.log("hex", fs.readlinkSync(link, "hex"), "latin1", JSON.stringify(fs.readlinkSync(link, { encoding: "latin1" })));
 console.log("lstat", fs.lstatSync(link).isSymbolicLink(), fs.lstatSync(link).size);
-// The encoding is checked before the lookup, so a bad one fails even for a missing link.
+// Bun checks the path, then the encoding, then looks the link up, so a bad encoding fails even
+// for a missing link, and a bad path fails before a bad encoding (Node checks the encoding first).
 try { fs.readlinkSync(join(base, "missing"), "bogus" as BufferEncoding); } catch (error) { console.log("bad encoding", (error as NodeJS.ErrnoException).code); }
+try { fs.readlinkSync(42 as unknown as string, "bogus" as BufferEncoding); } catch (error) { console.log("bad path first", (error as NodeJS.ErrnoException).code); }
 
 // cp reads the target as a string, as Bun and Node do, so a byte that is not UTF-8 becomes
 // U+FFFD in the copy. A relative target resolves against the link's directory unless verbatim.

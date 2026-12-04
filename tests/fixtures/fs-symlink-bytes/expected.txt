@@ -6,6 +6,7 @@ default string "lost�" 6c6f7374efbfbd
 hex 6c6f7374ff latin1 "lostÿ"
 lstat true 5
 bad encoding ERR_INVALID_ARG_VALUE
+bad path first ERR_INVALID_ARG_TYPE
 resolves true
 cp verbatim 6c6f7374efbfbd
 cp resolved "from/lost�"
