@@ -3,10 +3,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import { chromium, webkit, type Browser, type BrowserType, type Page } from "playwright";
 import { buildBrowserEntries } from "./browser-build";
 import { verifySite } from "./browser-guest-site";
 import { packageFixture, tarEntry } from "../tests/install/registry.mjs";
+import type { WatchdogMessage } from "./embed-browser-watchdog";
 
 // Runs the embed guide's example (tests/embed/main.ts) in a real browser against the real guest.
 // The limit only catches a hang.
@@ -94,111 +97,128 @@ function serve(out: string, guest: Uint8Array<ArrayBuffer>, pm: Uint8Array<Array
 
 /**
  * Tracks the test's phase and the page's and its workers' latest console lines, including the
- * step markers tests/embed/main.ts logs. The test's own timer prints them if the test is still
- * running near its limit, because Playwright's own timeouts can stay pending while a renderer is
- * blocked and closing a stuck browser can hang too.
+ * step markers tests/embed/main.ts logs. A watchdog thread holds them and prints them once: if the
+ * test is still running near its limit, or when it fails. The watchdog does not rely on this
+ * thread, which synchronous setup can block, or on Playwright, whose timeouts can stay pending
+ * while a renderer is blocked.
  */
 function progressReport() {
-  const started = performance.now();
-  const lines: string[] = [];
-  let phase = "launch";
-  let phaseStarted = started;
-  const since = (at: number) => Math.round(performance.now() - at);
-  const record = (source: string, text: string) => {
-    lines.push(`+${since(started)}ms ${source}: ${text}`);
-    if (lines.length > 40) lines.shift();
-  };
-  const print = (why: string) => {
-    console.error(`${why} in ${phase}, ${since(phaseStarted)} ms into that phase and ${since(started)} ms into the test. The last ${lines.length} console lines:\n${lines.join("\n")}`);
-  };
-  const timer = setTimeout(() => print("The embed test is near its limit"), TEST_LIMIT_MS - REPORT_MARGIN_MS);
+  const started = Date.now();
+  const watchdog = new Worker(new URL("./embed-browser-watchdog.ts", import.meta.url));
+  watchdog.unref();
+  const send = (message: WatchdogMessage) => watchdog.postMessage(message);
+  send({ kind: "start", at: started, reportAfterMs: TEST_LIMIT_MS - REPORT_MARGIN_MS });
   return {
-    enter(next: string) {
-      phase = next;
-      phaseStarted = performance.now();
+    enter(name: string) {
+      send({ kind: "phase", name, at: Date.now() });
     },
     watch(page: Page) {
+      const record = (source: string, text: string) => send({ kind: "line", text: `+${Date.now() - started}ms ${source}: ${text}` });
       page.on("console", message => {
         const worker = message.worker();
         record(worker ? `worker ${new URL(worker.url()).pathname}` : "page", message.text());
       });
       page.on("crash", () => record("page", "crashed"));
     },
-    print,
-    stop() {
-      clearTimeout(timer);
+    /** Resolves once the watchdog has printed, or had already printed, the report. */
+    async fail() {
+      const printed = once(watchdog, "message");
+      send({ kind: "fail", at: Date.now() });
+      await printed;
+    },
+    async stop() {
+      await watchdog.terminate();
     },
   };
+}
+
+type ProgressReport = ReturnType<typeof progressReport>;
+
+/** Runs the embed page in one browser, reporting each phase. A failure is reported before the browser closes. */
+async function runEmbedPage(type: BrowserType, report: ProgressReport): Promise<void> {
+  const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "bun-wasm-embed-"));
+  let server: ReturnType<typeof serve> | undefined;
+  let browser: Browser | undefined;
+  try {
+    report.enter("launch");
+    browser = await type.launch({ headless: true });
+    report.enter("reading and verifying the guest");
+    const guest = guestBytes();
+    const pm = pmBytes();
+    report.enter("bundle");
+    await bundle(scratch);
+    server = serve(scratch, guest, pm);
+    report.enter("newPage");
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    report.watch(page);
+    report.enter("goto");
+    await page.goto(`http://127.0.0.1:${server.port}/`);
+    report.enter("the page's scenarios");
+    await page.waitForFunction(() => Reflect.get(globalThis, "embedResult"), undefined, { timeout: 200_000 });
+    report.enter("checking the result");
+    const result = await page.evaluate(() => Reflect.get(globalThis, "embedResult"));
+    expect(result.ok, result.error).toBe(true);
+    expect(result.example.exitCode).toBe(0);
+    expect(result.example.stdout).toMatch(/^\d+\.\d+\.\d+\n$/);
+    expect(result.inspected).toEqual({ exitCode: 0, stdout: "{\n  a: 1,\n}\nfalse\n", stderr: "[ true ]\n", stopped: false });
+    expect(result.terminal.exitCode).toBe(0);
+    expect(result.terminal.stdout).toContain("\x1b[");
+    expect(Bun.stripANSI(result.terminal.stdout)).toBe("true\n");
+    expect(result.typescript).toEqual({ exitCode: 3, stdout: "hello from TypeScript\n", stderr: "to stderr\n", stopped: false });
+    expect(result.tests.exitCode, result.tests.stderr).toBe(0);
+    expect(result.tests.stderr).toContain("1 pass");
+    expect(result.tests.stderr).toContain("0 fail");
+    expect(result.install.exitCode, result.install.stderr).toBe(0);
+    expect(result.tarballRewrite.exitCode, result.tarballRewrite.stderr).toBe(0);
+    expect(result.tarballRewrite.rewrittenKinds).toContain("tarball");
+    expect(result.tarballRewrite.installedName).toBe("rewritten-pkg");
+    expect(result.customBunx.exitCode, result.customBunx.stderr).toBe(0);
+    expect(result.customBunx.stdout.trim()).toBe("review-tool-ok");
+    expect(result.bunxAlias.exitCode, result.bunxAlias.stderr).toBe(0);
+    expect(result.bunxAlias.stdout.trim()).toBe("review-tool-ok");
+    expect(result.bunfigBunx.exitCode, result.bunfigBunx.stderr).toBe(0);
+    expect(result.bunfigBunx.stdout.trim()).toBe("review-tool-ok");
+    expect(result.bunfigBunxRepeat.exitCode, result.bunfigBunxRepeat.stderr).toBe(0);
+    expect(result.bunfigBunxRepeat.stdout.trim()).toBe("review-tool-ok");
+    expect(result.mirrorCoreInstall.exitCode, result.mirrorCoreInstall.stderr).toBe(0);
+    expect(result.stdin).toEqual({ exitCode: 0, stdout: "piped input\n", stderr: "", stopped: false, chunks: "piped input\n" });
+    expect(result.killed.stopped).toBe(true);
+    expect(result.killed.stdout).toBe("running\n");
+    expect(result.killed.exitCode).toBe(137);
+    expect(result.refused).toContain("Command output callbacks must return undefined synchronously");
+    // No asset: the published default guest downloads and must match this host.
+    expect(result.published.tests.exitCode, result.published.tests.stderr).toBe(0);
+    expect(result.published.tests.stderr).toContain("1 pass");
+    expect(result.published.install.exitCode, result.published.install.stderr).toBe(0);
+    expect(errors).toEqual([]);
+  } catch (error) {
+    // Report now: closing a stuck browser can itself outlast the test's limit.
+    await report.fail();
+    throw error;
+  } finally {
+    report.enter("close");
+    await browser?.close();
+    server?.stop(true);
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").split(",")) {
   test(`${name}: the embed guide's runBun example runs real Bun commands in a page`, async () => {
     const type = browsers[name];
     if (!type) throw new Error(`Unsupported browser ${name}`);
-    const report = progressReport();
-    const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "bun-wasm-embed-"));
-    let server: ReturnType<typeof serve> | undefined;
-    let browser: Browser | undefined;
+    let report: ProgressReport | undefined;
     try {
-      browser = await type.launch({ headless: true });
-      report.enter("bundle");
-      await bundle(scratch);
-      server = serve(scratch, guestBytes(), pmBytes());
-      report.enter("newPage");
-      const page = await browser.newPage();
-      const errors: string[] = [];
-      page.on("pageerror", error => errors.push(error.message));
-      report.watch(page);
-      report.enter("goto");
-      await page.goto(`http://127.0.0.1:${server.port}/`);
-      report.enter("the page's scenarios");
-      await page.waitForFunction(() => Reflect.get(globalThis, "embedResult"), undefined, { timeout: 200_000 });
-      report.enter("checking the result");
-      const result = await page.evaluate(() => Reflect.get(globalThis, "embedResult"));
-      expect(result.ok, result.error).toBe(true);
-      expect(result.example.exitCode).toBe(0);
-      expect(result.example.stdout).toMatch(/^\d+\.\d+\.\d+\n$/);
-      expect(result.inspected).toEqual({ exitCode: 0, stdout: "{\n  a: 1,\n}\nfalse\n", stderr: "[ true ]\n", stopped: false });
-      expect(result.terminal.exitCode).toBe(0);
-      expect(result.terminal.stdout).toContain("\x1b[");
-      expect(Bun.stripANSI(result.terminal.stdout)).toBe("true\n");
-      expect(result.typescript).toEqual({ exitCode: 3, stdout: "hello from TypeScript\n", stderr: "to stderr\n", stopped: false });
-      expect(result.tests.exitCode, result.tests.stderr).toBe(0);
-      expect(result.tests.stderr).toContain("1 pass");
-      expect(result.tests.stderr).toContain("0 fail");
-      expect(result.install.exitCode, result.install.stderr).toBe(0);
-      expect(result.tarballRewrite.exitCode, result.tarballRewrite.stderr).toBe(0);
-      expect(result.tarballRewrite.rewrittenKinds).toContain("tarball");
-      expect(result.tarballRewrite.installedName).toBe("rewritten-pkg");
-      expect(result.customBunx.exitCode, result.customBunx.stderr).toBe(0);
-      expect(result.customBunx.stdout.trim()).toBe("review-tool-ok");
-      expect(result.bunxAlias.exitCode, result.bunxAlias.stderr).toBe(0);
-      expect(result.bunxAlias.stdout.trim()).toBe("review-tool-ok");
-      expect(result.bunfigBunx.exitCode, result.bunfigBunx.stderr).toBe(0);
-      expect(result.bunfigBunx.stdout.trim()).toBe("review-tool-ok");
-      expect(result.bunfigBunxRepeat.exitCode, result.bunfigBunxRepeat.stderr).toBe(0);
-      expect(result.bunfigBunxRepeat.stdout.trim()).toBe("review-tool-ok");
-      expect(result.mirrorCoreInstall.exitCode, result.mirrorCoreInstall.stderr).toBe(0);
-      expect(result.stdin).toEqual({ exitCode: 0, stdout: "piped input\n", stderr: "", stopped: false, chunks: "piped input\n" });
-      expect(result.killed.stopped).toBe(true);
-      expect(result.killed.stdout).toBe("running\n");
-      expect(result.killed.exitCode).toBe(137);
-      expect(result.refused).toContain("Command output callbacks must return undefined synchronously");
-      // No asset: the published default guest downloads and must match this host.
-      expect(result.published.tests.exitCode, result.published.tests.stderr).toBe(0);
-      expect(result.published.tests.stderr).toContain("1 pass");
-      expect(result.published.install.exitCode, result.published.install.stderr).toBe(0);
-      expect(errors).toEqual([]);
+      report = progressReport();
+      await runEmbedPage(type, report);
     } catch (error) {
-      // Print now: closing a stuck browser can itself outlast the test's limit.
-      report.print("The embed test failed");
+      // Covers failures outside the page run, such as scratch creation or closing the browser.
+      await report?.fail();
       throw error;
     } finally {
-      report.enter("close");
-      await browser?.close();
-      server?.stop(true);
-      rmSync(scratch, { recursive: true, force: true });
-      report.stop();
+      await report?.stop();
     }
   });
 }
