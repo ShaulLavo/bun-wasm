@@ -20,7 +20,7 @@ import { createPreviewIdentity, readPreviewIdentity } from "../../web/src/previe
 import type { Run, RunHooks, RunOptions, RunResult } from "../../web/src/runner";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy, type PageMode } from "../../web/src/page-mode";
 import { raceAbort, trackUnsettledPromise, withDeadline } from "../../web/src/settle";
-import { START_FRESH_PENDING, startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
+import { removalSettledText, startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
 import { browserCatalog } from "../../web/src/workspace-catalog";
 import { errorText, measureStartup } from "../../web/src/startup";
 import { entryAssetUrl } from "../../web/src/entry-assets";
@@ -103,6 +103,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   readonly profile: ProgramMemoryProfile;
   failure?: Failure;
   unreadable = false;
+  /** Start fresh removed the workspace, and the browser has not finished deleting its storage. */
+  removalPending = false;
   resetting = false;
   navigating = false;
   workspaceInitialized = false;
@@ -883,7 +885,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   }
 
   private retryStorageFailure(): void {
-    if (this.startup || this.reopening) return;
+    if (this.startup || this.reopening || this.removalPending) return;
     // Start fresh disposed the page's runtime: only a new page opens a workspace again.
     if (this.unreadable || this.disposed) { location.reload(); return; }
     if (!this.started && this.workspace?.fs.state.status === "failed") {
@@ -922,14 +924,27 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.changed();
     const problem = await startFresh(() => this.teardown(), this.workspaceId);
     if (problem === undefined) return;
-    this.storageError = problem;
-    // The removal finishes once other tabs let go; Retry then opens a fresh workspace.
-    if (problem === START_FRESH_PENDING) {
-      this.unreadable = false;
-      this.serverState = { state: "down", text: "old workspace removal pending · press Retry" };
-    }
+    this.storageError = problem.message;
+    if (problem.removal) this.awaitRemoval(problem.removal);
     this.resetting = false;
     this.changed();
+  }
+
+  /**
+   * The removal finishes once other tabs let go. Retry stays unavailable until then: a page that
+   * opened a fresh workspace first would leave the old storage behind in WebKit.
+   */
+  private awaitRemoval(removal: Promise<void>): void {
+    this.unreadable = false;
+    this.removalPending = true;
+    this.serverState = { state: "down", text: "old workspace removal pending · close its other tabs" };
+    const settle = (error?: unknown) => {
+      this.removalPending = false;
+      this.storageError = removalSettledText(error, "Retry");
+      this.serverState = { state: "down", text: "press Retry to open a fresh workspace" };
+      this.changed();
+    };
+    removal.then(() => settle(), settle);
   }
 
   async reset(): Promise<void> {

@@ -22,7 +22,7 @@ import { installRuntimeSharedObjects } from "../shared-objects/runtime";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy } from "../page-mode";
 import { trackUnsettledPromise, withDeadline } from "../settle";
 import type { BrowserSession, SessionState } from "bash-web/session";
-import { START_FRESH_PENDING, startFresh, unreadableWorkspace } from "../start-fresh";
+import { removalSettledText, startFresh, unreadableWorkspace } from "../start-fresh";
 import { browserCatalog, catalogWorkspace, hasErrno } from "../workspace-catalog";
 import { errorText } from "../startup";
 import { commandChunks } from "../startup-cache";
@@ -138,6 +138,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   failure?: Failure;
   /** Startup could not open the stored workspace, so Start fresh is offered. */
   unreadable = false;
+  /** Start fresh removed the workspace, and the browser has not finished deleting its storage. */
+  removalPending = false;
   startingFresh = false;
   /** A stored workspace's catalog id, resolved before the runtime opens it. */
   private workspaceId?: string;
@@ -262,11 +264,25 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     this.changed();
     const problem = await startFresh(() => this.teardown(), this.workspaceId);
     if (problem === undefined) return;
-    // The removal finishes once other tabs let go; Reload then opens a fresh workspace.
-    if (problem === START_FRESH_PENDING) this.unreadable = false;
-    this.setStatus(problem, "error");
+    if (problem.removal) this.awaitRemoval(problem.removal);
+    this.setStatus(problem.message, "error");
     this.startingFresh = false;
     this.changed();
+  }
+
+  /**
+   * The removal finishes once other tabs let go. Reload stays unavailable until then: a page that
+   * opened a fresh workspace first would leave the old storage behind in WebKit.
+   */
+  private awaitRemoval(removal: Promise<void>): void {
+    this.unreadable = false;
+    this.removalPending = true;
+    const settle = (error?: unknown) => {
+      this.removalPending = false;
+      this.setStatus(removalSettledText(error, "Reload"), "error");
+      this.changed();
+    };
+    removal.then(() => settle(), settle);
   }
 
   private get fast(): boolean {

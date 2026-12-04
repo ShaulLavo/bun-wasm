@@ -139,6 +139,8 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     onCreateRuntime: (_options?: RuntimeOptions) => { storageEvents.push("runtime"); return runtime = { ...runtime }; },
     /** What Start fresh's catalog removal answers; "busy" removes nothing, "pending" removes the entry. */
     deleteResult: "deleted" as "deleted" | "busy" | "pending",
+    /** The deletion a "pending" removal waits on; a test settles it. */
+    pendingDeletion: Promise.withResolvers<void>(),
     /** Waffle's catalog as the playground sees it: one id per name, a new one after a removal. */
     catalogIds: new Map<string, string>(),
     catalogCreates: 0,
@@ -156,9 +158,10 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     openIdleWorkspace: async (): Promise<"missing"> => "missing",
     removeWorkspace: async (id: string) => {
       storageEvents.push(`remove-workspace ${id}`);
-      if (boundary.deleteResult === "busy") return "busy";
+      if (boundary.deleteResult === "busy") return { status: "busy" as const };
       for (const [name, held] of boundary.catalogIds) if (held === id) boundary.catalogIds.delete(name);
-      return boundary.deleteResult;
+      if (boundary.deleteResult === "pending") return { status: "pending" as const, settled: boundary.pendingDeletion.promise };
+      return { status: "deleted" as const };
     },
     /** The catalog the debug global exposes; page models never list it. */
     browserCatalog: async () => ({ list: async () => [] }),

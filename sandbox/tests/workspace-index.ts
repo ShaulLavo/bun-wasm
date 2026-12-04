@@ -245,7 +245,7 @@ export async function removeTestWorkspaces(): Promise<string[]> {
   const ids: unknown = Reflect.get(globalThis, "evictionTestWorkspaces");
   assert(Array.isArray(ids), "no eviction test workspaces recorded");
   const results: string[] = [];
-  for (const id of ids) results.push(await removeWorkspace(String(id)));
+  for (const id of ids) results.push((await removeWorkspace(String(id))).status);
   return results;
 }
 

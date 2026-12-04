@@ -1,7 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chromium, firefox, webkit, type Browser } from "playwright";
 import { resolve, join } from "node:path";
-import { quotaRefusalScenario, startFreshScenario, storageReportPath } from "../sandbox/tests/storage-browser";
+import { quotaRefusalScenario, removedBeforeOpenScenario, startFreshScenario, storageReportPath } from "../sandbox/tests/storage-browser";
 import { verifySite } from "./browser-guest-site";
 import { session } from "../web/tests/playground.mjs";
 import { storageEvidence, type StorageLifetime, type StorageObservation } from "./storage-browser-evidence";
@@ -61,6 +61,7 @@ async function checkedSite(name: string, run: (browser: Browser, url: string, ob
 }
 
 for (const name of browsers) test(`${name}: Start fresh recovers a stored workspace that cannot be opened`, () => siteCheck(name, startFreshScenario, "start-fresh"), 420_000);
+for (const name of browsers) test(`${name}: a playground workspace removed between lookup and open is looked up once more`, () => siteCheck(name, removedBeforeOpenScenario, "removed-before-open"), 420_000);
 
 test("chromium: a save the full origin refuses keeps pending editor text and offers Retry", async () => {
   if (!requested.includes("chromium")) return;

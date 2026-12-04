@@ -160,13 +160,17 @@ function StartFreshButton(handle: Handle<Props>) {
 function RunButton(handle: Handle<Props>) {
   const click = on<HTMLButtonElement>("click", () => {
     const { playground } = handle.props;
-    if (playground.failure) location.reload();
-    else if (playground.busy) playground.stop();
+    if (playground.failure) {
+      // A pending removal finishes before a reload may open a fresh workspace.
+      if (!playground.removalPending) location.reload();
+      return;
+    }
+    if (playground.busy) playground.stop();
     else if (playground.ready) void playground.run().catch(playground.report);
   });
   return () => {
-    const { failure, canRun, busy } = handle.props.playground;
-    if (failure) return <button id="run" type="button" data-state="reload" title={RELOAD_TITLES[failure]} mix={click}>Reload</button>;
+    const { failure, canRun, busy, removalPending } = handle.props.playground;
+    if (failure) return <button id="run" type="button" data-state="reload" title={RELOAD_TITLES[failure]} disabled={removalPending} mix={click}>Reload</button>;
     if (busy) return <button id="run" type="button" data-state="stop" title={copy.run.stopTitle} mix={click}>{copy.run.stop}</button>;
     return <button id="run" type="button" data-state="run" title={copy.run.runTitle} disabled={!canRun} mix={click}>{copy.run.run}</button>;
   };

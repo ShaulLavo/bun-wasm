@@ -34,20 +34,28 @@ export function catalogWorkspace(name: string, catalog?: WorkspaceCatalog): Prom
 /**
  * How a removal ended. "busy": a runtime holds the workspace, and nothing changed. "pending":
  * Waffle removed the catalog entry, and the browser finishes deleting its database once other
- * connections close it; a workspace created afterwards gets a new id.
+ * connections close it; `settled` resolves then, or rejects if the deletion failed. A workspace
+ * created afterwards gets a new id.
  */
-export type RemovalOutcome = "deleted" | "busy" | "pending";
+export type RemovalOutcome =
+  | { readonly status: "deleted" | "busy" }
+  | { readonly status: "pending"; readonly settled: Promise<void> };
+
+const DELETED: RemovalOutcome = { status: "deleted" };
+const BUSY: RemovalOutcome = { status: "busy" };
 
 /** Deletes a catalog workspace. A workspace that is already gone counts as deleted. */
 export async function removeWorkspace(id: string, catalog?: WorkspaceCatalog): Promise<RemovalOutcome> {
   const api = catalog ?? await browserCatalog();
   try {
     const removed = await api.remove(id);
-    if (removed.status === "deleted") return "deleted";
-    return await settleQueuedDeletion(removed.settled.then(() => "deleted" as const)) === "busy" ? "pending" : "deleted";
+    if (removed.status === "deleted") return DELETED;
+    const settled = removed.settled;
+    if (await settleQueuedDeletion(settled.then(() => "deleted" as const)) === "deleted") return DELETED;
+    return { status: "pending", settled };
   } catch (error) {
-    if (hasErrno(error, Errno.EBUSY)) return "busy";
-    if (hasErrno(error, Errno.ENOENT)) return "deleted";
+    if (hasErrno(error, Errno.EBUSY)) return BUSY;
+    if (hasErrno(error, Errno.ENOENT)) return DELETED;
     throw error;
   }
 }

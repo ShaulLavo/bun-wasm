@@ -100,7 +100,11 @@ function idleWorkspace(id: string, session: WorkspaceSession, catalog: Workspace
       // Removal takes the workspace's exclusive Waffle lock, which this read session holds until
       // closed. The presence lock stays held across both, so the snapshot is still current.
       await closeSession();
-      if (await removeWorkspace(id, catalog) !== "deleted") throw new Error("Workspace deletion is waiting for another connection to close it");
+      const removed = await removeWorkspace(id, catalog);
+      if (removed.status === "deleted") return;
+      // Eviction moves on; the browser still deletes the storage once that connection closes.
+      if (removed.status === "pending") removed.settled.catch(() => {});
+      throw new Error("Workspace deletion is waiting for another connection to close it");
     },
   };
 }

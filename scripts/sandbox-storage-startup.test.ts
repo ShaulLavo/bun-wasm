@@ -76,7 +76,7 @@ test("Start fresh on a workspace another tab holds deletes nothing and asks to c
   } finally { await page.cleanup(); }
 });
 
-test("Start fresh whose removal waits on another tab's connection reports it pending and offers Retry, not Start fresh", async () => {
+test("Start fresh whose removal waits on another tab's connection keeps Retry unavailable until the deletion settles", async () => {
   const { page, sandbox } = await unreadableSandbox("pending");
   try {
     await sandbox.startFresh();
@@ -86,8 +86,28 @@ test("Start fresh whose removal waits on another tab's connection reports it pen
     expect(sandbox.resetting).toBe(false);
     const html = await page.renderSandbox(sandbox);
     expect(html).not.toContain("Start fresh");
-    expect(html).toContain(">Retry</button>");
+    expect(html).toMatch(/<button id="restart"[^>]*disabled[^>]*>Retry<\/button>/);
+    // A fresh page now would leave the old storage behind in WebKit, so Retry waits.
+    sandbox.restart();
+    expect(page.boundary.location.reloads).toBe(0);
+    page.boundary.pendingDeletion.resolve();
+    await turn();
+    expect(sandbox.status.text).toContain("The old workspace was removed");
+    expect(await page.renderSandbox(sandbox)).not.toMatch(/<button id="restart"[^>]*disabled/);
     // Retry reloads into a fresh workspace.
+    sandbox.restart();
+    expect(page.boundary.location.reloads).toBe(1);
+  } finally { await page.cleanup(); }
+});
+
+test("a pending removal whose deletion fails says so and offers Retry again", async () => {
+  const { page, sandbox } = await unreadableSandbox("pending");
+  try {
+    await sandbox.startFresh();
+    page.boundary.pendingDeletion.reject(new Error("deletion blocked"));
+    await turn();
+    expect(sandbox.status.text).toContain("Removing the old workspace's storage failed");
+    expect(sandbox.status.text).toContain("deletion blocked");
     sandbox.restart();
     expect(page.boundary.location.reloads).toBe(1);
   } finally { await page.cleanup(); }

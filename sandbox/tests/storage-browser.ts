@@ -268,6 +268,73 @@ async function storedName(page: Page, name: string): Promise<boolean> {
   return page.evaluate(async name => (await indexedDB.databases()).some(database => database.name === name), name);
 }
 
+/** `promise`, or a failure naming `what` once the startup deadline passes. */
+async function withinStartup<T>(promise: Promise<T>, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}`)), STARTUP_MS); });
+  try { return await Promise.race([promise, expired]); }
+  finally { clearTimeout(timer); }
+}
+
+/**
+ * Another tab removes the playground's workspace after this tab looked it up in the catalog but
+ * before its filesystem opened it. The open fails ENOENT, and the playground looks the workspace
+ * up once more, which creates a new one. Holding the filesystem worker's script puts the removal
+ * in exactly that gap: the runtime starts that worker only after the lookup, and Waffle takes the
+ * workspace's lock inside it, so nothing holds the workspace while the script waits.
+ */
+export async function removedBeforeOpenScenario(browser: Browser, base: string, observer?: StorageObservation): Promise<void> {
+  const acquired = observer ? await observer.acquire("context.create", () => browser.newContext(), context => context.close()) : undefined;
+  const context = acquired ? acquired.value : await browser.newContext();
+  const step = <T>(phase: string, operation: () => Promise<T>) => storageStep(observer, phase, operation);
+  try {
+    if (observer) await observer.observeContext(context);
+    const page = await step("removed-before-open.page.create", () => context.newPage());
+    const playgroundUrl = new URL("../", base).href;
+    const playgroundReady = () => page.locator("#status[data-kind=ok]", { hasText: "bun.wasm ready" }).waitFor({ state: "attached", timeout: STARTUP_MS });
+    await step("removed-before-open.create", () => page.goto(playgroundUrl));
+    await step("removed-before-open.created", playgroundReady);
+    const oldDatabase = await playgroundDatabase(page);
+    assert.ok(oldDatabase, "the playground did not create its catalog workspace");
+    await step("removed-before-open.leave", () => page.goto(new URL("engine-builds.json", base).href));
+
+    // The other tab runs the sandbox, whose debug global reaches this origin's catalog.
+    const other = await step("removed-before-open.other.create", () => context.newPage());
+    const sandboxUrl = new URL(base);
+    sandboxUrl.searchParams.set("template", "vanilla");
+    sandboxUrl.searchParams.set("engine", "browser");
+    await step("removed-before-open.other.open", () => other.goto(sandboxUrl.href));
+    await step("removed-before-open.other.catalog", () => other.waitForFunction(() => typeof sandbox === "object" && typeof sandbox.workspaces === "function", undefined, { timeout: STARTUP_MS }));
+
+    const requested = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    await page.route(/\/(entry-)?fs-worker[^/]*\.js(\?|$)/, async route => {
+      requested.resolve();
+      await released.promise;
+      await route.continue();
+    });
+    await step("removed-before-open.open", () => page.goto(playgroundUrl));
+    await step("removed-before-open.held", () => withinStartup(requested.promise, "the playground to start its filesystem worker"));
+    const removal = await step("removed-before-open.remove", () => other.evaluate(async name => {
+      const catalog = await sandbox.workspaces();
+      const info = (await catalog.list()).find(entry => `waffle-diskfs-${entry.id}` === name);
+      if (!info) return "missing";
+      return (await catalog.remove(info.id)).status;
+    }, oldDatabase));
+    assert.equal(removal, "deleted", "the held playground already had its workspace open");
+    released.resolve();
+    await step("removed-before-open.recovered", playgroundReady);
+    observer?.event("assert", { phase: "removed-before-open.recovered" });
+    const freshDatabase = await playgroundDatabase(page);
+    assert.ok(freshDatabase && freshDatabase !== oldDatabase, "the playground did not create a new workspace after the removal");
+    assert.equal(await storedName(page, oldDatabase), false, "the removed workspace's database was left behind");
+  } catch (error) {
+    const pages = await Promise.all(context.pages().map(page => diagnostic(page)));
+    console.error(JSON.stringify({ error: String(error), pages }, null, 2));
+    throw error;
+  } finally { await (acquired ? acquired.release() : context.close()); }
+}
+
 /**
  * A workspace that no longer opens must not trap the page: the sandbox and the playground offer
  * Start fresh, which deletes only that workspace and opens a new one.
@@ -316,6 +383,11 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     observer?.event("assert", { phase: "start-fresh.pending" });
     assert.equal(await storedName(page, oldDatabase), true, "the database was deleted while another tab held it open");
     assert.equal(await page.locator("#start-fresh").count(), 0, "a pending removal still offered Start fresh");
+    // Retry while the other tab still holds the database does nothing: a fresh page now would
+    // leave the old storage behind, as WebKit drops a queued deletion when its page navigates.
+    assert.equal(await page.locator("#restart").isDisabled(), true, "Retry was available while the removal was pending");
+    await page.evaluate(() => Reflect.set(globalThis, "pageBeforeRetry", true));
+    await step("start-fresh.pending.retry", () => page.locator("#restart").click({ force: true }));
     // Once the other tab closes, this tab's removal deletes the database.
     await step("start-fresh.other.close", () => other.close());
     await step("start-fresh.pending.settled", async () => {
@@ -325,6 +397,8 @@ export async function startFreshScenario(browser: Browser, base: string, observe
         await page.waitForTimeout(100);
       }
     });
+    assert.equal(await page.evaluate(() => Reflect.get(globalThis, "pageBeforeRetry")), true, "Retry left the page while the removal was pending");
+    await step("start-fresh.pending.removed", () => page.locator("#status", { hasText: "The old workspace was removed" }).waitFor({ timeout: STARTUP_MS }));
     // Retry opens a new page, which gets a new workspace.
     await step("start-fresh.observe-readiness", () => observeReadiness(page));
     await step("start-fresh.sandbox.retry", () => Promise.all([page.waitForEvent("load", { timeout: STARTUP_MS }), page.locator("#restart").click()]));

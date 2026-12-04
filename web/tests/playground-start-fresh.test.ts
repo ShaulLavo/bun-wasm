@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { Errno, VfsError, VfsErrnoError } from "waffle";
+import { VfsError } from "waffle";
 import { method, models } from "./ui-model-helpers";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -67,17 +67,23 @@ test("playground Start fresh on an old database another tab holds open deletes n
   expect(playground.startingFresh).toBe(false);
 });
 
-test("a removal another connection keeps pending says so, offers Reload instead of Start fresh, and the next startup gets a new workspace", async () => {
+test("a removal another connection keeps pending says so, offers Reload once the deletion settles, and the next startup gets a new workspace", async () => {
   const { page, playground, opened, repair } = await unreadablePlayground("", "pending");
   await playground.startFresh();
   expect(page.boundary.location.reloads).toBe(0);
   expect(playground.status.text).toContain("Removal pending");
   expect(playground.status.text).not.toContain("open in another tab");
   expect(playground.startingFresh).toBe(false);
-  // Pressing Start fresh again would find this tab's own removal holding the workspace.
+  // Pressing Start fresh again would find this tab's own removal holding the workspace, and a
+  // reload before the deletion settles would leave the old storage behind in WebKit.
   const html = await page.renderPlayground(playground);
   expect(html).not.toContain("Start fresh");
-  expect(html).toContain(">Reload</button>");
+  expect(html).toMatch(/<button id="run"[^>]*disabled[^>]*>Reload<\/button>/);
+  page.boundary.pendingDeletion.resolve();
+  await Promise.resolve();
+  expect(playground.removalPending).toBe(false);
+  expect(playground.status.text).toContain("The old workspace was removed");
+  expect(await page.renderPlayground(playground)).not.toMatch(/<button id="run"[^>]*disabled/);
   repair();
   const next = new page.Playground("");
   method<() => void>(next, "terminalOpened")();
@@ -107,43 +113,4 @@ test("a playground workspace another tab owns stops startup with the busy messag
   const markup = await page.renderPlayground(playground);
   expect(markup).not.toContain("Start fresh");
   expect(markup).toContain(">Reload</button>");
-});
-
-/** A playground whose first `failures` filesystem opens fail ENOENT, as a removed workspace does. */
-async function removedBeforeOpen(failures: number) {
-  const page = await models();
-  cleanups.push(page.cleanup);
-  const opened: string[] = [];
-  const create = page.boundary.onCreateRuntime;
-  page.boundary.onCreateRuntime = options => { opened.push(options?.filesystem?.name ?? ""); return create(options); };
-  const { mkdirp } = page.fixture.fs;
-  let left = failures;
-  Object.assign(page.fixture.fs, {
-    async mkdirp(path: string) {
-      if (left === 0) return mkdirp.call(page.fixture.fs, path);
-      left--;
-      // Another tab removed the workspace after this tab looked it up.
-      page.boundary.catalogIds.clear();
-      throw new VfsErrnoError(Errno.ENOENT, "Workspace was removed");
-    },
-  });
-  const playground = new page.Playground("");
-  method<() => void>(playground, "terminalOpened")();
-  const errors = spyOn(console, "error").mockImplementation(() => {});
-  try { await playground.start(); } finally { errors.mockRestore(); }
-  return { playground, opened };
-}
-
-test("a workspace another tab removed between this tab's lookup and its open is looked up once more", async () => {
-  const { playground, opened } = await removedBeforeOpen(1);
-  expect(opened).toEqual(["catalog-bun-wasm-workspace-1", "catalog-bun-wasm-workspace-2"]);
-  expect(playground.failure).toBeUndefined();
-  expect(playground.status.kind).toBe("ok");
-});
-
-test("the second lookup is the last: a workspace removed again fails startup", async () => {
-  const { playground, opened } = await removedBeforeOpen(2);
-  expect(opened).toEqual(["catalog-bun-wasm-workspace-1", "catalog-bun-wasm-workspace-2"]);
-  expect(playground.failure).toBe("startup");
-  expect(playground.unreadable).toBe(false);
 });

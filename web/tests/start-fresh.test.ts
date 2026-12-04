@@ -29,21 +29,29 @@ function catalog(outcome: () => Promise<WorkspaceRemovalResult>, calls: string[]
 
 test("Start fresh removes the workspace through Waffle's catalog by its id", async () => {
   const api = catalog(async () => ({ status: "deleted" }));
-  expect(await removeWorkspace("id-1", api)).toBe("deleted");
+  expect(await removeWorkspace("id-1", api)).toEqual({ status: "deleted" });
   expect(api.calls).toEqual(["remove id-1"]);
 });
 
 test("a removal another connection queues briefly still completes", async () => {
-  expect(await removeWorkspace("id-1", catalog(async () => ({ status: "queued", settled: new Promise<void>(resolve => setTimeout(resolve, 5)) })))).toBe("deleted");
+  expect(await removeWorkspace("id-1", catalog(async () => ({ status: "queued", settled: new Promise<void>(resolve => setTimeout(resolve, 5)) })))).toEqual({ status: "deleted" });
 });
 
-test("a removal another connection keeps queued is pending, not busy, and does not stall", async () => {
-  expect(await removeWorkspace("id-1", catalog(async () => ({ status: "queued", settled: new Promise<void>(() => {}) })))).toBe("pending");
+test("a removal another connection keeps queued is pending, not busy, does not stall, and carries its deletion", async () => {
+  const deletion = Promise.withResolvers<void>();
+  const outcome = await removeWorkspace("id-1", catalog(async () => ({ status: "queued", settled: deletion.promise })));
+  expect(outcome.status).toBe("pending");
+  if (outcome.status !== "pending") return;
+  let settled = false;
+  void outcome.settled.then(() => { settled = true; });
+  deletion.resolve();
+  await outcome.settled;
+  expect(settled).toBe(true);
 });
 
 test("a workspace another tab holds is busy; one already gone counts as deleted; other errors pass through", async () => {
-  expect(await removeWorkspace("id-1", catalog(async () => { throw new VfsErrnoError(Errno.EBUSY, "Workspace id-1 is open"); }))).toBe("busy");
-  expect(await removeWorkspace("id-1", catalog(async () => { throw new VfsErrnoError(Errno.ENOENT, "Workspace id-1 not found"); }))).toBe("deleted");
+  expect(await removeWorkspace("id-1", catalog(async () => { throw new VfsErrnoError(Errno.EBUSY, "Workspace id-1 is open"); }))).toEqual({ status: "busy" });
+  expect(await removeWorkspace("id-1", catalog(async () => { throw new VfsErrnoError(Errno.ENOENT, "Workspace id-1 not found"); }))).toEqual({ status: "deleted" });
   await expect(removeWorkspace("id-1", catalog(async () => { throw new DOMException("IndexedDB lost", "UnknownError"); }))).rejects.toThrow("IndexedDB lost");
 });
 
@@ -52,7 +60,7 @@ async function startFreshOutcome(dispose: () => Promise<unknown>, id: string | u
   const previous = Reflect.get(globalThis, "location");
   let reloads = 0;
   Reflect.set(globalThis, "location", { reload() { reloads++; } });
-  try { return { message: await startFresh(dispose, id, api), reloads }; }
+  try { return { message: (await startFresh(dispose, id, api))?.message, reloads }; }
   finally { Reflect.set(globalThis, "location", previous); }
 }
 
@@ -78,6 +86,9 @@ test("a workspace another tab holds, a pending removal, or a failed removal keep
   expect(await startFreshOutcome(async () => {}, "id-1", catalog(async () => { throw new VfsErrnoError(Errno.EBUSY, "Workspace id-1 is open"); }))).toEqual({ message: START_FRESH_BUSY, reloads: 0 });
   // Waffle already removed the entry; the page says so and does not reload into a blocked deletion.
   expect(await startFreshOutcome(async () => {}, "id-1", catalog(async () => ({ status: "queued", settled: new Promise<void>(() => {}) })))).toEqual({ message: START_FRESH_PENDING, reloads: 0 });
+  const deletion = Promise.withResolvers<void>();
+  const pending = await startFresh(async () => {}, "id-1", catalog(async () => ({ status: "queued", settled: deletion.promise })));
+  expect(pending?.removal).toBe(deletion.promise);
   const failed = await startFreshOutcome(async () => {}, "id-1", catalog(async () => { throw new DOMException("IndexedDB lost", "UnknownError"); }));
   expect(failed.reloads).toBe(0);
   expect(failed.message).toContain("Start fresh failed.");

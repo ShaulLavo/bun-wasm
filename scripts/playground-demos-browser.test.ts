@@ -510,14 +510,18 @@ async function twoTabs(browser: Browser, url: string): Promise<void> {
     const busy = (page: Page) => page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("This workspace is open in another tab. Close it there, then reload."), undefined, { timeout: HANG_MS });
     await busy(second);
 
-    // The owner keeps running demos; the second tab stays out.
+    // The owner keeps running demos and writes a file only its workspace has; the second tab stays out.
     expect(await runDemo(first, "sqlite", OUTPUT.sqlite!)).toContain("1 open todo(s)");
+    const ownerOnly = `written by the owner tab ${crypto.randomUUID()}\n`;
+    await writeHome(first, { "owner-only.txt": ownerOnly });
     await busy(second);
 
-    // Once the owner closes, reloading the second tab opens the same workspace with its files.
+    // Once the owner closes, reloading the second tab opens the same workspace with its files: a
+    // seeded demo file alone could come from a fresh workspace, the owner's own file cannot.
     await first.close();
     await second.reload();
     expect(await ready(second)).toContain("ready");
+    expect(await readText(second, "/home/user/owner-only.txt")).toBe(ownerOnly);
     expect(await readText(second, "/home/user/sqlite.ts")).toBe(examples["sqlite.ts"]!);
     const files = await second.evaluate(() => (Reflect.get(globalThis, "playground") as unknown as { fs: { listFiles(path: string): Promise<string[]> } }).fs.listFiles("/home/user"));
     expect(files.filter(path => path.endsWith(".sqlite"))).toEqual([]);

@@ -3,8 +3,20 @@ import { removeWorkspace, type RemovalOutcome, type WorkspaceCatalog } from "./w
 
 /** Shown when the old workspace is still open somewhere; nothing was deleted. */
 export const START_FRESH_BUSY = "This workspace is open in another tab. Close the other tabs, then press Start fresh again.";
-/** Shown when the old workspace was removed but its storage is still being deleted. */
-export const START_FRESH_PENDING = "Removal pending: the old workspace's storage is deleted once other tabs close it. Reload to open a fresh workspace.";
+/** Shown while the old workspace's catalog entry is gone but its storage is still being deleted. */
+export const START_FRESH_PENDING = "Removal pending: the old workspace's storage is deleted once other tabs close it.";
+
+/**
+ * Shown once a pending removal settles. A page that opened a new workspace before then would
+ * leave the old storage behind: WebKit drops a queued deletion when its page navigates away.
+ */
+export function removalSettledText(error: unknown, action: "Retry" | "Reload"): string {
+  if (error === undefined) return `The old workspace was removed. ${action} to open a fresh workspace.`;
+  return `Removing the old workspace's storage failed. ${action} to open a fresh workspace. ${errorText(error)}`;
+}
+
+/** What Start fresh reports instead of reloading; a pending removal also carries its deletion. */
+export interface StartFreshProblem { readonly message: string; readonly removal?: Promise<void> }
 
 type FilesystemState = { readonly status: string; readonly error?: unknown };
 
@@ -35,12 +47,12 @@ function codes(error: unknown): string[] {
  * failed (nothing was removed), or the removal is pending until other connections close its
  * storage. A page that never resolved an id has nothing stored.
  */
-export async function startFresh(dispose: () => Promise<unknown>, workspaceId: string | undefined, catalog?: WorkspaceCatalog): Promise<string | undefined> {
+export async function startFresh(dispose: () => Promise<unknown>, workspaceId: string | undefined, catalog?: WorkspaceCatalog): Promise<StartFreshProblem | undefined> {
   try { await dispose(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
   let result: RemovalOutcome;
-  try { result = workspaceId === undefined ? "deleted" : await removeWorkspace(workspaceId, catalog); } catch (error) { return `Start fresh failed. ${errorText(error)}`; }
-  if (result === "busy") return START_FRESH_BUSY;
-  if (result === "pending") return START_FRESH_PENDING;
+  try { result = workspaceId === undefined ? { status: "deleted" } : await removeWorkspace(workspaceId, catalog); } catch (error) { return { message: `Start fresh failed. ${errorText(error)}` }; }
+  if (result.status === "busy") return { message: START_FRESH_BUSY };
+  if (result.status === "pending") return { message: START_FRESH_PENDING, removal: result.settled };
   location.reload();
   return undefined;
 }
