@@ -504,7 +504,7 @@ function verifyNoDisallowedInlineDirectives(oxlint: string, files: readonly stri
   }
 }
 
-function runOxlint(): Diagnostic[] {
+function runOxlint(): { diagnostics: Diagnostic[]; files: string[] } {
   verifyNoRootExtraOxlintFiles();
   verifyNoNestedConfigs(oxlintConfigNames, "oxlint config");
   verifyOxlintConfig();
@@ -526,7 +526,7 @@ function runOxlint(): Diagnostic[] {
       process.stderr.write(result.stderr);
       process.exit(result.status ?? 1);
     }
-    return [];
+    return { diagnostics: [], files };
   }
   const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[]; number_of_files?: number };
   if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint JSON output");
@@ -535,7 +535,64 @@ function runOxlint(): Diagnostic[] {
       `oxlint skipped lintable file(s) (expected ${files.length}, linted ${String(parsed.number_of_files)})`,
     );
   }
-  return parsed.diagnostics;
+  return { diagnostics: parsed.diagnostics, files };
+}
+
+// Playwright's waitForFunction does not await its predicate. An async predicate returns a
+// Promise, which is truthy, so the wait ends after one evaluation whatever the Promise resolves
+// to. A predicate that must await polls from Node instead, with pollPage in web/tests/page-poll.ts.
+function asyncWaitPredicateFailures(files: readonly string[]): string[] {
+  const fileCache = new Map<string, CachedFile>();
+  return files.flatMap(filename => {
+    const sourceFile = loadCachedFile(fileCache, filename).sourceFile;
+    return sourceFile ? asyncWaitPredicates(sourceFile) : [];
+  });
+}
+
+/** The waitForFunction calls in `sourceFile` whose predicate is async, inline or named in the file. */
+function asyncWaitPredicates(sourceFile: ts.SourceFile): string[] {
+  const asyncNames = new Set<string>();
+  const predicates: ts.Expression[] = [];
+  const visit = (node: ts.Node): void => {
+    const name = asyncFunctionName(node);
+    if (name) asyncNames.add(name);
+    const predicate = waitPredicate(node);
+    if (predicate) predicates.push(predicate);
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return predicates
+    .filter(predicate => isAsyncFunction(predicate) || (ts.isIdentifier(predicate) && asyncNames.has(predicate.text)))
+    .map(predicate => {
+      const { line, character } = sourceFile.getLineAndCharacterOfPosition(predicate.getStart(sourceFile));
+      return `${sourceFile.fileName}:${line + 1}:${character + 1}: waitForFunction does not await an async predicate; poll with pollPage from web/tests/page-poll.ts`;
+    });
+}
+
+function waitPredicate(node: ts.Node): ts.Expression | undefined {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return undefined;
+  if (node.expression.name.text !== "waitForFunction") return undefined;
+  const predicate = node.arguments[0];
+  return predicate && withoutWrappers(predicate);
+}
+
+/** `node` without the parentheses and type assertions around it. */
+function withoutWrappers(node: ts.Expression): ts.Expression {
+  let inner = node;
+  while (ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner) || ts.isSatisfiesExpression(inner)) inner = inner.expression;
+  return inner;
+}
+
+function isAsyncFunction(node: ts.Node): boolean {
+  if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node) && !ts.isFunctionDeclaration(node)) return false;
+  return ts.getModifiers(node)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
+}
+
+/** The name an async function is declared under: `async function name` or `const name = async`. */
+function asyncFunctionName(node: ts.Node): string | undefined {
+  if (ts.isFunctionDeclaration(node)) return isAsyncFunction(node) ? node.name?.text : undefined;
+  if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name) || !node.initializer) return undefined;
+  return isAsyncFunction(withoutWrappers(node.initializer)) ? node.name.text : undefined;
 }
 
 function parseFileFingerprints(filename: string, hashes: unknown, label: string): string[] {
@@ -671,11 +728,10 @@ function collectStaleBaselineFailures(remaining: ReadonlyMap<string, ReadonlyMap
   return stale;
 }
 
-function checkDiagnostics(diagnostics: readonly Diagnostic[]): void {
+function checkDiagnostics(diagnostics: readonly Diagnostic[], failures: string[]): void {
   const baseline = loadBaseline();
   verifyBaselineMonotonic(baseline);
   const fileCache = new Map<string, CachedFile>();
-  const failures: string[] = [];
   const remaining = new Map<string, Map<string, number>>();
   for (const [file, hashes] of Object.entries(baseline.files)) {
     remaining.set(file, countMap(hashes));
@@ -703,11 +759,11 @@ function checkDiagnostics(diagnostics: readonly Diagnostic[]): void {
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
-    const diagnostics = runOxlint();
+    const { diagnostics, files } = runOxlint();
     if (args.length === 1 && args[0] === "--write-baseline") {
       writeBaseline(diagnostics);
     } else if (args.length === 0) {
-      checkDiagnostics(diagnostics);
+      checkDiagnostics(diagnostics, asyncWaitPredicateFailures(files));
     } else {
       throw new Error("Usage: quality-lint [--write-baseline]");
     }

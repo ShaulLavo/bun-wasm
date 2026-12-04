@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { firstVisit } from "../../web/tests/first-visit.mjs";
+import { pollPage } from "../../web/tests/page-poll.ts";
 import { playwright } from "../../web/tests/playground.mjs";
 
 const args = process.argv.slice(2);
@@ -37,7 +38,7 @@ async function clearPhases(page) {
 }
 
 async function waitForCache(page) {
-  await page.waitForFunction(async (name) => (await (await caches.open(name)).keys()).length > 0, CACHE, { timeout: TIMEOUT });
+  await pollPage(page, async (name) => (await (await caches.open(name)).keys()).length > 0, CACHE, { timeout: TIMEOUT });
 }
 
 async function checkRestart(page) {
@@ -85,7 +86,7 @@ async function checkCorruption(page) {
   assert.ok(entries.includes("bunwasm:bundling-react"), "Invalid persisted output must trigger a real Bun.build");
   assert.ok(entries.includes("bunwasm:bundled-react"), "Invalid persisted output must recover by finishing Bun.build");
   assert.ok(!entries.includes("bunwasm:deps-cached"), "Invalid persisted output must never report a cache hit");
-  await page.waitForFunction(async (name) => {
+  await pollPage(page, async (name) => {
     const cache = await caches.open(name);
     const keys = await cache.keys();
     const bytes = new Uint8Array(await (await cache.match(keys[0])).arrayBuffer());

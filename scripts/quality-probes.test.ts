@@ -49,6 +49,22 @@ function rejectsGate(gate: string, diagnostic: string, args: string[] = []): str
 test("lint rejects an unused authored variable", () => {
   withProbe("scripts/quality-lint-probe.ts", "const unusedQualityProbe = 17;\n", () => rejectsGate("lint", "unusedQualityProbe"));
 });
+test("lint rejects an async waitForFunction predicate, inline or named", () => {
+  const source = [
+    "declare const page: { waitForFunction(predicate: unknown): Promise<unknown> };",
+    "const settled = async () => true;",
+    "export const inline = () => page.waitForFunction(async () => true);",
+    "export const named = () => page.waitForFunction(settled);",
+    "export const plain = () => page.waitForFunction(() => true);",
+    "",
+  ].join("\n");
+  withProbe("scripts/quality-wait-probe.ts", source, () => {
+    const output = rejectsGate("lint", "waitForFunction does not await an async predicate");
+    expect(output).toContain("scripts/quality-wait-probe.ts:3:");
+    expect(output).toContain("scripts/quality-wait-probe.ts:4:");
+    expect(output).not.toContain("scripts/quality-wait-probe.ts:5:");
+  });
+});
 test("lint rejects accidental ambient browser name capture", () => {
   withProbe("web/src/quality-global-probe.ts", "export const qualityAmbientName = () => name;\n", () => rejectsGate("lint", "no-restricted-globals"));
 });

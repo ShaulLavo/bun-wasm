@@ -3,6 +3,7 @@ import type { Page, Route } from "playwright";
 import type { Terminal } from "@xterm/xterm";
 import type { BrowserSession } from "bash-web/session";
 import type { Runtime } from "waffle";
+import { pollPage } from "./page-poll";
 import { importPromptRepository, promptRepositoryFixtures, type PromptRepositoryFixture } from "./shell-prompt-fixture";
 
 type ReadFile = Runtime["filesystem"]["readFile"];
@@ -256,13 +257,13 @@ globalThis.promptLines = ${activePrompt.toString()};`);
 }
 
 async function updatedStatus(page: Page, generation: string): Promise<void> {
-  await page.waitForFunction(async expected => {
+  await pollPage(page, async expected => {
     const capture: typeof snapshotPrompt = Reflect.get(globalThis, "promptCapture");
     const lines: typeof activePrompt = Reflect.get(globalThis, "promptLines");
     const snapshot = await capture();
     if (snapshot.generation !== expected) throw new Error("Status update escaped its prompt turn");
     return /\[[^\]]*!/.test(lines(snapshot)[0] ?? "");
-  }, generation);
+  }, generation, { timeout: 30_000 });
 }
 
 export function promptReadBudgetSetup(): string {

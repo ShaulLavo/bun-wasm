@@ -3,12 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { chromium, type Browser, type BrowserContext } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import type { Server } from "bun";
 import { browserRegistryRoute } from "./app-matrix/registry-request";
 import { stoppedPreviewError } from "./app-matrix/server-browser";
 import { browserBuildConfig } from "./browser-build";
 import { PreviewOwnerHost, type OwnerSession } from "../web/scripts/preview-owner-host";
+import { pollPage } from "../web/tests/page-poll";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -94,6 +95,11 @@ async function expectInvalidFixturePorts(context: BrowserContext, boot: URL): Pr
   } finally {
     await invalid.close();
   }
+}
+
+/** Waits until a fetch of `origin` from `page` fails: the preview behind it has stopped. */
+async function stopped(page: Pick<Page, "evaluate">, origin: string): Promise<void> {
+  await pollPage(page, async target => { try { await fetch(target); return false; } catch { return true; } }, origin, { timeout: 30_000 });
 }
 
 const isolation = { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" };
@@ -288,8 +294,8 @@ test("real page-owned Waffle relay serves a native HTTP/WebSocket app and revoke
     }));
     await page.close();
     await root.waitForFunction(() => Reflect.get(globalThis, "nativeSocketClosed") === true);
-    await root.waitForFunction(async origin => { try { await fetch(origin); return false; } catch { return true; } }, url);
-    await root.waitForFunction(async origin => { try { await fetch(origin); return false; } catch { return true; } }, other);
+    await stopped(root, url);
+    await stopped(root, other);
     expect(await survivor.evaluate(port => new Promise<string>((resolve, reject) => {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/_build/`, "fixture-hmr");
       socket.onopen = () => socket.send("surviving-owner");
@@ -300,7 +306,7 @@ test("real page-owned Waffle relay serves a native HTTP/WebSocket app and revoke
     expect(await replacement.evaluate(port => Reflect.get(globalThis, "previewOwnerFixture").connects().includes(port), ports.extra)).toBe(true);
     const before = await replacement.evaluate(() => Reflect.get(globalThis, "previewOwnerFixture").url());
     await replacement.evaluate(() => Reflect.get(globalThis, "previewOwnerFixture").stop());
-    await root.waitForFunction(async origin => { try { await fetch(origin); return false; } catch { return true; } }, before);
+    await stopped(root, before);
     await replacement.evaluate(() => Reflect.get(globalThis, "previewOwnerFixture").restart());
     expect(await replacement.evaluate(() => Reflect.get(globalThis, "previewOwnerFixture").ready())).toBe("ready");
     const after = await replacement.evaluate(() => Reflect.get(globalThis, "previewOwnerFixture").url());
@@ -308,7 +314,7 @@ test("real page-owned Waffle relay serves a native HTTP/WebSocket app and revoke
     await replacement.evaluate(() => Reflect.get(globalThis, "previewOwnerFixture").lateStop());
     expect((await fetch(after)).status).toBe(200);
     await replacement.evaluate(() => Reflect.get(globalThis, "previewOwnerFixture").dispose());
-    await root.waitForFunction(async origin => { try { await fetch(origin); return false; } catch { return true; } }, after);
+    await stopped(root, after);
     expect(await stoppedPreviewError(root, after, 2000, join(directory, "stopped.json"), "root")).toBeUndefined();
     expect(publicRequests.every(headers => !headers.has("authorization") && !headers.get("sec-websocket-protocol")?.includes("bun-preview-owner"))).toBe(true);
     expect(errors).toEqual([]);
