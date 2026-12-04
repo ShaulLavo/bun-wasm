@@ -13,11 +13,14 @@ fn walked_return_addresses() -> Vec<usize> {
 
 #[test]
 fn native_builds_keep_the_frame_pointers_the_vendored_stack_reads_rely_on() {
-    let caller = native_builds_keep_the_frame_pointers_the_vendored_stack_reads_rely_on as fn() as usize;
+    let caller =
+        native_builds_keep_the_frame_pointers_the_vendored_stack_reads_rely_on as fn() as usize;
     let walked = walked_return_addresses();
     // The walk's first return address lands in this function, just after the call.
     assert!(
-        walked.first().is_some_and(|&pc| (caller..caller + 4096).contains(&pc)),
+        walked
+            .first()
+            .is_some_and(|&pc| (caller..caller + 4096).contains(&pc)),
         "frame walk from a callee found {walked:x?}, not a return into {caller:#x}"
     );
 }
