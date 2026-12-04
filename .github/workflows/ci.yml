@@ -1248,9 +1248,6 @@ jobs:
         shell: setpriv --inh-caps=-all --ambient-caps=-all bash --noprofile --norc -e -o pipefail {0}
         working-directory: web
     steps:
-      - name: Start the shared setup clock
-        working-directory: ${{ runner.temp }}
-        run: echo "BROWSER_GUEST_SETUP_STARTED=$EPOCHSECONDS" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: ./.github/actions/release-downloads
       - uses: ./.github/actions/setup-tools

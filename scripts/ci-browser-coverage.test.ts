@@ -4,10 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { needsRust, needsJsc } from "./ci-changes";
-import { browserCoverageOutputs, browserCoverageSnapshot } from "./ci-browser-coverage";
+import { batchSeconds, browserCoverageOutputs, browserCoverageSnapshot } from "./ci-browser-coverage";
+import { browserGuestSeconds } from "./browser-guest-seconds";
 import { selectBrowserGuestCoverage, browserGuestManifest } from "./browser-guest-selection";
 import { expectedBrowserGuestRows, fullBrowserGuestSelection, coverageOwners } from "./browser-guest-catalogue";
-import { parseCheck } from "./test-checks";
+import { parseCheck, selectCheckBatch, selectChecks } from "./test-checks";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -85,6 +86,40 @@ test("selected batches keep existing Storage/default cells and narrower engines"
   verify(fullBrowserGuestSelection, ["10-storage", "11-multitab", "12-playground-demos", "20-installer-links", "21-subprocess-aliases", "22-preview-websocket-headers", "23-engine-interruption", "24-worker-modules", "25-terminal-stdin", "26-tools-integrity", "default"], 4);
 });
 
+test("every split browser-guest check has exactly one measured duration", () => {
+  expect(Object.keys(browserGuestSeconds).toSorted()).toEqual(selectChecks("browser-guest").toSorted());
+  for (const seconds of Object.values(browserGuestSeconds)) expect(Number.isSafeInteger(seconds) && seconds > 0).toBe(true);
+});
+
+test("a batch deadline is twice its checks' measured seconds, at least two minutes, and needs every check measured", () => {
+  const measured = { "scripts/a.test.ts": 200, "scripts/b.test.ts": 13, "scripts/c.test.ts": 9 };
+  expect(batchSeconds(["scripts/a.test.ts", "scripts/b.test.ts"], measured)).toBe(426);
+  expect(batchSeconds(["scripts/c.test.ts"], measured)).toBe(120);
+  expect(() => batchSeconds(["scripts/a.test.ts", "scripts/new.test.ts"], measured)).toThrow("scripts/new.test.ts: add it to scripts/browser-guest-seconds.ts");
+});
+
+test("the full matrix derives batch deadlines and job timeouts from measured seconds", () => {
+  const [matrix] = browserCoverageOutputs(fullBrowserGuestSelection).split("\n");
+  const { include } = JSON.parse(matrix!.slice("matrix=".length)) as { include: { browser: string; batch: string; timeoutMinutes: number; batches: { name: string; group: string; seconds: number }[] }[] };
+  const webkit = Object.fromEntries(include.filter(job => job.browser === "webkit").map(job => [job.batch, job]));
+  const seconds = Object.fromEntries(Object.values(webkit).flatMap(job => job.batches.map(batch => [batch.name, batch.seconds])));
+  for (const [name, deadline] of Object.entries(seconds)) {
+    const measured = selectCheckBatch("browser-guest", name).reduce((sum, path) => sum + browserGuestSeconds[path]!, 0);
+    expect(deadline).toBe(Math.max(120, 2 * measured));
+  }
+  // The slowest default batch on main took 518 s and the slowest 10-storage 389 s; both fit 40% slower.
+  expect(seconds.default).toBe(1144);
+  expect(seconds["10-storage"]).toBe(802);
+  expect(seconds.default! >= 1.4 * 518 && seconds["10-storage"]! >= 1.4 * 389).toBe(true);
+  // Groups run side by side; a job's timeout covers its longest group plus 15 minutes of setup and diagnostics.
+  for (const job of Object.values(webkit)) {
+    const groups = Map.groupBy(job.batches, batch => batch.group);
+    const longest = Math.max(...Array.from(groups.values(), group => group.reduce((sum, batch) => sum + batch.seconds, 0)));
+    expect(job.timeoutMinutes).toBe(Math.ceil((900 + longest) / 60));
+  }
+  expect(include.map(job => `${job.browser} ${job.batch} ${job.timeoutMinutes}`)).toEqual(["chromium storage 35", "webkit storage 35", "chromium suite 52", "webkit suite 52"]);
+});
+
 test("11-multitab dispatches chromium and firefox in parallel and propagates firefox failure nonzero", () => {
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-multitab-shard-"));
   cleanup.add(directory);
@@ -95,13 +130,12 @@ test("11-multitab dispatches chromium and firefox in parallel and propagates fir
   `, { mode: 0o755 });
   const reports = join(directory, "reports");
   const summary = join(directory, "summary");
-  const started = String(Math.floor(Date.now() / 1000) - 10);
   const result = spawnSync(process.execPath, [new URL("./ci-browser-guest-run.ts", import.meta.url).pathname], {
     cwd: join(directory, "web"), encoding: "utf8", env: {
       ...process.env,
       PATH: `${directory}:${process.env.PATH}`, GITHUB_WORKSPACE: directory, GITHUB_STEP_SUMMARY: summary,
-      BUN_WASM_BROWSER_REPORT_DIR: reports, BUN_WASM_TEST_BROWSERS: "chromium", BROWSER_GUEST_SETUP_STARTED: started,
-      BROWSER_GUEST_BATCHES: JSON.stringify([{ name: "11-multitab", group: "storage", jobSeconds: 600, commandSeconds: 900 }]),
+      BUN_WASM_BROWSER_REPORT_DIR: reports, BUN_WASM_TEST_BROWSERS: "chromium",
+      BROWSER_GUEST_BATCHES: JSON.stringify([{ name: "11-multitab", group: "storage", seconds: 382 }]),
     },
   });
   expect(result.status, result.stderr).toBe(1);
@@ -130,20 +164,19 @@ test.each([0, 1, 124])("the actual CI batch runner keeps independent results whe
   `, { mode: 0o755 });
   const reports = join(directory, "reports");
   const summary = join(directory, "summary");
-  const started = String(Math.floor(Date.now() / 1000) - 120);
   const result = spawnSync(process.execPath, [new URL("./ci-browser-guest-run.ts", import.meta.url).pathname], {
     cwd: join(directory, "web"), encoding: "utf8", env: { ...process.env, FIRST_STATUS: String(firstStatus),
       PATH: `${directory}:${process.env.PATH}`, GITHUB_WORKSPACE: directory, GITHUB_STEP_SUMMARY: summary,
-      BUN_WASM_BROWSER_REPORT_DIR: reports, BUN_WASM_TEST_BROWSERS: "chromium", BROWSER_GUEST_SETUP_STARTED: started,
-      BROWSER_GUEST_BATCHES: JSON.stringify([{ name: "21-subprocess-aliases", group: "suite", jobSeconds: 3600, commandSeconds: 3240 },
-        { name: "default", group: "suite", jobSeconds: 600, commandSeconds: 900 }]),
+      BUN_WASM_BROWSER_REPORT_DIR: reports, BUN_WASM_TEST_BROWSERS: "chromium",
+      BROWSER_GUEST_BATCHES: JSON.stringify([{ name: "21-subprocess-aliases", group: "suite", seconds: 640 },
+        { name: "default", group: "suite", seconds: 1144 }]),
     },
   });
   expect(result.status, result.stderr).toBe(firstStatus === 0 ? 0 : 1);
   const lines = readFileSync(join(directory, "commands"), "utf8").trim().split("\n");
   expect(lines).toHaveLength(2);
-  expect(lines[0]).toBe("3240 21-subprocess-aliases");
-  expect(lines[1]).toMatch(/^4(?:7[89]|80) default$/);
+  expect(lines[0]).toBe("640 21-subprocess-aliases");
+  expect(lines[1]).toBe("1144 default");
   expect(readFileSync(join(reports, "21-subprocess-aliases/check.txt"), "utf8")).toBe("21-subprocess-aliases\n");
   expect(readFileSync(join(reports, "default/check.txt"), "utf8")).toBe("default\n");
   expect(readFileSync(summary, "utf8")).toContain(`21-subprocess-aliases | ${firstStatus}\n`);
@@ -164,7 +197,7 @@ test("CI passes selected cells to same-run site consumers and builds interruptio
   expect(runner).toContain("BUN_WASM_BROWSER_COVERAGE_REPORTS");
   expect(runner).toContain('"browser-guest", "--batch", batch.name');
   expect(consumer.match(/name: browser-guest-site\n/g)).toHaveLength(1);
-  expect(consumer).toContain('working-directory: ${{ runner.temp }}\n        run: echo "BROWSER_GUEST_SETUP_STARTED=');
+  expect(consumer).not.toContain("SETUP_STARTED");
   expect(consumer).toContain("name: Retain Browser guest diagnostics\n        if: ${{ always() }}");
   expect(consumer).not.toMatch(/build\.sh|test-web\.sh|coverage\.json|browser-guest-site.ts build/);
 });
