@@ -35,6 +35,3 @@ fs.cpSync(link, join(base, "verbatim"), { verbatimSymlinks: true });
 console.log("cp verbatim", fs.readlinkSync(join(base, "verbatim"), "hex"));
 fs.cpSync(link, join(base, "resolved"));
 console.log("cp resolved", JSON.stringify(relative(base, fs.readlinkSync(join(base, "resolved")))));
-
-fs.rmSync(base, { recursive: true });
-console.log("removed", fs.existsSync(base));
