@@ -2297,7 +2297,8 @@ mod tests {
         std::os::unix::fs::symlink(raw(b"dir\x80/"), user.join("into")).unwrap();
         std::os::unix::fs::symlink(raw(b"raw\xff.cjs/"), user.join("file-slash")).unwrap();
         let mut roots = mounts.roots();
-        let cases: [(&[u8], Result<&[u8], i32>); 7] = [
+        type Case<'a> = (&'a [u8], Result<&'a [u8], i32>);
+        let cases: [Case<'_>; 7] = [
             (b"live", Ok(b"/home/user/raw\xff.cjs")),
             (b"raw\xff.cjs", Ok(b"/home/user/raw\xff.cjs")),
             (
