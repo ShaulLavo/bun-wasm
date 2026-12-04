@@ -1,6 +1,5 @@
 import { Errno, VfsErrnoError } from "waffle";
 import type { WorkspacesApi } from "waffle/workspaces";
-import { settleQueuedDeletion } from "./start-fresh";
 
 /** The part of Waffle's workspace catalog the pages use; tests pass their own. */
 export type WorkspaceCatalog = Pick<WorkspacesApi, "list" | "create" | "open" | "remove">;
@@ -52,4 +51,17 @@ export async function removeWorkspace(id: string, catalog?: WorkspaceCatalog): P
 
 export function hasErrno(error: unknown, errno: number): boolean {
   return error instanceof VfsErrnoError && error.errno === errno;
+}
+
+const DEFAULT_QUEUED_DELETION_TIMEOUT_MS = 1_500;
+
+/** Waits up to `timeoutMs` for a deletion an open connection blocks, then reports busy. */
+export async function settleQueuedDeletion(settled: Promise<"deleted">, timeoutMs = DEFAULT_QUEUED_DELETION_TIMEOUT_MS): Promise<"deleted" | "busy"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const busy = new Promise<"busy">(resolve => { timer = setTimeout(() => resolve("busy"), timeoutMs); });
+  try {
+    const result = await Promise.race([settled, busy]);
+    if (result === "busy") void settled.catch(() => {});
+    return result;
+  } finally { clearTimeout(timer); }
 }

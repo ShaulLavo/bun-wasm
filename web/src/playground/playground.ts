@@ -22,8 +22,8 @@ import { installRuntimeSharedObjects } from "../shared-objects/runtime";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy } from "../page-mode";
 import { trackUnsettledPromise, withDeadline } from "../settle";
 import type { BrowserSession, SessionState } from "bash-web/session";
-import { START_FRESH_BUSY, unreadableWorkspace } from "../start-fresh";
-import { browserCatalog, catalogWorkspace, removeWorkspace } from "../workspace-catalog";
+import { startFresh, unreadableWorkspace } from "../start-fresh";
+import { browserCatalog, catalogWorkspace } from "../workspace-catalog";
 import { errorText } from "../startup";
 import { commandChunks } from "../startup-cache";
 import { entryAssetUrl } from "../entry-assets";
@@ -260,14 +260,9 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     if (!this.unreadable || this.startingFresh) return;
     this.startingFresh = true;
     this.changed();
-    try {
-      try { await this.teardown(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
-      const result = this.workspaceId === undefined ? "deleted" : await removeWorkspace(this.workspaceId);
-      if (result !== "busy") { location.reload(); return; }
-      this.setStatus(START_FRESH_BUSY, "error");
-    } catch (error) {
-      this.setStatus(`Start fresh failed. ${errorText(error)}`, "error");
-    }
+    const problem = await startFresh(() => this.teardown(), this.workspaceId);
+    if (problem === undefined) return;
+    this.setStatus(problem, "error");
     this.startingFresh = false;
     this.changed();
   }

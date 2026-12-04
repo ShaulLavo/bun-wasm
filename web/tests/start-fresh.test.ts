@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { Errno, VfsErrnoError } from "waffle";
 import type { WorkspaceRemovalResult } from "waffle/workspaces";
-import { settleQueuedDeletion, unreadableWorkspace } from "../src/start-fresh";
-import { removeWorkspace, type WorkspaceCatalog } from "../src/workspace-catalog";
+import { START_FRESH_BUSY, startFresh, unreadableWorkspace } from "../src/start-fresh";
+import { removeWorkspace, settleQueuedDeletion, type WorkspaceCatalog } from "../src/workspace-catalog";
 
 const vfsError = (code: string) => Object.assign(new Error(code), { name: "VfsError", code, vfs: "indexeddb" });
 
@@ -45,6 +45,41 @@ test("a workspace another tab holds is busy; one already gone counts as deleted;
   expect(await removeWorkspace("id-1", catalog(async () => { throw new VfsErrnoError(Errno.EBUSY, "Workspace id-1 is open"); }))).toBe("busy");
   expect(await removeWorkspace("id-1", catalog(async () => { throw new VfsErrnoError(Errno.ENOENT, "Workspace id-1 not found"); }))).toBe("deleted");
   await expect(removeWorkspace("id-1", catalog(async () => { throw new DOMException("IndexedDB lost", "UnknownError"); }))).rejects.toThrow("IndexedDB lost");
+});
+
+/** Runs Start fresh with a stand-in page location; resolves its message and the reload count. */
+async function startFreshOutcome(dispose: () => Promise<unknown>, id: string | undefined, api: WorkspaceCatalog) {
+  const previous = Reflect.get(globalThis, "location");
+  let reloads = 0;
+  Reflect.set(globalThis, "location", { reload() { reloads++; } });
+  try { return { message: await startFresh(dispose, id, api), reloads }; }
+  finally { Reflect.set(globalThis, "location", previous); }
+}
+
+test("Start fresh disposes the failed runtime, removes its catalog workspace, then reloads", async () => {
+  const api = catalog(async () => ({ status: "deleted" }));
+  const outcome = await startFreshOutcome(async () => { api.calls.push("dispose"); }, "id-1", api);
+  expect(api.calls).toEqual(["dispose", "remove id-1"]);
+  expect(outcome).toEqual({ message: undefined, reloads: 1 });
+});
+
+test("Start fresh still removes when disposal fails, and a page with no stored workspace only reloads", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  const api = catalog(async () => ({ status: "deleted" }));
+  try {
+    expect(await startFreshOutcome(async () => { throw new Error("worker gone"); }, "id-1", api)).toEqual({ message: undefined, reloads: 1 });
+  } finally { console.warn = warn; }
+  expect(await startFreshOutcome(async () => {}, undefined, api)).toEqual({ message: undefined, reloads: 1 });
+  expect(api.calls).toEqual(["remove id-1"]);
+});
+
+test("a workspace another tab holds, or a failed removal, keeps the page and says why", async () => {
+  expect(await startFreshOutcome(async () => {}, "id-1", catalog(async () => { throw new VfsErrnoError(Errno.EBUSY, "Workspace id-1 is open"); }))).toEqual({ message: START_FRESH_BUSY, reloads: 0 });
+  const failed = await startFreshOutcome(async () => {}, "id-1", catalog(async () => { throw new DOMException("IndexedDB lost", "UnknownError"); }));
+  expect(failed.reloads).toBe(0);
+  expect(failed.message).toContain("Start fresh failed.");
+  expect(failed.message).toContain("IndexedDB lost");
 });
 
 test("settleQueuedDeletion suppresses a late rejection after reporting busy", async () => {

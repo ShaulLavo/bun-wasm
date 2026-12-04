@@ -20,8 +20,8 @@ import { createPreviewIdentity, readPreviewIdentity } from "../../web/src/previe
 import type { Run, RunHooks, RunOptions, RunResult } from "../../web/src/runner";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy, type PageMode } from "../../web/src/page-mode";
 import { raceAbort, trackUnsettledPromise, withDeadline } from "../../web/src/settle";
-import { START_FRESH_BUSY, unreadableWorkspace } from "../../web/src/start-fresh";
-import { browserCatalog, removeWorkspace } from "../../web/src/workspace-catalog";
+import { startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
+import { browserCatalog } from "../../web/src/workspace-catalog";
 import { errorText, measureStartup } from "../../web/src/startup";
 import { entryAssetUrl } from "../../web/src/entry-assets";
 import { openTerminal } from "../../web/src/terminal-mount";
@@ -919,14 +919,9 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     if (!this.unreadable || this.resetting) return;
     this.resetting = true;
     this.changed();
-    try {
-      try { await this.teardown(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
-      const result = this.workspaceId === undefined ? "deleted" : await removeWorkspace(this.workspaceId);
-      if (result !== "busy") { location.reload(); return; }
-      this.storageError = START_FRESH_BUSY;
-    } catch (error) {
-      this.storageError = `Start fresh failed. ${errorText(error)}`;
-    }
+    const problem = await startFresh(() => this.teardown(), this.workspaceId);
+    if (problem === undefined) return;
+    this.storageError = problem;
     this.resetting = false;
     this.changed();
   }

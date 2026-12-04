@@ -1,3 +1,6 @@
+import { errorText } from "./startup";
+import { removeWorkspace, type WorkspaceCatalog } from "./workspace-catalog";
+
 /** Shown when the old workspace is still open somewhere; nothing was deleted. */
 export const START_FRESH_BUSY = "This workspace is open in another tab. Close the other tabs, then press Start fresh again.";
 
@@ -24,15 +27,16 @@ function codes(error: unknown): string[] {
   return found;
 }
 
-const DEFAULT_QUEUED_DELETION_TIMEOUT_MS = 1_500;
-
-/** Waits up to `timeoutMs` for a deletion an open connection blocks, then reports busy. */
-export async function settleQueuedDeletion(settled: Promise<"deleted">, timeoutMs = DEFAULT_QUEUED_DELETION_TIMEOUT_MS): Promise<"deleted" | "busy"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const busy = new Promise<"busy">(resolve => { timer = setTimeout(() => resolve("busy"), timeoutMs); });
-  try {
-    const result = await Promise.race([settled, busy]);
-    if (result === "busy") void settled.catch(() => {});
-    return result;
-  } finally { clearTimeout(timer); }
+/**
+ * Start fresh: disposes the failed runtime, removes its catalog workspace, then reloads into a
+ * fresh one. Resolves the message to show instead when the workspace is open in another tab or
+ * removal failed; nothing was removed then. A page that never resolved an id has nothing stored.
+ */
+export async function startFresh(dispose: () => Promise<unknown>, workspaceId: string | undefined, catalog?: WorkspaceCatalog): Promise<string | undefined> {
+  try { await dispose(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
+  let result: "deleted" | "busy";
+  try { result = workspaceId === undefined ? "deleted" : await removeWorkspace(workspaceId, catalog); } catch (error) { return `Start fresh failed. ${errorText(error)}`; }
+  if (result === "busy") return START_FRESH_BUSY;
+  location.reload();
+  return undefined;
 }
