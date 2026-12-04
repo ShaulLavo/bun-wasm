@@ -26,6 +26,7 @@ afterAll(() => {
 // Hang caps only: a loaded runner can take minutes for cargo or a node and WASI Rolldown run.
 function command(args: string[], cwd = scratch, env = process.env): string {
   const result = Bun.spawnSync(args, { cwd, env, stdout: "pipe", stderr: "pipe", timeout: 300_000 });
+  if (result.exitedDueToTimeout) throw new Error(`${args[0]} hit the hang cap: ${result.stderr}`);
   if (result.exitCode !== 0) throw new Error(`${args[0]} failed: ${result.stderr}`);
   return result.stdout.toString();
 }
@@ -118,6 +119,12 @@ test("Rolldown real sync, async, bundling, caller errors and disposal survive th
   expect(iphone.badArgument).toEqual(stock.badArgument);
   expect(iphone.phases).toEqual(stock.phases);
   expect(iphone.descriptors).toEqual([{ initial: 1001, maximum: 4096, shared: true }]);
+  // The loader routes emnapi deferred calls through the probe, and none reaches wasm once
+  // disposal has started terminating the pool workers.
+  for (const run of [stock, small, iphone]) {
+    expect(run.deferred.beforeTerminate).toBeGreaterThan(0);
+    expect(run.deferred.ranAfterTerminate).toBe(0);
+  }
   expect(iphone.grownBytes[0]).toBeLessThan(256 << 20);
   measurements.push({ stock, small, iphone });
 }, 900_000);
