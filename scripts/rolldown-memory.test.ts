@@ -119,9 +119,10 @@ test("Rolldown real sync, async, bundling, caller errors and disposal survive th
   expect(iphone.badArgument).toEqual(stock.badArgument);
   expect(iphone.phases).toEqual(stock.phases);
   expect(iphone.descriptors).toEqual([{ initial: 1001, maximum: 4096, shared: true }]);
-  // The loader routes emnapi deferred calls through the probe, and none reaches wasm once
-  // disposal has started terminating the pool workers.
+  // The loader routes emnapi deferred calls through the probe, the probe observes disposal
+  // terminating the pool workers, and no deferred call reaches wasm after that starts.
   for (const run of [stock, small, iphone]) {
+    expect(run.deferred.terminations).toBeGreaterThan(0);
     expect(run.deferred.beforeTerminate).toBeGreaterThan(0);
     expect(run.deferred.ranAfterTerminate).toBe(0);
   }

@@ -3,6 +3,7 @@ import { readFileSync, writeSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import * as workerThreads from "node:worker_threads";
 
 const [tree, mode, packageRoot, adapted] = process.argv.slice(2);
 assert(tree && packageRoot && isAbsolute(packageRoot) && (mode === "stock" || mode === "small" || mode === "iphone"));
@@ -37,8 +38,16 @@ const scopedWasm = { ...WebAssembly, Memory: ObservedMemory };
 // (`_emnapi_set_immediate`) into wasm on this thread. A worker killed while it held the wasm
 // allocator lock leaves that call spinning forever. The loader closes its own gate for these
 // calls only on its crash path, so the probe closes it once termination starts.
-const deferred = { beforeTerminate: 0, ranAfterTerminate: 0, droppedAfterTerminate: 0 };
+const deferred = { terminations: 0, beforeTerminate: 0, ranAfterTerminate: 0, droppedAfterTerminate: 0 };
 let terminating = false;
+class TrackedWorker extends workerThreads.Worker {
+  terminate() {
+    terminating = true;
+    deferred.terminations++;
+    return super.terminate();
+  }
+}
+const trackedWorkerThreads = { ...workerThreads, Worker: TrackedWorker };
 type ContextOptions = { features?: { setImmediate?: (callback: () => void) => unknown } };
 function countDeferred(callback: () => void) {
   return () => {
@@ -54,16 +63,8 @@ function dropAfterTerminate(callback: () => void) {
   };
 }
 function guardedRequire(id: string) {
+  if (id === "node:worker_threads" || id === "worker_threads") return trackedWorkerThreads;
   const real = require(id);
-  if (id === "node:worker_threads") {
-    class TrackedWorker extends real.Worker {
-      terminate() {
-        terminating = true;
-        return super.terminate();
-      }
-    }
-    return { ...real, Worker: TrackedWorker };
-  }
   if (id !== "@emnapi/runtime") return real;
   return { ...real, createContext(options: ContextOptions) {
     const schedule = options.features?.setImmediate;
