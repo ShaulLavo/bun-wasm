@@ -5,7 +5,7 @@ import { templates } from "../sandbox/src/template-catalog";
 import { templateFiles } from "../sandbox/template-files";
 import { evictIdle, type EvictionDependencies } from "../sandbox/src/workspace-eviction";
 import { Errno, VfsErrnoError } from "waffle";
-import { childPath } from "../sandbox/src/workspace-catalog";
+import { childPath, retryableLoad } from "../sandbox/src/workspace-catalog";
 import { evictionOrder, IDLE_INSTALLS_KEPT, isStorageFull, regenerableOutputs, StorageRecovery, workspaceName } from "../sandbox/src/workspace-policy";
 import { restoreSource } from "../sandbox/src/workspace-restore";
 import { APP, excludedRoots, parseSnapshot, PreservationRefused, readSource, retainedPath, RESTORE_MARKER, SEED_MARKER, SOURCE_LIMIT_BYTES, SOURCE_LIMIT_ENTRIES, type SourceMetadata, type SourceReader, type SourceSnapshot } from "../sandbox/src/workspace-source";
@@ -169,9 +169,19 @@ test("snapshots keep the plain permission modes they recorded; restore writes ke
     { kind: "dir", path: APP, mode: 0o700, mtime: 1 }, { kind: "file", path: `${APP}/index.ts`, mode: 0o600, mtime: 1, data },
   ] };
   expect(parseSnapshot(structuredClone(stored)).entries.map(entry => entry.mode)).toEqual([0o700, 0o600]);
-  for (const mode of [0o4755, -1, 1.5, "644"]) {
+  for (const mode of [0o4755, 0o1000, 2 ** 32 + 0o644, -1, 1.5, "644"]) {
     expect(() => parseSnapshot({ ...stored, entries: [{ ...stored.entries[1]!, mode }] })).toThrow(PreservationRefused);
   }
+});
+
+test("a failed catalog load is retried; a successful one is shared", async () => {
+  let loads = 0;
+  const load = retryableLoad(async () => { if (++loads === 1) throw new Error("chunk failed"); return { loads }; });
+  await expect(load()).rejects.toThrow("chunk failed");
+  const loaded = await load();
+  expect(loaded).toEqual({ loads: 2 });
+  expect(await load()).toBe(loaded);
+  expect(loads).toBe(2);
 });
 
 test("stored names decode losslessly or refuse the snapshot", () => {
@@ -192,23 +202,50 @@ test("quota detection includes bounded installer output and cyclic causes", () =
   expect(isStorageFull(new Error("network error"))).toBe(false);
 });
 
-test("concurrent reports share one reclaim, retry exited operations, and bound retries", async () => {
-  let finish!: () => void;
+test("concurrent reports share one reclaim; a retry reopens the faulted mount first", async () => {
+  let finish!: (freed: boolean) => void;
   let reclaims = 0;
-  const recovery = new StorageRecovery(() => { reclaims++; return new Promise<void>(resolve => { finish = resolve; }); });
+  const recovery = new StorageRecovery(() => { reclaims++; return new Promise<boolean>(resolve => { finish = resolve; }); });
   const full = new Error("errno 51");
   const a = recovery.recover(full);
   const b = recovery.recover(full);
   expect(a).toBe(b);
   expect(reclaims).toBe(1);
-  finish();
-  await a;
-  let installs = 0;
-  const retried = recovery.retry(async () => { if (++installs === 1) throw full; return "installed"; });
+  finish(true);
+  expect(await a).toBe(true);
+  const events: string[] = [];
+  let mount = 0;
+  const retried = recovery.retry(async () => {
+    events.push(`write on mount ${mount}`);
+    if (mount === 0) throw full;
+    return "saved";
+  }, async () => { events.push("reopen"); mount++; });
   await Promise.resolve();
-  finish();
-  expect(await retried).toBe("installed");
-  expect(installs).toBe(2);
+  finish(true);
+  expect(await retried).toBe("saved");
+  expect(events).toEqual(["write on mount 0", "reopen", "write on mount 1"]);
+});
+
+test("a reclaim that frees nothing shows the quota error without reopening or retrying", async () => {
+  const recovery = new StorageRecovery(async () => false);
+  const full = Object.assign(new Error("No space left on device"), { name: "VfsErrnoError", errno: 28 });
+  const events: string[] = [];
+  const refused = await rejection(recovery.retry(async () => { events.push("write"); throw full; }, async () => { events.push("reopen"); }));
+  expect(refused).toBe(full);
+  expect(events).toEqual(["write"]);
+});
+
+test("a failed reopen or a non-quota retry failure still shows the quota error", async () => {
+  const full = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  const reopenFailed = new StorageRecovery(async () => true);
+  expect(await rejection(reopenFailed.retry(async () => { throw full; }, async () => { throw new Error("retire timed out"); }))).toBe(full);
+  let writes = 0;
+  const otherFailure = await rejection(reopenFailed.retry(async () => {
+    if (++writes === 1) throw full;
+    throw new Error("worker gone");
+  }, async () => {}));
+  expect(otherFailure).toBe(full);
+  expect(await rejection(reopenFailed.retry(async () => { throw new Error("not quota"); }, async () => {}))).toEqual(new Error("not quota"));
 });
 
 /** The error a promise rejects with. `expect(promise).rejects` never settled on these kernel-backed restores. */

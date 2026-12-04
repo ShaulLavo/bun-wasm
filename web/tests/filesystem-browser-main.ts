@@ -37,8 +37,11 @@ try {
   await Promise.all(Array.from({ length: 2 }, () => guest(fork(), "writers")));
   const root = await fs.lookup("/");
   if (root?.kind !== "dir") throw new Error("filesystem root is not a directory");
-  const entries = root.children;
-  equal(new Set(Array.from(entries.values(), entry => entry.ino)).size, entries.size, "worker-owned inode allocator");
+  // Mount points under the root (/dev, /proc, /tmp) number their inodes on their own filesystems,
+  // so only the writers' files, all on the root filesystem, must have distinct inodes.
+  const written = Array.from(root.children).filter(([name]) => /^[\da-f-]{36}-\d+$/.test(String(name)));
+  equal(written.length, 40, "both writers' files");
+  equal(new Set(written.map(([, entry]) => entry.ino)).size, written.length, "worker-owned inode allocator");
   const large = new Uint8Array(9 * 1024 * 1024).fill(37);
   await fs.writeFile("/larger-than-old-snapshot", large);
   const read = await fs.readFile("/larger-than-old-snapshot");
@@ -61,22 +64,18 @@ try {
     };
     failed = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
   } finally { globalThis.Worker = NativeWorker; }
+  // Waffle's kernel rejects every operation with the worker's own load error. Teardown of the
+  // worker that never started completes: there is nothing left to release.
+  const loadFailure = "intentional filesystem worker load failure";
   try {
     const error = await failed!.filesystem.mkdirp("/startup").then(() => undefined, error => error);
-    if (!(error instanceof Error)) throw new Error("worker load failure did not reject startup");
+    if (!(error instanceof Error) || !error.message.includes(loadFailure)) throw new Error("worker load failure did not reject startup", { cause: error });
     const flushed = await failed!.filesystem.flush().then(() => undefined, error => error);
-    if (!(flushed instanceof Error) || !flushed.message.includes("Filesystem worker failed")) throw new Error("worker load failure not surfaced");
+    if (!(flushed instanceof Error) || !flushed.message.includes(loadFailure)) throw new Error("worker load failure not surfaced", { cause: flushed });
   } finally {
-    await assertFailedDisposal(failed!);
+    await failed!.dispose();
   }
   Object.assign(globalThis, { filesystemResult: { ok: true, checks: 9 } });
 } catch (error) {
   Object.assign(globalThis, { filesystemResult: { error: error instanceof Error ? error.stack : String(error) } });
 } finally { await runtime.dispose(); }
-
-async function assertFailedDisposal(failed: Runtime): Promise<void> {
-  const disposal: unknown = await failed.dispose().then(() => undefined, error => error);
-  if (!(disposal instanceof Error) || !disposal.message.includes("Filesystem worker failed")) {
-    throw new Error("failed filesystem teardown did not retain the worker startup error", { cause: disposal });
-  }
-}

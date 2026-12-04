@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { VfsError } from "waffle";
 import { deferred, filesystemFixture, method, models, turn } from "./ui-model-helpers";
 import { InputGate } from "../src/playground/playground";
 import { ENGINE_BIN } from "../../src/executable-paths";
@@ -344,4 +345,76 @@ test("typed input waits for the gate and keeps its order", () => {
   gate.open(data => delivered.push(data));
   gate.write("ls\r");
   expect(delivered).toEqual(["b", "un\r", "ls\r"]);
+});
+
+/** A persistent sandbox page; the catalog, presence and storage are the page model's fakes. */
+async function persistentSandbox(prepare?: (page: Awaited<ReturnType<typeof models>>) => void) {
+  const page = await models(undefined, { "package.json": JSON.stringify({ scripts: { dev: "vite", build: "vite build" } }), "index.ts": "example" });
+  cleanups.push(page.cleanup);
+  prepare?.(page);
+  const sandbox = new page.Sandbox("?mode=fast");
+  sandbox.start();
+  method<() => void>(sandbox, "terminalOpened")();
+  return { page, sandbox };
+}
+
+const presenceHeld = (page: Awaited<ReturnType<typeof models>>) => Array.from(page.boundary.presence.values()).reduce((sum, held) => sum + held, 0);
+
+test("a cold workspace create that fills the disk reclaims idle installs, then creates it", async () => {
+  let creates = 0;
+  const { page, sandbox } = await persistentSandbox(page => {
+    page.boundary.createWorkspace = async (template: string) => {
+      page.storageEvents.push(`create ${++creates}`);
+      if (creates === 1) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      return `catalog-${template}`;
+    };
+  });
+  await until(() => page.runs.length === 1);
+  expect(page.storageEvents.slice(0, 4)).toEqual(["open", "create 1", "recover", "create 2"]);
+  expect(sandbox.failure).toBeUndefined();
+});
+
+test("a tab whose workspace is open in another tab releases its presence", async () => {
+  const busy = new VfsError("WORKSPACE_BUSY", "indexeddb", "Workspace is open in another tab");
+  const { page, sandbox } = await persistentSandbox(page => {
+    page.fixture.fs.mkdirp = async () => { throw busy; };
+    Reflect.set(page.fixture.fs, "state", { status: "failed", error: busy });
+  });
+  await until(() => sandbox.failure !== undefined);
+  expect(sandbox.status.text).toContain("open in another tab");
+  expect(presenceHeld(page)).toBe(0);
+});
+
+test("a started persistent tab keeps its presence", async () => {
+  const { page } = await persistentSandbox();
+  await until(() => page.runs.length === 1);
+  expect(presenceHeld(page)).toBe(1);
+});
+
+/** A persistent sandbox whose catalog workspace is in the legacy layout Waffle refuses. */
+async function unreadableSandbox(answer: "deleted" | "busy") {
+  const invalid = Object.assign(new Error("Workspace uses a storage format this Waffle no longer reads"), { name: "VfsError", code: "UNSUPPORTED_FORMAT" });
+  const started = await persistentSandbox(page => {
+    page.fixture.fs.mkdirp = async () => { throw invalid; };
+    Reflect.set(page.fixture.fs, "state", { status: "failed", error: invalid });
+    page.boundary.deleteResult = answer;
+  });
+  await until(() => started.sandbox.unreadable);
+  return started;
+}
+
+test("Start fresh deletes the catalog workspace, then the legacy database that made it unreadable", async () => {
+  const { page, sandbox } = await unreadableSandbox("deleted");
+  const template = sandbox.template;
+  await sandbox.startFresh();
+  expect(page.storageEvents.filter(event => event.includes("catalog-"))).toEqual([`remove-workspace catalog-${template}`, `delete-unreadable catalog-${template}`]);
+  expect(page.boundary.location.reloads).toBe(1);
+});
+
+test("Start fresh on a workspace another tab holds deletes nothing and asks to close that tab", async () => {
+  const { page, sandbox } = await unreadableSandbox("busy");
+  await sandbox.startFresh();
+  expect(page.storageEvents.filter(event => event.includes("catalog-"))).toEqual([`remove-workspace catalog-${sandbox.template}`]);
+  expect(page.boundary.location.reloads).toBe(0);
+  expect(sandbox.status.text).toContain("open in another tab");
 });

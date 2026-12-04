@@ -21,7 +21,7 @@ export class WorkspaceStorage {
     readonly template: string,
     private readonly report: (report: EvictionReport) => void,
   ) {
-    this.recovery = new StorageRecovery(async () => { await this.reclaim(0, true); });
+    this.recovery = new StorageRecovery(() => this.reclaim(0, true));
   }
 
   static async open(workspaces: StoredWorkspaces, template: string, report: (report: EvictionReport) => void): Promise<WorkspaceStorage> {
@@ -31,7 +31,7 @@ export class WorkspaceStorage {
 
   close(): void { this.index.close(); }
 
-  prepare(): Promise<void> { return this.reclaim(IDLE_INSTALLS_KEPT, false); }
+  async prepare(): Promise<void> { await this.reclaim(IDLE_INSTALLS_KEPT, false); }
 
   initialize(fs: Filesystem, mounts: Runtime["mounts"], seed: () => Promise<void>, options: RestoreSourceOptions = {}): Promise<void> {
     return this.templateOperation(async () => {
@@ -52,7 +52,9 @@ export class WorkspaceStorage {
     return navigator.locks.request(templateLockName(this.template), action);
   }
 
-  private async reclaim(kept: number, recovering: boolean): Promise<void> {
+  /** Resolves whether it evicted a workspace or cleared the download cache. */
+  private async reclaim(kept: number, recovering: boolean): Promise<boolean> {
+    let freed = false;
     const run = async (lock: Lock | null): Promise<void> => {
       if (!lock) return;
       const started = performance.now();
@@ -65,19 +67,21 @@ export class WorkspaceStorage {
         kept,
       );
       if (recovering && report.evicted.length === 0) await clearDownloadCache();
+      freed = report.evicted.length > 0 || (cleared !== undefined && await cleared);
       this.report(report);
       measureStartup("storage-reclaim", started, { kept, evicted: report.evicted, protected: report.kept.length, busy: report.busy.length });
     };
     if (!recovering) {
       await navigator.locks.request(EVICT_LOCK, { mode: "exclusive", ifAvailable: true }, run);
-      return;
+      return freed;
     }
     try {
       await navigator.locks.request(EVICT_LOCK, { mode: "exclusive", signal: AbortSignal.timeout(5_000) }, run);
     } catch (error) {
-      if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) return;
+      if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) return false;
       throw error;
     }
+    return freed;
   }
 }
 

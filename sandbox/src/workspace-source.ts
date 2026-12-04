@@ -143,7 +143,7 @@ export function parseSnapshot(value: unknown): SourceSnapshot {
 function parseEntry(value: unknown): SourceEntry {
   if (!value || typeof value !== "object" || !("path" in value) || typeof value.path !== "string" || !canonicalPath(value.path)) throw new PreservationRefused("invalid snapshot path");
   if (!("mtime" in value) || typeof value.mtime !== "number" || !Number.isFinite(value.mtime) || !("mode" in value) || !("kind" in value)) throw new PreservationRefused("invalid snapshot entry metadata");
-  if (typeof value.mode !== "number" || !Number.isInteger(value.mode) || (value.mode & ~PERMISSION_BITS) !== 0) throw new PreservationRefused("unsupported snapshot entry mode");
+  if (typeof value.mode !== "number" || !Number.isInteger(value.mode) || value.mode < 0 || value.mode > PERMISSION_BITS) throw new PreservationRefused("unsupported snapshot entry mode");
   const base = { path: value.path, mtime: value.mtime, mode: value.mode };
   if (value.kind === "dir") return { ...base, kind: "dir" };
   if (value.kind === "file" && "data" in value && value.data instanceof Uint8Array) return { ...base, kind: "file", data: value.data };

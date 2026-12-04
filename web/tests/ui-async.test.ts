@@ -645,22 +645,26 @@ test("sandbox awaits its post-install checkpoint before starting dev", async () 
   expect(page.runs[1]?.args).toEqual(["run", "dev"]);
 });
 
-test("sandbox retries an exited installer after quota output, then checkpoints the retry", async () => {
+test("an installer that filled the disk reopens the faulted mount, then installs again", async () => {
   const page = await pageFixture({ "package.json": projectPackage, "src/App.tsx": "app" });
   const sandbox = await startSandbox(page);
   let reclaims = 0;
-  Reflect.set(sandbox, "storage", { recovery: new StorageRecovery(async () => { reclaims++; }), initialize: async (_fs: unknown, _mounts: unknown, seed: () => Promise<void>) => seed(), close() {} });
+  Reflect.set(sandbox, "storage", { recovery: new StorageRecovery(async () => { reclaims++; return true; }), initialize: async (_fs: unknown, _mounts: unknown, seed: () => Promise<void>) => seed(), close() {} });
   method<() => void>(sandbox, "terminalOpened")();
   await turn();
+  const runtimes = page.storageEvents.filter(event => event === "runtime").length;
   page.runs[0]!.hooks.stderr(encoder.encode("error: ENOSPC\n"));
   page.runs[0]!.hooks.stdout(encoder.encode("later output\n".repeat(1000)));
   page.runs[0]!.done.resolve({ code: 1 });
-  await turn();
+  for (let i = 0; i < 50 && page.runs.length < 2; i++) await turn();
   expect(reclaims).toBe(1);
+  // The retry runs on a fresh runtime: the old mount refuses every write after a full disk.
+  expect(page.storageEvents.filter(event => event === "runtime").length).toBe(runtimes + 1);
   expect(page.runs[1]?.args).toEqual(["install"]);
   page.runs[1]!.done.resolve({ code: 0 });
-  await turn();
+  for (let i = 0; i < 20 && page.runs.length < 3; i++) await turn();
   expect(page.runs[2]?.args).toEqual(["run", "dev"]);
+  expect(sandbox.failure).toBeUndefined();
   expect(page.boundary.location.reloads).toBe(0);
 });
 
@@ -685,6 +689,55 @@ test("quota save failure retains pending text and offers Retry without reloading
   expect(await renderSandbox(sandbox)).toContain(">Retry</button>");
   expect(boundary.location.reloads).toBe(0);
   expect(reclaims).toBe(1);
+});
+
+/** A running sandbox whose next save hits a full disk; `frees` is whether the reclaim frees space. */
+async function fullDiskSave(frees: boolean) {
+  const { page, sandbox } = await runningSandbox();
+  const { fixture, storageEvents } = page;
+  const editor = sandbox.editor!;
+  pageCleanups.push(async () => { editor.discard(); });
+  Reflect.set(sandbox, "storage", { recovery: new StorageRecovery(async () => { storageEvents.push("recover"); return frees; }), initialize: async (_fs: unknown, _mounts: unknown, seed: () => Promise<void>) => seed(), close() {} });
+  await editor.open("src/App.tsx");
+  editor.setText("pending source must stay here");
+  const runtimes = storageEvents.filter(event => event === "runtime").length;
+  const checkpoint = deferred<void>();
+  fixture.checkpoints.push(checkpoint);
+  const saving = editor.flush("src/App.tsx").catch((error: unknown) => error);
+  checkpoint.reject(Object.assign(new Error("No space left on device"), { name: "VfsErrnoError", errno: 28 }));
+  return { ...page, sandbox, editor, saving, reopens: () => storageEvents.filter(event => event === "runtime").length - runtimes };
+}
+
+test("a full-disk save reopens the faulted mount once the reclaim frees space, then saves there", async () => {
+  const { sandbox, editor, saving, reopens, boundary } = await fullDiskSave(true);
+  expect(await saving).toBeUndefined();
+  expect(reopens()).toBe(1);
+  expect(editor.hasPending).toBe(false);
+  expect(editor.saveState.kind).toBe("ok");
+  expect(sandbox.failure).toBeUndefined();
+  expect(boundary.location.reloads).toBe(0);
+});
+
+test("a full-disk save the reclaim cannot fix shows the quota error and Retry, which reopens and saves", async () => {
+  const { sandbox, editor, saving, reopens, renderSandbox, boundary, runs } = await fullDiskSave(false);
+  expect(await saving).toBeInstanceOf(Error);
+  expect(reopens()).toBe(0);
+  expect(editor.hasPending).toBe(true);
+  expect(sandbox.failure).toBe("storage");
+  expect(sandbox.status.text).toContain("Keep this page open");
+  expect(sandbox.status.text).toContain("No space left on device");
+  expect(await renderSandbox(sandbox)).toContain(">Retry</button>");
+  sandbox.restart();
+  for (let i = 0; i < 50 && editor.hasPending; i++) {
+    // The reopen stops the dev server; its run ends once killed.
+    for (const run of runs) if (run.kills.length > 0) run.done.resolve({ code: 137 });
+    await turn();
+  }
+  expect(reopens()).toBe(1);
+  expect(editor.hasPending).toBe(false);
+  expect(editor.view.state.doc.toString()).toBe("pending source must stay here");
+  expect(sandbox.failure).toBeUndefined();
+  expect(boundary.location.reloads).toBe(0);
 });
 
 test("playground passes the borrowed filesystem and truthful prompt options to the public session", async () => {

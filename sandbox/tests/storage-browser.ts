@@ -280,6 +280,7 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     url.searchParams.set("template", "vanilla");
     url.searchParams.set("engine", "browser");
     // The catalog issues the sandbox's workspace a UUID on first open, so let the sandbox create it.
+    await step("start-fresh.observe-created", () => observeReadiness(page));
     await step("start-fresh.sandbox.create", () => page.goto(url.href));
     // Leave only once it is fully up, so no install is cut off mid-download.
     await step("start-fresh.sandbox.created", () => ready(page, "vanilla", Date.now() + STARTUP_MS, observer));
@@ -306,7 +307,10 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     await step("start-fresh.busy.click", () => page.locator("#start-fresh").click());
     await step("start-fresh.busy.reported", () => page.locator("#status", { hasText: "open in another tab" }).waitFor({ timeout: STARTUP_MS }));
     observer?.event("assert", { phase: "start-fresh.busy" });
+    // The legacy layout lives in a database named by the bare workspace id.
+    const legacyDatabase = oldDatabase.slice("waffle-diskfs-".length);
     assert.equal(await storedName(page, oldDatabase), true, "a busy Start fresh deleted the workspace");
+    assert.equal(await storedName(page, legacyDatabase), true, "a busy Start fresh deleted the legacy database");
     await step("start-fresh.other.close", () => other.close());
     await step("start-fresh.observe-readiness", () => observeReadiness(page));
     await step("start-fresh.sandbox.click", () => Promise.all([page.waitForEvent("load", { timeout: STARTUP_MS }), page.locator("#start-fresh").click()]));
@@ -314,6 +318,7 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     observer?.event("assert", { phase: "start-fresh.sandbox.recovered" });
     assert.equal(await page.locator("#start-fresh").count(), 0);
     assert.equal(await storedName(page, oldDatabase), false, "Start fresh kept the old database");
+    assert.equal(await storedName(page, legacyDatabase), false, "Start fresh kept the unreadable legacy database");
     const freshDatabase = await workspaceDatabase(page, "vanilla");
     assert.ok(freshDatabase && freshDatabase !== oldDatabase, "Start fresh did not issue a new workspace");
     assert.equal(await storedName(page, freshDatabase), true, "the fresh workspace was not saved");

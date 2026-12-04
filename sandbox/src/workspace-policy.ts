@@ -54,12 +54,16 @@ function storageMessage(value: unknown): boolean {
     || "errno" in value && value.errno === WASI_ENOSPC;
 }
 
-/** All callers retry their own failed operation after this one shared reclaim completes. */
+/**
+ * One shared reclaim for every caller that hit full storage. A failed write faults Waffle's disk
+ * mount until it is reopened, so a retry first reopens it, and only after the reclaim freed space.
+ */
 export class StorageRecovery {
-  private active?: Promise<void>;
-  constructor(private readonly reclaim: () => Promise<void>) {}
+  private active?: Promise<boolean>;
+  constructor(private readonly reclaim: () => Promise<boolean>) {}
 
-  recover(error: unknown): Promise<void> {
+  /** Reclaims once for all concurrent callers; resolves whether anything was freed. */
+  recover(error: unknown): Promise<boolean> {
     if (!isStorageFull(error)) return Promise.reject(error);
     if (this.active) return this.active;
     const current = this.reclaim().finally(() => { if (this.active === current) this.active = undefined; });
@@ -67,8 +71,20 @@ export class StorageRecovery {
     return current;
   }
 
-  async retry<T>(operation: () => Promise<T>): Promise<T> {
-    try { return await operation(); } catch (error) { await this.recover(error); }
-    return operation();
+  /**
+   * Runs `operation`. When storage is full and the reclaim freed space, runs `reopen`, then
+   * `operation` once more. The caller sees the quota error unless the retry fails with another
+   * quota error; a retry that fails for another reason keeps the quota error as the one to show.
+   */
+  async retry<T>(operation: () => Promise<T>, reopen: () => Promise<void>): Promise<T> {
+    let full: unknown;
+    try { return await operation(); } catch (error) { full = error; }
+    if (!await this.recover(full)) throw full;
+    try {
+      await reopen();
+      return await operation();
+    } catch (error) {
+      throw isStorageFull(error) ? error : full;
+    }
   }
 }

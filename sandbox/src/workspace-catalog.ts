@@ -14,13 +14,18 @@ export interface IdleWorkspace extends SourceReader {
   close(): Promise<void>;
 }
 
-let loadedCatalog: Promise<WorkspaceCatalog> | undefined;
+/** Loads once and shares the result; a failed load is forgotten, so the next call tries again. */
+export function retryableLoad<T>(load: () => Promise<T>): () => Promise<T> {
+  let loaded: Promise<T> | undefined;
+  return () => loaded ??= load().catch((error: unknown) => { loaded = undefined; throw error; });
+}
+
 /**
  * Waffle's browser catalog, loaded on first use. It carries the diskfs engine the page runs to
  * create and remove workspaces, which a memory-mode page never needs and startup can fetch beside
  * the engine instead of in the page's first script.
  */
-export const browserCatalog = (): Promise<WorkspaceCatalog> => loadedCatalog ??= import("waffle/workspaces").then(module => module.workspaces);
+export const browserCatalog = retryableLoad<WorkspaceCatalog>(() => import("waffle/workspaces").then(module => module.workspaces));
 
 /** Keeps a leading U+FEFF and refuses bytes that are not UTF-8, so a decoded name re-encodes to the stored bytes. */
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

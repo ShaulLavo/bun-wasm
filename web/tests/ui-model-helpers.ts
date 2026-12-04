@@ -147,14 +147,30 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
       },
     },
     /** Waffle's workspace catalog as the sandbox sees it: one workspace id per template. */
-    templateWorkspace: async (template: string) => `catalog-${template}`,
+    templateWorkspace: (template: string) => boundary.createWorkspace(template),
+    createWorkspace: async (template: string) => `catalog-${template}`,
     storedWorkspaceNames: async () => [],
     openIdleWorkspace: async (): Promise<"missing"> => "missing",
-    removeWorkspace: async (id: string) => { storageEvents.push(`delete-unreadable ${id}`); return boundary.deleteResult; },
+    removeWorkspace: async (id: string) => { storageEvents.push(`remove-workspace ${id}`); return boundary.deleteResult; },
+    /** The catalog the debug global exposes; page models never list it. */
+    browserCatalog: async () => ({ list: async () => [] }),
+    /** Shared presence locks this page holds, by workspace name. */
+    presence: new Map<string, number>(),
+    holdWorkspacePresence: async (template: string) => {
+      boundary.presence.set(template, (boundary.presence.get(template) ?? 0) + 1);
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        boundary.presence.set(template, (boundary.presence.get(template) ?? 1) - 1);
+      };
+    },
     openStorage: async () => {}, prepareStorage: async () => {},
+    /** Whether a recovery reclaim frees space, so the refused operation runs again on a reopened mount. */
+    reclaimFrees: true,
     /** Idle-workspace eviction and source restore; recovery reclaims space and the operation retries once. */
     WorkspaceStorage: class {
-      readonly recovery = new StorageRecovery(async () => { storageEvents.push("recover"); });
+      readonly recovery = new StorageRecovery(async () => { storageEvents.push("recover"); return boundary.reclaimFrees; });
       static async open() { storageEvents.push("open"); await boundary.openStorage(); return new this(); }
       prepare() { storageEvents.push("prepare"); return boundary.prepareStorage(); }
       async initialize(_fs: unknown, _mounts: unknown, seed: () => Promise<void>) { storageEvents.push("initialize"); await seed(); storageEvents.push("initialized"); }
@@ -228,7 +244,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     "@xterm/addon-fit": ["FitAddon"], "@xterm/xterm": ["Terminal"],
     waffle: ["CommandStdioError", "Errno", "VfsError", "createRuntime", "declareModuleMemory", "pages"],
     "browser-programs": ["BrowserPrograms", "ProvisionAbortedError", "ProvisionRollbackError", "trackProvision"],
-    "workspace-catalog": ["templateWorkspace", "storedWorkspaceNames", "openIdleWorkspace", "removeWorkspace"],
+    "workspace-catalog": ["browserCatalog", "holdWorkspacePresence", "templateWorkspace", "storedWorkspaceNames", "openIdleWorkspace", "removeWorkspace"],
     "workspace-storage": ["WorkspaceStorage"],
     "engine-loader": ["ENGINES", "WasmMissing", "createPmLoader", "createToolsLoader", "engineBuildHint", "engineUnavailable", "isEngine", "loadEngineProgram", "loadWasm", "mb", "registerModuleScope"],
     "preview": ["Previews"], "hosted-previews": ["HostedPreviews"], "root-previews": ["RootPreviews"], "terminal-links": ["linkLocalUrls"],

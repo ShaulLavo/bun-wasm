@@ -20,7 +20,7 @@ import { createPreviewIdentity, readPreviewIdentity } from "../../web/src/previe
 import type { Run, RunHooks, RunOptions, RunResult } from "../../web/src/runner";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy, type PageMode } from "../../web/src/page-mode";
 import { raceAbort, trackUnsettledPromise, withDeadline } from "../../web/src/settle";
-import { START_FRESH_BUSY, unreadableWorkspace } from "../../web/src/start-fresh";
+import { START_FRESH_BUSY, startFresh as deleteDatabase, unreadableWorkspace } from "../../web/src/start-fresh";
 import { errorText, measureStartup } from "../../web/src/startup";
 import { entryAssetUrl } from "../../web/src/entry-assets";
 import { openTerminal } from "../../web/src/terminal-mount";
@@ -94,6 +94,16 @@ function runCleanup(fn: () => Promise<unknown> | void): Promise<void> {
   try { return Promise.resolve(fn()).then(() => {}); } catch (err) { return Promise.reject(err); }
 }
 
+/**
+ * Deletes an unreadable catalog workspace: the catalog row with its `waffle-diskfs-<id>` database,
+ * then the legacy database named by its id, whose layout Waffle refuses to open. A busy removal
+ * deletes nothing; a retry after a busy legacy deletion finds the row already gone.
+ */
+async function deleteUnreadableWorkspace(id: string): Promise<"deleted" | "busy"> {
+  if (await removeWorkspace(id) === "busy") return "busy";
+  return deleteDatabase(undefined, id);
+}
+
 /** One Waffle runtime installs the selected project and runs its dev script. */
 export class Sandbox extends TypedEventTarget<{ change: Event }> {
   readonly tabId = crypto.randomUUID();
@@ -133,6 +143,9 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   /** Held from before the catalog id resolves until teardown, so eviction never deletes this page's workspace. */
   private releasePresence?: () => void;
   private storage?: WorkspaceStorage;
+  /** A full disk faulted the open mount: every later write fails until a fresh runtime reopens it. */
+  private storageFaulted = false;
+  private reopening?: Promise<void>;
   /** Why idle workspaces were kept, shown beside the status. */
   storageNotice = "";
   private storageError = "";
@@ -502,7 +515,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private async checkpointWorkspace(signal?: AbortSignal): Promise<void> {
     await this.withAdmittedPageOp(
       async (ws) => {
-        await this.retryStorage(() => ws.fs.flush());
+        await this.guardStorage(() => ws.fs.flush());
       },
       { write: true, signal },
     );
@@ -721,6 +734,9 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     const controller = new AbortController();
     const pending = this.startPersistent(controller.signal).catch(error => {
       if (controller.signal.aborted || this.disposed) return;
+      // A tab that holds no open workspace must not keep an idle one from eviction; Retry takes
+      // presence again before it opens the workspace.
+      if (!this.isWorkspaceUsable(this.workspace)) this.dropPresence();
       if (this.workspace?.fs.ownershipLost) {
         this.fail("startup", error);
       } else if (workspaceBusy(error) || workspaceBusy(this.workspace?.fs.state.error)) {
@@ -762,17 +778,18 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.releasePresence ??= await holdWorkspacePresence(this.template, signal);
     if (this.disposed) {
       // Teardown ran while the lock was pending, and released nothing; release it here.
-      this.releasePresence();
-      this.releasePresence = undefined;
+      this.dropPresence();
       signal.throwIfAborted();
       throw new Error("The sandbox closed while opening its workspace");
     }
-    this.workspaceId ??= await templateWorkspace(this.template);
     this.storage ??= await WorkspaceStorage.open({
       stored: () => storedWorkspaceNames(),
       openIdle: (name, sig) => openIdleWorkspace(name, sig),
     }, this.template, report => this.storageResult(report));
     stage("storage-open");
+    // Creating a cold workspace writes its database. A full origin reclaims idle installs first;
+    // nothing is mounted yet, so the create simply runs again.
+    this.workspaceId ??= await this.storage.recovery.retry(() => templateWorkspace(this.template), async () => {});
     await this.storage.prepare();
     stage("storage-prepared");
     if (!this.workspace) {
@@ -865,23 +882,38 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
 
   restart(): void {
     if (this.failure === "storage") {
-      if (this.startup) return;
-      if (this.unreadable) { location.reload(); return; }
-      if (!this.started && this.workspace?.fs.state.status === "failed") {
-        if (this.canReloadStartup()) location.reload();
-        return;
-      }
-      this.failure = undefined;
-      if (!this.started) this.serverState = { state: "starting", text: "starting…" };
-      if (!this.started && this.persistent) this.launchPersistent();
-      else if (!this.started) this.startWorkspace();
-      else void this.startLocalDevServer().catch(this.report);
+      this.retryStorageFailure();
       return;
     }
     if (this.failure) { location.reload(); return; }
     if (!this.started || this.resetting || this.localResetting) return;
     this.term?.write("\r\n");
     void this.startLocalDevServer().catch(this.report);
+  }
+
+  private retryStorageFailure(): void {
+    if (this.startup || this.reopening) return;
+    if (this.unreadable) { location.reload(); return; }
+    if (!this.started && this.workspace?.fs.state.status === "failed") {
+      if (this.canReloadStartup()) location.reload();
+      return;
+    }
+    if (!this.storageFaulted) { this.resumeAfterStorageFailure(true); return; }
+    // The faulted mount refuses every write, so Retry reopens it before anything runs again;
+    // a started sandbox's reopen launches the dev server itself.
+    void this.reopenStorage().then(
+      () => this.resumeAfterStorageFailure(false),
+      (error: unknown) => this.setStatus(errorText(error), "error"),
+    );
+  }
+
+  private resumeAfterStorageFailure(launchServer: boolean): void {
+    this.failure = undefined;
+    if (!this.started) this.serverState = { state: "starting", text: "starting…" };
+    if (!this.started && this.persistent) this.launchPersistent();
+    else if (!this.started) this.startWorkspace();
+    else if (launchServer) void this.startLocalDevServer().catch(this.report);
+    this.changed();
   }
 
   private canReloadStartup(): boolean {
@@ -898,7 +930,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.changed();
     try {
       try { await this.teardown(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
-      const result = this.workspaceId === undefined ? "deleted" : await removeWorkspace(this.workspaceId);
+      const result = this.workspaceId === undefined ? "deleted" : await deleteUnreadableWorkspace(this.workspaceId);
       if (result !== "busy") { location.reload(); return; }
       this.storageError = START_FRESH_BUSY;
     } catch (error) {
@@ -964,7 +996,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
           await writeTemplateSources(ws.fs, APP, files, true);
         };
         // A reset also drops source saved by an earlier eviction, so it is never restored over the template.
-        await this.trackDurableWrite(() => this.retryStorage(() => this.storage ? this.storage.reset(replace) : replace()));
+        await this.trackDurableWrite(() => this.guardStorage(() => this.storage ? this.storage.reset(replace) : replace()));
       } catch (error) {
         if (this.disposed || this.teardownRequested) return;
         this.editorInstance?.invalidatePendingLoads();
@@ -1061,11 +1093,11 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       this.setStatus("this page is not cross-origin isolated: the dev server can't serve previews", "error");
     }
 
-    await this.retryStorage(() => ws.fs.mkdirp("/tmp"));
-    await this.retryStorage(() => clearEarlyStaging(ws.fs));
+    await this.guardStorage(() => ws.fs.mkdirp("/tmp"));
+    await this.guardStorage(() => clearEarlyStaging(ws.fs));
     stage("filesystem-open");
     await Promise.all([
-      this.retryStorage(() => this.initializeWorkspace(ws, signal)).then(() => stage("workspace-ready")),
+      this.guardStorage(() => this.initializeWorkspace(ws, signal)).then(() => stage("workspace-ready")),
       engine,
     ]);
     this.storageError = "";
@@ -1370,10 +1402,10 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       const visibleStart = this.firstStart ? 0 : performance.now();
       this.firstStart = false;
       this.setStatus("waiting for module service worker…");
-      const programsInstalled = this.retryStorage(() => fs.flush())
+      const programsInstalled = this.launchStorage(() => fs.flush())
         .then(() => {
           stage("flushed");
-          return this.retryStorage(() => raceAbort(browserPrograms.ready(), sig));
+          return this.launchStorage(() => raceAbort(browserPrograms.ready(), sig));
         })
         .then((value) => { stage("programs-ready"); return value; });
       const [scoped, programs] = await Promise.all([
@@ -1389,14 +1421,18 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     const env = this.buildDevEnv(prepared.programs.path, term);
     const options = { engine: this.engine, profile: this.profile, module: this.wasm.module, env, runtime, moduleScope: prepared.scoped, network: this.network };
     try {
-      const result = await this.retryStorage(async () => {
+      const result = await this.launchStorage(async () => {
         if (revision !== this.serverRevision || this.localResetting || this.disposed) return undefined;
         return this.command("install", options, prepared.visibleStart, revision, true);
+      }).catch((error: unknown) => {
+        // A storage reopen stopped this launch and starts the dev server again.
+        if (revision !== this.serverRevision) return undefined;
+        throw error;
       });
       if (!result || result.code !== 0 || result.error || revision !== this.serverRevision || this.localResetting) return;
 
       const flushed = await this.withLocalLaunchPhase(revision, async (sig) => {
-        await this.retryStorage(() => fs.flush());
+        await this.launchStorage(() => fs.flush());
         if (revision !== this.serverRevision || this.localResetting || sig.aborted) return false;
         this.storageError = "";
         return true;
@@ -1499,8 +1535,58 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     return result;
   }
 
-  private retryStorage<T>(operation: () => Promise<T>): Promise<T> {
-    return this.storage ? this.storage.recovery.retry(operation) : operation();
+  /**
+   * Runs a storage operation. A full disk faults the mount until it is reopened, so a refused
+   * operation is never retried on it: the fault is recorded, idle installs are reclaimed, and the
+   * error is thrown for the page to show. Retry reopens the mount first.
+   */
+  private async guardStorage<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      await this.storageRefused(error);
+      throw error;
+    }
+  }
+
+  /** Records a full-disk fault and reclaims once; resolves whether the reclaim freed space. */
+  private storageRefused(error: unknown): Promise<boolean> {
+    if (!this.storage || !isStorageFull(error)) return Promise.resolve(false);
+    this.storageFaulted = true;
+    return this.storage.recovery.recover(error).catch(() => false);
+  }
+
+  /**
+   * A dev-server launch step. When it filled the disk and the reclaim freed space, the mount is
+   * reopened at once: the reopen stops this launch, whose error is then dropped, and launches the
+   * dev server again. Otherwise the error stands and the page offers Retry.
+   */
+  private async launchStorage<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (await this.storageRefused(error) && this.started) void this.reopenStorage().catch(() => this.report(error));
+      throw error;
+    }
+  }
+
+  /**
+   * Reopens a mount a full disk faulted, on a fresh runtime for the same workspace. Concurrent
+   * callers share one reopen. A started sandbox then launches its dev server again, which saves
+   * the editor's pending text first.
+   */
+  private reopenStorage(): Promise<void> {
+    if (!this.storageFaulted) return Promise.resolve();
+    // Invalidate the running launch now, so its errors are dropped even if retirement waits.
+    if (!this.reopening) this.serverRevision++;
+    this.reopening ??= this.retireRuntime({ mode: "reopen", stopReason: "reopening browser storage", timeoutMs: STOP_WAIT_MS })
+      .then((result) => {
+        if (!result.ok) throw new Error("Browser storage could not be reopened. Reload the page.");
+        this.storageFaulted = false;
+        if (this.started) void this.startLocalDevServer().catch(this.report);
+      })
+      .finally(() => { this.reopening = undefined; });
+    return this.reopening;
   }
 
   /** Seeds the template; a persistent workspace first restores source saved when it was evicted. */
@@ -1703,14 +1789,16 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   }
 
   private async save(path: string, text: string, revision: number): Promise<void> {
+    const write = () => this.withAdmittedPageOp(async (ws) => {
+      await ws.fs.writeFile(abs(path), text);
+      await ws.fs.flush(abs(path));
+    }, { write: true }).catch((error: unknown) => {
+      if (this.storage && isStorageFull(error)) this.storageFaulted = true;
+      throw error;
+    });
     try {
-      await this.withAdmittedPageOp(
-        (ws) => this.retryStorage(async () => {
-          await ws.fs.writeFile(abs(path), text);
-          await ws.fs.flush(abs(path));
-        }),
-        { write: true },
-      );
+      // The reopen runs outside the admitted write: retiring the runtime drains admitted writes.
+      await (this.storage ? this.storage.recovery.retry(write, () => this.reopenStorage()) : write());
     } catch (error) {
       this.report(error);
       throw error;
@@ -1754,9 +1842,13 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     try { await this.retireForTeardown(teardownDeadline); } finally {
       this.storage?.close();
       this.storage = undefined;
-      this.releasePresence?.();
-      this.releasePresence = undefined;
+      this.dropPresence();
     }
+  }
+
+  private dropPresence(): void {
+    this.releasePresence?.();
+    this.releasePresence = undefined;
   }
 
   /** Retires the runtime; whatever outlives the deadline retires it again once it settles. */

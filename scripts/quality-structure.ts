@@ -195,28 +195,31 @@ const resolutionOptions: readonly string[] = [
   "esModuleInterop",
 ];
 
-/**
- * `paths` without the aliases TypeScript cannot resolve in the current tree. TypeScript falls back
- * to ordinary resolution when no mapped target resolves, so such an alias resolves exactly like no
- * alias and removing it is not a resolution change. TypeScript's own resolver decides, so a target
- * written without its extension (`./src/fs` for `src/fs.ts`) stays live. Wildcards always stay.
- */
-export function livePaths(options: ts.CompilerOptions, resolver: ts.CompilerOptions = options): ts.MapLike<string[]> | undefined {
-  const { paths } = options;
-  const base = options.baseUrl ?? (options.pathsBasePath as string | undefined);
-  if (!paths || !base) return paths;
-  const importer = resolve(base, "__paths__.ts");
-  // The rest of the resolver settings come from `resolver`, so a change to another option is
-  // reported as itself rather than as a change in which aliases resolve.
-  const live = (alias: string) => alias.includes("*") || ts.resolveModuleName(alias, importer, { ...resolver, paths, pathsBasePath: options.pathsBasePath, baseUrl: options.baseUrl }, ts.sys).resolvedModule !== undefined;
-  return Object.fromEntries(Object.entries(paths).filter(([alias]) => live(alias)));
+/** Where TypeScript resolves `specifier` with `options`' path map and `resolver`'s other settings. */
+function resolvedTarget(specifier: string, options: ts.CompilerOptions, resolver: ts.CompilerOptions): string | undefined {
+  const base = options.baseUrl ?? (options.pathsBasePath as string | undefined) ?? root;
+  const mapped = { ...resolver, paths: options.paths, pathsBasePath: options.pathsBasePath, baseUrl: options.baseUrl };
+  return ts.resolveModuleName(specifier, resolve(base, "__paths__.ts"), mapped, ts.sys).resolvedModule?.resolvedFileName;
 }
 
-/** Equal values, or `paths` maps that differ only in aliases TypeScript cannot resolve. */
+/**
+ * Whether two `paths` maps resolve every import the same way. Wildcard patterns must match
+ * exactly. Each exact alias either map names must resolve to the same file under both, so
+ * removing an alias whose targets are gone passes, while removing a live one, or a dead exact
+ * alias that shadowed a working wildcard, fails. `resolver` supplies every other resolver
+ * setting to both sides, so a change to another option is reported as itself.
+ */
+export function samePathResolution(current: ts.CompilerOptions, base: ts.CompilerOptions, resolver: ts.CompilerOptions = base): boolean {
+  const wildcards = (options: ts.CompilerOptions) => canonicalJson(Object.fromEntries(Object.entries(options.paths ?? {}).filter(([alias]) => alias.includes("*"))));
+  if (wildcards(current) !== wildcards(base)) return false;
+  const exact = new Set(Object.keys(current.paths ?? {}).concat(Object.keys(base.paths ?? {})).filter(alias => !alias.includes("*")));
+  return Array.from(exact).every(alias => resolvedTarget(alias, current, resolver) === resolvedTarget(alias, base, resolver));
+}
+
+/** Equal values, or `paths` maps that resolve every import the same way. */
 function sameResolutionOption(current: Record<string, unknown>, base: Record<string, unknown>, option: string): boolean {
   if (canonicalJson(current[option]) === canonicalJson(base[option])) return true;
-  const resolver = base as ts.CompilerOptions;
-  return option === "paths" && canonicalJson(livePaths(current as ts.CompilerOptions, resolver)) === canonicalJson(livePaths(resolver));
+  return option === "paths" && samePathResolution(current as ts.CompilerOptions, base as ts.CompilerOptions);
 }
 
 function verifyEffectiveProjectFiles(projectPath: string): void {
