@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Browser, BrowserContext, Page, Response as PageResponse } from "playwright";
+import { chromium, webkit, type Browser, type BrowserContext, type Page, type Response as PageResponse } from "playwright";
 import { withGuestSite } from "./browser-guest-page";
 import { ready, terminalText, writeFile } from "../web/tests/playground.mjs";
 import { stopForeground } from "../web/tests/foreground";
@@ -43,7 +43,31 @@ async function gotoPreview(page: Page, url: string): Promise<PageResponse> {
   return document;
 }
 
+/** The counter page is ready once its script has enabled `#increment`. While the loading document
+ * or a partly parsed guest document has no button yet, it is not. */
+function counterReady(): boolean {
+  return document.querySelector<HTMLButtonElement>("#increment")?.disabled === false;
+}
+
 for (const browserName of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").split(",")) {
+  test(`${browserName}: the counter readiness check waits for a button that a delayed script adds and enables`, async () => {
+    if (browserName !== "chromium" && browserName !== "webkit") throw new Error(`Unsupported browser ${browserName}`);
+    const browser = await (browserName === "chromium" ? chromium : webkit).launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent('<h1 id="message">Loading</h1>');
+      const enabled = page.waitForFunction(counterReady, undefined, { timeout: 30_000 });
+      expect(await page.evaluate(counterReady)).toBe(false);
+      await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<button id="increment" type="button" disabled>Increment</button>'));
+      expect(await page.evaluate(counterReady)).toBe(false);
+      await page.evaluate(() => { setTimeout(() => { document.querySelector<HTMLButtonElement>("#increment")!.disabled = false; }, 200); });
+      await enabled;
+      expect(await page.evaluate(() => document.querySelector<HTMLButtonElement>("#increment")?.disabled)).toBe(false);
+    } finally {
+      await browser.close();
+    }
+  });
+
   test(`${browserName}: actual Waffle filesystem commit updates the same running HTML document`, async () => {
     await withGuestSite(browserName, "bun-wasm-dev-html-actual", actualWaffleDocument);
   }, 300_000);
@@ -114,7 +138,7 @@ const server = Bun.serve({hostname:"127.0.0.1",port:5173,fetch(request) {
     const pid = initialHeaders["x-dev-pid"];
     expect(pid).toBeTruthy();
     expect(initialHeaders["x-dev-same-server"]).toBe("true");
-    await preview.waitForFunction(() => !document.querySelector<HTMLButtonElement>("#increment")?.disabled);
+    await preview.waitForFunction(counterReady);
     await preview.evaluate(() => {
       Reflect.set(window, "actualIdentity", { document, window, root: document.documentElement, head: document.head, body: document.body, button: document.querySelector("#increment"), output: document.querySelector("#count"), url: location.href });
       new MutationObserver(() => {
