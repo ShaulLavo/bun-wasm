@@ -1,5 +1,6 @@
 // Runs under Node: drives Node WASI's path calls through installNodeLinks and prints the
 // observed results as JSON for node-links.test.ts.
+import { Buffer } from "node:buffer";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,6 +72,13 @@ try {
   results.through = stat(3, false, "dirlink/a.txt");
   results.trailing = (stat(3, false, "dirlink/") as number[])[0];
   results.readThrough = readlink("dirlink/abs");
+  // A target that is not UTF-8 is stored and read back as its bytes.
+  new Uint8Array(memory.buffer).set([0x6c, 0x6f, 0x73, 0x74, 0xff], 1024);
+  results.bytes = [
+    calls.path_symlink!(1024, 5, 3, ...put(1536, "tmp/d/bytes")),
+    readlinkSync(join(root, "tmp/d/bytes"), "buffer").toString("hex"),
+    calls.path_readlink!(3, ...put(1024, "tmp/d/bytes"), 2048, 256, 128) || Buffer.from(memory.buffer, 2048, view().getUint32(128, true)).toString("hex"),
+  ];
   results.mkdir = call("path_create_directory", "dirlink/made");
   results.made = existsSync(join(root, "tmp/d/made"));
   results.rmdir = call("path_remove_directory", "dirlink/made");
