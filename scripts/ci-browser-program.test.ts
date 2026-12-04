@@ -120,7 +120,11 @@ test("one maintained standard recipe feeds native, Web and source-cache/transfer
   if (!combined || !record(combined.env)) throw new Error("Missing Browser regression consumers");
   expect(combined.env.BUN_WASM_RUNTIME_PROC_ARTIFACT).toBe("${{ github.workspace }}/dist/browser-program/bun-browser.wasm");
   expect(combined.env.BUN_WASM_RUNTIME_PROC_SCENARIO).toBe("source-cache");
-  expect(combined.run).toContain("bun ../scripts/ci-browser-program.ts verify ../dist/browser-program");
+  const verify = guests.find(step => step.name === "Verify the browser program and install the transfer fixture");
+  if (!verify) throw new Error("Missing Browser program verification before its consumers");
+  expect(verify["timeout-minutes"]).toBe(1);
+  expect(verify.run).toContain("bun ../scripts/ci-browser-program.ts verify ../dist/browser-program");
+  expect(guests.indexOf(verify)).toBe(guests.indexOf(combined) - 1);
   expect(combined.run).toContain("run-with-timeout.mts 300 bun tests/bun-runtime-proc-browser.ts");
   expect(combined.env.BUN_WASM_TRANSFER_ARTIFACT).toBe(combined.env.BUN_WASM_RUNTIME_PROC_ARTIFACT);
   expect(combined.run).toContain("run-with-timeout.mts 120 bun tests/browser-wasm-transfer.ts");
