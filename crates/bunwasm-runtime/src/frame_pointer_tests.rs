@@ -1,8 +1,9 @@
-//! The vendored Bun crates read return addresses through the frame-pointer register
-//! (`bun_core::return_address`, which `bun_resolver`'s cached-file close calls, and
-//! `bun_core::debug::StackIterator`). Upstream Bun builds with `-Cforce-frame-pointers=yes`, so
-//! that register always holds the current frame. A native build without it reads through
-//! whatever the register holds, which crashed resolver unit tests at random.
+//! The vendored Bun crates read return addresses through the frame-pointer register:
+//! `bun_core::return_address`, which `bun_resolver`'s cached-file close calls, reads without a
+//! check, and `bun_core::debug::StackIterator` walks the frame chain through checked reads.
+//! Upstream Bun builds with `-Cforce-frame-pointers=yes`, so that register always holds the
+//! current frame. A native build without it reads through whatever the register holds, which
+//! crashed resolver unit tests at random.
 
 /// The first return addresses the vendored frame walker finds from inside this frame.
 #[inline(never)]
