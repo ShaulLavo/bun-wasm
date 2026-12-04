@@ -9,32 +9,30 @@ out=${QUICKJS_BUILD_DIR:?Set QUICKJS_BUILD_DIR to a lane-private build directory
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 export CARGO_TARGET_DIR="$out/target"
-suffix="$$-$RANDOM-$RANDOM"
-scratch="$out/bun-quickjs-build-$suffix"
-probe=''
-if [[ -e "$scratch" || -L "$scratch" ]]; then
-  echo "error: QuickJS scratch path already exists: $scratch" >&2
-  exit 1
-fi
-cleanup() {
-  if [[ -n "$probe" ]]; then rmdir -- "$probe" 2>/dev/null || true; fi
-  rm -rf -- "$scratch"
-}
-trap cleanup EXIT
+scratch=''
+trap 'if [[ -n "$scratch" ]]; then rm -rf -- "$scratch"; fi' EXIT
+# Let mktemp finish reporting ownership even when the whole build group is interrupted.
+pending_exit=''
+trap 'pending_exit=129' HUP
+trap 'pending_exit=130' INT
+trap 'pending_exit=143' TERM
+allocated=$(trap '' HUP INT TERM; exec mktemp -d "$out/bun-quickjs-build-XXXXXX") || exit "${pending_exit:-$?}"
+scratch=$allocated
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mkdir -m 700 -- "$scratch"
+if [[ -n "$pending_exit" ]]; then exit "$pending_exit"; fi
+probe_tmpdir() (
+  trap '' HUP INT TERM
+  local probe
+  probe=$(mktemp -d "$1/bun-quickjs-probe-XXXXXX") || return 1
+  rmdir -- "$probe"
+)
 select_tmpdir() {
   local candidate=$1
   [[ -n "$candidate" ]] || return 1
   candidate=$(CDPATH= cd -- "$candidate" 2>/dev/null && pwd -P) || return 1
-  local path="$candidate/bun-quickjs-probe-$suffix"
-  [[ ! -e "$path" && ! -L "$path" ]] || return 1
-  probe="$path"
-  mkdir -m 700 -- "$probe" 2>/dev/null || return 1
-  rmdir -- "$probe" 2>/dev/null || return 1
-  probe=''
+  probe_tmpdir "$candidate" 2>/dev/null || return 1
   export TMPDIR="$candidate"
 }
 select_tmpdir "${TMPDIR:-}" || export TMPDIR="$scratch"
