@@ -3,15 +3,20 @@
 import { writeSync } from "node:fs";
 import { parentPort } from "node:worker_threads";
 
+/** `reportAt` is an absolute `Date.now()` time, so a slow worker startup does not delay the report. */
 export type WatchdogMessage =
-  | { kind: "start"; at: number; reportAfterMs: number }
+  | { kind: "start"; id: string; test: string; at: number; reportAt: number }
   | { kind: "phase"; name: string; at: number }
   | { kind: "line"; text: string }
-  | { kind: "fail"; at: number };
+  | { kind: "fail"; id: string; at: number };
+/** `ready` once the watchdog listens; `reported` answers a `fail` with its test's id. */
+export type WatchdogReply = { kind: "ready" } | { kind: "reported"; id: string };
 
 const port = parentPort;
 if (!port) throw new Error("embed-browser-watchdog.ts runs only as a worker");
 
+let id = "";
+let test = "";
 let started = 0;
 let phase = "setup";
 let phaseStarted = 0;
@@ -25,15 +30,17 @@ const lines: string[] = [];
 function report(why: string, at: number): void {
   if (reported) return;
   reported = true;
-  writeSync(2, `${why} in ${phase}, ${at - phaseStarted} ms into that phase and ${at - started} ms into the test. The last ${lines.length} console lines:\n${lines.join("\n")}\n`);
+  writeSync(2, `The ${test} embed test ${why} in ${phase}, ${at - phaseStarted} ms into that phase and ${at - started} ms into the test. The last ${lines.length} console lines:\n${lines.join("\n")}\n`);
 }
 
 port.on("message", (message: WatchdogMessage) => {
   switch (message.kind) {
     case "start":
+      id = message.id;
+      test = message.test;
       started = message.at;
       phaseStarted = message.at;
-      setTimeout(() => report("The embed test is near its limit", Date.now()), message.reportAfterMs);
+      setTimeout(() => report("is near its limit", Date.now()), Math.max(0, message.reportAt - Date.now()));
       return;
     case "phase":
       phase = message.name;
@@ -44,7 +51,9 @@ port.on("message", (message: WatchdogMessage) => {
       if (lines.length > 40) lines.shift();
       return;
     case "fail":
-      report("The embed test failed", message.at);
-      port.postMessage("reported");
+      if (message.id !== id) return;
+      report("failed", message.at);
+      port.postMessage({ kind: "reported", id } satisfies WatchdogReply);
   }
 });
+port.postMessage({ kind: "ready" } satisfies WatchdogReply);

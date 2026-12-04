@@ -1,15 +1,15 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { chromium, webkit, type Browser, type BrowserType, type Page } from "playwright";
 import { buildBrowserEntries } from "./browser-build";
 import { verifySite } from "./browser-guest-site";
 import { packageFixture, tarEntry } from "../tests/install/registry.mjs";
-import type { WatchdogMessage } from "./embed-browser-watchdog";
+import type { WatchdogMessage, WatchdogReply } from "./embed-browser-watchdog";
 
 // Runs the embed guide's example (tests/embed/main.ts) in a real browser against the real guest.
 // The limit only catches a hang.
@@ -102,12 +102,15 @@ function serve(out: string, guest: Uint8Array<ArrayBuffer>, pm: Uint8Array<Array
  * thread, which synchronous setup can block, or on Playwright, whose timeouts can stay pending
  * while a renderer is blocked.
  */
-function progressReport() {
+function progressReport(test: string, watchdog: Worker) {
+  const id = crypto.randomUUID();
   const started = Date.now();
-  const watchdog = new Worker(new URL("./embed-browser-watchdog.ts", import.meta.url));
-  watchdog.unref();
+  let exited = false;
+  watchdog.once("exit", () => {
+    exited = true;
+  });
   const send = (message: WatchdogMessage) => watchdog.postMessage(message);
-  send({ kind: "start", at: started, reportAfterMs: TEST_LIMIT_MS - REPORT_MARGIN_MS });
+  send({ kind: "start", id, test, at: started, reportAt: started + TEST_LIMIT_MS - REPORT_MARGIN_MS });
   return {
     enter(name: string) {
       send({ kind: "phase", name, at: Date.now() });
@@ -120,19 +123,39 @@ function progressReport() {
       });
       page.on("crash", () => record("page", "crashed"));
     },
-    /** Resolves once the watchdog has printed, or had already printed, the report. */
+    /** Resolves once this test's watchdog has printed the report, or had already, or has stopped. */
     async fail() {
-      const printed = once(watchdog, "message");
-      send({ kind: "fail", at: Date.now() });
-      await printed;
-    },
-    async stop() {
-      await watchdog.terminate();
+      if (exited) return;
+      const answered = Promise.withResolvers<void>();
+      const onReply = (reply: WatchdogReply) => {
+        if (reply.kind === "reported" && reply.id === id) answered.resolve();
+      };
+      watchdog.on("message", onReply);
+      watchdog.once("exit", () => answered.resolve());
+      send({ kind: "fail", id, at: Date.now() });
+      await answered.promise;
+      watchdog.off("message", onReply);
     },
   };
 }
 
 type ProgressReport = ReturnType<typeof progressReport>;
+
+/**
+ * The running test's watchdog. It starts before the test, outside the test's time limit, so its
+ * startup cannot delay the report. Bun runs afterEach even for a test it timed out, whose finally
+ * never runs, so a watchdog never outlives its test.
+ */
+let testWatchdog: Worker | undefined;
+beforeEach(async () => {
+  testWatchdog = new Worker(new URL("./embed-browser-watchdog.ts", import.meta.url));
+  testWatchdog.unref();
+  await once(testWatchdog, "message");
+});
+afterEach(async () => {
+  await testWatchdog?.terminate();
+  testWatchdog = undefined;
+});
 
 /** Runs the embed page in one browser, reporting each phase. A failure is reported before the browser closes. */
 async function runEmbedPage(type: BrowserType, report: ProgressReport): Promise<void> {
@@ -209,16 +232,14 @@ for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").spl
   test(`${name}: the embed guide's runBun example runs real Bun commands in a page`, async () => {
     const type = browsers[name];
     if (!type) throw new Error(`Unsupported browser ${name}`);
-    let report: ProgressReport | undefined;
+    if (!testWatchdog) throw new Error("The embed test's watchdog did not start");
+    const report = progressReport(name, testWatchdog);
     try {
-      report = progressReport();
       await runEmbedPage(type, report);
     } catch (error) {
       // Covers failures outside the page run, such as scratch creation or closing the browser.
-      await report?.fail();
+      await report.fail();
       throw error;
-    } finally {
-      await report?.stop();
     }
   });
 }
