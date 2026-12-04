@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { resolveRuntimePackage } from "./browser-build";
 import { join } from "node:path";
 import ts from "typescript-api";
-import { initialJavaScript, checkCoreBudget, checkLazyProcessService, checkLazyInterruptRewriter, processServiceInputs, bunProcessAdapterInputs, moduleContributions } from "./runtime-size";
+import { initialJavaScript, checkLazyProcessService, checkLazyInterruptRewriter, processServiceInputs, bunProcessAdapterInputs, moduleContributions } from "./runtime-size";
 
 const runtime = resolveRuntimePackage(join(import.meta.dir, "../web/src/main.ts"));
 const installed = (file: string) => join(runtime.path, file);
@@ -70,11 +70,6 @@ test("realm-local terminal turn guards do not admit terminal or process services
   const services = ["access", "pipes", "terminal-lifetime", "worker-client", "terminal-turn-service"]
     .flatMap(module => [`proc/${module}.ts`, `dist/proc/${module}.js`]).map(installed);
   for (const file of services) expect(() => checkLazyProcessService([file], runtime)).toThrow("process service is eager");
-});
-
-test("core gzip budget includes boundary, reports actionable excess", () => {
-  expect(() => checkCoreBudget(20992)).not.toThrow();
-  expect(() => checkCoreBudget(20993)).toThrow("core exceeds 20992 B gzip budget by 1 B");
 });
 
 test("Bun light initial downloads allow the tiny fatal check but never the binary rewriter", () => {

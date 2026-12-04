@@ -186,6 +186,7 @@ test("workflow uses the validated ref outputs and preserves gate exceptions", ()
   expect(workflow).toContain('run: bun scripts/ci-refs.ts >> "$GITHUB_OUTPUT"');
   expect(workflow).toContain("BASE: ${{ steps.refs.outputs.base }}");
   expect(workflow).toContain("HEAD: ${{ steps.refs.outputs.head }}");
+  expect(workflow).toContain("PR_HEAD: ${{ github.event_name == 'pull_request' && needs.selection.outputs.head || '' }}");
   expect(workflow).toContain("!contains(github.event.pull_request.labels.*.name, 'release')");
   expect(workflow).toContain("!contains(github.event.pull_request.labels.*.name, 'consumer-pin')");
   expect(workflow).not.toContain("BASE: ${{ github.event.pull_request.base.sha }}");
