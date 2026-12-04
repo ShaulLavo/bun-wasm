@@ -30,3 +30,6 @@ wasm-encoder = "=0.240.0"
 wasmparser = "=0.240.0"
 wasmtime = { version = "39.0.1", default-features = false, features = ["cranelift", "cache", "parallel-compilation", "runtime", "std", "demangle", "addr2line", "gc", "gc-drc", "threads"] }
 wasmtime-wasi = { version = "39.0.1", default-features = false, features = ["p1"] }
+
+[dev-dependencies]
+tracing = "0.1"

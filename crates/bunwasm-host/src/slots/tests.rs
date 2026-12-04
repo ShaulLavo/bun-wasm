@@ -1791,53 +1791,138 @@ fn open_read_only(f: &mut Fixture, path: &[u8]) -> i32 {
     f.word(128)
 }
 
-/// A file unlinked between `fd_readdir`'s listing and either of its per-entry stats is left
-/// out of the listing. Wasmtime 39 failed the whole call with ENOENT, which `bun install`
-/// reported as a bare `error: ENOENT` while its lockfile temp file came and went.
-#[test]
-fn fd_readdir_leaves_out_entries_unlinked_during_the_listing() {
-    let root = std::env::temp_dir().join(format!("bun-wasm-readdir-churn-{}", std::process::id()));
+/// The names of the complete entries in one `fd_readdir` page of the root preopen, the cookie
+/// that continues after them, and whether the page ended the listing.
+fn readdir_page(f: &mut Fixture, cookie: u64, len: i32) -> (Vec<String>, u64, bool) {
+    let result = f.call(
+        "wasi_snapshot_preview1",
+        "fd_readdir",
+        (3, 8192, len, cookie as i64, 128),
+    );
+    assert_eq!(result, 0, "fd_readdir at cookie {cookie}");
+    let used = f.word(128) as usize;
+    let bytes = f.bytes(8192, used);
+    let (mut names, mut next, mut at) = (Vec::new(), cookie, 0);
+    // A dirent is d_next (u64), d_ino (u64), d_namlen (u32), d_type (u8) and padding: 24 bytes.
+    while at + 24 <= bytes.len() {
+        let d_next = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let end =
+            at + 24 + u32::from_le_bytes(bytes[at + 16..at + 20].try_into().unwrap()) as usize;
+        if end > bytes.len() {
+            break;
+        }
+        names.push(String::from_utf8(bytes[at + 24..end].to_vec()).unwrap());
+        (next, at) = (d_next, end);
+    }
+    (names, next, used < len as usize)
+}
+
+fn readdir_scratch(label: &str, names: &[String]) -> (std::path::PathBuf, Scratch) {
+    let root =
+        std::env::temp_dir().join(format!("bun-wasm-readdir-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let _scratch = Scratch(root.clone());
-    for index in 0..64 {
-        std::fs::write(root.join(format!("stable-{index:02}")), b"").unwrap();
+    for name in names {
+        std::fs::write(root.join(name), b"").unwrap();
     }
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let churner = {
-        let (root, stop) = (root.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let mut churned = 0u64;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let path = root.join(format!("churn-{}", churned % 8));
-                std::fs::write(&path, b"").unwrap();
-                std::fs::remove_file(&path).unwrap();
-                churned += 1;
-            }
-        })
-    };
+    (root.clone(), Scratch(root))
+}
+
+/// Cookies index the listing taken when the guest starts at cookie 0, as wasi-libc's `opendir`
+/// and `rewinddir` do. Wasmtime 39 listed the directory again for every page, so unlinking an
+/// entry already returned shifted the rest and the next page skipped one that was never removed.
+#[test]
+fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
+    let names: Vec<String> = (0..16).map(|index| format!("entry-{index:02}")).collect();
+    let (root, _scratch) = readdir_scratch("pages", &names);
     let mut f = Fixture::at(&root);
-    let mut failures = std::collections::BTreeMap::<i32, u32>::new();
-    for _ in 0..400 {
-        let result = f.call(
-            "wasi_snapshot_preview1",
-            "fd_readdir",
-            (3, 8192, 16384, 0i64, 128),
-        );
-        if result != 0 {
-            *failures.entry(result).or_default() += 1;
-            continue;
-        }
-        let listing = f.bytes(8192, f.word(128) as usize);
-        let stable = listing.windows(7).filter(|name| name == b"stable-").count();
-        assert_eq!(stable, 64);
+    // Room for five 32-byte entries, so the listing takes several pages.
+    let (mut seen, mut cookie, mut done) = readdir_page(&mut f, 0, 160);
+    let returned = names
+        .iter()
+        .find(|name| seen.contains(name))
+        .unwrap()
+        .clone();
+    let pending = names
+        .iter()
+        .find(|name| !seen.contains(name))
+        .unwrap()
+        .clone();
+    std::fs::remove_file(root.join(&returned)).unwrap();
+    std::fs::remove_file(root.join(&pending)).unwrap();
+    while !done {
+        let (page, next, end) = readdir_page(&mut f, cookie, 160);
+        seen.extend(page);
+        (cookie, done) = (next, end);
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    churner.join().unwrap();
-    assert!(
-        failures.is_empty(),
-        "fd_readdir errno counts while entries were unlinked: {failures:?}"
-    );
+    for name in names
+        .iter()
+        .filter(|name| **name != returned && **name != pending)
+    {
+        let count = seen.iter().filter(|seen| *seen == name).count();
+        assert_eq!(
+            count, 1,
+            "{name} after unlinking {returned} and {pending}: {seen:?}"
+        );
+    }
+}
+
+/// The file `UnlinkBeforeStat` removes when wasmtime-wasi traces the stat of the listed entry
+/// named `victim`, which puts the unlink between the listing and the stat every time.
+static UNLINK_BEFORE_STAT: std::sync::Mutex<Option<std::path::PathBuf>> =
+    std::sync::Mutex::new(None);
+/// A process-wide subscriber: a scoped one misses events when another test thread caches the
+/// callsite's interest first.
+struct UnlinkBeforeStat;
+struct EntryName(Option<String>);
+impl tracing::field::Visit for EntryName {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "name" {
+            self.0 = Some(value.into());
+        }
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
+impl tracing::Subscriber for UnlinkBeforeStat {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut name = EntryName(None);
+        event.record(&mut name);
+        if name.0.as_deref() != Some("victim") {
+            return;
+        }
+        if let Some(path) = UNLINK_BEFORE_STAT.lock().unwrap().take() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// An entry unlinked between the listing and its stat is left out, as POSIX readdir allows.
+/// Wasmtime 39 failed the whole call with ENOENT, which `bun install` reported as a bare
+/// `error: ENOENT` while its lockfile temp file came and went (CI run 47211922585).
+#[test]
+fn fd_readdir_leaves_out_an_entry_unlinked_before_its_stat() {
+    let names = ["entry-00", "entry-01", "victim"].map(String::from);
+    let (root, _scratch) = readdir_scratch("stat", &names);
+    let mut f = Fixture::at(&root);
+    // Only this test installs a global subscriber, and only for this hook.
+    let _ = tracing::subscriber::set_global_default(UnlinkBeforeStat);
+    *UNLINK_BEFORE_STAT.lock().unwrap() = Some(root.join("victim"));
+    let (mut listed, _, done) = readdir_page(&mut f, 0, 4096);
+    let pending = UNLINK_BEFORE_STAT.lock().unwrap().take();
+    assert_eq!(pending, None, "the stat of victim was not traced");
+    assert!(done);
+    listed.sort();
+    assert_eq!(listed, [".", "..", "entry-00", "entry-01"]);
 }
 
 #[test]

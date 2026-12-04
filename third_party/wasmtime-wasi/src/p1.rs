@@ -245,6 +245,9 @@ impl BlockingMode {
     }
 }
 
+/// bun-wasm: one `fd_readdir` traversal, `.` and `..` first; entry `i` has cookie `i + 1`.
+type Listing = Arc<[(types::Dirent, String)]>;
+
 #[derive(Debug)]
 enum Descriptor {
     Stdin {
@@ -265,6 +268,8 @@ enum Descriptor {
         /// The path this directory was preopened as.
         /// `None` means this directory was opened using `open-at`.
         preopen_path: Option<String>,
+        /// bun-wasm: the entries of the `fd_readdir` traversal in progress, which cookies index.
+        listing: Option<Listing>,
     },
     /// A fd of type [`crate::filesystem::Descriptor::File`]
     File(File),
@@ -355,6 +360,7 @@ impl Descriptors {
             descriptors.push(Descriptor::Directory {
                 fd: dir.0,
                 preopen_path: Some(dir.1),
+                listing: None,
             })?;
         }
         Ok(descriptors)
@@ -638,6 +644,101 @@ impl WasiP1Ctx {
                 Ok(n)
             }
             _ => Err(types::Errno::Badf.into()),
+        }
+    }
+
+    /// bun-wasm: the listing `cookie` continues. Cookie 0 starts a traversal, as wasi-libc's
+    /// `opendir` and `rewinddir` do, so later pages index one listing instead of a fresh one
+    /// whose positions shift when entries come and go.
+    async fn directory_listing(
+        &mut self,
+        fd: types::Fd,
+        cookie: types::Dircookie,
+    ) -> Result<Listing, types::Error> {
+        let mut t = self.transact()?;
+        let Some(Descriptor::Directory {
+            fd: dir, listing, ..
+        }) = t.descriptors.used.get_mut(&fd.into())
+        else {
+            return Err(types::Errno::Badf.into());
+        };
+        if let Some(listing) = listing.as_ref().filter(|_| cookie != 0) {
+            return Ok(listing.clone());
+        }
+        let dir = dir.borrowed();
+        drop(t);
+        let listing = self.list_directory(dir).await?;
+        let mut t = self.transact()?;
+        if let Some(Descriptor::Directory { listing: saved, .. }) =
+            t.descriptors.used.get_mut(&fd.into())
+        {
+            *saved = Some(listing.clone());
+        }
+        Ok(listing)
+    }
+
+    async fn list_directory(
+        &mut self,
+        fd: Resource<filesystem::Descriptor>,
+    ) -> Result<Listing, types::Error> {
+        let stream = self.filesystem().read_directory(fd.borrowed()).await?;
+        let dir_metadata_hash = self.filesystem().metadata_hash(fd.borrowed()).await?;
+        let dot = |d_next: u64, name: &str| {
+            let d_namlen = name.len() as u32;
+            let d_ino = dir_metadata_hash.lower.to_le(); // NOTE: incorrect for `..`, but legacy implementation returns `fd` inode here
+            let d_type = types::Filetype::Directory;
+            (
+                types::Dirent {
+                    d_next: d_next.to_le(),
+                    d_ino,
+                    d_type,
+                    d_namlen: d_namlen.to_le(),
+                },
+                name.into(),
+            )
+        };
+        let mut listing = vec![dot(1, "."), dot(2, "..")];
+        // remove iterator from table and use it directly:
+        for entry in self.table.delete(stream)?.into_iter() {
+            let filesystem::DirectoryEntry { type_, name } = entry?;
+            let Some(metadata_hash) = self.listed_entry_hash(fd.borrowed(), &name).await? else {
+                continue;
+            };
+            let d_next = listing.len() as u64 + 1;
+            let d_type = type_.try_into().map_err(types::Error::trap)?;
+            let d_namlen: u32 = name.len().try_into().map_err(|_| types::Errno::Overflow)?;
+            listing.push((
+                types::Dirent {
+                    d_next: d_next.to_le(),
+                    d_ino: metadata_hash.lower.to_le(),
+                    d_type, // endian-invariant
+                    d_namlen: d_namlen.to_le(),
+                },
+                name,
+            ))
+        }
+        Ok(listing.into())
+    }
+
+    /// bun-wasm: `None` for an entry unlinked after the listing, which is left out, as POSIX
+    /// readdir allows, instead of failing the whole call with ENOENT.
+    async fn listed_entry_hash(
+        &mut self,
+        fd: Resource<filesystem::Descriptor>,
+        name: &str,
+    ) -> Result<Option<filesystem::MetadataHashValue>, types::Error> {
+        tracing::trace!(name, "stat listed directory entry");
+        let path_flags = filesystem::PathFlags::empty();
+        match self
+            .filesystem()
+            .metadata_hash_at(fd, path_flags, name.into())
+            .await
+        {
+            Ok(hash) => Ok(Some(hash)),
+            Err(err) if matches!(err.downcast_ref(), Some(filesystem::ErrorCode::NoEntry)) => {
+                Ok(None)
+            }
+            Err(err) => Err(err.into()),
         }
     }
 }
@@ -1926,63 +2027,8 @@ impl wasi_snapshot_preview1::WasiSnapshotPreview1 for WasiP1Ctx {
         buf_len: types::Size,
         cookie: types::Dircookie,
     ) -> Result<types::Size, types::Error> {
-        let fd = self.get_dir_fd(fd)?;
-        let stream = self.filesystem().read_directory(fd.borrowed()).await?;
-        let dir_metadata_hash = self.filesystem().metadata_hash(fd.borrowed()).await?;
+        let listing = self.directory_listing(fd, cookie).await?;
         let cookie = cookie.try_into().map_err(|_| types::Errno::Overflow)?;
-
-        let head = [
-            (
-                types::Dirent {
-                    d_next: 1u64.to_le(),
-                    d_ino: dir_metadata_hash.lower.to_le(),
-                    d_type: types::Filetype::Directory,
-                    d_namlen: 1u32.to_le(),
-                },
-                ".".into(),
-            ),
-            (
-                types::Dirent {
-                    d_next: 2u64.to_le(),
-                    d_ino: dir_metadata_hash.lower.to_le(), // NOTE: incorrect, but legacy implementation returns `fd` inode here
-                    d_type: types::Filetype::Directory,
-                    d_namlen: 2u32.to_le(),
-                },
-                "..".into(),
-            ),
-        ];
-
-        let mut dir = Vec::new();
-        // remove iterator from table and use it directly:
-        for entry in self.table.delete(stream)?.into_iter() {
-            let filesystem::DirectoryEntry { type_, name } = entry?;
-            let metadata_hash = match self
-                .filesystem()
-                .metadata_hash_at(fd.borrowed(), filesystem::PathFlags::empty(), name.clone())
-                .await
-            {
-                Ok(hash) => hash,
-                // bun-wasm: an entry unlinked before this stat is left out, as POSIX readdir
-                // allows, instead of failing the whole call with ENOENT.
-                Err(err) if matches!(err.downcast_ref(), Some(filesystem::ErrorCode::NoEntry)) => {
-                    continue;
-                }
-                Err(err) => return Err(err.into()),
-            };
-            // bun-wasm: cookies index the entries returned, so a skipped entry leaves no gap.
-            let d_next = 3 + dir.len() as u64;
-            let d_type = type_.try_into().map_err(types::Error::trap)?;
-            let d_namlen: u32 = name.len().try_into().map_err(|_| types::Errno::Overflow)?;
-            dir.push((
-                types::Dirent {
-                    d_next: d_next.to_le(),
-                    d_ino: metadata_hash.lower.to_le(),
-                    d_type, // endian-invariant
-                    d_namlen: d_namlen.to_le(),
-                },
-                name,
-            ))
-        }
 
         // assume that `types::Dirent` size always fits in `u32`
         const DIRENT_SIZE: u32 = size_of::<types::Dirent>() as _;
@@ -1993,8 +2039,8 @@ impl wasi_snapshot_preview1::WasiSnapshotPreview1 for WasiP1Ctx {
         );
         let mut buf = buf;
         let mut cap = buf_len;
-        for (ref entry, path) in head.into_iter().chain(dir.into_iter()).skip(cookie) {
-            let mut path = path.into_bytes();
+        for (entry, path) in listing.iter().skip(cookie) {
+            let mut path = path.clone().into_bytes();
             assert_eq!(
                 1,
                 size_of_val(&entry.d_type),
@@ -2187,6 +2233,7 @@ impl wasi_snapshot_preview1::WasiSnapshotPreview1 for WasiP1Ctx {
             crate::filesystem::Descriptor::Dir(_) => Descriptor::Directory {
                 fd,
                 preopen_path: None,
+                listing: None,
             },
             crate::filesystem::Descriptor::File(_) => Descriptor::File(File {
                 fd,

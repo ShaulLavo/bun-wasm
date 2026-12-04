@@ -1829,6 +1829,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "wasm-encoder 0.240.0",
  "wasmparser 0.240.0",
  "wasmtime",
