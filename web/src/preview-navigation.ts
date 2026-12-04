@@ -6,10 +6,14 @@ interface NavigationOptions {
   transientRetryMs?: number;
   /** Backoff steps (ms) between transient retries. */
   retryDelaysMs?: readonly number[];
+  /** How long a loading document waits for its guest document to replace it before it recovers. */
+  stallMs?: number;
+  /** How long a delivered navigation stays known, so a request from its loading document is a retry. */
+  deliveredTtlMs?: number;
 }
 
-type Reply = { kind: "waiting"; request: Request; clientId: string } | { kind: "pending" } | { kind: "ready"; response: Response } | { kind: "failed"; error: unknown };
-interface Navigation { url: string; loadingURL: string; clientId: string; document: number; reply: Reply; controller: AbortController; abortWait?: () => void }
+type Reply = { kind: "waiting"; request: Request; clientId: string } | { kind: "pending" } | { kind: "ready"; response: Response } | { kind: "failed"; error: unknown } | { kind: "delivered" };
+interface Navigation { url: string; loadingURL: string; clientId: string; document: number; attempt: number; reply: Reply; controller: AbortController; abortWait?: () => void }
 
 /** A loading document keeps a slow guest request outside WebKit's fetch-head watchdog. */
 export function previewNavigations(options: NavigationOptions) {
@@ -55,7 +59,7 @@ export function previewNavigations(options: NavigationOptions) {
   function waiting(navigation: Navigation, clientId: string): Response {
     if (!clientId) return new Response("Cannot bind the preview loading document.", { status: 400, headers });
     navigation.clientId = clientId;
-    const input = JSON.stringify({ url: navigation.url, status: `${navigation.loadingURL}/status`, cancel: `${navigation.loadingURL}/cancel/${++navigation.document}` }).replaceAll("<", "\\u003c");
+    const input = JSON.stringify({ url: navigation.url, status: `${navigation.loadingURL}/status`, cancel: `${navigation.loadingURL}/cancel/${++navigation.document}`, stallMs: options.stallMs ?? 10_000, retry: navigation.attempt === 0 }).replaceAll("<", "\\u003c");
     const script = `(${waitForPreview.toString()})(${input});`;
     return new Response(`<!doctype html><meta charset="utf-8"><title>Loading preview</title><body><p role="status" data-preview-loading="Waiting for the development server…">Waiting for the development server…</p><script>${script}</script></body>`, {
       headers: { ...headers, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'" },
@@ -126,7 +130,7 @@ export function previewNavigations(options: NavigationOptions) {
     const id = token(url.href);
     if (!id) return;
     const navigation = pending.get(id);
-    if (!navigation) return new Response("Preview request is no longer available.", { status: 410, headers });
+    if (!navigation || navigation.reply.kind === "delivered") return new Response("Preview request is no longer available.", { status: 410, headers });
     if (url.href === navigation.loadingURL && request.mode === "navigate") return waiting(navigation, resultingClientId);
     if (request.referrer !== navigation.loadingURL || clientId !== navigation.clientId) return new Response(null, { status: 403, headers });
     if (url.href === `${navigation.loadingURL}/status` && request.method === "GET") {
@@ -140,9 +144,9 @@ export function previewNavigations(options: NavigationOptions) {
     return new Response(null, { status: 404, headers });
   }
 
-  function begin(request: Request, clientId: string, url: string): Response {
+  function begin(request: Request, clientId: string, url: string, attempt = 0): Response {
     const id = crypto.randomUUID();
-    const navigation: Navigation = { url, loadingURL: new URL(id, loading).href, clientId: "", document: 0, reply: { kind: "waiting", request, clientId }, controller: new AbortController() };
+    const navigation: Navigation = { url, loadingURL: new URL(id, loading).href, clientId: "", document: 0, attempt, reply: { kind: "waiting", request, clientId }, controller: new AbortController() };
     pending.set(id, navigation);
     return redirect(navigation.loadingURL);
   }
@@ -152,9 +156,18 @@ export function previewNavigations(options: NavigationOptions) {
     if (pending.get(id) !== navigation) return new Response(null, { status: 403, headers });
     if (!live) { cancel(id, navigation); return new Response(null, { status: 403, headers }); }
     if (navigation.reply.kind === "pending" || navigation.reply.kind === "waiting") return redirect(navigation.loadingURL);
-    pending.delete(id);
-    if (navigation.reply.kind === "failed") throw navigation.reply.error;
-    return navigation.reply.response;
+    if (navigation.reply.kind === "delivered") return new Response(null, { status: 403, headers });
+    if (navigation.reply.kind === "failed") {
+      pending.delete(id);
+      throw navigation.reply.error;
+    }
+    // The navigation can still fail before the guest document commits; WebKit then keeps the
+    // loading document. Keep the entry for a while, so the loading document's next request for
+    // the same URL is recognized as a retry.
+    const { response } = navigation.reply;
+    navigation.reply = { kind: "delivered" };
+    setTimeout(() => { if (pending.get(id) === navigation) pending.delete(id); }, options.deliveredTtlMs ?? 30_000);
+    return response;
   }
 
   return {
@@ -167,16 +180,29 @@ export function previewNavigations(options: NavigationOptions) {
       const id = token(request.referrer);
       const navigation = id ? pending.get(id) : undefined;
       if (!id || !navigation || navigation.url !== url.href) return begin(request, clientId, url.href);
-      return deliver(id, navigation);
+      if (navigation.reply.kind !== "delivered") return deliver(id, navigation);
+      pending.delete(id);
+      return begin(request, clientId, url.href, navigation.attempt + 1);
     },
   };
 }
 
 /** Serialized into the temporary same-origin loading document. */
-function waitForPreview(input: { url: string; status: string; cancel: string }): void {
+function waitForPreview(input: { url: string; status: string; cancel: string; stallMs: number; retry: boolean }): void {
   let navigating = false;
   let stopped = false;
   let controller = new AbortController();
+  const target = new URL(input.url);
+  target.hash = location.hash;
+  // Reloading this document cannot help once its request is gone, so offer the preview itself.
+  function failed(): void {
+    const message = document.querySelector('[role="status"]');
+    if (!message) return;
+    const link = document.createElement("a");
+    link.href = target.href;
+    link.textContent = "Try again";
+    message.replaceChildren("The preview request failed. ", link);
+  }
   addEventListener("pagehide", () => {
     stopped = true;
     controller.abort();
@@ -194,16 +220,20 @@ function waitForPreview(input: { url: string; status: string; cancel: string }):
       if (state && typeof state === "object" && "ready" in state && state.ready === true) {
         navigating = true;
         controller.abort();
-        const target = new URL(input.url);
-        target.hash = location.hash;
         location.replace(target.href);
+        // A navigation that fails before the guest document commits leaves this document in place
+        // (WebKit). Request the preview once more, then say so instead of waiting forever.
+        setTimeout(() => {
+          if (stopped) return;
+          if (input.retry) location.replace(target.href);
+          else failed();
+        }, input.stallMs);
         return;
       }
       setTimeout(() => { void poll(); }, 250);
     } catch {
       if (stopped || controller.signal.aborted) return;
-      const message = document.querySelector('[role="status"]');
-      if (message) message.textContent = "The preview request failed. Reload to try again.";
+      failed();
     }
   }
   void poll();

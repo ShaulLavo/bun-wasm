@@ -19,10 +19,17 @@ Reflect.set(globalThis, "navigationFixture", {
   url: (path: string) => previews.url(5173, path),
   count: (target: string) => requests.get(target)?.length ?? 0,
   answer(target: string, status: number, body: string) {
-    const sink = requests.get(target)?.[0];
+    const sink = requests.get(target)?.at(-1);
     if (!sink) throw new Error("Missing original guest request");
     sink.head({ status, statusText: "Guest status", headers: [["content-type", "text/html"], ["x-guest-response", "original"], ["referrer-policy", "no-referrer"]] });
     sink.data(new TextEncoder().encode(`<!doctype html><body><h1>${body}</h1></body>`));
     sink.end();
+  },
+  /** Answers the latest request with a head, then fails its body before any byte arrives. */
+  fail(target: string) {
+    const sink = requests.get(target)?.at(-1);
+    if (!sink) throw new Error("Missing original guest request");
+    sink.head({ status: 200, statusText: "Guest status", headers: [["content-type", "text/html"]] });
+    sink.error("Injected final-hop failure");
   },
 });

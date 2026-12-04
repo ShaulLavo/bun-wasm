@@ -9,7 +9,7 @@ function request(target: string, referrer = "", method = "GET"): Request {
 function navigation(target = url, referrer = ""): Request {
   return Object.defineProperty(request(target, referrer), "mode", { value: "navigate" });
 }
-function fixture(extra: { transientRetryMs?: number; retryDelaysMs?: readonly number[] } = {}) {
+function fixture(extra: { transientRetryMs?: number; retryDelaysMs?: readonly number[]; deliveredTtlMs?: number } = {}) {
   const requests: Request[] = [];
   const response = Promise.withResolvers<Response>();
   const responses = [response];
@@ -156,6 +156,51 @@ test("simultaneous consumers cannot both own the saved response body", async () 
   ]);
   expect(results.map(result => result?.status).sort()).toEqual([200, 403]);
   expect(await results.find(result => result?.status === 200)?.text()).toBe("one owner");
+});
+
+async function loadingInput(router: ReturnType<typeof previewNavigations>, loading: string): Promise<unknown> {
+  const page = await router.fetch(navigation(loading), "", loading);
+  const match = /\}\)\((\{.*\})\);<\/script>/.exec(await page?.text() ?? "");
+  if (!match?.[1]) throw new Error("Missing loading document input");
+  return JSON.parse(match[1]);
+}
+
+test("a delivered navigation that did not replace its loading document starts one recovering navigation", async () => {
+  const { router, requests, response, responses, clients, begin } = fixture();
+  const loading = begin();
+  expect(await loadingInput(router, loading)).toMatchObject({ url, retry: true });
+  response.resolve(new Response("lost on the final hop"));
+  await ready(router, loading);
+  expect((await router.fetch(navigation(url, loading), "loading-client"))?.status).toBe(200);
+  expect((await status(router, loading)).status).toBe(410);
+  // WebKit keeps the loading document when the final hop fails before it commits, and the
+  // loading document asks for the preview again.
+  const retry = await router.fetch(navigation(url, loading), "loading-client");
+  expect(retry?.status).toBe(307);
+  const recovering = retry?.headers.get("location") ?? "";
+  expect(recovering).not.toBe(loading);
+  clients.set(recovering, { url: recovering });
+  expect(await loadingInput(router, recovering)).toMatchObject({ url, retry: false });
+  expect(requests).toHaveLength(1);
+  await status(router, recovering);
+  expect(requests).toHaveLength(2);
+  responses[1]!.resolve(new Response("recovered"));
+  await ready(router, recovering);
+  expect(await (await router.fetch(navigation(url, recovering), "recovering-client"))?.text()).toBe("recovered");
+  // The first navigation is gone once the retry replaced it.
+  expect((await router.fetch(navigation(url, loading), "loading-client"))?.headers.get("location")).not.toBe(recovering);
+});
+
+test("a delivered navigation is forgotten after its expiry", async () => {
+  const { router, response, clients, begin } = fixture({ deliveredTtlMs: 5 });
+  const loading = begin();
+  response.resolve(new Response("delivered"));
+  await ready(router, loading);
+  await router.fetch(navigation(url, loading), "loading-client");
+  await Bun.sleep(20);
+  const fresh = (await router.fetch(navigation(url, loading), "loading-client"))?.headers.get("location") ?? "";
+  clients.set(fresh, { url: fresh });
+  expect(await loadingInput(router, fresh)).toMatchObject({ url, retry: true });
 });
 
 function transient502(onCancel?: () => void): Response {

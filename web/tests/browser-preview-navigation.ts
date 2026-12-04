@@ -72,6 +72,43 @@ try {
       await page.locator("iframe").evaluate(element => element.remove());
       console.log(JSON.stringify({ browser: type.name(), status, headers: "preserved", url: "original", guestRequests: 1, waitMs: Date.now() - started }));
     }
+    // The final hop to the guest document fails. WebKit keeps the loading document when a
+    // navigation fails before it commits; the loading document requests the preview once more on
+    // its own, and after a second failure it offers a retry link instead of waiting forever.
+    const finalHop = await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").url("/final-hop"));
+    await page.evaluate(preview => { const iframe = document.createElement("iframe"); iframe.src = preview; document.body.append(iframe); }, finalHop);
+    await page.frameLocator("iframe").locator('[role="status"]').waitFor();
+    await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").fail("/final-hop"));
+    const recovered = Date.now();
+    const finalHopFrame = () => page.frames().find(frame => frame !== page.mainFrame());
+    if (type === webkit) {
+      const guestRequests = async (count: number) => {
+        while (await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").count("/final-hop")) < count) {
+          if (Date.now() - recovered > 60000) throw new Error(`The loading document did not request the preview again: ${await finalHopFrame()?.content().catch(String)}`);
+          await page.waitForTimeout(100);
+        }
+      };
+      // The loading document retries once on its own.
+      await guestRequests(2);
+      await page.frameLocator("iframe").locator('[role="status"]').waitFor();
+      await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").fail("/final-hop"));
+      // A second failure is shown with a link instead of another silent wait.
+      const tryAgain = page.frameLocator("iframe").getByRole("link", { name: "Try again" });
+      await tryAgain.waitFor({ timeout: 30000 });
+      assert.match(await page.frameLocator("iframe").locator('[role="status"]').innerText(), /The preview request failed/);
+      await tryAgain.click();
+      await guestRequests(3);
+      await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").answer("/final-hop", 200, "Recovered guest"));
+      await page.frameLocator("iframe").locator("h1").waitFor({ timeout: 30000 });
+      assert.equal(await page.frameLocator("iframe").locator("h1").innerText(), "Recovered guest");
+      assert.equal(finalHopFrame()?.url(), finalHop);
+    } else {
+      // Chromium commits the guest document on its response head, so a failed body leaves the
+      // frame on the guest URL rather than on the loading document.
+      await finalHopFrame()?.waitForURL(finalHop, { waitUntil: "commit", timeout: 30000 });
+    }
+    await page.locator("iframe").evaluate(element => element.remove());
+    console.log(JSON.stringify({ browser: type.name(), finalHop: type === webkit ? "recovered" : "committed", guestRequests: await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").count("/final-hop")), waitMs: Date.now() - recovered }));
     const abandoned = await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").url("/abandoned"));
     await page.evaluate(preview => { const iframe = document.createElement("iframe"); iframe.src = preview; document.body.append(iframe); }, abandoned);
     await page.frameLocator("iframe").locator('[role="status"]').waitFor();
