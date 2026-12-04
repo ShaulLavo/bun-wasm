@@ -4,12 +4,12 @@ import { navigateTestPage } from "./navigate-test-page.ts";
 import { resolve, sep } from "node:path";
 import { chromium, webkit, type Browser, type Page } from "playwright";
 import type { SharedFilesystem } from "waffle/adapter/host";
-import type { WorkspacesApi } from "waffle/workspaces";
+import type { WorkspaceCatalog } from "../../sandbox/src/workspace-catalog";
 
 declare global {
   interface Window {
     playground?: { fs: SharedFilesystem };
-    sandbox?: { fs: SharedFilesystem; workspaces: WorkspacesApi };
+    sandbox?: { fs: SharedFilesystem; workspaces: () => Promise<WorkspaceCatalog> };
   }
 }
 let browser: Browser | undefined;
@@ -48,7 +48,7 @@ async function checkUnsupportedMode(page: Page, root: string, app: string, selec
  */
 async function workspaceDatabase(page: Page, app: string, name: string): Promise<string> {
   if (app === "web") return `waffle-diskfs-${name}`;
-  const id = await page.evaluate(async name => (await window.sandbox!.workspaces.list()).find(entry => entry.name === name)?.id, name);
+  const id = await page.evaluate(async name => (await (await window.sandbox!.workspaces()).list()).find(entry => entry.name === name)?.id, name);
   assert.ok(id, `the catalog has no workspace named ${name}`);
   return `waffle-diskfs-${id}`;
 }

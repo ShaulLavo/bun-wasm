@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { Browser, BrowserContext, Page, Worker as PlaywrightWorker } from "playwright";
 import type { ProcessStartState, Runtime } from "waffle";
-import type { WorkspacesApi } from "waffle/workspaces";
+import type { WorkspaceCatalog } from "../src/workspace-catalog";
 import type { Editor } from "../src/editor";
 import type { Terminal } from "@xterm/xterm";
 import { workspaceName } from "../src/workspace-policy";
@@ -13,7 +13,7 @@ import { storageStep, type StorageObservation } from "../../scripts/storage-brow
 declare const sandbox: {
   runtime?: Runtime; fs: Runtime["filesystem"]; editor: Editor; term?: Terminal; started?: () => boolean;
   template: string; server: () => PreviewNavigation["server"] | null;
-  preview: () => PreviewNavigation | null; status: () => Status; workspaces: WorkspacesApi;
+  preview: () => PreviewNavigation | null; status: () => Status; workspaces: () => Promise<WorkspaceCatalog>;
 };
 declare const storageReadiness: { candidate(selector: string): { checkpoint(): Promise<boolean> } | false };
 const STARTUP_MS = 180_000;
@@ -153,7 +153,7 @@ async function edit(page: Page, path: string, text: string): Promise<void> {
  */
 async function workspaceDatabase(page: Page, template: string): Promise<string | undefined> {
   return page.evaluate(async name => {
-    const info = (await sandbox.workspaces.list()).find(entry => entry.name === name);
+    const info = (await (await sandbox.workspaces()).list()).find(entry => entry.name === name);
     return info && `waffle-diskfs-${info.id}`;
   }, workspaceName(template));
 }

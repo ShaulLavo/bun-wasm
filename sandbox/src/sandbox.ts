@@ -1,7 +1,6 @@
 import { TypedEventTarget } from "@remix-run/component";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { workspaces } from "waffle/workspaces";
 import { createRuntime, type FilesystemWatchBatch, type FilesystemWatchHandle, type Runtime } from "waffle";
 import { memoryGroupPolicy } from "../../web/src/host-memory-policy";
 import { PAGE_INSTALL_ENV } from "../../web/src/install-cache";
@@ -31,7 +30,7 @@ import { StartupOutput } from "./startup-output";
 import { fetchTemplateSources, loadTemplate, writeTemplateSources, type TemplateSources } from "./template";
 import { defaultTemplate, selectTemplate, type Template } from "./template-catalog";
 import { isStorageFull, workspaceName } from "./workspace-policy";
-import { holdWorkspacePresence, openIdleWorkspace, removeWorkspace, storedWorkspaceNames, templateWorkspace } from "./workspace-catalog";
+import { browserCatalog, holdWorkspacePresence, openIdleWorkspace, removeWorkspace, storedWorkspaceNames, templateWorkspace } from "./workspace-catalog";
 import type { EvictionReport } from "./workspace-eviction";
 import { WorkspaceStorage } from "./workspace-storage";
 import { previewOwnerText } from "./preview-owner";
@@ -344,7 +343,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       profile: this.profile,
       template: this.template,
       /** Waffle's workspace catalog, where tests find the database behind each template's workspace. */
-      workspaces,
+      workspaces: browserCatalog,
     };
     Object.defineProperties(api, {
       runtime: { get: () => this.workspace?.runtime, enumerable: true },

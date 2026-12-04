@@ -1,4 +1,5 @@
-import { Errno, VfsErrnoError, workspaces as browserWorkspaces, type WorkspaceSession, type WorkspacesApi } from "waffle/workspaces";
+import { Errno, VfsErrnoError } from "waffle";
+import type { WorkspaceSession, WorkspacesApi } from "waffle/workspaces";
 import { settleQueuedDeletion } from "../../web/src/start-fresh";
 import { workspaceName } from "./workspace-policy";
 import { PreservationRefused, type SourceMetadata, type SourceReader } from "./workspace-source";
@@ -12,6 +13,14 @@ export interface IdleWorkspace extends SourceReader {
   delete(): Promise<void>;
   close(): Promise<void>;
 }
+
+let loadedCatalog: Promise<WorkspaceCatalog> | undefined;
+/**
+ * Waffle's browser catalog, loaded on first use. It carries the diskfs engine the page runs to
+ * create and remove workspaces, which a memory-mode page never needs and startup can fetch beside
+ * the engine instead of in the page's first script.
+ */
+export const browserCatalog = (): Promise<WorkspaceCatalog> => loadedCatalog ??= import("waffle/workspaces").then(module => module.workspaces);
 
 /** Keeps a leading U+FEFF and refuses bytes that are not UTF-8, so a decoded name re-encodes to the stored bytes. */
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -50,17 +59,18 @@ export async function holdWorkspacePresence(template: string, signal?: AbortSign
  * as `filesystem.name` keeps the workspace listable, so idle ones can be found and removed. The
  * per-name lock keeps two tabs from creating two workspaces for one template.
  */
-export function templateWorkspace(template: string, catalog: WorkspaceCatalog = browserWorkspaces): Promise<string> {
+export function templateWorkspace(template: string, catalog?: WorkspaceCatalog): Promise<string> {
   const name = workspaceName(template);
   return navigator.locks.request(catalogLock(name), async () => {
-    const found = (await catalog.list()).find(info => info.name === name);
-    return (found ?? await catalog.create({ name })).id;
+    const api = catalog ?? await browserCatalog();
+    const found = (await api.list()).find(info => info.name === name);
+    return (found ?? await api.create({ name })).id;
   });
 }
 
 /** Names of every stored sandbox workspace. */
-export async function storedWorkspaceNames(catalog: WorkspaceCatalog = browserWorkspaces): Promise<string[]> {
-  return Array.from(await catalog.list(), info => info.name);
+export async function storedWorkspaceNames(catalog?: WorkspaceCatalog): Promise<string[]> {
+  return Array.from(await (catalog ?? await browserCatalog()).list(), info => info.name);
 }
 
 /**
@@ -68,13 +78,14 @@ export async function storedWorkspaceNames(catalog: WorkspaceCatalog = browserWo
  * template's presence lock exclusively until `close`, so no page can open, save and close the
  * workspace between the snapshot and `delete`.
  */
-export async function openIdleWorkspace(name: string, signal?: AbortSignal, catalog: WorkspaceCatalog = browserWorkspaces, locks: Locks = navigator.locks): Promise<IdleWorkspace | "busy" | "missing"> {
+export async function openIdleWorkspace(name: string, signal?: AbortSignal, catalog?: WorkspaceCatalog, locks: Locks = navigator.locks): Promise<IdleWorkspace | "busy" | "missing"> {
+  const api = catalog ?? await browserCatalog();
   const release = await holdLock(locks, presenceLock(name), { mode: "exclusive", ifAvailable: true });
   if (!release) return "busy";
   try {
-    const opened = await openSession(name, signal, catalog);
+    const opened = await openSession(name, signal, api);
     if (typeof opened === "string") release();
-    else return idleWorkspace(opened.id, opened.session, catalog, release);
+    else return idleWorkspace(opened.id, opened.session, api, release);
     return opened;
   } catch (error) {
     release();
@@ -118,9 +129,10 @@ function idleWorkspace(id: string, session: WorkspaceSession, catalog: Workspace
  * Deletes a catalog workspace. "busy" means a tab holds it, or the browser queued the deletion
  * behind an open connection and did not finish it in time; it completes once that closes.
  */
-export async function removeWorkspace(id: string, catalog: WorkspaceCatalog = browserWorkspaces): Promise<"deleted" | "busy"> {
+export async function removeWorkspace(id: string, catalog?: WorkspaceCatalog): Promise<"deleted" | "busy"> {
+  const api = catalog ?? await browserCatalog();
   try {
-    const removed = await catalog.remove(id);
+    const removed = await api.remove(id);
     if (removed.status === "deleted") return "deleted";
     return await settleQueuedDeletion(removed.settled.then(() => "deleted" as const));
   } catch (error) {
