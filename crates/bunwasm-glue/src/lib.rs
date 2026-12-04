@@ -17,6 +17,11 @@ mod extra;
 #[cfg(not(target_os = "wasi"))]
 mod native_host;
 
+/// The build script's frame-pointer flag check, tested here.
+#[cfg(test)]
+#[path = "../build/frame_pointers.rs"]
+mod frame_pointers;
+
 pub use bun_native::set_stack_size;
 pub use bundler::set_loop_tick_hook;
 
