@@ -258,7 +258,6 @@ and phone checks. Run it from the repository root against the local sandbox:
 
 ```sh
 node sandbox/tests/hmr-check.mjs http://127.0.0.1:4173/
-node sandbox/tests/startup-cache.mjs http://127.0.0.1:4173/
 ```
 
 ## Controlled slices 3–5 comparison

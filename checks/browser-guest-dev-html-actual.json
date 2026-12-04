@@ -12,6 +12,8 @@
     "sandbox/template-hono/counter.ts",
     "scripts/browser-guest-page.ts",
     "web/tests/foreground.ts",
-    "web/tests/playground.mjs"
+    "web/tests/playground.mjs",
+    "web/tests/page-poll.ts",
+    "scripts/goals-matrix/playground.ts"
   ]
 }
