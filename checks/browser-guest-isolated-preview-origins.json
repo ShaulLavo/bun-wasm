@@ -4,6 +4,7 @@
   "path": "scripts/isolated-preview-origins-browser.test.ts",
   "inputs": [
     "sandbox/src/sandbox.ts",
+    "sandbox/src/preview-owner.ts",
     "sandbox/src/preview-pane.tsx",
     "sandbox/src/app.tsx",
     "sandbox/src/template.ts",

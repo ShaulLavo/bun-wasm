@@ -2,6 +2,7 @@ import { mock } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
+import { nextRegistry } from "../../web/tests/next-framework-registry";
 
 const [directory, scenario] = process.argv.slice(2);
 if (!directory || !scenario) throw new Error("Expected test directory and scenario");
@@ -16,6 +17,21 @@ function writeAsset(name: string) {
   const payload = scenario === "mismatch" ? "different loaded payload" : "probe payload";
   writeFileSync(join(assets, `${name}.gz`), gzipSync(payload));
 }
+const startRegistry = nextRegistry;
+const sharedRegistry = join(directory, "shared-registry");
+mkdirSync(sharedRegistry);
+mock.module(join(root, "web/tests/next-framework-registry.ts"), () => ({
+  nextRegistry(extra: string, port: number) {
+    const registry = startRegistry(extra, port, undefined, undefined, sharedRegistry);
+    return {
+      ...registry,
+      async close() {
+        await registry.close();
+        writeFileSync(join(directory, "registry-closed"), "closed");
+      },
+    };
+  },
+}));
 mock.module("vinext-control-playwright", () => ({ chromium: { executablePath: () => process.execPath } }));
 process.env.PLAYWRIGHT = "vinext-control-playwright";
 mock.module(join(root, "scripts/app-matrix/browser.mjs"), () => ({

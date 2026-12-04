@@ -31,6 +31,7 @@ import { StartupOutput } from "./startup-output";
 import { fetchTemplateSources, loadTemplate, writeTemplateSources, type TemplateSources } from "./template";
 import { defaultTemplate, selectTemplate, type Template } from "./template-catalog";
 import { isStorageFull, StorageRecovery, workspaceName } from "./workspace-policy";
+import { previewOwnerText } from "./preview-owner";
 
 type Filesystem = Runtime["filesystem"];
 export type Status = { text: string; kind: "" | "ok" | "error" };
@@ -78,7 +79,6 @@ interface Server {
   port: number;
   helper?: RuntimeNetworkHelper;
   token?: symbol;
-  remoteKey?: string;
 }
 
 export interface PreviewNavigation {
@@ -991,6 +991,12 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       };
     }
     this.setStatus(errorText(error), "error");
+  }
+
+  /** Who serves the running preview: this tab, on its engine. */
+  get previewOwner(): string | undefined {
+    if (this.serverState.state !== "up" || !this.server) return undefined;
+    return previewOwnerText(ENGINES[this.engine].name);
   }
 
   private setServerState(state: NonNullable<ServerState["state"]>, text: string, url?: string): void {

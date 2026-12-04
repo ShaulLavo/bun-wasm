@@ -1,15 +1,16 @@
 import { resolve } from "node:path";
 import { options, type Options } from "../goals-matrix/run";
-import { validateIphoneControl } from "../goals-matrix/iphone-transport";
-import { liveSiteURL } from "../goals-matrix/iphone-live-proxy";
+import { validateAgentCommand, validateIphoneControl } from "../goals-matrix/iphone-transport";
+import { liveSiteURL } from "./live";
 
 export const deviceUDID = "C4D2FFD4-A0D2-4608-B180-35854521B830";
 export const phaseTimeoutMs = 300_000;
 export const installTimeoutMs = 600_000;
-/** Local mode reads a prepared build and its recorded commit. Live mode reads a deployed site. */
+/** Local mode reads a prepared build through the Mac observer. Live mode drives the deployed site itself, with no observer. */
 type SmokeTarget = { mode: "local"; root: string; sourceFile: string } | { mode: "live"; url: string };
 export interface SmokeOptions {
   matrix: Options;
+  /** The forwarded observer control URL; empty in live mode, which has no observer. */
   control: string;
   agent: string;
   thread: string;
@@ -30,18 +31,23 @@ export function smokeOptions(args: readonly string[]): SmokeOptions {
     return value;
   };
   if (required("device-udid").toUpperCase() !== deviceUDID) throw new Error(`Smoke is restricted to simulator ${deviceUDID}`);
-  const control = required("iphone-control-url"), agent = required("iphone-agent-command");
-  validateIphoneControl(control, agent);
   const thread = required("mac-thread");
   if (/[\r\n\0]/.test(thread) || Buffer.byteLength(thread) > 1024) throw new Error("--mac-thread must be a single-line T3 thread ID");
   const output = resolve(required("output"));
   const target = smokeTarget(values, required);
+  const agent = required("iphone-agent-command");
+  if (target.mode === "live") {
+    if (values.has("iphone-control-url")) throw new Error("--base-url drives the deployed site without the Mac observer; remove --iphone-control-url");
+    validateAgentCommand(agent);
+  }
+  const control = target.mode === "live" ? "" : required("iphone-control-url");
+  if (target.mode === "local") validateIphoneControl(control, agent);
   const inputs = target.mode === "live" ? [`--asset-source=${target.url}`]
-    : [`--root=${target.root}`, `--source-file=${target.sourceFile}`, `--asset-source=${values.get("asset-source") ?? target.root}`];
+    : [`--root=${target.root}`, `--source-file=${target.sourceFile}`, `--asset-source=${values.get("asset-source") ?? target.root}`,
+      `--device-udid=${deviceUDID}`, `--iphone-control-url=${control}`, `--iphone-agent-command=${agent}`];
   const matrix = options([`--output=${output}`].concat(inputs, [
     "--browsers=iphone-safari", "--engines=browser,quickjs", "--frameworks=vite-react,hono",
-    `--timeout-ms=${phaseTimeoutMs}`, `--install-timeout-ms=vite-react:${installTimeoutMs},hono:${installTimeoutMs}`,
-    `--device-udid=${deviceUDID}`, `--iphone-control-url=${control}`, `--iphone-agent-command=${agent}`]));
+    `--timeout-ms=${phaseTimeoutMs}`, `--install-timeout-ms=vite-react:${installTimeoutMs},hono:${installTimeoutMs}`]));
   return { matrix, control, agent, thread, target };
 }
 function smokeTarget(values: ReadonlyMap<string, string>, required: (key: string) => string): SmokeTarget {

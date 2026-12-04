@@ -7,7 +7,7 @@ on `/`, needs per-template fixes and shares the IDE's cookies and storage.
 With preview origins, each listening port in a workspace gets its own origin:
 
 ```
-https://<id>-<port>-pv.<domain>/        https://k3q9...x2m4-5173-pv.shaulavo.dev/
+https://<id>-<port>-pv.<domain>/        https://k3q9...x2m4-5173-pv.waffleos.dev/
 ```
 
 The app runs at `/` with its own cookies, storage, and service worker scope. The app needs no
@@ -27,7 +27,8 @@ Open the printed address on `localhost` with `?preview-origin`. Previews load fr
 only on `.test` or loopback hosts like `localhost`, `127.0.0.1`, and `[::1]`, and only for preview
 domains under `localhost` or `.test`. Because the IDE gives each preview origin a channel to its dev
 server, URL parameters cannot pick public hosts. Set a public domain at build time with
-`BUN_WASM_PREVIEW_ORIGIN=shaulavo.dev bun web/build.ts`.
+`BUN_WASM_PREVIEW_ORIGIN=waffleos.dev bun web/build.ts`. `site/build.ts` sets it from
+`site/wrangler.preview.jsonc`.
 
 ## How a request travels
 
@@ -117,13 +118,17 @@ the `url` query parameter, as `showPreviewFrame` does.
 | anything else | `503` |
 
 Locally, `web/serve.ts` serves preview hosts on its own port. On Cloudflare,
-`site/preview-worker.ts` and `site/wrangler.preview.jsonc` run as a separate Worker on
-`*-pv.shaulavo.dev/*` so preview hosts never serve IDE files. `bun run deploy` skips that Worker.
+`site/preview-worker.ts` and `site/wrangler.preview.jsonc` run as a separate Worker, `bun-wasm-preview`,
+on `*-pv.waffleos.dev/*`, so preview hosts never serve IDE files. `bun run deploy` deploys it before the
+site. The route needs a proxied wildcard record `*` on `waffleos.dev`. Previews don't use
+`shaulavo.dev` because `*.shaulavo.dev` is a DNS-only wildcard for private Mesh apps, which a Worker
+route can't take over.
 
-Production previews share the `shaulavo.dev` site with `bun.shaulavo.dev` and other services on `shaulavo.dev`. Preview
-code can set `Domain=shaulavo.dev` cookies and send same-site requests. Services on that domain must
-use `__Host-` cookies, which browsers lock to one exact host, and verify the exact `Origin` header
-on authenticated endpoints.
+Previews are cross-site from `bun.shaulavo.dev`, so preview code can't set cookies on it or send it
+same-site requests. They share the `waffleos.dev` site with each other and with Waffle's site at
+`waffleos.dev`: preview code can set `Domain=waffleos.dev` cookies. Services on that domain must use
+`__Host-` cookies, which browsers lock to one exact host, and verify the exact `Origin` header on
+authenticated endpoints.
 
 ## Dev servers and the Host header
 
@@ -137,16 +142,16 @@ Other servers with host allow-lists need the preview domain added by hand.
 import { RootPreviews, handlePreviewOriginRequest, showPreviewFrame } from "bun-wasm/preview-origins";
 
 // IDE page. `identity` must match across workspace tabs and change if the workspace is recreated.
-const previews = new RootPreviews({ config: { domain: "sprockt.dev" }, identity: workspaceId, persistCookies: true });
+const previews = new RootPreviews({ config: { domain: "example.dev" }, identity: workspaceId, persistCookies: true });
 const token = previews.registerListener(port, server);          // on the runtime's "listening"
 if ((await previews.waitUntilRegistered(port, token)) === "ready") frame.src = previews.url(port, "/");
 link.href = previews.linkUrl(port, "/");                        // the new-tab wrapper page
 
 // Preview hosts, such as a Worker or Bun.serve. Static files live in bun-wasm/preview-origins/assets/.
-const response = handlePreviewOriginRequest(request, { domain: "sprockt.dev", ideOrigins: ["https://sprockt.dev"], asset });
+const response = handlePreviewOriginRequest(request, { domain: "example.dev", ideOrigins: ["https://ide.example.dev"], asset });
 
 // Custom wrapper page, if your IDE does not use the built preview-frame.html.
-showPreviewFrame({ domain: "sprockt.dev" });
+showPreviewFrame({ domain: "example.dev" });
 ```
 
 `previews.watchFrame(frame, { loaded, failed })` reports when a preview frame settles. A

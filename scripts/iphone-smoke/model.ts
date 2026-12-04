@@ -34,12 +34,10 @@ export interface SmokeReport {
   createdAt: string;
   finishedAt: string | null;
   cases: SmokeCase[];
-  /** Live mode: `/` root sandbox on default persistent IndexedDB storage plus full reopen/reload. */
+  /** Live mode: the site root as a visitor opens it, checked natively like the cases. */
   sandboxRoot?: SandboxRootOutcome;
   failures: Failure[];
   resources: { owned: string[]; external: string[] };
-  /** Live mode: the run's live requests repeated against the real origin. */
-  liveOrigin?: { checked: number; mismatches: string[] };
 }
 /** A failure that belongs to a named smoke step rather than to a prerequisite. */
 export class StepFailure extends Error {

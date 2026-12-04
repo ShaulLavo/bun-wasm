@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { chromium, type ConsoleMessage, type Page } from "playwright";
+import { chromium, type ConsoleMessage, type Locator, type Page } from "playwright";
 import { frameworks, type Box, type Framework } from "./goals-matrix/catalog";
 import { execute } from "./goals-matrix/execute";
 import type { Cell, PhaseResult } from "./goals-matrix/model";
@@ -32,6 +32,9 @@ export interface SandboxRootResult {
   errors: string[];
   missingUrls: string[];
 }
+
+/** The heading the root sandbox (sandbox/template/src/App.tsx) renders. */
+const rootSandboxHeading = "Hello from bun.wasm";
 
 const usage = "Usage: bun scripts/chrome-live-smoke.ts --output=DIR [--base-url=URL] [--timeout-ms=N] [--install-timeout-ms=N]";
 
@@ -138,21 +141,36 @@ function isRecoveredPreview502Console(message: ConsoleMessage): boolean {
   return /Failed to load resource:.*502/.test(message.text());
 }
 
+/**
+ * The preview frame is on its own origin, so the host page cannot read it; Playwright reaches into
+ * the frame instead, waits for the counter, and clicks it with a real mouse event.
+ */
 async function waitForRootSandboxReady(page: Page, timeoutMs: number): Promise<void> {
   await page.waitForFunction(() => {
     const status = document.querySelector<HTMLElement>("#status");
     if (status?.dataset.kind === "error") throw new Error(`Root sandbox error: ${status.textContent}`);
     const dot = document.querySelector("#server-dot")?.getAttribute("data-state");
-    const frame = document.querySelector<HTMLIFrameElement>("#preview");
-    const button = frame?.contentDocument?.querySelector<HTMLButtonElement>("button.counter:not([disabled])");
-    return status?.dataset.kind === "ok" && /dev server ready/.test(status.textContent ?? "") && dot === "up" && Boolean(button);
+    return status?.dataset.kind === "ok" && /dev server ready/.test(status.textContent ?? "") && dot === "up";
   }, undefined, { timeout: timeoutMs });
-  const counter = page.frameLocator("#preview").locator("button.counter:not([disabled])");
+  const preview = page.frameLocator("#preview");
+  await preview.getByRole("heading", { name: rootSandboxHeading }).waitFor({ state: "visible", timeout: timeoutMs });
+  const counter = preview.locator("button.counter:not([disabled])");
+  await counter.waitFor({ state: "visible", timeout: timeoutMs });
   const before = (await counter.textContent({ timeout: timeoutMs })) ?? "";
   if (!/count is 0/.test(before)) throw new Error(`Unexpected root sandbox counter text before click: ${before}`);
   await counter.click({ timeout: timeoutMs });
-  const after = (await counter.textContent({ timeout: timeoutMs })) ?? "";
-  if (!/count is 1/.test(after)) throw new Error(`Root sandbox counter did not increment after click: ${after}`);
+  await expectText(counter, /count is 1/, timeoutMs, "Root sandbox counter did not increment after click");
+}
+
+async function expectText(locator: Locator, pattern: RegExp, timeoutMs: number, message: string): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let text = "";
+  while (Date.now() < deadline) {
+    text = (await locator.textContent({ timeout: timeoutMs })) ?? "";
+    if (pattern.test(text)) return;
+    await Bun.sleep(100);
+  }
+  throw new Error(`${message}: ${text}`);
 }
 
 /**

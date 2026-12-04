@@ -44,7 +44,7 @@ test("a later timed-out operation preserves the earlier observed state", async (
 function page(submit: (shell: { running: boolean; lastExit: number }, listen: () => void) => Promise<void>, previewReady = Promise.resolve("ready"), lines: readonly { text: string; isWrapped: boolean }[] = [], listeningPort = 5173): Transport {
   const shell = { running: false, lastExit: 0, submit: async (_text: string) => submit(shell, () => { listening = true; }), input() {} };
   let listening = false;
-  const context = createContext({ crypto, playground: { shell, previews: { serves: (port: number) => port === listeningPort && listening, url: () => "http://preview/", ready: previewReady }, term: { write: (_text: string, callback: () => void) => callback(), buffer: { active: { length: lines.length, getLine: (index: number) => ({ isWrapped: lines[index]?.isWrapped, translateToString: () => lines[index]?.text ?? "" }) } } } } });
+  const context = createContext({ crypto, playground: { shell, previews: { serves: (port: number) => port === listeningPort && listening, url: () => "http://preview/", linkFor: (url: string) => url, ready: previewReady }, term: { write: (_text: string, callback: () => void) => callback(), buffer: { active: { length: lines.length, getLine: (index: number) => ({ isWrapped: lines[index]?.isWrapped, translateToString: () => lines[index]?.text ?? "" }) } } } } });
   return { capabilities: { browserName: "unit-test" }, async navigate() {}, async openPreview() {}, async useHost() {}, async usePreview() {}, async closePreview() {}, async close() {},
     async evaluate<T>(expression: string, admission: Admission): Promise<T> { admit(admission); return awaitWithin(Promise.resolve(runInContext(expression, context)), admission); },
   };

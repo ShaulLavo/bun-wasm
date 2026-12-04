@@ -2,24 +2,20 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmod, mkdtemp, mkdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runInNewContext } from "node:vm";
-import { recordServed } from "../goals-matrix/iphone-server";
-import { compareLiveOrigin } from "./live";
-import { clickCounterSource, probeSandboxSource } from "./sandbox-root";
+import { nativeCase, type NativeLiveCase } from "./native-live";
 import { withPlayground, completeAttempt } from "../goals-matrix/test-fixture";
 import { frameworks, boxId, type Box, type Framework } from "../goals-matrix/catalog";
 import { execute, executeAttempt } from "../goals-matrix/execute";
 import type { Transport } from "../goals-matrix/transport";
 import type { Attempt, Phase, Report } from "../goals-matrix/model";
 import { deviceUDID, smokeOptions, phaseTimeoutMs, installTimeoutMs } from "./options";
-import { completedCase, unsafeToContinue } from "./model";
+import { completedCase, unsafeToContinue, type SmokeCase } from "./model";
 import { smokeCases, smokePhases } from "./cases";
 import { queueTicket } from "./admission";
 import { safariTabJournal } from "./tab-journal";
 import { runSmoke } from "./run";
 import { templateProfile, type PlaygroundProfile } from "../../web/src/playground/program-profile";
 import { engineFiles, profileEngineFiles } from "../goals-matrix/engines";
-import { comparedHeaders, decodedSha256, pick, proxyLiveRequest, type LiveServed } from "../goals-matrix/iphone-live-proxy";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -203,6 +199,8 @@ test.each([undefined, "startup", "install", "dev", "render", "click", "cleanup",
 type FixtureOptions = {
   fail?: Scenario;
   controller?: AbortController;
+  /** Cancels the run without the controller's abort during the last case's cleanup. */
+  signal?: AbortSignal;
   overrides?: Parameters<typeof runSmoke>[1];
   onNavigate?(url: string): void;
   readyProfile?(box: Box): PlaygroundProfile;
@@ -252,9 +250,9 @@ async function withFixtures(config: ReturnType<typeof smokeOptions>, entered: st
   const run = async (index: number): Promise<Awaited<ReturnType<typeof runSmoke>>> => {
     const box = smokeCases[index];
     const preflight = options.preflight ? {} : { qualify: async () => {}, verify: async () => {} };
-    if (!box) return runSmoke(config, { ...preflight, admission: async () => "ticket", ...options.overrides,
+    if (!box) return runSmoke(config, { ...preflight, admission: async () => "ticket", persistence: async () => ({ url: "http://127.0.0.1/", status: "pass" }), ...options.overrides,
       transport: async (_config, selected) => fixtureTransport(transports, entered, selected, options),
-    }, options.controller?.signal);
+    }, options.signal ?? options.controller?.signal);
     return withPlayground(frameworkFor(box), 0, async transport => { transports.push(transport); return run(index + 1); });
   };
   return run(0);
@@ -271,6 +269,25 @@ async function cleanupFixture(options: FixtureOptions, caseNumber: number): Prom
   if (caseNumber === 3) options.controller?.abort(new Error("cancelled during final cleanup"));
   await options.afterCleanup?.(caseNumber);
 }
+test("local mode reports red when the root sandbox loses its workspace write on revisit", async () => {
+  await scratch(async root => {
+    const result = await withFixtures(smokeOptions(argumentsFor(root)), [], { overrides: {
+      persistence: async () => ({ url: "http://127.0.0.1/", status: "fail", error: "Root sandbox marker did not persist across revisit" }),
+    } });
+    expect(result.cases.every(value => value.status === "pass")).toBe(true);
+    expect(result).toMatchObject({ status: "red", failedPhase: "sandbox-root" });
+  });
+});
+test("a run cancelled during final verification never ends green", async () => {
+  await scratch(async root => {
+    const controller = new AbortController();
+    const result = await withFixtures(smokeOptions(argumentsFor(root)), [], { signal: controller.signal, overrides: {
+      verify: async () => { controller.abort(new Error("cancelled during verification")); },
+    } });
+    expect(result).toMatchObject({ status: "red", failures: [{ phase: "interruption" }] });
+    expect((await Bun.file(result.reportPath).json()).status).toBe("red");
+  });
+});
 test("missing engine manifest records an exact prerequisite and never touches a device", async () => {
   await scratch(async root => {
     const config = smokeOptions(argumentsFor(root));
@@ -384,16 +401,20 @@ test("final verification checks the selected shared program after all case clean
 
 const site = "https://bun.shaulavo.dev/";
 function liveArguments(root: string): string[] {
-  return argumentsFor(root).filter(value => !value.startsWith("--root=") && !value.startsWith("--source-file=")).concat([`--base-url=${site}`]);
+  return argumentsFor(root).filter(value => !value.startsWith("--root=") && !value.startsWith("--source-file=") && !value.startsWith("--iphone-control-url=")).concat([`--base-url=${site}`]);
 }
-test("live mode takes a site root instead of a prepared build and recorded commit", () => {
+test("live mode takes a site root and needs no prepared build, recorded commit or observer", () => {
   const config = smokeOptions(liveArguments("/unused"));
   expect(config.target).toEqual({ mode: "live", url: site });
+  expect(config.control).toBe("");
   expect(config.matrix.assetSource).toBe(site);
   expect(config.matrix.timeoutMs).toBe(phaseTimeoutMs);
   expect(config.matrix.installTimeouts).toEqual({ "vite-react": installTimeoutMs, hono: installTimeoutMs });
-  expect(config.matrix.iphoneControlUrl).toBe(config.control);
   expect(smokeOptions(argumentsFor("/prepared")).target).toEqual({ mode: "local", root: "/prepared/site", sourceFile: "/prepared/source.json" });
+});
+test("live mode refuses an observer control URL and still checks the bound command", () => {
+  expect(() => smokeOptions(liveArguments("/unused").concat(["--iphone-control-url=http://127.0.0.1:4321/__goals_iphone/" + "a".repeat(64)]))).toThrow("without the Mac observer");
+  expect(() => smokeOptions(liveArguments("/unused").filter(value => !value.startsWith("--iphone-agent-command=")).concat(["--iphone-agent-command=/usr/bin/ssh"]))).toThrow("device_open");
 });
 test.each(["root=/prepared/site", "source-file=/prepared/source.json", "asset-source=local"])("live mode rejects the local input --%s", option => {
   expect(() => smokeOptions(liveArguments("/unused").concat([`--${option}`]))).toThrow("--base-url tests a deployed site");
@@ -401,13 +422,17 @@ test.each(["root=/prepared/site", "source-file=/prepared/source.json", "asset-so
 test.each(["http://bun.shaulavo.dev/", "https://bun.shaulavo.dev/playground/", "https://bun.shaulavo.dev/?v=1", "https://user:pass@bun.shaulavo.dev/", "bun.shaulavo.dev"])("live mode rejects the base URL %s", url => {
   expect(() => smokeOptions(liveArguments("/unused").filter(value => !value.startsWith("--base-url=")).concat([`--base-url=${url}`]))).toThrow("--base-url");
 });
-test("local mode still requires its prepared root and recorded commit", () => {
+test("local mode still requires its prepared root, recorded commit and observer", () => {
   expect(() => smokeOptions(argumentsFor("/prepared").filter(value => !value.startsWith("--root=")))).toThrow("Missing --root");
   expect(() => smokeOptions(argumentsFor("/prepared").filter(value => !value.startsWith("--source-file=")))).toThrow("Missing --source-file");
+  expect(() => smokeOptions(argumentsFor("/prepared").filter(value => !value.startsWith("--iphone-control-url=")))).toThrow("Missing --iphone-control-url");
 });
 const isolated = { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" };
-/** Serves a prepared root as the deployed site would: the sandbox at /, the playground under /playground/. */
-function deployedSite(root: string, commits: string[], requests: string[], pageHeaders: Record<string, string> = isolated): (url: string) => Promise<Response> {
+/**
+ * Serves a prepared root as the deployed site would: the sandbox at /, the playground under
+ * /playground/. `sandboxRoot` serves the sandbox from another build.
+ */
+function deployedSite(root: string, commits: string[], requests: string[], pageHeaders: Record<string, string> = isolated, sandboxRoot = root): (url: string) => Promise<Response> {
   return async url => {
     requests.push(url);
     const path = new URL(url).pathname;
@@ -415,43 +440,44 @@ function deployedSite(root: string, commits: string[], requests: string[], pageH
     if (path === "/deployment.json") return Response.json({ sourceCommit: commits.length > 1 ? commits.shift() : commits[0], waffleVersion: "0.0.0-test" });
     const isHtml = path === "/" || path === "/playground/";
     const name = isHtml ? "index.html" : path.replace(/^\/playground\//, "").replace(/^\//, "");
-    const file = Bun.file(join(root, name));
+    const file = Bun.file(join(path.startsWith("/playground/") ? root : sandboxRoot, name));
     if (!await file.exists()) return new Response(null, { status: 404 });
     return new Response(file, { headers: isHtml ? { "content-type": "text/html", "cache-control": "no-store", ...pageHeaders } : { "content-type": "application/octet-stream" } });
   };
 }
-/** What the Mac proxy would have recorded for these paths, read from the same deployed site. */
-async function servedFrom(get: (url: string) => Promise<Response>, paths: readonly string[]): Promise<LiveServed[]> {
-  return Promise.all(paths.map(async url => {
-    const response = await get(new URL(url, site).href);
-    return { url, request: { "accept-encoding": "gzip, deflate, br" }, status: response.status, headers: pick(response.headers, comparedHeaders), sha256: decodedSha256(await response.bytes(), null) };
-  }));
+/** A native live case that passes every phase, recording what it was asked to open. */
+function liveCases(opened: NativeLiveCase[], fail?: (item: NativeLiveCase) => string | undefined) {
+  return async (_config: unknown, item: NativeLiveCase): Promise<SmokeCase> => {
+    opened.push(item);
+    const error = fail?.(item);
+    const startedAt = new Date().toISOString();
+    const cleaned = { browserClosed: true, foregroundStopped: true, previewClosed: true };
+    const ran = error ? smokePhases.filter(phase => ["startup", "install", "dev", "render", "cleanup"].includes(phase)) : smokePhases;
+    const phases = ran.map(phase => error && phase === "render"
+      ? { phase, startedAt, durationMs: 1, timeoutMs: 1, status: "fail" as const, error }
+      : { phase, startedAt, durationMs: 1, timeoutMs: 1, status: "pass" as const, evidence: ({ click: { trusted: true }, cleanup: cleaned } as Record<string, unknown>)[phase] ?? {} });
+    return nativeCase(item.box, phases, startedAt);
+  };
 }
-const servedPaths = ["/", "/playground/", "/playground/engine-builds.json"];
-const passingSandboxRoot = async () => ({ url: "http://127.0.0.1/", status: "pass" as const, initialMs: 1200, reloadMs: 600, databases: ["bun-wasm-sandbox-vite-react"] });
-test("live mode skips local setup and runs the same cases against the deployed playground", async () => {
+test("live mode opens each case's sandbox URL on the deployed site, then the site root", async () => {
   await scratch(async root => {
     const config = smokeOptions(liveArguments(root));
     await preparedRoot(join(root, "deployed"));
-    const requests: string[] = [], urls: string[] = [];
-    const get = deployedSite(join(root, "deployed"), [source.commit], requests);
-    const served = await servedFrom(deployedSite(join(root, "deployed"), [source.commit], []), servedPaths);
-    const result = await withFixtures(config, [], { preflight: true, onNavigate: url => urls.push(url),
-      overrides: { fetch: get, served: async () => served, sandboxRoot: passingSandboxRoot } });
-    expect(result.liveOrigin).toEqual({ checked: 3, mismatches: [] });
-    expect(result.sandboxRoot?.status).toBe("pass");
-    expect(result.status, JSON.stringify(result.failures)).toBe("green");
+    const requests: string[] = [], opened: NativeLiveCase[] = [];
+    const result = await runSmoke(config, { fetch: deployedSite(join(root, "deployed"), [source.commit], requests), admission: async () => "ticket", liveCase: liveCases(opened) });
+    expect(result.status, JSON.stringify([result.failures, result.cases.map(value => value.failures), result.sandboxRoot])).toBe("green");
     expect(result.revision).toBe(source.commit);
     expect(result.source).toEqual({ commit: source.commit, dirty: null, assets: { source: site, deployment: { sourceCommit: source.commit, waffleVersion: "0.0.0-test" } } });
-    expect(result.cases.map(value => value.phases.map(phase => phase.phase))).toEqual(smokeCases.map(() => Array.from(smokePhases)));
-    expect(urls.map(url => new URL(url).pathname)).toEqual(["/playground/", "/playground/", "/playground/"]);
-    expect(urls.map(url => new URL(url).searchParams.get("profile"))).toEqual(["split", "split", "shared-group"]);
-    // Qualification, final verification and the real-origin comparison all read the deployed host page.
-    expect(requests.filter(url => url === site + "playground/")).toHaveLength(3);
-    expect(requests).toContain(site + "playground/" + profileEngineFiles("quickjs", "shared-group")[0]! + ".gz");
-    expect(await Bun.file(join(root, "site")).exists()).toBe(false);
-    expect(await Bun.file(join(root, "source.json")).json()).toEqual(source);
-    expect(result.resources.external[0]).toBe(`deployed site ${site}`);
+    expect(opened.map(item => item.url)).toEqual([
+      site + "?template=vite-react&engine=browser", site + "?template=hono&engine=browser", site + "?template=vite-react&engine=quickjs", site]);
+    expect(opened.map(item => item.root === true)).toEqual([false, false, false, true]);
+    expect(result.cases.map(value => value.source)).toEqual(smokeCases.map(() => result.source));
+    expect(result.sandboxRoot).toMatchObject({ url: site, status: "pass" });
+    // Qualification and final verification read the root sandbox's page and engine bytes, which Safari runs.
+    expect(requests.filter(url => url === site)).toHaveLength(2);
+    expect(requests).toContain(site + profileEngineFiles("quickjs", "shared-group")[0]! + ".gz");
+    expect(requests.some(url => url.startsWith(site + "playground/"))).toBe(false);
+    expect(result.resources.external).toEqual([`deployed site ${site}`, "Mac FIFO admission", "T3 device session and retained simulator"]);
   });
 });
 test("live mode fails before native work when the deployed bytes disagree with their fingerprints", async () => {
@@ -466,18 +492,27 @@ test("live mode fails before native work when the deployed bytes disagree with t
     expect(result.failures[0]?.error).toContain("embedded host, manifest, and staged bytes disagree");
   });
 });
+test("live mode qualifies the root sandbox Safari runs, not the playground", async () => {
+  await scratch(async root => {
+    await preparedRoot(join(root, "deployed"));
+    await preparedRoot(join(root, "stale"));
+    await Bun.write(join(root, "stale", profileEngineFiles("browser", "split")[0]!), "older root build");
+    let admitted = false;
+    const result = await runSmoke(smokeOptions(liveArguments(root)), { fetch: deployedSite(join(root, "deployed"), [source.commit], [], isolated, join(root, "stale")), admission: async () => { admitted = true; return "ticket"; } });
+    expect(admitted).toBe(false);
+    expect(result.failures[0]?.error).toContain("embedded host, manifest, and staged bytes disagree");
+  });
+});
 test("live mode reports red when the site redeploys during the smoke", async () => {
   await scratch(async root => {
-    const config = smokeOptions(liveArguments(root));
     await preparedRoot(join(root, "deployed"));
-    const result = await withFixtures(config, [], { preflight: true,
-      overrides: { fetch: deployedSite(join(root, "deployed"), [source.commit, "b".repeat(40)], []), served: async () => [], sandboxRoot: passingSandboxRoot } });
+    const result = await runSmoke(smokeOptions(liveArguments(root)), { fetch: deployedSite(join(root, "deployed"), [source.commit, "b".repeat(40)], []), admission: async () => "ticket", liveCase: liveCases([]) });
     expect(result.cases.every(value => value.status === "pass")).toBe(true);
     expect(result.status).toBe("red");
     expect(result.failures[0]?.error).toContain(`Live site changed deployment during smoke: ${source.commit} became ${"b".repeat(40)}`);
   });
 });
-test("a deployed playground without COEP fails the isolation check before native work", async () => {
+test("a deployed sandbox without COEP fails the isolation check before native work", async () => {
   await scratch(async root => {
     await preparedRoot(join(root, "deployed"));
     let admitted = false;
@@ -489,110 +524,20 @@ test("a deployed playground without COEP fails the isolation check before native
     expect(result.failures[0]?.error).toContain("not cross-origin isolated (COOP same-origin, COEP null)");
   });
 });
-test("any difference between the run and the real origin makes the live smoke red", async () => {
+test("a failed live case is red, and a failed site root is red after green cases", async () => {
   await scratch(async root => {
     await preparedRoot(join(root, "deployed"));
     const get = deployedSite(join(root, "deployed"), [source.commit], []);
-    const served = await servedFrom(get, servedPaths);
-    served[1]!.headers["cache-control"] = "public, max-age=600";
-    served[2]!.sha256 = "0".repeat(64);
-    const result = await withFixtures(smokeOptions(liveArguments(root)), [], { preflight: true, overrides: { fetch: get, served: async () => served, sandboxRoot: passingSandboxRoot } });
-    expect(result.cases.every(value => value.status === "pass")).toBe(true);
-    expect(result).toMatchObject({ status: "red", failedPhase: "live-origin", liveOrigin: { checked: 3 } });
-    expect(result.liveOrigin?.mismatches).toEqual([
-      "/playground/: cache-control \"public, max-age=600\" in the run, \"no-store\" from the real origin",
-      "/playground/engine-builds.json: decoded bytes differ from the real origin"]);
-  });
-});
-test("a run whose proxy recorded no playground or root page cannot pass the origin check", async () => {
-  await scratch(async root => {
-    await preparedRoot(join(root, "deployed"));
-    const get = deployedSite(join(root, "deployed"), [source.commit], []);
-    const result = await withFixtures(smokeOptions(liveArguments(root)), [], { preflight: true, overrides: { fetch: get, served: async () => [], sandboxRoot: passingSandboxRoot } });
-    expect(result).toMatchObject({
-      status: "red",
-      failedPhase: "live-origin",
-      liveOrigin: { checked: 0, mismatches: ["the run served no /playground/ page", "the run served no / sandbox page"] },
-    });
-  });
-});
-test("live origin check rejects 404 responses (including conditional GET and HEAD via proxy) and records status changes separately", async () => {
-  await scratch(async root => {
-    await preparedRoot(join(root, "deployed"));
-    const get = deployedSite(join(root, "deployed"), [source.commit], []);
-    const upstream = (input: string | URL | Request) => get(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    const served: LiveServed[] = [];
-    const record = recordServed(served);
-    for (const row of await servedFrom(get, servedPaths)) record(row);
-    const conditional = await proxyLiveRequest(new Request("http://127.0.0.1:4100/chunks/missing-cond.js", { headers: { "if-none-match": '"etag-1"' } }), site, upstream as typeof fetch, record);
-    expect(conditional.status).toBe(404);
-    await conditional.arrayBuffer();
-    const head = await proxyLiveRequest(new Request("http://127.0.0.1:4100/chunks/missing-head.js", { method: "HEAD" }), site, upstream as typeof fetch, record);
-    expect(head.status).toBe(404);
-    record({ ...served[0]!, status: 404 });
-    expect(served.filter(row => row.url === "/")).toHaveLength(2);
-    const check = await compareLiveOrigin(site, served, get, { requireRoot: true });
-    expect(check.mismatches).toContain("/chunks/missing-cond.js: served HTTP 404");
-    expect(check.mismatches).toContain("/chunks/missing-head.js: served HTTP 404");
-
-    // Conditional GET and HEAD 404s under /__preview/ stay unrecorded and do not break live-origin checks.
-    const previewServed: LiveServed[] = [];
-    const recordPreview = recordServed(previewServed);
-    for (const row of await servedFrom(get, servedPaths)) recordPreview(row);
-    const previewCond = await proxyLiveRequest(new Request("http://127.0.0.1:4100/__preview/5173/missing.js", { headers: { "if-none-match": '"etag-1"' } }), site, upstream as typeof fetch, recordPreview);
-    expect(previewCond.status).toBe(404);
-    await previewCond.arrayBuffer();
-    const previewHead = await proxyLiveRequest(new Request("http://127.0.0.1:4100/__preview/5173/missing.js", { method: "HEAD" }), site, upstream as typeof fetch, recordPreview);
-    expect(previewHead.status).toBe(404);
-    expect(await compareLiveOrigin(site, previewServed, get, { requireRoot: true })).toEqual({ checked: 3, mismatches: [] });
-  });
-});
-test("sandbox-root probe and counter click succeed across distinct host and iframe realms", async () => {
-  class HostHTMLElement {}
-  class IframeHTMLElement {}
-  const button = Object.assign(new IframeHTMLElement(), {
-    textContent: "count is 0",
-    click() { this.textContent = "count is 1"; },
-  });
-  expect(button instanceof HostHTMLElement).toBe(false);
-  const iframe = {
-    contentDocument: {
-      querySelector: (selector: string) => selector === "button.counter:not([disabled])" ? button : null,
-    },
-  };
-  const elements: Record<string, unknown> = {
-    "#status": { getAttribute: (name: string) => name === "data-kind" ? "ok" : null, textContent: "dev server ready in 1.2 s" },
-    "#server-dot": { getAttribute: (name: string) => name === "data-state" ? "up" : null },
-    "#preview": iframe,
-  };
-  const context = {
-    HTMLElement: HostHTMLElement,
-    HTMLIFrameElement: class HostIFrame {},
-    document: { querySelector: (selector: string) => elements[selector] ?? null },
-    indexedDB: { databases: async () => [{ name: "bun-wasm-sandbox-vite-react" }] },
-    performance: { now: () => Date.now() },
-    setTimeout,
-  };
-  const probed = await runInNewContext(probeSandboxSource, context) as { ready: boolean; buttonText: string; databases: string[] };
-  expect(probed).toMatchObject({ ready: true, buttonText: "count is 0", databases: ["bun-wasm-sandbox-vite-react"] });
-  const clicked = await runInNewContext(clickCounterSource, context) as { clicked: boolean; text: string };
-  expect(clicked).toEqual({ clicked: true, text: "count is 1" });
-});
-test("live mode reports red when the root persistent sandbox fails", async () => {
-  await scratch(async root => {
-    await preparedRoot(join(root, "deployed"));
-    const get = deployedSite(join(root, "deployed"), [source.commit], []);
-    const served = await servedFrom(get, servedPaths);
-    const result = await withFixtures(smokeOptions(liveArguments(root)), [], {
-      preflight: true,
-      overrides: {
-        fetch: get,
-        served: async () => served,
-        sandboxRoot: async () => ({ url: "http://127.0.0.1/", status: "fail", error: "INVALID_VFS_FORMAT" }),
-      },
-    });
-    expect(result.cases.every(value => value.status === "pass")).toBe(true);
-    expect(result).toMatchObject({ status: "red", failedPhase: "sandbox-root", sandboxRoot: { status: "fail", error: "INVALID_VFS_FORMAT" } });
+    const opened: NativeLiveCase[] = [];
+    await mkdir(join(root, "a"));
+    await mkdir(join(root, "b"));
+    const failed = await runSmoke(smokeOptions(liveArguments(join(root, "a"))), { fetch: get, admission: async () => "ticket", liveCase: liveCases(opened, item => item.box.framework === "hono" ? "preview never rendered" : undefined) });
+    expect(failed).toMatchObject({ status: "red", failedPhase: "render" });
+    expect(failed.sandboxRoot).toBeUndefined();
+    expect(opened).toHaveLength(3);
+    const root2 = await runSmoke(smokeOptions(liveArguments(join(root, "b"))), { fetch: get, admission: async () => "ticket", liveCase: liveCases([], item => item.root ? "preview never rendered" : undefined) });
+    expect(root2.cases.every(value => value.status === "pass")).toBe(true);
+    expect(root2).toMatchObject({ status: "red", failedPhase: "sandbox-root", sandboxRoot: { url: site, status: "fail", error: "render: preview never rendered" } });
   });
 });
 test("live mode needs the site's recorded source commit", async () => {

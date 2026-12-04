@@ -6,6 +6,8 @@
     "sandbox/src/sandbox.ts",
     "sandbox/src/editor.ts",
     "sandbox/src/app.tsx",
+    "sandbox/src/preview-owner.ts",
+    "sandbox/src/preview-pane.tsx",
     "sandbox/src/template.ts",
     "sandbox/template-react-router/app/preview-context.ts",
     "sandbox/package.json",
