@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseProgramReceipt, record } from "../../scripts/guest-core-receipt.ts";
 import { hash } from "../../scripts/guest-source-manifest.ts";
@@ -23,7 +23,7 @@ async function interruptScratchCreation(bin: string) {
     if (!command) throw new Error(`Missing ${name}`);
     await executable(join(bin, name), `
 case "$*" in
-  *"$QUICKJS_BUILD_DIR/bun-quickjs-build-"*)
+  */bun-quickjs-build-*)
     ${JSON.stringify(command)} "$@" > /dev/null
     printf 'scratch created\n' >> "$TRACE"
     kill -s TERM "$PRODUCER_PID"
@@ -40,7 +40,7 @@ async function producer({ fetchStatus, tmpdir, interrupt }: ProducerOptions) {
     const bin = join(root, "sdk/bin");
     const sysroot = join(root, "private/toolchain");
     const trace = join(root, "private/trace");
-    const workingTmpdir = join(root, "private/tmp");
+    const workingTmpdir = join(await realpath(root), "private/tmp");
     const setup = ['export CC_wasm32_wasip1="$WASI_SDK_PATH/bin/clang"', "export PRODUCER_PID=$$"];
     if (tmpdir === "working") {
       await mkdir(workingTmpdir);
