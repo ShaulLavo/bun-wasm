@@ -13,7 +13,7 @@ import { wakeWorkerProcess } from "waffle/adapter/worker";
 import type { PipePublicationRegistryHandle } from "waffle/adapter/host";
 import type { SpawnRequest } from "waffle/adapter/host";
 import { claimOutcome, markStarted } from "waffle/adapter/host";
-import { ExecutableFormatError, ProcessErrno, ProcessError, startFailure, type ProcessExit } from "waffle/adapter/host";
+import { ExecutableFormatError, startFailure, type ProcessExit } from "waffle/adapter/host";
 import { installCliFetch } from "./node-install-net.ts";
 import { nodeModule, NodeProcessBroker, validateNodeCwd } from "./node-spawn.ts";
 import { createNodeSignalController } from "./node-signals.ts";
@@ -133,7 +133,7 @@ async function main() {
     broker.attach(guest, broker.root);
     guest.on("exit", code => {
       const selected = signals.finish(code);
-      void broker.dispose().then(() => nodeProcess.exit(selected.kind === "start-failed" ? selected.error === "ENOENT" ? 127 : 126 : selected.status));
+      void broker.dispose().then(() => nodeProcess.exit(exitStatus(selected)));
     });
     for (const [name, number] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGPIPE", 13]] as const) nodeProcess.on(name, () => {
       const result = signals.request(number);
@@ -151,18 +151,10 @@ async function main() {
   }
 }
 
-/**
- * `signals.finish` has already published this process's outcome, so its parent may reap and
- * collect the incarnation before the client reports it. A collected process has nobody left to
- * notify; only this worker's own cleanup remains.
- */
-function reportOutcome(client: ReturnType<typeof createNodeProcess>["client"], selected: ProcessExit): void {
-  try {
-    if (selected.kind === "signaled") client.defaultSignal(client.pid, selected.code);
-    else client.exit(selected.code);
-  } catch (error) {
-    if (!(error instanceof ProcessError) || (error.errno !== ProcessErrno.SRCH && error.errno !== ProcessErrno.CHILD)) throw error;
-  }
+/** The shell-visible status: 127 for a missing executable, 126 for any other startup failure. */
+function exitStatus(selected: ProcessExit): number {
+  if (selected.kind !== "start-failed") return selected.status;
+  return selected.error === "ENOENT" ? 127 : 126;
 }
 
 async function run(data: GuestData) {
@@ -177,15 +169,18 @@ async function run(data: GuestData) {
   let cliFetch: ReturnType<typeof installCliFetch> | undefined;
   let processHost: ReturnType<typeof createNodeProcess> | undefined;
   let linked: LinkedGroup | undefined;
-  function finish(code: number, signal?: number): never {
-    const selected = signals.finish(code, signal);
+  /** Selects and reports this process's outcome. Waffle's client stays correct after the parent collects it. */
+  function select(result: Pick<ProcessExit, "kind" | "code">): ProcessExit {
+    return processHost ? processHost.client.finish(result) : claimOutcome(state.signals.outcome, result);
+  }
+  function exitWith(selected: ProcessExit): never {
     linked?.dispose();
     cliFetch?.dispose();
-    if (processHost) {
-      reportOutcome(processHost.client, selected);
-      processHost.dispose();
-    }
-    return nodeProcess.exit(selected.kind === "start-failed" ? selected.error === "ENOENT" ? 127 : 126 : selected.status) as never;
+    processHost?.dispose();
+    return nodeProcess.exit(exitStatus(selected)) as never;
+  }
+  function finish(code: number, signal?: number): never {
+    return exitWith(select(signal === undefined ? { kind: "exited", code: code & 0xff } : { kind: "signaled", code: signal }));
   }
   let entered = false;
   try {
@@ -241,14 +236,14 @@ async function run(data: GuestData) {
     });
   } catch (error) {
     const result = entered ? { kind: "exited" as const, code: 1 } : startFailure(error);
-    const selected = claimOutcome(state.signals.outcome, result);
+    const selected = select(result);
     if (selected.kind === result.kind && selected.code === result.code) {
       const bytes = new TextEncoder().encode(`${error instanceof Error ? error.stack : error}\n`);
       const stderr = processHost?.descriptors.get(2)?.resource;
       if (stderr?.kind === "pipe" || stderr?.kind === "terminal") stderr.write([bytes]);
       else if (!request) writeSync(2, bytes);
     }
-    finish(1);
+    exitWith(selected);
   }
 }
 
