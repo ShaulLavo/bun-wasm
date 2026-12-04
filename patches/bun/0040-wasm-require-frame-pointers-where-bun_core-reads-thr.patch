@@ -1,0 +1,77 @@
+From 6b03df9c31af99d3414333cd96138f4c02849af3 Mon Sep 17 00:00:00 2001
+From: Shaul Lavochkin <shaul9191@gmail.com>
+Date: Fri, 4 Dec 2026 22:12:35 +0200
+Subject: [PATCH] wasm: require frame pointers where bun_core reads through
+ them
+
+bun_core::return_address and debug::StackIterator read return addresses through the
+frame-pointer register without a check, which Bun's own build makes safe by forcing
+-Cforce-frame-pointers=yes in scripts/build/rust.ts. A cargo build that loses that
+flag, for example through an empty RUSTFLAGS, still compiles, and the resolver's
+cached-file close then faults at random. bun_core's build script now asks the
+compiler, with the effective flags and target, whether a probe keeps every frame
+pointer, and stops a native x86_64 or aarch64 build that does not.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/bun_core/build.rs | 38 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/src/bun_core/build.rs b/src/bun_core/build.rs
+index 3e1947b9..8141d53f 100644
+--- a/src/bun_core/build.rs
++++ b/src/bun_core/build.rs
+@@ -14,7 +14,9 @@
+ //! change recompiles `bun_core`. Mirrors `src/{jsc,runtime}/build.rs`.
+ 
+ use std::env;
++use std::fs;
+ use std::path::{Path, PathBuf};
++use std::process::Command;
+ 
+ fn main() {
+     // src/bun_core → repo root is two up.
+@@ -40,4 +42,40 @@ fn main() {
+     println!("cargo:rustc-env=BUN_CODEGEN_DIR={}", codegen_dir.display());
+     println!("cargo:rerun-if-changed={}", build_options.display());
+     println!("cargo:rerun-if-env-changed=BUN_CODEGEN_DIR");
++    require_frame_pointers();
++}
++
++/// `return_address` and `debug::StackIterator` read through the frame-pointer register without
++/// a check, which holds only when every function keeps its frame, as Bun's own build forces
++/// (`scripts/build/rust.ts`, `-Cforce-frame-pointers=yes`). Cargo replaces configured target
++/// flags with any `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS`, even an empty one, so ask the
++/// compiler that builds this crate, with its effective flags and target, rather than parse them.
++fn require_frame_pointers() {
++    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
++    if arch != "x86_64" && arch != "aarch64" {
++        return;
++    }
++    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
++    let probe = out.join("frame_pointer_probe.rs");
++    let ir = out.join("frame_pointer_probe.ll");
++    fs::write(&probe, "#![no_std]\n#[no_mangle]\npub extern \"C\" fn frame_pointer_probe() {}\n")
++        .expect("write the frame-pointer probe");
++    let flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
++    let status = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
++        .args(flags.split('\x1f').filter(|flag| !flag.is_empty()))
++        .args(["--crate-type=lib", "--emit=llvm-ir", "--target"])
++        .arg(env::var("TARGET").expect("TARGET"))
++        .arg("-o")
++        .arg(&ir)
++        .arg(&probe)
++        .status()
++        .expect("run rustc on the frame-pointer probe");
++    let kept = status.success()
++        && fs::read_to_string(&ir).is_ok_and(|ir| ir.contains("\"frame-pointer\"=\"all\""));
++    if !kept {
++        panic!(
++            "bun_core needs every frame pointer on {arch}: build with -Cforce-frame-pointers=yes. \
++             RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS replace the flags Cargo config sets."
++        );
++    }
+ }
+-- 
+2.56.0
+
