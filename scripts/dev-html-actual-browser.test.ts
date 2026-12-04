@@ -42,9 +42,10 @@ async function actualListening(page: Page, enabled: boolean): Promise<void> {
  * can stream the rest of its HTML, an injected client included, later. */
 async function gotoPreview(page: Page, url: string, timeout = 60_000): Promise<PageResponse> {
   // One deadline for every step, so a caller can keep it well inside its test's own.
-  const deadline = Date.now() + timeout;
-  const left = () => Math.max(1, deadline - Date.now());
-  const document = page.waitForResponse(response => response.url() === url && response.request().isNavigationRequest() && response.status() < 300, { timeout });
+  const deadline = performance.now() + timeout;
+  const left = () => Math.max(1, Math.round(deadline - performance.now()));
+  // Only the page's own document counts, not an iframe that navigates to the same URL.
+  const document = page.waitForResponse(response => response.url() === url && response.request().isNavigationRequest() && response.frame() === page.mainFrame() && response.status() < 300, { timeout });
   document.catch(() => {});
   await page.goto(url, { timeout: left() });
   const response = await document;
@@ -103,15 +104,16 @@ for (const browserName of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webki
   test(`${browserName}: a preview's dev marker streamed after its response headers is counted`, async () => {
     if (browserName !== "chromium" && browserName !== "webkit") throw new Error(`Unsupported browser ${browserName}`);
     const server = lateMarkerServer();
-    const browser = await (browserName === "chromium" ? chromium : webkit).launch();
+    let browser: Browser | undefined;
     try {
+      browser = await (browserName === "chromium" ? chromium : webkit).launch();
       const page = await browser.newPage();
       const url = new URL("/app", server.url).href;
       await gotoPreview(page, url, 15_000);
       expect(await page.locator("[data-bun-wasm-dev]").count()).toBe(1);
     } finally {
-      await browser.close();
-      await server.stop(true);
+      // A failed launch still stops the server.
+      await Promise.all([browser?.close(), server.stop(true)]);
     }
   }, 60_000);
 
