@@ -107,10 +107,11 @@ test("only the exact run database is owned, and finish uses the shared ledger cl
   expect(name).toBe(`bun-runtime-proc-${run}`);
   expect(runtimeProcAdapter.inventory().map(row => row.request(run))).toEqual(Array.from({ length: 4 }, () => ({ databaseName: name })));
   const policy = ownedDatabase("bun-runtime-proc");
-  expect(() => policy({ kind: "indexeddb", name }, runtimeProcIds, run)).not.toThrow();
-  for (const foreign of ["waffle-workspace", name + "-1", runtimeProcFilesystemName("another")]) expect(() => policy({ kind: "indexeddb", name: foreign }, runtimeProcIds, run)).toThrow();
-  expect(() => policy({ kind: "opfs-directory", name }, runtimeProcIds, run)).toThrow();
-  expect(() => policy({ kind: "indexeddb", name }, [], run)).toThrow();
+  const database = `waffle-diskfs-${name}`;
+  expect(() => policy({ kind: "indexeddb", name: database }, runtimeProcIds, run)).not.toThrow();
+  for (const foreign of ["waffle-workspace", name, database + "-1", `waffle-diskfs-${runtimeProcFilesystemName("another")}`]) expect(() => policy({ kind: "indexeddb", name: foreign }, runtimeProcIds, run)).toThrow();
+  expect(() => policy({ kind: "opfs-directory", name: database }, runtimeProcIds, run)).toThrow();
+  expect(() => policy({ kind: "indexeddb", name: database }, [], run)).toThrow();
 });
 
 test("the actual original finalizer gates observation, restores Worker and revokes owned URLs", async () => {
