@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -134,8 +134,9 @@ phase("bundle:return");
 const grownBytes = memories.map(memory => memory.buffer.byteLength);
 await binding[Symbol.for("napi.rs.wasi.dispose")]();
 phase("dispose:return");
-// Give any deferred call the disposal left queued its turn before reporting.
-for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(descriptors, [{ initial: mode === "stock" ? 16384 : 1001, maximum: mode === "stock" ? 65536 : mode === "iphone" ? 4096 : 32768, shared: true }]);
-console.log(JSON.stringify({ mode, phases, descriptors, startedBytes, grownBytes,
-  output: { transformed, minified, errors, bundle: chunk.code }, badArgument, deferred }));
+writeSync(1, JSON.stringify({ mode, phases, descriptors, startedBytes, grownBytes,
+  output: { transformed, minified, errors, bundle: chunk.code }, badArgument, deferred }) + "\n");
+// Exit now: no further event-loop turn may give a deferred call emnapi has no hook for
+// (FinalizationRegistry frees, `_emnapi_next_tick`) a chance to enter wasm after the workers stopped.
+process.exit(0);
