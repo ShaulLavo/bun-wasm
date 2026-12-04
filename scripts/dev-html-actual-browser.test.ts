@@ -40,11 +40,15 @@ async function actualListening(page: Page, enabled: boolean): Promise<void> {
  * replaces itself with the guest's document once the server answers. Returns that document's
  * response once the document has been parsed: the response arrives with its headers, and a guest
  * can stream the rest of its HTML, an injected client included, later. */
-async function gotoPreview(page: Page, url: string): Promise<PageResponse> {
-  const document = page.waitForResponse(response => response.url() === url && response.request().isNavigationRequest() && response.status() < 300, { timeout: 60_000 });
-  await page.goto(url);
+async function gotoPreview(page: Page, url: string, timeout = 60_000): Promise<PageResponse> {
+  // One deadline for every step, so a caller can keep it well inside its test's own.
+  const deadline = Date.now() + timeout;
+  const left = () => Math.max(1, deadline - Date.now());
+  const document = page.waitForResponse(response => response.url() === url && response.request().isNavigationRequest() && response.status() < 300, { timeout });
+  document.catch(() => {});
+  await page.goto(url, { timeout: left() });
   const response = await document;
-  await page.waitForURL(url, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await page.waitForURL(url, { waitUntil: "domcontentloaded", timeout: left() });
   return response;
 }
 
@@ -103,7 +107,7 @@ for (const browserName of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webki
     try {
       const page = await browser.newPage();
       const url = new URL("/app", server.url).href;
-      await gotoPreview(page, url);
+      await gotoPreview(page, url, 15_000);
       expect(await page.locator("[data-bun-wasm-dev]").count()).toBe(1);
     } finally {
       await browser.close();
