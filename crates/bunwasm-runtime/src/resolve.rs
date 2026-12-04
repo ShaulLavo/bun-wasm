@@ -620,7 +620,7 @@ impl Resolver {
     ) -> Result<Resolved, String> {
         let resolved = self.resolve_in_raw(spec, from, from_dir, kind)?;
         Ok(match resolved {
-            Resolved::File(path) => Resolved::File(host::realpath(&path).unwrap_or(path)),
+            Resolved::File(path) => Resolved::File(real_module_path(&path).unwrap_or(path)),
             Resolved::Builtin(name) => Resolved::Builtin(name),
         })
     }
@@ -654,7 +654,7 @@ impl Resolver {
 
         // If `from_dir` passes through a symlink, retry from its canonical directory so
         // sibling isolated-store dependencies resolve from the real package root.
-        if let Ok(real_dir) = host::realpath(from_dir)
+        if let Some(real_dir) = real_module_path(from_dir)
             && real_dir != from_dir
             && let Some(resolved) =
                 self.resolve_upstream(&real_dir, &target_spec, import_kind, kind)
@@ -730,6 +730,13 @@ impl Resolver {
 enum MockTarget {
     File(String),
     Name(String),
+}
+
+/// The canonical spelling of module path `path`, every link followed. A canonical path that is
+/// not UTF-8 has no module-path spelling, so the caller keeps the path it found, which names the
+/// same file; decoding it would name a different one, as `U+FFFD` stands for any invalid byte.
+fn real_module_path(path: &str) -> Option<String> {
+    String::from_utf8(host::realpath(path).ok()?).ok()
 }
 
 /// The directory a specifier is relative to: `from` itself when it ends in `/` (the entry

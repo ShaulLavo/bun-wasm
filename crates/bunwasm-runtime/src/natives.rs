@@ -1334,10 +1334,12 @@ fn install_fs(t: &mut Table, state: &Rc<State>) {
         let _ = &st;
         ok()
     });
+    // The canonical path is bytes, as a link target is; the JS layer decodes it only when the
+    // caller asked for a string encoding.
     t.add("realpath", |a| {
         let path = required_path(a.str(0)?, "realpath")?;
         let real = crate::host::realpath(path).map_err(|e| io_error(e, "realpath", Some(path)))?;
-        Ok(real.into())
+        Ok(Val::Bytes(real))
     });
     // A link target is bytes, as the kernel stores it. The JS layer decodes it only when the
     // caller asked for a string encoding, so a target that is not UTF-8 survives a Buffer read.

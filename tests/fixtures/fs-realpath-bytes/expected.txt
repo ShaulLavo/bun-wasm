@@ -1,0 +1,14 @@
+live native 2f726177ff2e636a73
+live promises 2f726177ff2e636a73
+live callback 2f726177ff2e636a73
+gone native ENOENT
+gone promises ENOENT
+gone callback ENOENT
+live string "/raw�.cjs"
+live hex true
+dataview 61ff
+arraybuffer 61ff
+dataview nul ERR_INVALID_ARG_VALUE false
+arraybuffer nul ERR_INVALID_ARG_VALUE false
+require raw 0xff
+removed false

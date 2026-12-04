@@ -302,20 +302,7 @@ impl Roots {
     /// namespace. Every component but the last must be a directory after following links; the
     /// last is followed when `follow` is set or the path ends in `/`.
     pub fn resolve(&mut self, start: &str, path: &str, follow: bool) -> Result<Resolved, i32> {
-        self.walk(start, path, follow, false)
-    }
-
-    /// [`Self::resolve`]; with `directories`, a path or link target ending in `/` or `/.` (or
-    /// being `.`) makes the component before it a directory, as realpath(3) requires: a file
-    /// there is ENOTDIR. A [`DIRECTORY`] mark stands for that requirement while walking.
-    fn walk(
-        &mut self,
-        start: &str,
-        path: &str,
-        follow: bool,
-        directories: bool,
-    ) -> Result<Resolved, i32> {
-        self.walk_in(start, path, follow, directories, None, false)
+        self.walk_in(start, path, follow, false, None, false)
     }
 
     fn check_scope(&self, current: &str, scope: Option<&ProbeScope<'_>>) -> Result<(), i32> {
@@ -330,6 +317,10 @@ impl Roots {
         Ok(())
     }
 
+    /// [`Self::resolve`] within `scope`; with `directories`, a path or link target ending in `/`
+    /// or `/.` (or being `.`) makes the component before it a directory, as realpath(3)
+    /// requires: a file there is ENOTDIR. A [`DIRECTORY`] mark stands for that requirement while
+    /// walking.
     fn walk_in(
         &mut self,
         start: &str,
@@ -504,24 +495,31 @@ impl Roots {
     }
 
     /// `realpath(3)` of `path` from the directory at guest path `start`: the absolute guest
-    /// path with every link followed, which must exist (`runtime_fs.path_realpath`).
-    pub fn realpath(&mut self, start: &str, path: &str) -> Result<String, i32> {
-        if path.starts_with('/') {
+    /// path with every link followed, which must exist (`runtime_fs.path_realpath`). Pathnames,
+    /// link targets and the result are exact bytes, which need not be UTF-8.
+    pub fn realpath(
+        &mut self,
+        start: &str,
+        path: &[u8],
+        virtual_root: Option<usize>,
+    ) -> Result<Vec<u8>, i32> {
+        if path.starts_with(b"/") {
             return Err(PERM);
         }
         if !matches!(self.kind(&normalize(start)), Kind::Directory) {
             return Err(NOTDIR);
         }
-        let resolved = self.walk(start, path, true, true)?;
-        match self.kind(&resolved.guest) {
-            Kind::Missing => Err(NOENT),
-            Kind::Failed(errno) => Err(errno),
-            _ => Ok(resolved.guest),
-        }
+        let live = vec![true; self.mounts.len()];
+        let walk = ByteWalk {
+            follow: true,
+            directories: true,
+        };
+        let resolved = self.resolve_bytes_in(start, path, walk, &live, virtual_root)?;
+        Ok(resolved.guest)
     }
 }
 
-/// A walk mark: never a component, since [`parts`] drops every `.`.
+/// A walk mark: never a component, since [`parts`] and [`push_byte_parts`] drop every `.`.
 const DIRECTORY: &str = ".";
 
 /// Whether `path` must name a directory: it ends in `/` or `/.`, or is `.`.
@@ -1071,17 +1069,18 @@ fn install_realpath(
             }
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            // The pathname is its exact bytes: malformed UTF-8 or a NUL is EINVAL, as in Waffle.
-            let path = match read_path(&mut caller, path, length)? {
-                Ok(path) if !path.contains('\0') => path,
-                Ok(_) | Err(ILSEQ) => return Ok(INVAL),
+            // The pathname is its exact bytes, which need not be UTF-8: a NUL is EINVAL, as in Waffle.
+            let path = match read_raw(&mut caller, path, length)? {
+                Ok(path) if !path.contains(&0) => path,
+                Ok(_) => return Ok(INVAL),
                 Err(errno) => return Ok(errno),
             };
             let start = state.paths.get(&fd).cloned();
             let Some(start) = start.filter(|_| state.files.contains_key(&fd)) else {
                 return Ok(BADF);
             };
-            let real = match state.roots.realpath(&start, &path) {
+            let virtual_index = state.virtual_root.map(|v| (v - 3) as usize);
+            let real = match state.roots.realpath(&start, &path, virtual_index) {
                 Ok(real) => real,
                 Err(errno) => return Ok(errno),
             };
@@ -1091,7 +1090,7 @@ fn install_realpath(
                 return Ok(NOBUFS);
             }
             memory
-                .write(&mut caller, buffer.start, real.as_bytes())
+                .write(&mut caller, buffer.start, &real)
                 .ok_or_else(|| anyhow::anyhow!("validated realpath buffer"))?;
             Ok(0)
         },
@@ -1702,15 +1701,16 @@ impl Roots {
         })
     }
 
-    /// Raw-byte scoped path resolution for `runtime_fs.path_permissions_get`.
+    /// Raw-byte scoped path resolution for `runtime_fs.path_permissions_get` and
+    /// `runtime_fs.path_realpath`.
     fn resolve_bytes_in(
         &mut self,
         start: &str,
         path: &[u8],
-        follow: bool,
+        walk: ByteWalk,
         live_roots: &[bool],
         virtual_root: Option<usize>,
-    ) -> Result<(usize, Vec<u8>, bool), i32> {
+    ) -> Result<ResolvedBytes, i32> {
         let scope = ProbeScope::new(self, start, live_roots);
         let mut pending = VecDeque::new();
         let start_bytes = start.as_bytes();
@@ -1726,10 +1726,17 @@ impl Roots {
         let mut prefix = start_segments;
         push_byte_parts(&mut pending, path);
         let trailing_dir = path_ends_with_dir(path);
-        let follow_last = follow || trailing_dir;
+        if walk.directories && trailing_dir {
+            pending.push_back(DIRECTORY.as_bytes().to_vec());
+        }
+        let follow_last = walk.follow || trailing_dir;
         let mut links_followed = 0usize;
 
         while let Some(part) = pending.pop_front() {
+            // The component before a mark is no longer last, so it must be a directory.
+            if part == DIRECTORY.as_bytes() {
+                continue;
+            }
             if part == b".." {
                 prefix.pop();
                 let current = join_guest_bytes(&prefix, None);
@@ -1755,6 +1762,9 @@ impl Roots {
                     }
                     if target.starts_with(b"/") {
                         prefix.clear();
+                    }
+                    if walk.directories && path_ends_with_dir(&target) {
+                        pending.push_front(DIRECTORY.as_bytes().to_vec());
                     }
                     push_byte_parts(&mut pending, &target);
                 }
@@ -1784,8 +1794,33 @@ impl Roots {
         } else {
             rest.to_vec()
         };
-        Ok((root, relative, is_dir))
+        Ok(ResolvedBytes {
+            root,
+            relative,
+            guest: guest_bytes,
+            is_dir,
+        })
     }
+}
+
+/// How [`Roots::resolve_bytes_in`] treats the last component and trailing slashes.
+#[derive(Clone, Copy)]
+struct ByteWalk {
+    /// Follow a link in the last component, as a trailing `/` also does.
+    follow: bool,
+    /// A path or link target ending in `/` or `/.` (or being `.`) makes the component before it
+    /// a directory, as realpath(3) requires; a [`DIRECTORY`] mark stands for it while walking.
+    directories: bool,
+}
+
+/// A path [`Roots::resolve_bytes_in`] resolved.
+struct ResolvedBytes {
+    root: usize,
+    /// The path beneath mount `root`, `.` for the mount itself.
+    relative: Vec<u8>,
+    /// The absolute guest path.
+    guest: Vec<u8>,
+    is_dir: bool,
 }
 
 /// Query Unix mode and effective caller access bits within a preopen directory.
@@ -1871,10 +1906,19 @@ fn install_permissions(
                 .map(|index| state.root_fd(index).is_some())
                 .collect();
             let virtual_index = state.virtual_root.map(|v| (v - 3) as usize);
-            let (root, relative, is_dir) = match state.roots.resolve_bytes_in(
+            let walk = ByteWalk {
+                follow,
+                directories: false,
+            };
+            let ResolvedBytes {
+                root,
+                relative,
+                is_dir,
+                ..
+            } = match state.roots.resolve_bytes_in(
                 &start,
                 &path_bytes,
-                follow,
+                walk,
                 &live,
                 virtual_index,
             ) {
@@ -2205,7 +2249,11 @@ mod tests {
     fn realpath_follows_every_link_in_the_guest_namespace() {
         let mounts = Mounts::new();
         let mut roots = mounts.roots();
-        let real = |roots: &mut Roots, start: &str, path: &str| roots.realpath(start, path);
+        let real = |roots: &mut Roots, start: &str, path: &str| {
+            roots
+                .realpath(start, path.as_bytes(), None)
+                .map(|real| String::from_utf8(real).unwrap())
+        };
         let cases = [
             (
                 "/",
@@ -2236,6 +2284,38 @@ mod tests {
         for (start, path, expected) in cases {
             let expected = expected.map(str::to_owned);
             assert_eq!(real(&mut roots, start, path), expected, "{start} {path}");
+        }
+    }
+
+    #[test]
+    fn realpath_keeps_link_targets_and_names_as_bytes() {
+        let mounts = Mounts::new();
+        let raw = |bytes: &[u8]| std::ffi::OsString::from_vec(bytes.to_vec());
+        let user = mounts.0.join("root/home/user");
+        std::fs::write(user.join(raw(b"raw\xff.cjs")), "raw").unwrap();
+        std::fs::write(user.join("raw\u{FFFD}.cjs"), "replacement").unwrap();
+        std::fs::create_dir(user.join(raw(b"dir\x80"))).unwrap();
+        std::os::unix::fs::symlink(raw(b"raw\xff.cjs"), user.join("live")).unwrap();
+        std::os::unix::fs::symlink(raw(b"\xff"), user.join("gone")).unwrap();
+        std::os::unix::fs::symlink(raw(b"dir\x80/"), user.join("into")).unwrap();
+        std::os::unix::fs::symlink(raw(b"raw\xff.cjs/"), user.join("file-slash")).unwrap();
+        let mut roots = mounts.roots();
+        let cases: [(&[u8], Result<&[u8], i32>); 7] = [
+            (b"live", Ok(b"/home/user/raw\xff.cjs")),
+            (b"raw\xff.cjs", Ok(b"/home/user/raw\xff.cjs")),
+            ("raw\u{FFFD}.cjs".as_bytes(), Ok("/home/user/raw\u{FFFD}.cjs".as_bytes())),
+            (b"gone", Err(NOENT)),
+            (b"into/../into", Ok(b"/home/user/dir\x80")),
+            (b"dir\x80/..", Ok(b"/home/user")),
+            (b"file-slash", Err(NOTDIR)),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(
+                roots.realpath("/home/user", path, None),
+                expected.map(<[u8]>::to_vec),
+                "{}",
+                path.escape_ascii()
+            );
         }
     }
 }

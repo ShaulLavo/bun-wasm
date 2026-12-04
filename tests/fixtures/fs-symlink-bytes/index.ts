@@ -26,6 +26,8 @@ console.log("lstat", fs.lstatSync(link).isSymbolicLink(), fs.lstatSync(link).siz
 
 // cp reads the target as a string, as Bun and Node do, so a byte that is not UTF-8 becomes
 // U+FFFD in the copy. A relative target resolves against the link's directory unless verbatim.
+// The target exists here: Node's cp fails on a dangling link, where Bun's copies it.
+fs.writeFileSync(Buffer.concat([Buffer.from(join(base, "from/")), target]), "x");
 fs.cpSync(link, join(base, "verbatim"), { verbatimSymlinks: true });
 console.log("cp verbatim", fs.readlinkSync(join(base, "verbatim"), "hex"));
 fs.cpSync(link, join(base, "resolved"));

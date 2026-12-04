@@ -79,6 +79,17 @@ try {
     readlinkSync(join(root, "tmp/d/bytes"), "buffer").toString("hex"),
     calls.path_readlink!(3, ...put(1024, "tmp/d/bytes"), 2048, 256, 128) || Buffer.from(memory.buffer, 2048, view().getUint32(128, true)).toString("hex"),
   ];
+  // Raw 0xff and literal U+FFFD name different files. A link whose target is the raw name, and
+  // the raw name given as guest bytes, reach that file and never the other one.
+  const rawName = Buffer.concat([Buffer.from("tmp/d/raw"), Buffer.of(0xff), Buffer.from(".cjs")]);
+  writeFileSync(Buffer.concat([Buffer.from(root + "/"), rawName]), "raw");
+  writeFileSync(join(root, "tmp/d/raw\uFFFD.cjs"), "replacement");
+  symlinkSync(rawName.subarray("tmp/d/".length), join(root, "tmp/d/rawlink"));
+  new Uint8Array(memory.buffer).set(rawName, 1024);
+  const rawSize = calls.path_filestat_get!(3, 0, 1024, rawName.length, 2048) || Number(view().getBigUint64(2080, true));
+  const opened = open(3, true, "tmp/d/rawlink");
+  results.raw = [rawSize, (stat(3, true, "tmp/d/rawlink") as number[])[1],
+    opened > 0 && calls.fd_filestat_get!(opened, 2048) === 0 ? Number(view().getBigUint64(2080, true)) : opened, (stat(3, true, "tmp/d/raw\uFFFD.cjs") as number[])[1]];
   results.mkdir = call("path_create_directory", "dirlink/made");
   results.made = existsSync(join(root, "tmp/d/made"));
   results.rmdir = call("path_remove_directory", "dirlink/made");
