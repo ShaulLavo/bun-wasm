@@ -167,13 +167,13 @@ function resolveEffectiveTsProject(projectPath: string, fromComparisonCommit: bo
   return ts.parseJsonConfigFileContent(parsed.config, host, dirname(absPath), undefined, absPath);
 }
 
+/** `paths` comes last: it is compared by resolving imports, which assumes every other option is equal. */
 const resolutionOptions: readonly string[] = [
   "allowJs",
   "checkJs",
   "allowImportingTsExtensions",
   "allowArbitraryExtensions",
   "baseUrl",
-  "paths",
   "pathsBasePath",
   "rootDir",
   "rootDirs",
@@ -193,6 +193,7 @@ const resolutionOptions: readonly string[] = [
   "preserveSymlinks",
   "allowSyntheticDefaultImports",
   "esModuleInterop",
+  "paths",
 ];
 
 /** Where TypeScript resolves `specifier` with `options`' path map and `resolver`'s other settings. */
