@@ -4,7 +4,8 @@ declare namespace BunWasm {
     resolve(specifier: string, importer: string, require: boolean): string;
     readFileUtf8(path: string): string;
     readdir(path: string): [string, "dir" | "symlink" | "file" | "other"][];
-    readlink(path: string): string;
+    readlink(path: string): Uint8Array;
+    utf8Decode(bytes: Uint8Array): string;
     stat(path: string, lstat?: boolean): { mode: number };
     mainArg(): string;
     setMainPath(path: string): void;

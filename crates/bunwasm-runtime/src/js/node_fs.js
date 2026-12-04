@@ -91,6 +91,13 @@
     throw invalidArg("data", "of type string or an instance of Buffer, TypedArray, or DataView", data);
   }
 
+  // A Buffer or Uint8Array target is stored as its bytes, which need not be UTF-8. Every other
+  // form is a path string. Both are validated as a path argument.
+  function linkTarget(target) {
+    const path = toPath(target, "target");
+    return target instanceof Uint8Array ? target : path;
+  }
+
   function asBuffer(bytes) {
     return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
@@ -877,11 +884,14 @@
       const length = truncateLength(len);
       withPath(path, (abs) => native.truncate(abs, length));
     },
+    // A link target is bytes. The "buffer" encoding returns them unchanged; any other encoding
+    // decodes them, UTF-8 by default, as Node does.
     readlinkSync: (path, options) => {
       const encoding = encodingOf(options);
-      return encodedPath(withPath(path, (abs) => native.readlink(abs)), encoding);
+      const target = asBuffer(withPath(path, (abs) => native.readlink(abs)));
+      return encoding === "buffer" ? target : target.toString(encoding ?? "utf8");
     },
-    symlinkSync: (target, path) => withPath(path, (abs) => native.symlink(toPath(target, "target"), abs)),
+    symlinkSync: (target, path) => withPath(path, (abs) => native.symlink(linkTarget(target), abs)),
     linkSync: (from, to) => withPath(from, (abs) => native.link(abs, absolute(toPath(to, "newPath")))),
     chmodSync: (path, mode) => {
       const parsed = parseFileMode(mode, "mode");
