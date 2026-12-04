@@ -1,11 +1,9 @@
-import { Errno, VfsErrnoError } from "waffle";
-import type { WorkspaceSession, WorkspacesApi } from "waffle/workspaces";
-import { settleQueuedDeletion } from "../../web/src/start-fresh";
+import { Errno } from "waffle";
+import type { WorkspaceSession } from "waffle/workspaces";
+import { browserCatalog, catalogWorkspace, hasErrno, removeWorkspace, type WorkspaceCatalog } from "../../web/src/workspace-catalog";
 import { workspaceName } from "./workspace-policy";
 import { PreservationRefused, type SourceMetadata, type SourceReader } from "./workspace-source";
 
-/** The part of Waffle's workspace catalog the sandbox uses; tests pass their own. */
-export type WorkspaceCatalog = Pick<WorkspacesApi, "list" | "create" | "open" | "remove">;
 type RootedFilesystem = WorkspaceSession["filesystem"];
 
 /** A stored workspace opened read-only while no tab holds it. `delete` closes it first. */
@@ -14,22 +12,8 @@ export interface IdleWorkspace extends SourceReader {
   close(): Promise<void>;
 }
 
-/** Loads once and shares the result; a failed load is forgotten, so the next call tries again. */
-export function retryableLoad<T>(load: () => Promise<T>): () => Promise<T> {
-  let loaded: Promise<T> | undefined;
-  return () => loaded ??= load().catch((error: unknown) => { loaded = undefined; throw error; });
-}
-
-/**
- * Waffle's browser catalog, loaded on first use. It carries the diskfs engine the page runs to
- * create and remove workspaces, which a memory-mode page never needs and startup can fetch beside
- * the engine instead of in the page's first script.
- */
-export const browserCatalog = retryableLoad<WorkspaceCatalog>(() => import("waffle/workspaces").then(module => module.workspaces));
-
 /** Keeps a leading U+FEFF and refuses bytes that are not UTF-8, so a decoded name re-encodes to the stored bytes. */
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const catalogLock = (name: string) => `bun-wasm-sandbox-catalog:${name}`;
 const presenceLock = (name: string) => `bun-wasm-sandbox-presence:${name}`;
 type Locks = Pick<LockManager, "request">;
 
@@ -59,21 +43,13 @@ export async function holdWorkspacePresence(template: string, signal?: AbortSign
   return release;
 }
 
-/**
- * The catalog id of a template's workspace, created on first use. Opening the runtime with this id
- * as `filesystem.name` keeps the workspace listable, so idle ones can be found and removed. The
- * per-name lock keeps two tabs from creating two workspaces for one template.
- */
+
+/** The catalog id of a template's workspace, created on first use. */
 export function templateWorkspace(template: string, catalog?: WorkspaceCatalog): Promise<string> {
-  const name = workspaceName(template);
-  return navigator.locks.request(catalogLock(name), async () => {
-    const api = catalog ?? await browserCatalog();
-    const found = (await api.list()).find(info => info.name === name);
-    return (found ?? await api.create({ name })).id;
-  });
+  return catalogWorkspace(workspaceName(template), catalog);
 }
 
-/** Names of every stored sandbox workspace. */
+/** Names of every stored workspace. */
 export async function storedWorkspaceNames(catalog?: WorkspaceCatalog): Promise<string[]> {
   return Array.from(await (catalog ?? await browserCatalog()).list(), info => info.name);
 }
@@ -130,26 +106,6 @@ function idleWorkspace(id: string, session: WorkspaceSession, catalog: Workspace
   };
 }
 
-/**
- * Deletes a catalog workspace. "busy" means a tab holds it, or the browser queued the deletion
- * behind an open connection and did not finish it in time; it completes once that closes.
- */
-export async function removeWorkspace(id: string, catalog?: WorkspaceCatalog): Promise<"deleted" | "busy"> {
-  const api = catalog ?? await browserCatalog();
-  try {
-    const removed = await api.remove(id);
-    if (removed.status === "deleted") return "deleted";
-    return await settleQueuedDeletion(removed.settled.then(() => "deleted" as const));
-  } catch (error) {
-    if (hasErrno(error, Errno.EBUSY)) return "busy";
-    if (hasErrno(error, Errno.ENOENT)) return "deleted";
-    throw error;
-  }
-}
-
-function hasErrno(error: unknown, errno: number): boolean {
-  return error instanceof VfsErrnoError && error.errno === errno;
-}
 
 /** A directory entry's path; a name that is not UTF-8 refuses the snapshot, keeping the workspace. */
 export function childPath(directory: string, name: Uint8Array): string {

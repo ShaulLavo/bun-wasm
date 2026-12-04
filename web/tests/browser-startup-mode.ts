@@ -4,11 +4,11 @@ import { navigateTestPage } from "./navigate-test-page.ts";
 import { resolve, sep } from "node:path";
 import { chromium, webkit, type Browser, type Page } from "playwright";
 import type { SharedFilesystem } from "waffle/adapter/host";
-import type { WorkspaceCatalog } from "../../sandbox/src/workspace-catalog";
+import type { WorkspaceCatalog } from "../src/workspace-catalog";
 
 declare global {
   interface Window {
-    playground?: { fs: SharedFilesystem };
+    playground?: { fs: SharedFilesystem; workspaces: () => Promise<WorkspaceCatalog> };
     sandbox?: { fs: SharedFilesystem; workspaces: () => Promise<WorkspaceCatalog> };
   }
 }
@@ -42,13 +42,12 @@ async function checkUnsupportedMode(page: Page, root: string, app: string, selec
   report.push({ app, mode: selected, error: await page.locator("#status").innerText(), databases: [] });
 }
 
-/**
- * The playground's named workspace lives in `waffle-diskfs-<name>`. The sandbox's lives in the
- * catalog, which issues it a UUID, so its database is `waffle-diskfs-<uuid>`.
- */
+/** Both pages keep their workspace in Waffle's catalog, which issues it a UUID: `waffle-diskfs-<uuid>`. */
 async function workspaceDatabase(page: Page, app: string, name: string): Promise<string> {
-  if (app === "web") return `waffle-diskfs-${name}`;
-  const id = await page.evaluate(async name => (await (await window.sandbox!.workspaces()).list()).find(entry => entry.name === name)?.id, name);
+  const id = await page.evaluate(async ({ app, name }) => {
+    const owner = app === "web" ? window.playground! : window.sandbox!;
+    return (await (await owner.workspaces()).list()).find(entry => entry.name === name)?.id;
+  }, { app, name });
   assert.ok(id, `the catalog has no workspace named ${name}`);
   return `waffle-diskfs-${id}`;
 }

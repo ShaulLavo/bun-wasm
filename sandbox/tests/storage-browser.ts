@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { Browser, BrowserContext, Page, Worker as PlaywrightWorker } from "playwright";
 import type { ProcessStartState, Runtime } from "waffle";
-import type { WorkspaceCatalog } from "../src/workspace-catalog";
+import type { WorkspaceCatalog } from "../../web/src/workspace-catalog";
 import type { Editor } from "../src/editor";
 import type { Terminal } from "@xterm/xterm";
 import { workspaceName } from "../src/workspace-policy";
@@ -15,6 +15,7 @@ declare const sandbox: {
   template: string; server: () => PreviewNavigation["server"] | null;
   preview: () => PreviewNavigation | null; status: () => Status; workspaces: () => Promise<WorkspaceCatalog>;
 };
+declare const playground: { workspaces: () => Promise<WorkspaceCatalog> };
 declare const storageReadiness: { candidate(selector: string): { checkpoint(): Promise<boolean> } | false };
 const STARTUP_MS = 180_000;
 const observedPages = new WeakSet<Page>();
@@ -158,6 +159,14 @@ async function workspaceDatabase(page: Page, template: string): Promise<string |
   }, workspaceName(template));
 }
 
+/** The database behind the playground's catalog workspace, named after its template (none here). */
+async function playgroundDatabase(page: Page): Promise<string | undefined> {
+  return page.evaluate(async () => {
+    const info = (await (await playground.workspaces()).list()).find(entry => entry.name === "bun-wasm-workspace");
+    return info && `waffle-diskfs-${info.id}`;
+  });
+}
+
 async function stored(page: Page, template: string): Promise<boolean> {
   const database = await workspaceDatabase(page, template);
   return database !== undefined && storedName(page, database);
@@ -204,8 +213,6 @@ export async function diagnostic(page: Page): Promise<StoragePageDiagnostic | st
 }
 
 /** The old format kept each workspace in the IndexedDB database named after it. */
-const PLAYGROUND_WORKSPACE = "bun-wasm-workspace";
-
 function seedUnreadableDatabase(name: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(name, 1);
@@ -275,7 +282,7 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     page.on("dialog", dialog => void dialog.accept());
     const origin = new URL("engine-builds.json", base).href;
     await step("start-fresh.origin", () => page.goto(origin));
-    await step("start-fresh.seed", () => seedUnreadable(page, [PLAYGROUND_WORKSPACE, "bun-wasm-start-fresh-bystander"]));
+    await step("start-fresh.seed", () => seedUnreadable(page, ["bun-wasm-start-fresh-bystander"]));
     const url = new URL(base);
     url.searchParams.set("template", "vanilla");
     url.searchParams.set("engine", "browser");
@@ -307,10 +314,7 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     await step("start-fresh.busy.click", () => page.locator("#start-fresh").click());
     await step("start-fresh.busy.reported", () => page.locator("#status", { hasText: "open in another tab" }).waitFor({ timeout: STARTUP_MS }));
     observer?.event("assert", { phase: "start-fresh.busy" });
-    // The legacy layout lives in a database named by the bare workspace id.
-    const legacyDatabase = oldDatabase.slice("waffle-diskfs-".length);
     assert.equal(await storedName(page, oldDatabase), true, "a busy Start fresh deleted the workspace");
-    assert.equal(await storedName(page, legacyDatabase), true, "a busy Start fresh deleted the legacy database");
     await step("start-fresh.other.close", () => other.close());
     await step("start-fresh.observe-readiness", () => observeReadiness(page));
     await step("start-fresh.sandbox.click", () => Promise.all([page.waitForEvent("load", { timeout: STARTUP_MS }), page.locator("#start-fresh").click()]));
@@ -318,19 +322,30 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     observer?.event("assert", { phase: "start-fresh.sandbox.recovered" });
     assert.equal(await page.locator("#start-fresh").count(), 0);
     assert.equal(await storedName(page, oldDatabase), false, "Start fresh kept the old database");
-    assert.equal(await storedName(page, legacyDatabase), false, "Start fresh kept the unreadable legacy database");
     const freshDatabase = await workspaceDatabase(page, "vanilla");
     assert.ok(freshDatabase && freshDatabase !== oldDatabase, "Start fresh did not issue a new workspace");
     assert.equal(await storedName(page, freshDatabase), true, "the fresh workspace was not saved");
 
-    await step("start-fresh.playground.navigate", () => page.goto(new URL("../", base).href));
+    // The playground keeps its workspace in the catalog too, so let it create one first.
+    const playgroundUrl = new URL("../", base).href;
+    // The playground hides a status that reports success.
+    const playgroundReady = () => page.locator("#status[data-kind=ok]", { hasText: "bun.wasm ready" }).waitFor({ state: "attached", timeout: STARTUP_MS });
+    await step("start-fresh.playground.create", () => page.goto(playgroundUrl));
+    await step("start-fresh.playground.created", playgroundReady);
+    const oldPlayground = await playgroundDatabase(page);
+    assert.ok(oldPlayground, "the playground did not create its catalog workspace");
+    await step("start-fresh.playground.leave", () => page.goto(origin));
+    await step("start-fresh.playground.seed", () => page.evaluate(seedUnreadableCatalogWorkspace, oldPlayground));
+    await step("start-fresh.playground.navigate", () => page.goto(playgroundUrl));
     await step("start-fresh.playground.offered", () => page.locator("#start-fresh").waitFor({ timeout: STARTUP_MS }));
     assert.match(await page.locator("#status").textContent() ?? "", /cannot be opened/);
     await step("start-fresh.playground.click", () => Promise.all([page.waitForEvent("load", { timeout: STARTUP_MS }), page.locator("#start-fresh").click()]));
-    // The playground hides a status that reports success.
-    await step("start-fresh.playground.recovered", () => page.locator("#status[data-kind=ok]", { hasText: "bun.wasm ready" }).waitFor({ state: "attached", timeout: STARTUP_MS }));
+    await step("start-fresh.playground.recovered", playgroundReady);
     observer?.event("assert", { phase: "start-fresh.playground.recovered" });
     assert.equal(await page.locator("#start-fresh").count(), 0);
+    assert.equal(await storedName(page, oldPlayground), false, "Start fresh kept the playground's old database");
+    const freshPlayground = await playgroundDatabase(page);
+    assert.ok(freshPlayground && freshPlayground !== oldPlayground, "Start fresh did not issue the playground a new workspace");
     assert.equal(await storedName(page, "bun-wasm-start-fresh-bystander"), true, "Start fresh deleted another workspace");
   } catch (error) {
     const pages = await Promise.all(context.pages().map(page => diagnostic(page)));

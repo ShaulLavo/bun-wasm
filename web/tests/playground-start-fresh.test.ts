@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { VfsError } from "waffle";
-import { models } from "./ui-model-helpers";
+import { method, models } from "./ui-model-helpers";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -11,24 +11,42 @@ const formatError = () => Object.assign(new Error("Workspace uses a storage form
 async function unreadablePlayground(search: string, answer: "deleted" | "busy", error: Error = formatError()) {
   const page = await models();
   cleanups.push(page.cleanup);
+  const healthy = { state: page.fixture.fs.state, mkdirp: page.fixture.fs.mkdirp };
+  const opened: string[] = [];
+  const create = page.boundary.onCreateRuntime;
+  page.boundary.onCreateRuntime = options => { opened.push(options?.filesystem?.name ?? ""); return create(options); };
   Object.assign(page.fixture.fs, { state: { status: "failed", error }, mkdirp: async () => { throw error; } });
   page.boundary.deleteResult = answer;
   const playground = new page.Playground(search);
   const errors = spyOn(console, "error").mockImplementation(() => {});
   try { await playground.start(); } finally { errors.mockRestore(); }
   page.runtime.dispose = async () => { page.storageEvents.push("dispose"); };
-  return { page, playground };
+  /** The volume reads again, as a freshly created one does. */
+  const repair = () => Object.assign(page.fixture.fs, healthy);
+  return { page, playground, opened, repair };
 }
 
-test("a playground workspace that cannot be opened offers Start fresh, which deletes only it and reloads", async () => {
-  const { page, playground } = await unreadablePlayground("?template=vite-react", "deleted");
+test("Start fresh on a volume in a format Waffle cannot read removes it through the catalog, and the next startup opens a fresh one", async () => {
+  const { page, playground, opened, repair } = await unreadablePlayground("", "deleted");
   expect(playground.failure).toBe("startup");
   expect(playground.unreadable).toBe(true);
   expect(playground.status.text).toContain("cannot be opened");
   expect(await page.renderPlayground(playground)).toContain(">Start fresh</button>");
   await playground.startFresh();
-  expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "delete-unreadable bun-wasm-workspace-vite-react"]);
+  // The runtime mounted the catalog id; Start fresh removes that workspace, never a computed database name.
+  expect(opened).toEqual(["catalog-bun-wasm-workspace-1"]);
+  expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "remove-workspace catalog-bun-wasm-workspace-1"]);
   expect(page.boundary.location.reloads).toBe(1);
+
+  // The reload: a new page opens a new catalog workspace and starts.
+  repair();
+  const next = new page.Playground("");
+  method<() => void>(next, "terminalOpened")();
+  await next.start();
+  expect(opened).toEqual(["catalog-bun-wasm-workspace-1", "catalog-bun-wasm-workspace-2"]);
+  expect(next.failure).toBeUndefined();
+  expect(next.unreadable).toBe(false);
+  expect(next.status.kind).toBe("ok");
 });
 
 test("a playground filesystem that failed for a reason a retry can fix offers no Start fresh", async () => {
@@ -37,13 +55,13 @@ test("a playground filesystem that failed for a reason a retry can fix offers no
   expect(playground.unreadable).toBe(false);
   expect(await page.renderPlayground(playground)).not.toContain("Start fresh");
   await playground.startFresh();
-  expect(page.storageEvents.some(event => event.startsWith("delete"))).toBe(false);
+  expect(page.storageEvents.some(event => event.startsWith("remove-workspace"))).toBe(false);
 });
 
 test("playground Start fresh on an old database another tab holds open deletes nothing and asks to close that tab", async () => {
   const { page, playground } = await unreadablePlayground("", "busy");
   await playground.startFresh();
-  expect(page.storageEvents).toContain("delete-unreadable bun-wasm-workspace");
+  expect(page.storageEvents).toContain("remove-workspace catalog-bun-wasm-workspace-1");
   expect(page.boundary.location.reloads).toBe(0);
   expect(playground.status.text).toContain("open in another tab");
   expect(playground.startingFresh).toBe(false);

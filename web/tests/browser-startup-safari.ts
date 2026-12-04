@@ -72,30 +72,9 @@ try {
   report.capabilities = opened.capabilities;
   if (record(opened.capabilities) && typeof opened.capabilities["safari:deviceUDID"] === "string") device = opened.capabilities["safari:deviceUDID"];
   await request(`/session/${session}/timeouts`, "POST", { script: 120_000, pageLoad: 60_000, implicit: 0 });
-  if (process.env.SAFARI_SEED_URL) {
-    await navigate(process.env.SAFARI_SEED_URL); await ready();
-    const seed = await evaluate(`
-      await playground.fs.writeFile('/safari-startup.txt','durable Safari edit'); await playground.fs.flush();
-      const get=request=>new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});
-      const db=await get(indexedDB.open('bun-wasm-workspace'));
-      const stores=Array.from(db.objectStoreNames),tx=db.transaction(stores,'readonly');
-      const rows=await Promise.all(stores.map(async name=>{const store=tx.objectStore(name);const [keys,values]=await Promise.all([get(store.getAllKeys()),get(store.getAll())]);return {name,keys,values:values.map(value=>value instanceof Uint8Array?{bytes:Array.from(value)}:{json:value})}}));
-      db.close(); return rows;
-    `);
-    await navigate(new URL("__safari-empty.html", url).href);
-    await evaluate(`
-      const rows=arguments[0];
-      const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('bun-wasm-workspace',1);request.onupgradeneeded=()=>{for(const row of rows)request.result.createObjectStore(row.name)};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});
-      const tx=db.transaction(rows.map(row=>row.name),'readwrite');
-      for(const row of rows)row.values.forEach((value,index)=>tx.objectStore(row.name).put(value.bytes?new Uint8Array(value.bytes):value.json,row.keys[index]));
-      await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)});db.close();return true;
-    `, [seed]);
-    report.seedUrl = process.env.SAFARI_SEED_URL;
-  }
   report.phase = "initial startup";
   await navigate(); await ready();
   assert.equal(await evaluate("return globalThis.crossOriginIsolated;"), true);
-  if (process.env.SAFARI_SEED_URL) assert.equal(await evaluate("return new TextDecoder().decode(await playground.fs.readFile('/safari-startup.txt'));"), "durable Safari edit");
   await evaluate("await playground.fs.writeFile('/safari-startup.txt','durable Safari edit'); await playground.fs.flush('/safari-startup.txt'); return true;");
   for (let reload = 0; reload < 3; reload++) {
     report.phase = `reload ${reload + 1}`;

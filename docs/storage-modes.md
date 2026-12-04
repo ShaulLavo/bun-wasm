@@ -13,10 +13,12 @@ to another mode or store. Missing storage capabilities also fail with a visible 
 error, including before filesystem construction finishes. Storage failures keep pending
 editor text in the page and offer Retry.
 
-The playground's workspace is named `bun-wasm-workspace`. Each sandbox template has a
-workspace in Waffle's workspace catalog named `bun-wasm-sandbox-${template}`, created
-the first time the template opens. Physical backend overrides exist only in conformance
-fixtures.
+In fast mode both pages keep their workspace in Waffle's workspace catalog, created the
+first time it opens. The playground's is named `bun-wasm-workspace` (or
+`bun-wasm-workspace-${template}` with a template). Each sandbox template's is named
+`bun-wasm-sandbox-${template}`. Start fresh removes the workspace through the catalog.
+Memory mode never touches the catalog. Physical backend overrides exist only in
+conformance fixtures.
 
 ## One tab per workspace
 

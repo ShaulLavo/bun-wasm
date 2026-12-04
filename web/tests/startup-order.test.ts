@@ -403,11 +403,10 @@ async function unreadableSandbox(answer: "deleted" | "busy") {
   return started;
 }
 
-test("Start fresh deletes the catalog workspace, then the legacy database that made it unreadable", async () => {
+test("Start fresh removes only the catalog workspace", async () => {
   const { page, sandbox } = await unreadableSandbox("deleted");
-  const template = sandbox.template;
   await sandbox.startFresh();
-  expect(page.storageEvents.filter(event => event.includes("catalog-"))).toEqual([`remove-workspace catalog-${template}`, `delete-unreadable catalog-${template}`]);
+  expect(page.storageEvents.filter(event => event.includes("catalog-"))).toEqual([`remove-workspace catalog-${sandbox.template}`]);
   expect(page.boundary.location.reloads).toBe(1);
 });
 

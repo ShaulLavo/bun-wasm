@@ -136,22 +136,29 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     FitAddon: class { fit() {} }, Terminal: TerminalFixture,
     createRuntime: (options?: RuntimeOptions) => boundary.onCreateRuntime(options),
     onCreateRuntime: (_options?: RuntimeOptions) => { storageEvents.push("runtime"); return runtime = { ...runtime }; },
+    /** What Start fresh's catalog removal answers; "busy" removes nothing. */
     deleteResult: "deleted" as "deleted" | "busy",
-    /** Start fresh deletes the old database; "busy" is a deletion another open connection blocks. */
-    indexedDB: {
-      deleteDatabase(name: string) {
-        storageEvents.push(`delete-unreadable ${name}`);
-        const request = { onsuccess: null as (() => void) | null, onerror: null as (() => void) | null, onblocked: null as (() => void) | null, error: null };
-        queueMicrotask(() => boundary.deleteResult === "busy" ? request.onblocked?.() : request.onsuccess?.());
-        return request;
-      },
+    /** Waffle's catalog as the playground sees it: one id per name, a new one after a removal. */
+    catalogIds: new Map<string, string>(),
+    catalogCreates: 0,
+    catalogWorkspace: async (name: string) => {
+      const found = boundary.catalogIds.get(name);
+      if (found) return found;
+      const id = `catalog-${name}-${++boundary.catalogCreates}`;
+      boundary.catalogIds.set(name, id);
+      return id;
     },
     /** Waffle's workspace catalog as the sandbox sees it: one workspace id per template. */
     templateWorkspace: (template: string) => boundary.createWorkspace(template),
     createWorkspace: async (template: string) => `catalog-${template}`,
     storedWorkspaceNames: async () => [],
     openIdleWorkspace: async (): Promise<"missing"> => "missing",
-    removeWorkspace: async (id: string) => { storageEvents.push(`remove-workspace ${id}`); return boundary.deleteResult; },
+    removeWorkspace: async (id: string) => {
+      storageEvents.push(`remove-workspace ${id}`);
+      if (boundary.deleteResult === "busy") return "busy";
+      for (const [name, held] of boundary.catalogIds) if (held === id) boundary.catalogIds.delete(name);
+      return "deleted";
+    },
     /** The catalog the debug global exposes; page models never list it. */
     browserCatalog: async () => ({ list: async () => [] }),
     /** Shared presence locks this page holds, by workspace name. */
@@ -244,7 +251,8 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     "@xterm/addon-fit": ["FitAddon"], "@xterm/xterm": ["Terminal"],
     waffle: ["CommandStdioError", "Errno", "VfsError", "createRuntime", "declareModuleMemory", "pages"],
     "browser-programs": ["BrowserPrograms", "ProvisionAbortedError", "ProvisionRollbackError", "trackProvision"],
-    "workspace-catalog": ["browserCatalog", "holdWorkspacePresence", "templateWorkspace", "storedWorkspaceNames", "openIdleWorkspace", "removeWorkspace"],
+    // Both the shared catalog module and the sandbox's own resolve here.
+    "workspace-catalog": ["browserCatalog", "catalogWorkspace", "holdWorkspacePresence", "templateWorkspace", "storedWorkspaceNames", "openIdleWorkspace", "removeWorkspace"],
     "workspace-storage": ["WorkspaceStorage"],
     "engine-loader": ["ENGINES", "WasmMissing", "createPmLoader", "createToolsLoader", "engineBuildHint", "engineUnavailable", "isEngine", "loadEngineProgram", "loadWasm", "mb", "registerModuleScope"],
     "preview": ["Previews"], "hosted-previews": ["HostedPreviews"], "root-previews": ["RootPreviews"], "terminal-links": ["linkLocalUrls"],
@@ -255,7 +263,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
   const result = await Bun.build({
     entrypoints: ["ui-entry"], target: "bun", format: "esm",
     jsx: { importSource: "@remix-run/component", runtime: "automatic" },
-    define: { location: "__boundary.location", window: "__boundary.window", addEventListener: "__boundary.addEventListener", fetch: "__boundary.fetch", requestIdleCallback: "__boundary.requestIdleCallback", indexedDB: "__boundary.indexedDB" },
+    define: { location: "__boundary.location", window: "__boundary.window", addEventListener: "__boundary.addEventListener", fetch: "__boundary.fetch", requestIdleCallback: "__boundary.requestIdleCallback" },
     plugins: [{ name: "page-boundaries", setup(build) {
       build.onResolve({ filter: /^ui-entry$/ }, () => ({ path: "entry", namespace: "ui" }));
       build.onLoad({ filter: /.*/, namespace: "ui" }, () => ({ contents: `import { renderToString } from ${JSON.stringify(`${root}web/node_modules/@remix-run/component/dist/server.js`)};

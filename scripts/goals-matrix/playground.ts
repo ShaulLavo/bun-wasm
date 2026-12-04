@@ -10,6 +10,11 @@ interface Playground {
   previews: { readonly ready: Promise<"ready" | "unsupported" | "failed">; serves(port: number): boolean; url(port: number): string; linkFor(url: string): string };
   editor: { open(path: string): Promise<void>; save(): Promise<void>; view: { state: { doc: { toString(): string; length: number } }; dispatch(change: { changes: { from: number; to: number; insert: string } }): void } };
   term: { write(text: string, callback: () => void): void; buffer: { active: { length: number; getLine(index: number): { isWrapped: boolean; translateToString(trim: boolean): string } | undefined } } };
+  /** Waffle's workspace catalog, which holds the persistent workspace. */
+  workspaces(): Promise<{
+    list(): Promise<readonly { id: string; name: string }[]>;
+    remove(id: string): Promise<{ status: "deleted" } | { status: "queued"; settled: Promise<void> }>;
+  }>;
 }
 declare const playground: Playground;
 type PreviewState = { status: "pending" | "ready" } | { status: "failed"; error: unknown };
@@ -202,28 +207,24 @@ export async function disposePlayground(transport: ScopedTransport): Promise<voi
   await transport.useHost();
   await transport.evaluate(expression(disposeOwnedPlayground, undefined));
 }
+/** Disposes the page's runtime and shell, then removes its workspace through Waffle's catalog. */
 async function clearOwnedWorkspace(input: { template: string; timeoutMs: number }): Promise<{ deleted: string }> {
-  if (typeof playground !== "undefined") {
-    const outcomes = await Promise.allSettled([
-      Promise.resolve().then(() => playground.runtime.dispose()),
-      Promise.resolve().then(() => playground.shell.dispose()),
-    ]);
-    const failures = outcomes.filter(outcome => outcome.status === "rejected").map(outcome => outcome.reason);
-    if (failures.length) throw new AggregateError(failures, failures.map(String).join("; "));
-  }
+  const outcomes = await Promise.allSettled([
+    Promise.resolve().then(() => playground.runtime.dispose()),
+    Promise.resolve().then(() => playground.shell.dispose()),
+  ]);
+  const failures = outcomes.filter(outcome => outcome.status === "rejected").map(outcome => outcome.reason);
+  if (failures.length) throw new AggregateError(failures, failures.map(String).join("; "));
   const name = `bun-wasm-workspace-${input.template}`;
+  const catalog = await playground.workspaces();
+  const found = (await catalog.list()).find(entry => entry.name === name);
+  if (!found) return { deleted: name };
+  const removed = await catalog.remove(found.id);
+  if (removed.status === "deleted") return { deleted: name };
+  // Another connection queued the deletion; it must still finish within the deadline.
   await new Promise<void>((resolve, reject) => {
-    let blocked = false;
-    const timer = setTimeout(() => reject(new Error(blocked ? `Deleting workspace ${name} stayed blocked` : `Deleting workspace ${name} timed out`)), input.timeoutMs);
-    const finish = (error?: unknown) => {
-      clearTimeout(timer);
-      if (error) reject(error instanceof Error ? error : new Error(String(error)));
-      else resolve();
-    };
-    const request = indexedDB.deleteDatabase(name);
-    request.onsuccess = () => finish();
-    request.onerror = () => finish(request.error ?? new Error(`Failed to delete workspace ${name}`));
-    request.onblocked = () => { blocked = true; };
+    const timer = setTimeout(() => reject(new Error(`Removing workspace ${name} stayed queued`)), input.timeoutMs);
+    removed.settled.then(() => { clearTimeout(timer); resolve(); }, (error: unknown) => { clearTimeout(timer); reject(error); });
   });
   return { deleted: name };
 }

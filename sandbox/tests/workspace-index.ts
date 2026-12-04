@@ -1,6 +1,7 @@
 import { createRuntime, type Runtime } from "waffle";
 import { workspaces } from "waffle/workspaces";
-import { holdWorkspacePresence, openIdleWorkspace, removeWorkspace, storedWorkspaceNames, templateWorkspace, type WorkspaceCatalog } from "../src/workspace-catalog";
+import { holdWorkspacePresence, openIdleWorkspace, storedWorkspaceNames, templateWorkspace } from "../src/workspace-catalog";
+import { removeWorkspace, type WorkspaceCatalog } from "../../web/src/workspace-catalog";
 import { evictIdle } from "../src/workspace-eviction";
 import { WorkspaceIndex } from "../src/workspace-index";
 import { restoreSource } from "../src/workspace-restore";

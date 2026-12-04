@@ -26,37 +26,6 @@ function codes(error: unknown): string[] {
 
 const DEFAULT_QUEUED_DELETION_TIMEOUT_MS = 1_500;
 
-export interface StartFreshOptions {
-  /** The IndexedDB factory holding the workspace; tests pass their own. */
-  databases?: Pick<IDBFactory, "deleteDatabase">;
-  /** How long a deletion another open connection blocks may take before Start fresh reports busy. */
-  queuedDeletionTimeoutMs?: number;
-}
-
-/**
- * Deletes the named workspace's old-format IndexedDB database so the page can open a fresh one.
- * Waffle reports UNSUPPORTED_FORMAT only for a database by that exact name in the format it no
- * longer reads, and never opens it again. The failed runtime is disposed first. "busy" means
- * another tab still has the database open; the browser deletes it once that tab closes it.
- */
-export async function startFresh(
-  dispose: (() => Promise<unknown>) | undefined,
-  name: string,
-  options: StartFreshOptions = {},
-): Promise<"deleted" | "busy"> {
-  try { await dispose?.(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
-  const databases = options.databases ?? indexedDB;
-  const request = databases.deleteDatabase(name);
-  const deleted = new Promise<"deleted">((resolve, reject) => {
-    request.onsuccess = () => resolve("deleted");
-    request.onerror = () => reject(request.error ?? new Error(`Could not delete ${name}`));
-  });
-  const blocked = new Promise<void>(resolve => { request.onblocked = () => resolve(); });
-  const first = await Promise.race([deleted, blocked.then(() => "blocked" as const)]);
-  if (first === "deleted") return first;
-  return settleQueuedDeletion(deleted, options.queuedDeletionTimeoutMs ?? DEFAULT_QUEUED_DELETION_TIMEOUT_MS);
-}
-
 /** Waits up to `timeoutMs` for a deletion an open connection blocks, then reports busy. */
 export async function settleQueuedDeletion(settled: Promise<"deleted">, timeoutMs = DEFAULT_QUEUED_DELETION_TIMEOUT_MS): Promise<"deleted" | "busy"> {
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -22,7 +22,8 @@ import { installRuntimeSharedObjects } from "../shared-objects/runtime";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy } from "../page-mode";
 import { trackUnsettledPromise, withDeadline } from "../settle";
 import type { BrowserSession, SessionState } from "bash-web/session";
-import { START_FRESH_BUSY, startFresh, unreadableWorkspace } from "../start-fresh";
+import { START_FRESH_BUSY, unreadableWorkspace } from "../start-fresh";
+import { browserCatalog, catalogWorkspace, removeWorkspace } from "../workspace-catalog";
 import { errorText } from "../startup";
 import { commandChunks } from "../startup-cache";
 import { entryAssetUrl } from "../entry-assets";
@@ -138,6 +139,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   /** Startup could not open the stored workspace, so Start fresh is offered. */
   unreadable = false;
   startingFresh = false;
+  /** A stored workspace's catalog id, resolved before the runtime opens it. */
+  private workspaceId?: string;
   /** Startup finished with the workspace still owned by this tab. */
   ready = false;
   private readonly params: URLSearchParams;
@@ -258,7 +261,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     this.startingFresh = true;
     this.changed();
     try {
-      const result = await startFresh(() => this.teardown(), this.workspaceName);
+      try { await this.teardown(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
+      const result = this.workspaceId === undefined ? "deleted" : await removeWorkspace(this.workspaceId);
       if (result !== "busy") { location.reload(); return; }
       this.setStatus(START_FRESH_BUSY, "error");
     } catch (error) {
@@ -270,6 +274,15 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
 
   private get fast(): boolean {
     try { return pageMode(this.params) === "fast"; } catch { return false; }
+  }
+
+  /**
+   * The name the runtime opens. A stored workspace lives in Waffle's catalog under its id, so Start
+   * fresh can remove it there. Only this path loads the catalog; a memory-mode page never does.
+   */
+  private async filesystemName(storage: ReturnType<typeof pageStorage>): Promise<string> {
+    if (storage === "memory") return this.workspaceName;
+    return this.workspaceId ??= await catalogWorkspace(this.workspaceName);
   }
 
   private get workspaceName(): string {
@@ -762,12 +775,13 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     let runtime: Runtime | undefined;
     let sharedObjects: ReturnType<typeof installRuntimeSharedObjects> | undefined;
     let browserPrograms: BrowserPrograms | undefined;
+    const name = await this.filesystemName(storage);
 
     try {
       runtime = createRuntime({
         filesystem: {
           storage,
-          name: this.workspaceName,
+          name,
           onBusy: "error",
           workspaceOwnership: { reloadGraceMs: RELOAD_GRACE_MS, signal: bootSignal },
         },
@@ -978,7 +992,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       try { shell.input(data); } catch (error) { this.report(error); }
     });
 
-    Object.assign(globalThis, { playground: { runtime, fs, shell, term, editor, previews, sharedObjects, engine, profile: registration.profile, dispose: () => this.teardown() } });
+    // `workspaces` is Waffle's catalog, where tests find the workspace behind the page.
+    Object.assign(globalThis, { playground: { runtime, fs, shell, term, editor, previews, sharedObjects, engine, profile: registration.profile, workspaces: browserCatalog, dispose: () => this.teardown() } });
     this.abandonHooks.clear();
     this.ready = !fs.ownershipLost && !this.disposed;
     const seconds = (performance.now() / 1000).toFixed(1);

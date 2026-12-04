@@ -51,30 +51,28 @@ test("React Router acceptance opens origin-root previews so server and browser r
   expect(url.searchParams.get("mode")).toBeNull();
 });
 
-test("clearPersistentWorkspace serializes self-contained disposal and requires confirmed IndexedDB deletion", async () => {
+test("clearPersistentWorkspace serializes self-contained disposal and requires a confirmed catalog removal", async () => {
   const { createContext, runInContext } = await import("node:vm");
   const { clearPersistentWorkspace } = await import("./playground");
   const { executeAttempt } = await import("./execute");
   const { withPlayground } = await import("./test-fixture");
   const events: string[] = [];
-  const makeTransport = (outcome: "success" | "error" | "blocked") => {
+  const makeTransport = (outcome: "deleted" | "error" | "queued") => {
+    const catalog = {
+      async list() { return [{ id: "id-1", name: "bun-wasm-workspace-vite-react" }, { id: "id-2", name: "bun-wasm-workspace" }]; },
+      async remove(id: string) {
+        events.push(`remove:${id}`);
+        if (outcome === "error") throw new Error("remove refused");
+        if (outcome === "queued") return { status: "queued" as const, settled: new Promise<void>(() => {}) };
+        return { status: "deleted" as const };
+      },
+    };
     const ctx = createContext({
       setTimeout, clearTimeout, Promise, AggregateError, Error,
       playground: {
         runtime: { async dispose() { events.push("runtime.dispose"); } },
         shell: { async dispose() { events.push("shell.dispose"); } },
-      },
-      indexedDB: {
-        deleteDatabase(name: string) {
-          events.push(`delete:${name}`);
-          const req: { onsuccess: (() => void) | null; onerror: (() => void) | null; onblocked: (() => void) | null; error: Error | null } = { onsuccess: null, onerror: null, onblocked: null, error: null };
-          queueMicrotask(() => {
-            if (outcome === "success") req.onsuccess?.();
-            else if (outcome === "blocked") req.onblocked?.();
-            else { req.error = new Error("delete refused"); req.onerror?.(); }
-          });
-          return req;
-        },
+        workspaces: async () => catalog,
       },
     });
     return {
@@ -82,10 +80,10 @@ test("clearPersistentWorkspace serializes self-contained disposal and requires c
       async evaluate<T>(source: string): Promise<T> { return await runInContext(source, ctx) as T; },
     } as Parameters<typeof clearPersistentWorkspace>[0];
   };
-  await clearPersistentWorkspace(makeTransport("success"), "vite-react", 50);
-  expect(events).toEqual(["runtime.dispose", "shell.dispose", "delete:bun-wasm-workspace-vite-react"]);
-  await expect(clearPersistentWorkspace(makeTransport("error"), "vite-react", 50)).rejects.toThrow("delete refused");
-  await expect(clearPersistentWorkspace(makeTransport("blocked"), "vite-react", 25)).rejects.toThrow("stayed blocked");
+  await clearPersistentWorkspace(makeTransport("deleted"), "vite-react", 50);
+  expect(events).toEqual(["runtime.dispose", "shell.dispose", "remove:id-1"]);
+  await expect(clearPersistentWorkspace(makeTransport("error"), "vite-react", 50)).rejects.toThrow("remove refused");
+  await expect(clearPersistentWorkspace(makeTransport("queued"), "vite-react", 25)).rejects.toThrow("stayed queued");
 
   // Owned cleanup still closes the tab after a workspace reset failure, and skips reset when startup failed.
   const framework = frameworks.find(item => item.id === "vite-react")!;
@@ -101,7 +99,7 @@ test("clearPersistentWorkspace serializes self-contained disposal and requires c
       createTransport: async () => ({
         ...base,
         async evaluate(source, admission, options) {
-          if (source.includes("deleteDatabase")) {
+          if (source.includes("workspaces()")) {
             resetAttempted = true;
             throw new Error("delete failed in Safari");
           }
@@ -129,7 +127,7 @@ test("clearPersistentWorkspace serializes self-contained disposal and requires c
         ...base,
         async navigate() { throw new Error("device failed before page load"); },
         async evaluate(source, admission, options) {
-          if (source.includes("deleteDatabase")) resetAttempted = true;
+          if (source.includes("workspaces()")) resetAttempted = true;
           return base.evaluate(source, admission, options);
         },
         async cleanup() { closed = true; return { browserClosed: true, foregroundStopped: true, previewClosed: true }; },

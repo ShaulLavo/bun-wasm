@@ -20,7 +20,8 @@ import { createPreviewIdentity, readPreviewIdentity } from "../../web/src/previe
 import type { Run, RunHooks, RunOptions, RunResult } from "../../web/src/runner";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy, type PageMode } from "../../web/src/page-mode";
 import { raceAbort, trackUnsettledPromise, withDeadline } from "../../web/src/settle";
-import { START_FRESH_BUSY, startFresh as deleteDatabase, unreadableWorkspace } from "../../web/src/start-fresh";
+import { START_FRESH_BUSY, unreadableWorkspace } from "../../web/src/start-fresh";
+import { browserCatalog, removeWorkspace } from "../../web/src/workspace-catalog";
 import { errorText, measureStartup } from "../../web/src/startup";
 import { entryAssetUrl } from "../../web/src/entry-assets";
 import { openTerminal } from "../../web/src/terminal-mount";
@@ -30,7 +31,7 @@ import { StartupOutput } from "./startup-output";
 import { fetchTemplateSources, loadTemplate, writeTemplateSources, type TemplateSources } from "./template";
 import { defaultTemplate, selectTemplate, type Template } from "./template-catalog";
 import { isStorageFull, workspaceName } from "./workspace-policy";
-import { browserCatalog, holdWorkspacePresence, openIdleWorkspace, removeWorkspace, storedWorkspaceNames, templateWorkspace } from "./workspace-catalog";
+import { holdWorkspacePresence, openIdleWorkspace, storedWorkspaceNames, templateWorkspace } from "./workspace-catalog";
 import type { EvictionReport } from "./workspace-eviction";
 import { WorkspaceStorage } from "./workspace-storage";
 import { previewOwnerText } from "./preview-owner";
@@ -92,16 +93,6 @@ export interface PreviewNavigation {
 
 function runCleanup(fn: () => Promise<unknown> | void): Promise<void> {
   try { return Promise.resolve(fn()).then(() => {}); } catch (err) { return Promise.reject(err); }
-}
-
-/**
- * Deletes an unreadable catalog workspace: the catalog row with its `waffle-diskfs-<id>` database,
- * then the legacy database named by its id, whose layout Waffle refuses to open. A busy removal
- * deletes nothing; a retry after a busy legacy deletion finds the row already gone.
- */
-async function deleteUnreadableWorkspace(id: string): Promise<"deleted" | "busy"> {
-  if (await removeWorkspace(id) === "busy") return "busy";
-  return deleteDatabase(undefined, id);
 }
 
 /** One Waffle runtime installs the selected project and runs its dev script. */
@@ -930,7 +921,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.changed();
     try {
       try { await this.teardown(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
-      const result = this.workspaceId === undefined ? "deleted" : await deleteUnreadableWorkspace(this.workspaceId);
+      const result = this.workspaceId === undefined ? "deleted" : await removeWorkspace(this.workspaceId);
       if (result !== "busy") { location.reload(); return; }
       this.storageError = START_FRESH_BUSY;
     } catch (error) {
