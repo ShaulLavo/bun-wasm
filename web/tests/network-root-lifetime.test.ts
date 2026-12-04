@@ -1,6 +1,6 @@
 import { fixtureModule } from "./process-module-fixture.ts";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { expect, spyOn, test } from "bun:test";
-import { createFilesystemIdentity } from "waffle/adapter/host";
 import { NetHost } from "waffle/adapter/net";
 import type { RuntimeNetwork, RuntimeNetworkHelper } from "waffle";
 import { startRun } from "../src/runner";
@@ -39,7 +39,7 @@ function fixture(constructionFailure = false, directory?: Promise<{ handle: numb
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.test/") });
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: true });
   const runtime = processRuntimeFixture({
-    fork: () => fixtureFilesystemConnection(createFilesystemIdentity(), channel.port1),
+    fork: () => fixtureFilesystemConnection(createTestFilesystemIdentity(), channel.port1),
     revoke() {}, reap() {}, quiesce: () => gate.promise,
     async directoryHandle() { directoryRequested.resolve(); return directory ?? { handle: 17, release() { events.push("directory-release"); } }; },
   });

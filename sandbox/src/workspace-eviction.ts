@@ -1,20 +1,15 @@
 import type { WorkspaceIndexStore } from "./workspace-index";
 import { evictionOrder, isStorageFull, workspaceName } from "./workspace-policy";
-import { excludedRoots, readSource, type SourceReader, type SourceSnapshot } from "./workspace-source";
-import { acquireLockHandle, presenceLockName } from "../../web/src/web-locks";
+import type { IdleWorkspace } from "./workspace-catalog";
+import { excludedRoots, readSource, type SourceSnapshot } from "./workspace-source";
 
-interface IdleSource extends SourceReader {
-  delete(): Promise<void>;
-  close(): Promise<void>;
-}
 
 export interface EvictionDependencies {
   readonly index: WorkspaceIndexStore;
   readonly stored: () => Promise<string[]>;
-  readonly openIdle: (name: string, signal?: AbortSignal) => Promise<IdleSource | "busy" | "missing">;
+  readonly openIdle: (name: string, signal?: AbortSignal) => Promise<IdleWorkspace | "busy" | "missing">;
   readonly policy: (template: string) => Promise<{ outputs: readonly string[]; templatePaths: ReadonlySet<string> }>;
   readonly clearDownloadCache: () => Promise<boolean>;
-  readonly locks?: Pick<LockManager, "request">;
 }
 
 export interface EvictionReport {
@@ -59,23 +54,10 @@ async function newestIdle(deps: EvictionDependencies, candidates: readonly strin
   return protectedTemplates;
 }
 
+/** A workspace another tab holds opens as "busy" and stays. */
 async function evictOne(deps: EvictionDependencies, template: string, preserve: (snapshot: SourceSnapshot) => Promise<void>, report: EvictionReport, signal?: AbortSignal): Promise<void> {
-  const wsName = workspaceName(template);
-  const locks = deps.locks ?? (typeof navigator !== "undefined" ? navigator.locks : undefined);
-  let presenceHandle: { release(): void } | null = null;
-  if (locks) {
-    presenceHandle = await acquireLockHandle(presenceLockName(wsName), {
-      mode: "exclusive",
-      ifAvailable: true,
-      locks,
-    });
-    if (!presenceHandle) {
-      report.busy.push(template);
-      return;
-    }
-  }
   try {
-    const handle = await deps.openIdle(wsName, signal);
+    const handle = await deps.openIdle(workspaceName(template), signal);
     if (handle === "busy") { report.busy.push(template); return; }
     if (handle === "missing") return;
     try { await preserveAndDelete(deps, handle, template, preserve, signal); } finally { await handle.close(); }
@@ -83,12 +65,10 @@ async function evictOne(deps: EvictionDependencies, template: string, preserve: 
   } catch (error) {
     if (signal?.aborted) throw error;
     report.kept.push({ template, error });
-  } finally {
-    presenceHandle?.release();
   }
 }
 
-async function preserveAndDelete(deps: EvictionDependencies, handle: IdleSource, template: string, preserve: (snapshot: SourceSnapshot) => Promise<void>, signal?: AbortSignal): Promise<void> {
+async function preserveAndDelete(deps: EvictionDependencies, handle: IdleWorkspace, template: string, preserve: (snapshot: SourceSnapshot) => Promise<void>, signal?: AbortSignal): Promise<void> {
   const policy = await deps.policy(template);
   const snapshot = await readSource(handle, template, excludedRoots(policy.outputs, policy.templatePaths), signal);
   await preserve(snapshot);

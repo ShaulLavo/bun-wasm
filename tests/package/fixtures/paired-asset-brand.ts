@@ -4,11 +4,18 @@ import { createHash } from "node:crypto";
 import * as root from "bun-wasm";
 import * as assets from "bun-wasm/asset";
 
-import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { Wasi, type FileSystem } from "waffle/adapter/worker";
 import { instantiateLinkPlan, adoptLinkPlan } from "waffle/adapter/host";
 
 const [corePath, sidePath, smCorePath, smSidePath] = process.argv.slice(2);
+// This file runs alone from a scratch copy of the packed package. The guest has no preopens and
+// imports no path call, so any filesystem use is a fixture bug.
+const noFilesystem = new Proxy({} as FileSystem, {
+  get(_target, property) {
+    if (property === "locks" || property === "watches" || property === "machineId" || property === "signal" || property === "then") return undefined;
+    return () => { throw new Error(`fixture guest touched the filesystem (${String(property)})`); };
+  },
+});
 if (!corePath || !sidePath || !smCorePath || !smSidePath) throw new Error("Expected QuickJS core, JSC side, and SpiderMonkey pair paths");
 const core = new Uint8Array(await readFile(corePath));
 const side = new Uint8Array(await readFile(sidePath));
@@ -46,7 +53,7 @@ for (const load of [root.loadBunWasm, assets.loadBunWasm]) {
   const module = await load({ asset: smAsset, fetch: async url => new Response(url === smAsset.core.url ? smCore : smSide) });
   const source = assets.programMetadata(module).linkPlan;
   assert(source);
-  const wasi = new Wasi({ args: [], env: {}, fs: new MemFS(), preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { runtime_proc: { signal: () => 0 } } });
+  const wasi = new Wasi({ args: [], env: {}, fs: noFilesystem, preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { runtime_proc: { signal: () => 0 } } });
   const linked = instantiateLinkPlan(adoptLinkPlan(source), { wasi, checkActive() {} });
   try {
     const value = linked.entry.exports.value;

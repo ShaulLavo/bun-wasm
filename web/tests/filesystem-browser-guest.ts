@@ -32,7 +32,7 @@ self.onmessage = ({ data }) => {
     if (fs.rename(from, to)) throw new Error("rename failed");
     const renamed = fs.resolve(root, "renamed");
     if (typeof renamed === "number" || fs.removePath(renamed, false)) throw new Error("unlink failed");
-    fs.writeFile("/shared", "replacement");
+    fs.writeFile("/shared", new TextEncoder().encode("replacement"));
     fs.write(from.node, [new TextEncoder().encode("after!")], 0);
     fs.read(from.node, [bytes], 0);
     fs.release(from.node);

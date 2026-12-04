@@ -10,7 +10,7 @@ import { Scope } from "./scope";
 import { scoped, type Transport } from "./transport";
 import { withAdmission, withScoped } from "./scope-fixture";
 import { withPlayground } from "./test-fixture";
-import { nextBuildFilesystem } from "./next-build-fixture";
+import { nextBuildFilesystem, privatePath } from "./next-build-fixture";
 import { nextBuildFiles, parseBuildFile, compareBuildFiles, type FileRead } from "./next-build-files";
 import { NextBuildObserver, buildNextBuildReaderSource, closeNextBuildObserver, type NextBuildObservation } from "./next-build-observer";
 import type { NextBuildCapture } from "./next-build-browser";
@@ -43,10 +43,10 @@ function expire(transport: Transport): Promise<unknown> {
 // The three files the fixture writes are the ones that can be read.
 const readableFiles = 3;
 
-async function fixture<T>(action: (value: { fs: ReturnType<typeof nextBuildFilesystem>; transport: Transport; events: NextBuildObservation[] }) => Promise<T>, buildDelayMs: number | Promise<void> = 350) {
-  const fs = nextBuildFilesystem();
+async function fixture<T>(action: (value: { fs: Awaited<ReturnType<typeof nextBuildFilesystem>>; transport: Transport; events: NextBuildObservation[] }) => Promise<T>, buildDelayMs: number | Promise<void> = 350) {
+  const fs = await nextBuildFilesystem();
   try {
-    fs.write({ [manifestPath]: '{"version":1,"files":["dev.js"]}', [tracePath]: JSON.stringify([span("dev", 1, 1)]) + "\n", [diagnosticsPath]: '{"buildStage":"dev"}' });
+    await fs.write({ [manifestPath]: '{"version":1,"files":["dev.js"]}', [tracePath]: JSON.stringify([span("dev", 1, 1)]) + "\n", [diagnosticsPath]: '{"buildStage":"dev"}' });
     return await withPlayground(next!, 0, async transport => {
       await withScoped(transport, page => page.evaluate(`
         globalThis.commands = []; globalThis.inputs = []; globalThis.lines = ['Compiled successfully'];
@@ -83,9 +83,9 @@ test("manifest identity compares complete parsed content, including equal-sized 
   expect(parseBuildFile({ ...read(manifestPath, '{"version":1,"files":[]}'), truncated: true })).toMatchObject({ status: "partial" });
 });
 
-test("real service reads enforce exact file bounds and retain only complete batches from a 64 KiB trace tail", async () => {
+test("real kernel reads enforce exact file bounds and retain only complete batches from a 64 KiB trace tail", async () => {
   await fixture(async ({ fs, transport, events }) => {
-    fs.write({ [tracePath]: "discarded fragment".repeat(5000) + "\n" + JSON.stringify([span("production", 2, Date.now())]) + '\n[{"name":"next-build"' });
+    await fs.write({ [tracePath]: "discarded fragment".repeat(5000) + "\n" + JSON.stringify([span("production", 2, Date.now())]) + '\n[{"name":"next-build"' });
     await withAdmission(async admission => {
       const observer = new NextBuildObserver(scoped(transport, admission), admission, 1000, value => events.push(value));
       await observer.prepare();
@@ -93,14 +93,13 @@ test("real service reads enforce exact file bounds and retain only complete batc
     expect(events[0]).toMatchObject({ status: "captured", files: expect.arrayContaining([expect.objectContaining({ status: "trace", coverage: "tail", completeBatches: 1, partialBatches: 2 })]) });
     expect(fs.reads).toContainEqual(expect.objectContaining({ length: 65_536, offset: expect.any(Number) }));
     expect(fs.reads.every(read => typeof read.length === "number" && read.length <= 262_144)).toBe(true);
-    expect(fs.operations.every(row => ["preopen", "resolve", "stat", "read"].includes(row.operation))).toBe(true);
+    expect(fs.operations.every(row => /^(root|open) \/home\/user\/|^(stat|read)$/.test(row))).toBe(true);
     expect(fs.disposed()).toBe(true);
-    expect(await fs.outstanding()).toBe(0);
     expect(JSON.stringify(events)).not.toContain("discarded fragment");
   }, 0);
 });
 
-test("one snapshot reads real filesystem service while the stock foreground command is pending", async () => {
+test("one snapshot reads the real kernel while the stock foreground command is pending", async () => {
   // The build is held open until the snapshot has been captured, so it cannot finish first.
   const build = Promise.withResolvers<void>();
   await fixture(async ({ fs, transport, events }) => {
@@ -115,7 +114,8 @@ test("one snapshot reads real filesystem service while the stock foreground comm
       const dispatched = observer.dispatched.bind(observer);
       observer.dispatched = at => {
         dispatched(at);
-        fs.write({ [manifestPath]: '{"version":1,"files":["new.js"]}', [tracePath]: JSON.stringify([span("production", 2, at)]) + "\n" });
+        // Queued: the snapshot's first filesystem call waits for this write.
+        void fs.write({ [manifestPath]: '{"version":1,"files":["new.js"]}', [tracePath]: JSON.stringify([span("production", 2, at)]) + "\n" });
       };
       const running = scope.run(() => command(page, "bun run build", hangCapMs, observer));
       await until(() => events.some(event => event.kind === "snapshot"), "the snapshot");
@@ -154,7 +154,6 @@ test.each(["absent", "invalid", "stalled"])("%s memory telemetry stays unavailab
       expect(events[0]).toMatchObject({ status: "captured", memory: { status: "unavailable" }, files: expect.arrayContaining([expect.objectContaining({ status: "manifest" })]) });
       expect(JSON.stringify(events)).not.toContain("SECRET");
       expect(fs.disposed()).toBe(true);
-      expect(await fs.outstanding()).toBe(0);
     } finally { await withScoped(transport, page => page.evaluate("globalThis.releaseMemory?.();")); }
   }, 0);
 });
@@ -179,8 +178,8 @@ test("completion between a foreground poll and capture keeps its nonzero outcome
 
 test.each(["missing", "truncated", "stalled"])("%s files remain explicit without changing a successful command", async mode => {
   await fixture(async ({ fs, transport, events }) => {
-    if (mode === "missing") fs.fs.remove(manifestPath);
-    if (mode === "truncated") fs.write({ [manifestPath]: '{"version":1,"files":["' + "x".repeat(280_000) + '"]}' });
+    if (mode === "missing") await fs.remove(manifestPath);
+    if (mode === "truncated") await fs.write({ [manifestPath]: '{"version":1,"files":["' + "x".repeat(280_000) + '"]}' });
     if (mode === "stalled") fs.stall();
     // The phase and read limits are hang caps. A stalled read is cut by the fixture once all three
     // file reads are stuck: once for the baseline and once for the snapshot, if one is attempted.
@@ -208,7 +207,7 @@ test.each(["missing", "truncated", "stalled"])("%s files remain explicit without
   });
 });
 
-test("outer cancellation disposes completions before cleanup and admits no later read or guest input", async () => {
+test("outer cancellation closes the reader's files before cleanup and admits no later read or guest input", async () => {
   // The build is held open and the cancellation comes once the snapshot's file reads are stuck.
   const build = Promise.withResolvers<void>();
   await fixture(async ({ fs, transport, events }) => {
@@ -227,7 +226,6 @@ test("outer cancellation disposes completions before cleanup and admits no later
       const operations = fs.operations.length;
       await Bun.sleep(100);
       expect(fs.operations).toHaveLength(operations);
-      expect(await fs.outstanding()).toBe(0);
       expect(await withScoped(transport, page => page.evaluate("commands"))).toEqual(["bun run build"]);
       expect(await withScoped(transport, page => page.evaluate("inputs"))).toEqual([]);
     } finally { build.resolve(); scope.close(); }
@@ -265,29 +263,31 @@ test("a clipped snapshot cannot extend the original phase deadline or start late
 
 test.each(["/home", "/home/user", "/home/user/.next", manifestPath])("symlink at %s is never followed", async path => {
   await fixture(async ({ fs, transport, events }) => {
-    fs.symlink(path);
+    await fs.symlink(path);
+    const privateInode = await fs.inode(privatePath);
     await withAdmission(async admission => {
       const observer = new NextBuildObserver(scoped(transport, admission), admission, 1000, value => events.push(value));
       await observer.prepare();
-      expect(fs.reads.every(read => read.ino !== fs.fs.lookup("/home/user/private.txt")?.ino)).toBe(true);
+      expect(fs.reads.every(read => read.ino !== privateInode)).toBe(true);
       expect(JSON.stringify(events)).not.toContain("PRIVATE MUST NOT BE READ");
     });
   }, 0);
 });
 
-test.each(["resolve", "stat"] as const)("replacement after %s preserves the checked original inode", async operation => {
+test.each(["/home/user/.next", manifestPath])("replacing %s after the reader opened the manifest keeps the opened inode", async path => {
   await fixture(async ({ fs, transport, events }) => {
-    const expected = fs.fs.lookup(manifestPath)?.ino;
-    fs.replace(manifestPath, operation);
+    const expected = await fs.inode(manifestPath);
+    const privateInode = await fs.inode(privatePath);
+    fs.replaceAfterOpen(manifestPath, path);
     await withAdmission(async admission => {
       const observer = new NextBuildObserver(scoped(transport, admission), admission, 1000, value => events.push(value));
       await observer.prepare();
     });
-    if (operation === "stat") expect(fs.reads.some(read => read.ino === expected)).toBe(true);
-    const privateInode = fs.fs.lookup("/home/user/private.txt")?.ino;
+    expect(fs.pendingAfterOpen()).toBe(0);
+    expect(fs.reads.some(read => read.ino === expected)).toBe(true);
     expect(fs.reads.every(read => read.ino !== privateInode)).toBe(true);
     expect(JSON.stringify(events)).not.toContain("PRIVATE MUST NOT BE READ");
-    if (operation === "stat") expect(events[0]).toMatchObject({ status: "captured", files: expect.arrayContaining([expect.objectContaining({ path: manifestPath, status: "manifest", fileCount: 1 })]) });
+    expect(events[0]).toMatchObject({ status: "captured", files: expect.arrayContaining([expect.objectContaining({ path: manifestPath, status: "manifest", fileCount: 1 })]) });
   }, 0);
 });
 
@@ -354,7 +354,6 @@ test.each([
       const capture = await withScoped(transport, page => page.evaluate<NextBuildCapture>(`${reader}\n${close}\n__goalsNextBuildRead(Date.now() + ${finish === "close" ? hangCapMs : 120})`));
       expect(target === "processes" ? capture.processes : capture.memory).toMatchObject({ status: "unavailable" });
       expect(fs.disposed()).toBe(true);
-      expect(await fs.outstanding()).toBe(0);
       expect(await withScoped(transport, page => page.evaluate("__metadataArmed"))).toBe(true);
       expect(await withScoped(transport, page => page.evaluate("__explicitClose"))).toBe(finish === "close");
       await withScoped(transport, page => page.evaluate("__releaseMetadata();"));
@@ -378,7 +377,7 @@ test("full execution cancels a pending baseline and disposes before owned cleanu
       if (expression.includes("const read = globalThis.__goalsNextBuildRead")) abort = setTimeout(() => controller.abort(new Error("outer cancelled")), 30);
       return evaluate(expression, admission, options);
     };
-    transport.cleanup = async () => { expect(fs.disposed()).toBe(true); expect(await fs.outstanding()).toBe(0); return { browserClosed: true, foregroundStopped: true, previewClosed: true }; };
+    transport.cleanup = async () => { expect(fs.disposed()).toBe(true); return { browserClosed: true, foregroundStopped: true, previewClosed: true }; };
     try {
       const result = await execute({ framework: next!, box: { framework: "next", engine: "quickjs", browser: "chrome" }, url: "http://fixture/?engine=quickjs", timeoutMs: 1000, buildTimeoutMs: 110_000, signal: controller.signal,
         nextBuildObservation: value => events.push(value), async createTransport() { return transport; }, async saveLog() {},
@@ -414,7 +413,7 @@ test.each(["failure", "final"])("opt-in Next observer preserves current launch-f
     };
     let cleaned = false;
     const logs: string[] = [];
-    transport.cleanup = async () => { expect(fs.disposed()).toBe(true); expect(await fs.outstanding()).toBe(0); cleaned = true; return { browserClosed: true, foregroundStopped: true, previewClosed: true }; };
+    transport.cleanup = async () => { expect(fs.disposed()).toBe(true); cleaned = true; return { browserClosed: true, foregroundStopped: true, previewClosed: true }; };
     const result = await execute({ framework: next!, box: { framework: "next", engine: "quickjs", browser: "chrome" }, url: "http://fixture/?engine=quickjs", timeoutMs: 1000, buildTimeoutMs: 110_000,
       nextBuildObservation: value => events.push(value), async createTransport() { return transport; }, async saveLog(text) { expect(cleaned).toBe(false); logs.push(text); },
     });

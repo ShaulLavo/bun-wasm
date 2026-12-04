@@ -1,8 +1,5 @@
 import { expect, test } from "bun:test";
-import { createRuntime, type Runtime, type RuntimeOptions } from "waffle";
-import { MemoryBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import type { FilesystemConnection } from "waffle/adapter/host";
+import { createRuntime, Errno, VfsErrnoError, type Runtime, type RuntimeOptions } from "waffle";
 import type { ExecutableRegistry } from "waffle/adapter/host";
 import { ProcessSupervisor } from "waffle/adapter/node";
 import { installBunAdapters as installReal, type BunAdapterOptions, BunWasmExecutableConflictError } from "../../src/bun-adapter.js";
@@ -10,41 +7,35 @@ const workerUrl = "https://example.test/worker.js";
 const notificationWorkerUrl = "https://example.test/notification-worker.js";
 const installBunAdapters = (runtime: Runtime, options: Partial<BunAdapterOptions> = {}) => installReal(runtime, { workerUrl, notificationWorkerUrl, ...options });
 
+type Filesystem = Runtime["filesystem"];
+type Interceptor = (filesystem: Filesystem, path: string, content: Uint8Array | string, mode: unknown) => Promise<void>;
 
-// Keep Runtime, filesystem transport/backend, executable admission and process supervisor real.
-// Only the browser filesystem worker is hosted in-process; no persistent store is created.
-async function withRuntime(run: (runtime: ReturnType<typeof createRuntime>, registry: () => ExecutableRegistry) => Promise<void>, backend = new MemoryBackend()) {
-  const originalWorker = globalThis.Worker;
-  const ports: MessagePort[] = [];
+// Keep Runtime, the filesystem kernel worker, executable admission and process supervisor real.
+// A memory root creates no persistent store.
+async function withRuntime(run: (runtime: Runtime, registry: () => ExecutableRegistry) => Promise<void>, intercept?: Interceptor) {
   let registry!: ExecutableRegistry;
-  let runtime: ReturnType<typeof createRuntime> | undefined;
-  globalThis.Worker = class {
-    service = new FilesystemService(backend);
-    addEventListener() {}
-    postMessage(message: { connect: FilesystemConnection }) {
-      ports.push(message.connect.port);
-      this.service.connect(message.connect);
-    }
-    terminate() { this.service.dispose(); }
-  } as unknown as typeof Worker;
-  try {
-    runtime = createRuntime({
-      filesystem: { mode: "memory" }, workers: { fs: "https://example.test/fs.js" },
-      processHost: options => {
-        registry = options.registry;
-        return {
-          ready: async () => ({}), suspend() {}, async quiesce() {}, async dispose() {},
-        } as Awaited<ReturnType<NonNullable<RuntimeOptions["processHost"]>>>;
-      },
-    });
-    await run(runtime, () => registry);
-  } finally {
-    try { await runtime?.dispose(); }
-    finally {
-      for (const port of ports) port.close();
-      globalThis.Worker = originalWorker;
-    }
-  }
+  const runtime = createRuntime({
+    filesystem: { storage: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) },
+    processHost: options => {
+      registry = options.registry;
+      return {
+        ready: async () => ({}), suspend() {}, async quiesce() {}, async dispose() {},
+      } as Awaited<ReturnType<NonNullable<RuntimeOptions["processHost"]>>>;
+    },
+  });
+  try { await run(intercept ? intercepted(runtime, intercept) : runtime, () => registry); }
+  finally { await runtime.dispose(); }
+}
+
+/** The runtime with `intercept` running before every page `writeFile` the installer makes. */
+function intercepted(runtime: Runtime, intercept: Interceptor): Runtime {
+  const real = runtime.filesystem;
+  const writeFile: Filesystem["writeFile"] = async (path, content, mode) => {
+    await intercept(real, path, content, mode);
+    return real.writeFile(path, content, mode);
+  };
+  const filesystem = Object.create(real, { writeFile: { value: writeFile } });
+  return Object.create(runtime, { filesystem: { value: filesystem } });
 }
 
 test("fresh Runtime installs canonical files and executes through the generic launcher", async () => {
@@ -77,26 +68,20 @@ test("fresh Runtime installs canonical files and executes through the generic la
   });
 });
 
-function blockParentDuringInstall(backend: MemoryBackend): MemoryBackend {
-  const execute = backend.execute.bind(backend);
-  backend.execute = (operation, args, data) => {
-    if (operation === "mkdirp" && args[0] === "/blocked") {
-      execute("writeFile", ["/blocked", false, false], new TextEncoder().encode("caller-owned parent file"));
-    }
-    return execute(operation, args, data);
-  };
-  return backend;
-}
+const blockParent: Interceptor = async (filesystem, path) => {
+  if (path === "/blocked/bun") await filesystem.writeFile("/blocked", "caller-owned parent file");
+};
 
 test("real Runtime rolls back markers after a later filesystem mutation fails", async () => {
   await withRuntime(async runtime => {
     const error = await installBunAdapters(runtime, { executables: ["/bin/bun", "/blocked/bun"] }).catch(error => error);
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("filesystem errno");
+    // The kernel's ENOTDIR shares errno 20 with WASI's EEXIST; it must surface as itself.
+    expect(error).toBeInstanceOf(VfsErrnoError);
+    expect(error).toMatchObject({ errno: Errno.ENOTDIR, message: "Not a directory: /blocked" });
     expect(await runtime.filesystem.readFile("/bin/bun")).toBeUndefined();
     expect(new TextDecoder().decode(await runtime.filesystem.readFile("/blocked"))).toBe("caller-owned parent file");
     (await installBunAdapters(runtime)).dispose();
-  }, blockParentDuringInstall(new MemoryBackend()));
+  }, blockParent);
 });
 
 test("real Runtime installation never replaces a different existing executable file", async () => {
@@ -109,102 +94,67 @@ test("real Runtime installation never replaces a different existing executable f
   });
 });
 
-function racingBackend(winner: "file" | "directory" | "marker") {
-  const backend = new MemoryBackend();
-  const execute = backend.execute.bind(backend);
+/** Another writer creates `/bin/bun` between the installer's check and its exclusive create. */
+function race(winner: "file" | "directory" | "marker") {
   let raced = false;
-  backend.execute = (operation, args, data) => {
-    if (!raced && operation === "writeFile" && args[0] === "/bin/bun" && args[2] === true) {
-      raced = true;
-      if (winner === "directory") {
-        execute("mkdirp", ["/bin/bun"], new Uint8Array());
-      } else {
-        const winnerBytes = winner === "marker" ? data : new TextEncoder().encode("concurrent caller-owned command");
-        execute("writeFile", ["/bin/bun", false, false], winnerBytes);
-      }
-    }
-    return execute(operation, args, data);
+  const intercept: Interceptor = async (filesystem, path, content, mode) => {
+    if (raced || path !== "/bin/bun" || mode !== "exclusive") return;
+    raced = true;
+    if (winner === "directory") await filesystem.mkdirp("/bin/bun");
+    else await filesystem.writeFile("/bin/bun", winner === "marker" ? content : "concurrent caller-owned command");
   };
-  return { backend, raced: () => raced };
+  return { intercept, raced: () => raced };
+}
+
+function both(...interceptors: Interceptor[]): Interceptor {
+  return async (...args) => { for (const intercept of interceptors) await intercept(...args); };
 }
 
 for (const winner of ["file", "directory"] as const) {
   test(`real Runtime exclusive installation preserves a concurrent ${winner} winner and rolls back only its own files`, async () => {
-    const race = racingBackend(winner);
+    const racing = race(winner);
     await withRuntime(async runtime => {
       const error = await installBunAdapters(runtime, { executables: ["/owned/bun", "/bin/bun"] }).catch(error => error);
       expect(error).toBeInstanceOf(BunWasmExecutableConflictError);
       expect(error).toMatchObject({ code: "BUN_WASM_EXECUTABLE_CONFLICT", path: "/bin/bun" });
-      expect(race.raced()).toBe(true);
+      expect(racing.raced()).toBe(true);
       expect(await runtime.filesystem.lookup("/owned/bun")).toBeUndefined();
       expect((await runtime.filesystem.lookup("/bin/bun"))?.kind).toBe(winner === "directory" ? "dir" : "file");
       expect(winner === "file" ? new TextDecoder().decode(await runtime.filesystem.readFile("/bin/bun")) : undefined)
         .toBe(winner === "file" ? "concurrent caller-owned command" : undefined);
       await runtime.filesystem.remove("/bin/bun");
       (await installBunAdapters(runtime)).dispose();
-    }, race.backend);
+    }, racing.intercept);
   });
 }
 
-test("real Runtime shares a concurrent identical marker without a queued exclusive-create failure", async () => {
-  const race = racingBackend("marker");
+test("real Runtime shares a concurrent identical marker", async () => {
+  const racing = race("marker");
   await withRuntime(async runtime => {
     const installation = await installBunAdapters(runtime);
     try {
-      expect(race.raced()).toBe(true);
+      expect(racing.raced()).toBe(true);
       expect(new TextDecoder().decode(await runtime.filesystem.readFile("/bin/bun"))).toBe("bun-wasm registered executable\n");
       expect(await runtime.filesystem.readFile("/bin/node")).toBeInstanceOf(Uint8Array);
-      await runtime.filesystem.drain();
     } finally { installation.dispose(); }
-  }, race.backend);
+  }, racing.intercept);
 });
 
 test("real Runtime rollback preserves a concurrent identical marker when a later path fails", async () => {
-  const race = racingBackend("marker");
-  blockParentDuringInstall(race.backend);
+  const racing = race("marker");
   await withRuntime(async runtime => {
     const error = await installBunAdapters(runtime, { executables: ["/owned/bun", "/bin/bun", "/blocked/bun"] }).catch(error => error);
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("filesystem errno");
-    expect(race.raced()).toBe(true);
+    expect(error).not.toBeInstanceOf(BunWasmExecutableConflictError);
+    expect(racing.raced()).toBe(true);
     expect(await runtime.filesystem.lookup("/owned/bun")).toBeUndefined();
     expect(new TextDecoder().decode(await runtime.filesystem.readFile("/bin/bun"))).toBe("bun-wasm registered executable\n");
     expect(new TextDecoder().decode(await runtime.filesystem.readFile("/blocked"))).toBe("caller-owned parent file");
-  }, race.backend);
+  }, both(racing.intercept, blockParent));
 });
 
-for (const order of ["before", "after"] as const) {
-  test(`real Runtime preserves an unrelated queued ENOTDIR ${order} an exclusive collision`, async () => {
-    const race = racingBackend("marker");
-    const execute = race.backend.execute.bind(race.backend);
-    let queueFailure: (() => void) | undefined;
-    race.backend.execute = (operation, args, bytes) => {
-      if (operation === "writeFile" && args[0] === "/bin/bun" && args[2] === true) queueFailure?.();
-      return execute(operation, args, bytes);
-    };
-    await withRuntime(async runtime => {
-      await runtime.filesystem.writeFile("/blocked", "caller-owned parent file");
-      let unrelated: Promise<unknown> | undefined;
-      const enqueue = () => { unrelated = runtime.filesystem.writeFile("/blocked/unrelated", "failure").catch(error => error); };
-      if (order === "before") enqueue();
-      else queueFailure = enqueue;
-      const installation = await installBunAdapters(runtime);
-      try {
-        expect(race.raced()).toBe(true);
-        expect(unrelated).toBeDefined();
-        const failure = await unrelated;
-        expect(failure).toMatchObject({ errno: 54 });
-        // The caller receives the ENOTDIR failure on its own promise; drain() stays clean for later writes.
-        await runtime.filesystem.drain();
-        expect(new TextDecoder().decode(await runtime.filesystem.readFile("/bin/bun"))).toBe("bun-wasm registered executable\n");
-      } finally { installation.dispose(); }
-    }, race.backend);
-  });
-}
-
-test("real Runtime installer observes an undrained page write before reading through its borrowed client", async () => {
+test("real Runtime installer observes an unawaited page write issued before it", async () => {
   await withRuntime(async runtime => {
-    // Neither mkdir nor write has been awaited or drained when installation begins.
     const parent = runtime.filesystem.mkdirp("/bin");
     const pending = runtime.filesystem.writeFile("/bin/bun", "caller-owned queued command");
     await expect(installBunAdapters(runtime)).rejects.toBeInstanceOf(BunWasmExecutableConflictError);

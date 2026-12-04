@@ -1,7 +1,8 @@
 import { fixtureModule } from "./process-module-fixture.ts";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { expect, test } from "bun:test";
 import type { RuntimeNetworkHelper } from "waffle";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { revokeFilesystem } from "waffle/adapter/host";
 import { claimOutcome, readOutcome } from "waffle/adapter/host";
 import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
 import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
@@ -35,7 +36,7 @@ function fixture(explicit = true, deferNetwork = false) {
   const activating = Promise.withResolvers<void>();
   const fence = Promise.withResolvers<void>();
   const channel = new MessageChannel();
-  const identity = createFilesystemIdentity();
+  const identity = createTestFilesystemIdentity();
   const posts: RunRequest[] = [];
   const events: string[] = [];
   let allocations = 0, releases = 0, stops = 0;

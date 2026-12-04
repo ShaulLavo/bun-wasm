@@ -2,40 +2,20 @@ import { SharedFilesystem as Filesystem } from "../../node_modules/waffle/browse
 export * from "../../node_modules/waffle/browser/shared-fs.ts";
 
 const initialParams = new URLSearchParams(location.search);
-if (initialParams.has("takeover-startup") || initialParams.has("wait-startup")) {
-  // Single-owner takeover/wait fixtures opt out of multi-tab attach coordination so they exercise
-  // legacy `whenBusy: "takeover"` / `"wait"` modes (which do not use MultiTabBackend peer-alive locks).
-  Object.defineProperty(globalThis, "BroadcastChannel", { value: undefined, configurable: true, writable: true });
-}
 const pause = initialParams.has("pause-startup") && !sessionStorage.getItem("startup-paused");
 let writesUntilFailure: number | undefined;
 const state = { paused: false, resume: () => {}, failWriteAfter: (count: number) => { writesUntilFailure = count; } };
 Object.assign(globalThis, { startupFilesystem: state });
 
+/** The page's real filesystem with test-controlled faults: a paused startup, a failed startup and a failed write. */
 export class SharedFilesystem extends Filesystem {
-  constructor(
-    options: ConstructorParameters<typeof Filesystem>[0] = {},
-    ...rest: [ConstructorParameters<typeof Filesystem>[1]?, ConstructorParameters<typeof Filesystem>[2]?]
-  ) {
-    const params = new URLSearchParams(location.search);
-    if (params.has("takeover-startup") && options.mode !== "memory") {
-      super({ ...options, whenBusy: "takeover" }, ...rest);
-      return;
-    }
-    if (!params.has("wait-startup")) {
-      super(options, ...rest);
-      return;
-    }
-    if (options.mode !== "fast") throw new Error("Editor waiting control requires fast mode");
-    super({ ...options, whenBusy: "wait" }, ...rest);
-  }
   // Fault the real owner: page capabilities deliberately cannot be monkey-patched.
-  override async writeFile(path: string, text: string | Uint8Array, append = false): Promise<void> {
+  override async writeFile(path: string, content: string | Uint8Array, options?: Parameters<Filesystem["writeFile"]>[2]): Promise<void> {
     if (writesUntilFailure !== undefined) {
       if (writesUntilFailure > 0) --writesUntilFailure;
       if (writesUntilFailure === 0) throw new Error("interrupted reset");
     }
-    await super.writeFile(path, text, append);
+    await super.writeFile(path, content, options);
   }
   override async mkdirp(path: string): Promise<void> {
     await super.mkdirp(path);

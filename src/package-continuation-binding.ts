@@ -38,6 +38,14 @@ class PackageDescriptors {
     };
   }
 
+  /** The continuation writes stdio from the page and forwards it to children; it has no page-side file I/O. */
+  fileStdio(): boolean {
+    return [0, 1, 2].some(fd => {
+      const kind = this.table.get(fd)?.resource.kind;
+      return kind === "file" || kind === "directory";
+    });
+  }
+
   snapshot(): Array<{ parent: number; child: number }> {
     const fds = this.table.inheritable();
     const root = this.root;
@@ -61,7 +69,7 @@ export function packageBinding(request: { readonly adapter?: string }, hostCallF
   function unsupported(): boolean {
     const state = setup?.runtimeState;
     if (!state || state.parentPid <= 0 || request.adapter === "preview1") return true;
-    if (setup?.request.filesystem.publication || setup?.request.filesystem.residentPublication) return true;
+    if (descriptors?.fileStdio()) return true;
     return caughtSignals(state.signals.signalState);
   }
 

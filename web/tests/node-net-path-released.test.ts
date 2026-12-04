@@ -10,7 +10,7 @@ type Reply = { kind: "net"; req: NetRequest } | { kind: "listening"; path: strin
   | { kind: "error"; error: string };
 
 test("Node adapter uses released Runtime100 socket nodes, streams, half-close and acknowledged unlink", async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
+  const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const identity = runtime.filesystem.createIdentity();
   const client = new FilesystemClient(runtime.filesystem.connect(identity));
   const ring = createRing();
@@ -23,7 +23,7 @@ test("Node adapter uses released Runtime100 socket nodes, streams, half-close an
   const fail = (error: Error) => phase === "listening" ? listening.reject(error) : completion.reject(error);
   const timeout = setTimeout(() => fail(new Error("Released Node socket fixture timed out")), 4000);
   try {
-    await client.asyncCall("preopen", ["/"]);
+    client.preopen("/");
     await runtime.filesystem.mkdirp("/run");
     root = await runtime.filesystem.directoryHandle("/");
     helper = createBunNetworkHelper(await runtime.network(), ring, { pathScope: { filesystem: identity, directory: root.handle } });
@@ -52,7 +52,7 @@ test("Node adapter uses released Runtime100 socket nodes, streams, half-close an
 });
 
 test("Node adapter binds and dials an abstract name on the released Runtime network namespace", async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
+  const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const ring = createRing();
   let helper: ReturnType<typeof createBunNetworkHelper> | undefined;
   let worker: Worker | undefined;

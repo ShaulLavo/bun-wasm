@@ -17,12 +17,12 @@ for (const app of ["web", "sandbox"] as const) {
       const { model } = view;
       await model.start();
       expect(construction).not.toHaveBeenCalled();
-      expect(model.status.text).toContain("UNSUPPORTED_VFS");
+      expect(model.status.text).toContain("INVALID_VFS_SETTINGS");
       expect(model.status.text).toContain("safe");
       expect(model.status.kind).toBe("error");
       const markup = await view.render();
       expect(markup).toContain('data-kind="error"');
-      expect(markup).toContain("UNSUPPORTED_VFS");
+      expect(markup).toContain("INVALID_VFS_SETTINGS");
       expect(markup).toContain("safe");
       const button = markup.match(new RegExp(`<button[^>]*id="${app === "web" ? "run" : "restart"}"[^>]*>`))?.[0];
       expect(button).toBeDefined();

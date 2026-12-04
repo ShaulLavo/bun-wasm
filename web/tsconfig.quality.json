@@ -20,9 +20,6 @@
     "paths": {
       "benchmark:baseline-core": [
         "./node_modules/waffle/core/index.ts"
-      ],
-      "benchmark:baseline-fs": [
-        "./node_modules/waffle/fs/memory.ts"
       ]
     }
   },

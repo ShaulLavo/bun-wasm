@@ -33,7 +33,7 @@ type Scenario = (browser: Browser, url: string) => Promise<void>;
 for (const browserName of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").split(",")) {
   test(`${browserName}: demos run in one click, keep edits, restore deleted files and survive reload`, () => withBrowser(browserName, oneTab));
   test(`${browserName}: bun check demo reports TS2322 with a non-zero exit, then exits 0 after fixing the file`, () => withBrowser(browserName, bunCheckDemo));
-  test(`${browserName}: two tabs never share demo databases or overwrite a peer's restored file`, () => withBrowser(browserName, twoTabs));
+  test(`${browserName}: a second tab reports the workspace busy, and opens it with the owner's files once the owner closes`, () => withBrowser(browserName, twoTabs));
   test(`${browserName}: a returning visitor's unedited old examples are upgraded and edited ones kept`, () => withBrowser(browserName, returningVisitor));
   test(`${browserName}: Run cannot slip into a preparing demo, and Stop cancels it`, () => withBrowser(browserName, runStopRace));
   test(`${browserName}: Restart belongs to the launch's own process, and a failed preview stops spinning`, () => withBrowser(browserName, attributionAndFailure));
@@ -90,29 +90,34 @@ async function runStopRace(browser: Browser, url: string): Promise<void> {
   const context = await browser.newContext();
   try {
     const page = await open(context, url);
-    await page.locator('.demo[data-demo="serve"]').click();
-    await page.frameLocator(".preview-dock iframe").locator("h1", { hasText: "Hello from Bun.serve" }).waitFor({ timeout: HANG_MS });
+    // A command typed in the terminal that ignores Ctrl-C until the release file exists. It is
+    // not a playground launch, so a demo's preparation can only interrupt it and wait.
+    await writeHome(page, {
+      "stubborn.ts": "import { existsSync } from 'node:fs';\nprocess.on('SIGINT', () => {\n  if (existsSync('/home/user/release')) process.exit(0);\n  console.log('IGNORED' + '_SIGINT');\n});\nsetInterval(() => {}, 1000);\nconsole.log('STUBBORN' + '_UP');\n",
+    });
+    void page.evaluate(() => (Reflect.get(globalThis, "playground") as unknown as Shell).shell.submit("bun run stubborn.ts"));
+    await terminalIncludes(page, "STUBBORN_UP");
 
-    // Build's preparation stops the server, then waits on its write claim, held here.
-    await page.evaluate(holdClaimsStore);
+    // Build's preparation interrupts the command, which survives, so Build waits to start.
     await page.locator('.demo[data-demo="build"]').click();
-    await page.locator(".preview-dock").waitFor({ state: "detached", timeout: HANG_MS });
+    await terminalIncludes(page, "IGNORED_SIGINT");
     const before = await terminalText(page);
-    // The server has reached its prompt; Run (button state and keyboard) must not slip in.
+    // Run (button state and keyboard) must not slip in.
     expect(await page.locator("#run").getAttribute("data-state")).toBe("stop");
     await page.locator("#editor .cm-content").focus();
     await page.keyboard.press("Control+Enter");
     await page.waitForTimeout(500);
     expect(await terminalText(page)).toBe(before);
 
-    // Stop cancels the pending demo: after the claim is released, Build never runs.
+    // Stop cancels the pending demo: once the command exits, Build never runs.
     await page.locator("#run").click();
-    await page.waitForFunction(() => document.querySelector("#run")?.getAttribute("data-state") === "run", undefined, { timeout: HANG_MS });
-    await page.evaluate(() => (Reflect.get(globalThis, "releaseClaims") as () => void)());
+    await writeHome(page, { release: "" });
+    await page.locator("#run").click();
+    await idleRun(page);
     await page.waitForTimeout(3000);
     const after = await terminalText(page);
     expect(after).not.toContain("entry-point");
-    expect(after.split("bun run serve.ts").length - 1).toBe(1);
+    expect(after.split("bun run stubborn.ts").length - 1).toBe(1);
     expect(await page.locator("#run").getAttribute("data-state")).toBe("run");
 
     // The machine is usable again: the next demo runs normally.
@@ -499,56 +504,28 @@ async function twoTabs(browser: Browser, url: string): Promise<void> {
   const context = await browser.newContext();
   try {
     const first = await open(context, url);
-    const second = await open(context, url);
+    // One tab owns the workspace: a second tab says so and does not start.
+    const second = await context.newPage();
+    await navigateTestPage(second, `${url}?engine=browser&prompt=off`);
+    const busy = (page: Page) => page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("This workspace is open in another tab. Close it there, then reload."), undefined, { timeout: HANG_MS });
+    await busy(second);
 
-    // Both tabs run the SQLite demo at once: each has its own in-memory database.
-    const [a, b] = await Promise.all([runDemo(first, "sqlite", OUTPUT.sqlite!), runDemo(second, "sqlite", OUTPUT.sqlite!)]);
-    for (const output of [a, b]) expect(output).toContain("1 open todo(s)");
+    // The owner keeps running demos and writes a file only its workspace has; the second tab stays out.
+    expect(await runDemo(first, "sqlite", OUTPUT.sqlite!)).toContain("1 open todo(s)");
+    const ownerOnly = `written by the owner tab ${crypto.randomUUID()}\n`;
+    await writeHome(first, { "owner-only.txt": ownerOnly });
+    await busy(second);
 
-    // Both tabs serve at once, each counting only its own visits.
-    await Promise.all([first, second].map(page => page.locator('.demo[data-demo="serve"]').click()));
-    for (const page of [first, second]) await page.frameLocator(".preview-dock iframe").locator("b", { hasText: "1" }).waitFor({ timeout: HANG_MS });
-    await second.evaluate(() => (document.querySelector(".preview-dock iframe") as HTMLIFrameElement).contentWindow!.location.reload());
-    await second.frameLocator(".preview-dock iframe").locator("b", { hasText: "2" }).waitFor({ timeout: HANG_MS });
-    expect(await first.frameLocator(".preview-dock iframe").locator("b").textContent()).toBe("1");
+    // Once the owner closes, reloading the second tab opens the same workspace with its files: a
+    // seeded demo file alone could come from a fresh workspace, the owner's own file cannot.
+    await first.close();
+    await second.reload();
+    expect(await ready(second)).toContain("ready");
+    expect(await readText(second, "/home/user/owner-only.txt")).toBe(ownerOnly);
+    expect(await readText(second, "/home/user/sqlite.ts")).toBe(examples["sqlite.ts"]!);
     const files = await second.evaluate(() => (Reflect.get(globalThis, "playground") as unknown as { fs: { listFiles(path: string): Promise<string[]> } }).fs.listFiles("/home/user"));
     expect(files.filter(path => path.endsWith(".sqlite"))).toEqual([]);
-
-    // Restore race: the first tab's restore waits on its write claim while the second tab
-    // writes the missing file. The restore must keep the peer's file.
-    await first.locator("#run").click();
-    await first.waitForFunction(() => document.querySelector("#run")?.getAttribute("data-state") === "run", undefined, { timeout: HANG_MS });
-    expect((await run(first, "rm ~/build.ts", 30_000)).code).toBe(0);
-    await second.evaluate(holdClaimsStore);
-    await first.locator('.demo[data-demo="build"]').click();
-    await first.waitForFunction(() => document.querySelector("#run")?.getAttribute("data-state") === "stop", undefined, { timeout: HANG_MS });
-    const peer = "console.log('PEER' + '_FILE');\n";
-    await second.evaluate(text => (Reflect.get(globalThis, "playground") as unknown as PageApi).fs.writeFile("/home/user/build.ts", text), peer);
-    await second.evaluate(() => (Reflect.get(globalThis, "releaseClaims") as () => void)());
-    const output = await waitForOutput(first, "build", ["PEER_FILE"]);
-    expect(output).toContain("PEER_FILE");
-    expect(await readText(first, "/home/user/build.ts")).toBe(peer);
   } finally {
     await context.close();
   }
-}
-
-/** Holds a write transaction on the shared claims store, so a peer's next write claim waits. */
-function holdClaimsStore(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open("bun-wasm-workspace-claims");
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      const store = db.transaction(["claims"], "readwrite").objectStore("claims");
-      let released = false;
-      Reflect.set(globalThis, "releaseClaims", () => { released = true; });
-      const spin = () => {
-        if (released) { db.close(); return; }
-        store.get("hold").onsuccess = spin;
-      };
-      spin();
-      resolve();
-    };
-  });
 }

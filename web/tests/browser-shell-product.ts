@@ -198,7 +198,10 @@ async function runBunShell(fixture: Fixture) {
     const alias = requireLines(await command("bun run alias x"), ["BIN first|x"]);
     const failed = requireLines(await command("bun run fails; echo SCRIPT_STATUS:$?"), ["before", "SCRIPT_STATUS:7"]);
     assert.ok(failed.includes('error: script "fails" exited with code 7'), failed);
-    return [chain, bin, alias, failed].join("\n");
+    // A file on stderr keeps the script in the guest instead of the page handoff; the error still lands in the file.
+    const redirected = requireLines(await command("bun run fails 2> fails.err; echo SCRIPT_STATUS:$?; cat fails.err; rm -f fails.err"), ["before", "SCRIPT_STATUS:7"]);
+    assert.ok(redirected.includes('error: script "fails" exited with code 7'), redirected);
+    return [chain, bin, alias, failed, redirected].join("\n");
   });
 }
 async function runApp(fixture: Fixture) {

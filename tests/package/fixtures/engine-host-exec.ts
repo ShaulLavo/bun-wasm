@@ -4,7 +4,6 @@ import { WorkerProcessClient, type WorkerProcessTransport } from "waffle/adapter
 
 // The package binding and its bootstrap must consume the same installed Waffle peer.
 export { bootstrap } from "waffle/adapter/worker";
-export { createFilesystemConnection } from "waffle/adapter/worker";
 export { controlLoad } from "waffle/adapter/worker";
 export const { ProcessReplaced }: { ProcessReplaced: new (message: string) => Error } =
   await import(new URL("../proc/exec.js", import.meta.resolve("waffle/adapter/worker")).href);

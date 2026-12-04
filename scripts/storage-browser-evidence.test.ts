@@ -3,10 +3,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { StorageLifetime, storageEvidence, storageStep } from "./storage-browser-evidence";
-import { StoragePreservationFailure } from "../sandbox/tests/storage-browser";
-import { reportStorageFailure } from "./storage-failure-report";
-import protocol from "./fixtures/storage-ci/webkit.json";
-import restorationProtocol from "./fixtures/storage-ci/webkit-restoration.json";
 import { discoverChecks } from "./test-checks";
 import { needsJsc, needsRust } from "./ci-changes";
 
@@ -129,37 +125,6 @@ test("report failure cannot replace a product error and cannot pass its hook", a
   await expect(lifetime.run(() => lifetime.step("assertion", () => { throw original; }))).rejects.toBe(original);
   expect(lifetime.failures).toEqual([secondary]);
   expect(() => lifetime.assertClean()).toThrow(AggregateError);
-});
-
-const historicalReports: StoragePreservationFailure["report"][] = [
-  { ...protocol, checkpoint: "vanilla-config-restart" },
-  { ...restorationProtocol, checkpoint: "first-vanilla-restoration" },
-];
-
-for (const phase of ["context.close", "session.cleanup", "progress-report"]) test.each(historicalReports)(`$checkpoint plus ${phase} retains both failures and rejects`, async report => {
-  const path = directory();
-  const original = new StoragePreservationFailure(structuredClone(report), new Error(report.error));
-  const secondary = new Error(`${phase} failure`);
-  const raw: unknown[] = [];
-  const lifetime = new StorageLifetime(event => {
-    raw.push(event);
-    if (phase === "progress-report" && event.kind === "error") throw secondary;
-  });
-  if (phase !== "progress-report") lifetime.own(phase, async () => { throw secondary; });
-  await expect(lifetime.run(body)).rejects.toBe(original);
-  expect(lifetime.failures).toEqual([secondary]);
-  expect(() => lifetime.assertClean()).toThrow(AggregateError);
-  expect(JSON.stringify(raw)).toContain(original.message);
-  if (phase !== "progress-report") expect(JSON.stringify(raw)).toContain(secondary.message);
-  expect(JSON.parse(readFileSync(join(path, "sandbox-storage-webkit-preservation.json"), "utf8"))).toEqual({ browser: "webkit", ...original.report });
-
-  async function body(): Promise<void> {
-    try { await lifetime.step("preservation", () => { throw original; }); }
-    catch (error) {
-      expect(error).toBe(original);
-      await reportStorageFailure("webkit", error, { CI: "true", BUN_WASM_BROWSER_REPORT_DIR: path });
-    }
-  }
 });
 
 test("Bun whole-case timeout retains phases and runs owned hook cleanup once", () => {

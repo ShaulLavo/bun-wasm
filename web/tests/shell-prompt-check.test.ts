@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import type { Runtime } from "waffle";
+import type { SharedFilesystem } from "waffle/adapter/host";
 import { createContext, runInContext } from "node:vm";
-import { MemFS } from "waffle/adapter/worker";
-import { pageEntry } from "./page-entry";
+import { createTestKernelFilesystem } from "../../tests/helpers/kernel-filesystem.ts";
 import { createPrompt, type PromptContext } from "bash-web/prompt";
 import { importPromptRepository, promptRepositoryFixtures, type PromptRepositoryFixture } from "./shell-prompt-fixture";
 import { armPromptReadBarrier, deferredPromptSource, assertActivePromptWrap, assertPreservedDraft, installPromptReadBudget, promptReadBudgetSetup, restorePromptFixture, withPromptFixture, type PromptSnapshot } from "./shell-prompt-check";
@@ -132,8 +132,8 @@ const nonTranscriptCallers = [
   "scripts/app-matrix/next-acceptance-observer-control.ts",
   // Navigation diagnostics and controls read public state, not terminal transcripts.
   "web/tests/playground-navigation.ts", "scripts/navigation-server-browser.test.ts",
-  // Storage and multi-tab checks use lifecycle, public state, and server helpers, never playground.mjs transcripts.
-  "scripts/sandbox-storage-browser.test.ts", "scripts/sandbox-fs-observation-browser.test.ts", "scripts/multitab-browser.test.ts",
+  // Storage and workspace-owner checks use lifecycle, public state, and server helpers, never playground.mjs transcripts.
+  "scripts/sandbox-storage-browser.test.ts", "scripts/workspace-owner-browser.test.ts",
   // Starts the server session only; its scenario module reads the transcript.
   "scripts/typescript-language-server-browser.test.ts",
   // The preview-origin check starts servers and reads preview frames; it uses playground.mjs only to serve the site.
@@ -278,14 +278,19 @@ test("narrow-wrap control rejects historical wraps outside the active prompt", (
   expect(() => assertActivePromptWrap({ ...active, rows: draft, cursorRow: 4 })).not.toThrow();
 });
 
+const kernels: SharedFilesystem[] = [];
+afterEach(async () => { await Promise.all(kernels.splice(0).map(kernel => kernel.dispose())); });
+
+/** The page filesystem calls the prompt provider makes, over a real memory kernel. A plain object, so read barriers can wrap it. */
 function providerFilesystem() {
-  const memory = new MemFS();
+  const kernel = createTestKernelFilesystem();
+  kernels.push(kernel);
   return {
-    async lookup(path: string) { return pageEntry(memory.lookup(path)); },
-    async readFile(path: string) { return memory.readFile(path); },
-    async mkdirp(path: string) { memory.mkdirp(path); },
-    async writeFile(path: string, contents: string | Uint8Array) { memory.writeFile(path, contents); },
-    async remove(path: string) { return memory.remove(path); },
+    lookup: (path: string) => kernel.lookup(path),
+    readFile: (path: string, options?: { maxBytes?: number }) => kernel.readFile(path, options),
+    mkdirp: (path: string) => kernel.mkdirp(path),
+    writeFile: (path: string, contents: string | Uint8Array) => kernel.writeFile(path, contents),
+    remove: (path: string) => kernel.remove(path),
   };
 }
 

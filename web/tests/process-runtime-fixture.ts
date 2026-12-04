@@ -1,11 +1,8 @@
 import { fixtureReservations } from "../../tests/helpers/process-reservations.ts";
 import { createRuntimeNetwork } from "waffle/adapter/net";
 import { BrowserProcessBroker } from "waffle/adapter/host";
-import { MemoryBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import { createFilesystemConnection, FilesystemError } from "waffle/adapter/host";
-import { MemFS } from "waffle/adapter/worker";
-import { connectFilesystemIdentity, createFilesystemIdentity, type FilesystemIdentity } from "waffle/adapter/host";
+import { FilesystemError, type FilesystemIdentity, type SharedFilesystem } from "waffle/adapter/host";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { ExecutableRegistry } from "waffle/adapter/host";
 import { ProcessIdentityAllocator } from "waffle/adapter/host";
 import { ProcessTable } from "waffle/adapter/host";
@@ -21,40 +18,28 @@ import type { ProcessRuntime } from "../../src/process-runtime.js";
  * Genuine reservations come lazily from a test-owned memory Runtime through its public host
  * hook. The last borrower disposes that owner; no persistent storage or browser cache is used.
  */
-export function processRuntimeFixture(overrides: Partial<RuntimeFilesystem>, options: {
+export function processRuntimeFixture(overrides: Partial<RuntimeFilesystem> | SharedFilesystem, options: {
   activate?: () => Promise<typeof import("../../node_modules/waffle/proc/index.ts")>;
   sharedMemory?: ProcessRuntime["sharedMemory"];
 } = {}): ProcessRuntime {
-  const unused = (): never => { throw new Error("Unexpected filesystem operation in process-only fixture"); };
-  let filesystem: RuntimeFilesystem = {
-    vfs: getVfsDescriptor("memory"), state: { status: "ready" }, workspace: undefined, machineId: undefined,
-    ready: async () => {}, resolvePath: unused, stat: unused, bindRoot: unused, watch: unused,
-    ownershipLost: false, createIdentity: () => createFilesystemIdentity(), fork: unused, connect: unused,
-    revoke() {}, reap() {}, async quiesce() {}, drain: unused, flush: unused,
-    lookup: unused, readFile: unused, readText: unused, listFiles: unused, directoryHandle: unused,
-    mkdirp: unused, writeFile: unused, writeFileDurable: unused, remove: unused, move: unused, ...overrides,
+  const markers = markerStore();
+  const base: Partial<RuntimeFilesystem> = {
+    vfs: getVfsDescriptor("memory"), state: { status: "ready" }, machineId: undefined,
+    ready: async () => {}, createIdentity: () => createTestFilesystemIdentity(),
+    revoke() {}, reap() {}, async quiesce() {}, ...markers,
   };
+  const filesystem = new Proxy(base, {
+    get(target, property) {
+      if (property in overrides) {
+        const value: unknown = Reflect.get(overrides, property);
+        return typeof value === "function" ? value.bind(overrides) : value;
+      }
+      if (property in target) return Reflect.get(target, property);
+      return () => { throw new Error(`Unexpected filesystem operation in process-only fixture: ${String(property)}`); };
+    },
+  }) as RuntimeFilesystem;
   let ownedReservations: ReturnType<typeof fixtureReservations> | undefined;
   const identities = new ProcessIdentityAllocator();
-  const files = new MemFS();
-  const markerServices: FilesystemService[] = [];
-  const markerPorts: MessagePort[] = [];
-  filesystem = Object.assign(Object.create(filesystem), {
-    fork() {
-      const backend = new MemoryBackend();
-      backend.execute = (operation, args, bytes) => markerOperation(files, operation, args, bytes);
-      const service = new FilesystemService(backend);
-      markerServices.push(service);
-      const connection = createFilesystemConnection();
-      markerPorts.push(connection.client.port, connection.server.port);
-      service.connect(connection.server);
-      return connection.client;
-    },
-    async lookup(path: string) { const node = files.lookup(path); return node && { path, kind: node.kind }; },
-    async writeFile(path: string, bytes: Uint8Array) { files.writeFile(path, bytes); },
-    async mkdirp(path: string) { files.mkdirp(path); },
-    async resolvePath(path: string) { const node = files.lookup(path); return node && { path, kind: node.kind }; },
-  });
   const registry = new ExecutableRegistry(path => filesystem.resolvePath(path));
   const table = new ProcessTable(identities);
   const adapters = new Map<string, GuestLauncher>();
@@ -158,8 +143,6 @@ export function processRuntimeFixture(overrides: Partial<RuntimeFilesystem>, opt
           else await broker?.dispose();
         } catch (error) { errors.push(error); }
         try { await ownedReservations?.dispose(); } catch (error) { errors.push(error); }
-        for (const service of markerServices) service.dispose();
-        for (const port of markerPorts) port.close();
         const failuresAndErrors = errors.concat(failures);
         if (failuresAndErrors.length === 1) throw failuresAndErrors[0];
         if (failuresAndErrors.length) throw new AggregateError(failuresAndErrors, "Process fixture disposal failed");
@@ -169,23 +152,43 @@ export function processRuntimeFixture(overrides: Partial<RuntimeFilesystem>, opt
   };
 }
 
+/** A filesystem connection for `identity` whose doorbell is `port`. */
 export function fixtureFilesystemConnection(identity: FilesystemIdentity, port: MessagePort) {
-  const { client, server } = connectFilesystemIdentity(identity);
-  client.port.close();
-  server.port.close();
-  return { ...client, port };
+  return { ...identity, port };
 }
 
-function markerOperation(files: MemFS, operation: string, args: unknown[], bytes: Uint8Array): unknown {
-  const path = args[0];
-  if (typeof path !== "string") throw new Error("Missing marker path");
-  switch (operation) {
-    case "mkdirp": return files.mkdirp(path);
-    case "lookup": return files.lookup(path);
-    case "readFile": return files.readFile(path);
-    case "writeFile":
-      if (args[2] === true && files.lookup(path)) throw new FilesystemError(20);
-      return files.writeFile(path, bytes);
-    default: throw new Error(`Unexpected marker operation: ${operation}`);
-  }
+/** The page filesystem calls the Bun installer makes, over in-memory marker files. */
+function markerStore(): Pick<RuntimeFilesystem, "lookup" | "resolvePath" | "readFile" | "writeFile" | "mkdirp" | "remove"> {
+  const files = new Map<string, Uint8Array>();
+  const directories = new Set<string>(["/"]);
+  const kind = (path: string) => {
+    if (files.has(path)) return "file" as const;
+    if (directories.has(path)) return "dir" as const;
+    return undefined;
+  };
+  const parents = (path: string) => {
+    for (let index = path.indexOf("/", 1); index > 0; index = path.indexOf("/", index + 1)) directories.add(path.slice(0, index));
+  };
+  return {
+    async lookup(path) {
+      const found = kind(path);
+      if (found === "dir") return { kind: found, ino: 0, mtime: 0, ctime: 0, children: new Map() };
+      return found && { kind: found, ino: 0, mtime: 0, ctime: 0 };
+    },
+    async resolvePath(path) { const found = kind(path); return found && { path, kind: found }; },
+    async readFile(path) { return files.get(path); },
+    async writeFile(path, content, mode) {
+      const exclusive = mode === "exclusive" || typeof mode === "object" && (mode.mode === "exclusive" || mode.exclusive === true);
+      if (exclusive && kind(path)) throw new FilesystemError(20, `File exists: ${path}`);
+      parents(path);
+      files.set(path, typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content));
+    },
+    async mkdirp(path) { parents(`${path}/`); },
+    async remove(path, condition) {
+      const bytes = files.get(path);
+      if (!bytes) return false;
+      if (condition && (bytes.length !== condition.ifContent.length || bytes.some((byte, index) => byte !== condition.ifContent[index]))) return false;
+      return files.delete(path);
+    },
+  };
 }

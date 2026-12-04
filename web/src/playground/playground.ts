@@ -1,12 +1,12 @@
 import { TypedEventTarget } from "@remix-run/component";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { createRuntime, type FilesystemWatchHandle, type Runtime } from "waffle";
-import { FilesystemClient } from "waffle/adapter/host";
+import { Errno, createRuntime, type FilesystemWatchBatch, type FilesystemWatchHandle, type Runtime } from "waffle";
+import { FilesystemError } from "waffle/adapter/host";
 import { memoryGroupPolicy } from "../host-memory-policy";
 import { playgroundProfile, registerPlaygroundBun, templateProfile, type PlaygroundProfile } from "./program-profile";
 import { ENGINE_BIN } from "../../../src/executable-paths";
-import { BrowserPrograms, ProvisionAbortedError, type ProvisioningStatus } from "../browser-programs";
+import { BrowserPrograms, ProvisionAbortedError, trackProvision, type UncommittedProvision } from "../browser-programs";
 import { ENGINES, type Engine, WasmMissing, createPmLoader, createToolsLoader, engineBuildHint, engineUnavailable, isEngine, loadEngineProgram, loadWasm, mb, registerModuleScope } from "../engine-loader";
 import { installCompileObserver, measurementEnvironment } from "../compile-observer";
 import { HOME, examples } from "../examples";
@@ -19,9 +19,11 @@ import { Previews } from "../preview";
 import { previewHostEnv, resolvePreviewOriginConfig, type PreviewOriginConfig } from "../preview-origin/protocol";
 import { RootPreviews, type FrameWatch } from "../preview-origin/root-previews";
 import { installRuntimeSharedObjects } from "../shared-objects/runtime";
-import { getVfsDescriptor, UNSAVED_CHANGES_LOST, WORKSPACE_TAKEN_OVER } from "../shared-fs";
+import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy } from "../page-mode";
+import { trackUnsettledPromise, withDeadline } from "../settle";
 import type { BrowserSession, SessionState } from "bash-web/session";
-import { START_FRESH_BUSY, startFresh, unreadableWorkspace } from "../start-fresh";
+import { removalSettledText, startFresh, unreadableWorkspace } from "../start-fresh";
+import { browserCatalog, catalogWorkspace, hasErrno } from "../workspace-catalog";
 import { errorText } from "../startup";
 import { commandChunks } from "../startup-cache";
 import { entryAssetUrl } from "../entry-assets";
@@ -31,31 +33,6 @@ import { Editor } from "./editor";
 import { projectTemplate, type ProjectTemplate } from "./project-templates";
 import { demo as findDemo, type Demo } from "./demos";
 import { copy } from "./showcase-copy";
-import {
-  acquireLockHandle,
-  acquireWriterClaim,
-  createWorkerIdentityObserver,
-  fenceDeadWriters,
-  liveWritersLockName,
-  pageAliveLockName,
-  presenceLockName,
-  probeFilesystemReady,
-  raceAbort,
-  trackUnsettledPromise,
-  verifyWorkerLocksReleased,
-  withDeadline,
-  withWriterClaim,
-  type LockHandle,
-  type PeerWorkerIdentity,
-  type WorkerIdentityObserver,
-  type WriterClaimHandle,
-} from "../workspace-claims";
-import {
-  upgradeReactRouterPreviewMount,
-  withExclusiveLiveWriters,
-  withProvisionBinsLock,
-  withProvisionSeedLock,
-} from "../workspace-provision";
 
 type Filesystem = Runtime["filesystem"];
 export type Status = { text: string; kind: "" | "ok" | "error" };
@@ -109,11 +86,11 @@ function shellWord(word: string): string {
 }
 export type Pane = "code" | "preview" | "terminal";
 const encoder = new TextEncoder();
-/** WASI EEXIST, as the filesystem worker reports an exclusive create of an existing path. */
+/** WASI EEXIST, as the page filesystem reports an exclusive create of an existing path. */
 const ERRNO_EXIST = 20;
 
 function isExistsError(error: unknown): boolean {
-  return !!error && typeof error === "object" && "errno" in error && error.errno === ERRNO_EXIST;
+  return error instanceof FilesystemError && error.errno === ERRNO_EXIST;
 }
 /** Why Run became Reload. Startup and ownership failures also lock the workspace controls. */
 export type Failure = "startup" | "ownership" | "shell";
@@ -161,7 +138,11 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   failure?: Failure;
   /** Startup could not open the stored workspace, so Start fresh is offered. */
   unreadable = false;
+  /** Start fresh removed the workspace, and the browser has not finished deleting its storage. */
+  removalPending = false;
   startingFresh = false;
+  /** A stored workspace's catalog id, resolved before the runtime opens it. */
+  private workspaceId?: string;
   /** Startup finished with the workspace still owned by this tab. */
   ready = false;
   private readonly params: URLSearchParams;
@@ -178,7 +159,6 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   private watchController?: AbortController;
   private readonly watchCallbacks = new Set<Promise<void>>();
   private workspaceEpoch = 0;
-  private identityObserver?: WorkerIdentityObserver;
   private shell?: BrowserSession;
   private shellState: SessionState = "starting";
   private previewKey = 0;
@@ -188,16 +168,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   private startupFailed = false;
   private disposed = false;
   private teardownRequested = false;
-  private attachEnabled = false;
-  private runtimeRetiredCleanly = false;
-  private presenceLock: LockHandle | null = null;
-  private pageAliveLock: LockHandle | null = null;
-  private liveWritersLock: LockHandle | null = null;
-  private shellClaimHandle: WriterClaimHandle | null = null;
-  private readonly ownClaimIds = new Set<string>();
   private readonly admittedPageWrites = new Set<Promise<void>>();
-  private readonly uncommittedProvisions = new Set<{ controller: AbortController; settled: Promise<void> }>();
-  private readonly provisioningState = new Map<"base" | "bun", ProvisioningStatus>();
+  private readonly uncommittedProvisions = new Set<UncommittedProvision>();
   private readonly unsettledDisposals = new Set<Promise<void>>();
   private readonly terminalDisposalFailures: unknown[] = [];
   private readonly intentionallyDisposedRuntimes = new WeakSet<Runtime>();
@@ -250,7 +222,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   }
 
   get status(): Status {
-    if (this.fs?.ownershipLost) return { text: `${WORKSPACE_TAKEN_OVER} ${UNSAVED_CHANGES_LOST}`, kind: "error" };
+    if (this.fs?.ownershipLost) return { text: OWNERSHIP_LOST_MESSAGE, kind: "error" };
     return this.message;
   }
 
@@ -270,9 +242,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       this.abandonStartup();
       console.error(error);
       this.unreadable = this.fast && !this.fs?.ownershipLost && unreadableWorkspace(error, this.fs?.state);
-      this.message = this.unreadable
-        ? { text: `This browser's saved copy of the workspace cannot be opened. Start fresh deletes it and opens a new one. ${errorText(error)}`, kind: "error" }
-        : { text: errorText(error), kind: "error" };
+      this.message = { text: this.startupFailureText(error), kind: "error" };
       this.failure = "startup";
       if (!this.unreadable) {
         void this.teardown();
@@ -281,32 +251,55 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     }
   }
 
+  private startupFailureText(error: unknown): string {
+    if (this.unreadable) return `This browser's saved copy of the workspace cannot be opened. Start fresh deletes it and opens a new one. ${errorText(error)}`;
+    if (workspaceBusy(error) || workspaceBusy(this.fs?.state.error)) return WORKSPACE_BUSY_MESSAGE;
+    return errorText(error);
+  }
+
   /** Deletes a workspace that cannot be opened, then reloads into a fresh one. */
   async startFresh(): Promise<void> {
     if (!this.unreadable || this.startingFresh) return;
     this.startingFresh = true;
     this.changed();
-    try {
-      const result = await startFresh(() => this.teardown(), this.workspaceName);
-      if (result !== "busy") { location.reload(); return; }
-      this.setStatus(START_FRESH_BUSY, "error");
-    } catch (error) {
-      this.setStatus(`Start fresh failed. ${errorText(error)}`, "error");
-    }
+    const problem = await startFresh(() => this.teardown(), this.workspaceId);
+    if (problem === undefined) return;
+    if (problem.removal) this.awaitRemoval(problem.removal);
+    this.setStatus(problem.message, "error");
     this.startingFresh = false;
     this.changed();
   }
 
+  /**
+   * The removal finishes once other tabs let go. Reload stays unavailable until then: a page that
+   * opened a fresh workspace first would leave the old storage behind in WebKit.
+   */
+  private awaitRemoval(removal: Promise<void>): void {
+    this.unreadable = false;
+    this.removalPending = true;
+    const settle = (error?: unknown) => {
+      this.removalPending = false;
+      this.setStatus(removalSettledText(error, "Reload"), "error");
+      this.changed();
+    };
+    removal.then(() => settle(), settle);
+  }
+
   private get fast(): boolean {
-    try { return getVfsDescriptor(this.params.get("mode") ?? "fast").mode === "fast"; } catch { return false; }
+    try { return pageMode(this.params) === "fast"; } catch { return false; }
+  }
+
+  /**
+   * The name the runtime opens. A stored workspace lives in Waffle's catalog under its id, so Start
+   * fresh can remove it there. Only this path loads the catalog; a memory-mode page never does.
+   */
+  private async filesystemName(storage: ReturnType<typeof pageStorage>): Promise<string> {
+    if (storage === "memory") return this.workspaceName;
+    return this.workspaceId ??= await catalogWorkspace(this.workspaceName);
   }
 
   private get workspaceName(): string {
     return this.template ? `bun-wasm-workspace-${this.template.id}` : "bun-wasm-workspace";
-  }
-
-  private getIdentity(): PeerWorkerIdentity | null {
-    return this.identityObserver?.getIdentity() ?? null;
   }
 
   private trackUnsettled(promise: Promise<void>): Promise<void> {
@@ -326,36 +319,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     if (this.runtime !== runtime || runtime.disposed || this.disposed || this.teardownRequested) {
       return Promise.reject(new ProvisionAbortedError());
     }
-    const controller = new AbortController();
-    let resolveSettled!: () => void;
-    const settled = new Promise<void>((res) => { resolveSettled = res; });
-    const entry = { controller, settled };
-    this.uncommittedProvisions.add(entry);
-    return (async () => {
-      try {
-        if (this.attachEnabled) {
-          const identity = this.getIdentity();
-          if (!identity) throw new ProvisionAbortedError("Worker identity unavailable for provisioning");
-          return await withProvisionBinsLock(
-            this.workspaceName,
-            runtime.filesystem,
-            this.ownClaimIds,
-            () => withWriterClaim(
-              this.workspaceName,
-              identity,
-              this.ownClaimIds,
-              () => fn(controller.signal),
-              { signal: controller.signal },
-            ),
-            { signal: controller.signal },
-          );
-        }
-        return await fn(controller.signal);
-      } finally {
-        this.uncommittedProvisions.delete(entry);
-        resolveSettled();
-      }
-    })();
+    return trackProvision(this.uncommittedProvisions, fn);
   }
 
   private withPlaygroundPageWrite<T>(fn: (fs: Filesystem) => Promise<T>): Promise<T> {
@@ -368,12 +332,6 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     this.admittedPageWrites.add(tracked);
     return (async () => {
       try {
-        if (this.attachEnabled) {
-          const identity = this.getIdentity();
-          if (!identity) throw new Error("Playground worker identity is not ready");
-          await fenceDeadWriters(this.workspaceName, fs, this.ownClaimIds);
-          return await withWriterClaim(this.workspaceName, identity, this.ownClaimIds, () => fn(fs));
-        }
         return await fn(fs);
       } finally {
         this.admittedPageWrites.delete(tracked);
@@ -600,17 +558,14 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   /** Creates `path` holding `bytes` unless it already exists. The check and create are one filesystem call. */
   private async createIfMissing(path: string, bytes: Uint8Array): Promise<boolean> {
     return this.withPlaygroundPageWrite(async (fs) => {
-      const client = new FilesystemClient(fs.fork());
       try {
-        await client.asyncCall("writeFile", [path, false, true], bytes);
-        await fs.flush(path);
-        return true;
+        await fs.writeFile(path, bytes, "exclusive");
       } catch (error) {
         if (isExistsError(error)) return false;
         throw error;
-      } finally {
-        client.dispose();
       }
+      await fs.flush(path);
+      return true;
     });
   }
 
@@ -698,31 +653,33 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     return work.finally(cleanup);
   }
 
+  /** Keeps open editor buffers in step with writes guests make under ~. */
   private startWorkspaceWatch(fs: Filesystem, editor: Editor): FilesystemWatchHandle {
     const watchEpoch = ++this.workspaceEpoch;
     this.watchController?.abort();
     const watchController = new AbortController();
     this.watchController = watchController;
-    const onWatchError = (error: unknown) => {
-      if (!this.disposed && !fs.ownershipLost) this.report(error);
-    };
-    const watch = fs.watch(HOME, {
+    const current = () => !this.disposed && this.watch === watch && watchEpoch === this.workspaceEpoch;
+    const watch: FilesystemWatchHandle = fs.watch(HOME, {
       recursive: true,
-      onEvents: (events) => {
-        if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
-        const paths = Array.from(new Set(events.map((event) => event.name)));
-        if (paths.length === 0) return;
-        return this.trackWatchCallback(editor.syncPaths(paths, watchController.signal));
+      onBatch: (batch) => {
+        if (!current() || batch.kind === "closed") return;
+        void this.trackWatchCallback(this.syncWatchBatch(editor, batch, watchController.signal)).catch(this.report);
       },
-      onResync: () => {
-        if (this.disposed || this.watch !== watch || watchEpoch !== this.workspaceEpoch) return;
-        return this.trackWatchCallback(editor.syncFromFs(watchController.signal));
+      onError: (error) => {
+        if (!this.disposed && !fs.ownershipLost) this.report(error);
       },
-      onError: onWatchError,
-      onTerminal: onWatchError,
     });
     this.watch = watch;
     return watch;
+  }
+
+  /** A batch naming every changed path syncs those files; an overflow or an unnamed event rereads all. */
+  private syncWatchBatch(editor: Editor, batch: FilesystemWatchBatch, signal: AbortSignal): Promise<void> {
+    const names = batch.events.map((event) => event.name);
+    if (batch.kind === "overflow" || names.includes(null)) return editor.syncFromFs(signal);
+    const paths = Array.from(new Set(names.filter((name): name is string => name !== null)));
+    return paths.length === 0 ? Promise.resolve() : editor.syncPaths(paths, signal);
   }
 
   private async runTeardown(): Promise<void> {
@@ -738,13 +695,12 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     const watch = this.watch;
     this.watch = undefined;
     const pendingWatchWork: Promise<unknown>[] = Array.from(this.watchCallbacks);
-    if (watch) pendingWatchWork.push(watch.dispose().catch(() => {}));
+    if (watch) {
+      watch.close();
+      pendingWatchWork.push(watch.closed);
+    }
     const watchDisposal = pendingWatchWork.length > 0 ? Promise.allSettled(pendingWatchWork) : undefined;
     for (const prov of this.uncommittedProvisions) prov.controller.abort();
-
-    const initialFs = this.fs ?? null;
-    const initialWorkerIdentity = this.identityObserver?.getPartialWorkerIdentity() ?? null;
-    const failedBeforeStartup = !this.ready && initialFs?.state.status === "failed";
 
     if (this.previews instanceof HostedPreviews) {
       this.previews.revoke();
@@ -753,194 +709,95 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     }
 
     if (watchDisposal) await withDeadline(watchDisposal, deadline);
-    const retireOk = await this.retireRuntimeForTeardown(deadline);
-    await this.finalizeTeardown(retireOk, initialFs, initialWorkerIdentity, failedBeforeStartup);
+    const retired = await this.retireRuntimeForTeardown(deadline);
+    if (!retired) this.continueTeardown();
   }
 
-  private async retireRuntimeForTeardown(deadline: number): Promise<"ok" | "pending-settlement" | "failed"> {
-    if (!this.attachEnabled && this.admittedPageWrites.size === 0 && this.uncommittedProvisions.size === 0 && this.sharedObjects) {
+  /**
+   * Closes the runtime once admitted page writes and provisioning settle. False means something
+   * was still pending at the deadline; continueTeardown() finishes the job when it settles.
+   */
+  private async retireRuntimeForTeardown(deadline: number): Promise<boolean> {
+    if (this.admittedPageWrites.size === 0 && this.uncommittedProvisions.size === 0 && this.sharedObjects) {
       const syncShared = this.sharedObjects;
       this.sharedObjects = undefined;
       try { syncShared.close(); } catch (err) { this.terminalDisposalFailures.push(err); }
     }
-    const pendingWrites = Promise.allSettled(Array.from(this.admittedPageWrites));
-    const writesRes = await withDeadline(pendingWrites, deadline);
-    if (writesRes.timedOut) return "pending-settlement";
+    const writesRes = await withDeadline(Promise.allSettled(Array.from(this.admittedPageWrites)), deadline);
+    if (writesRes.timedOut) return false;
+    const provsRes = await withDeadline(Promise.allSettled(Array.from(this.uncommittedProvisions, (p) => p.settled)), deadline);
+    if (provsRes.timedOut) return false;
 
-    const pendingProvs = Promise.allSettled(Array.from(this.uncommittedProvisions, (p) => p.settled));
-    const provsRes = await withDeadline(pendingProvs, deadline);
-    if (provsRes.timedOut) return "pending-settlement";
-
-    const runtime = this.runtime;
-    const sharedObjects = this.sharedObjects;
-    const browserPrograms = this.browserPrograms;
-    const shell = this.shell;
-    const bunReg = this.bunRegistration;
-
+    const { runtime, sharedObjects, browserPrograms, shell, bunRegistration } = this;
     this.runtime = undefined;
     this.sharedObjects = undefined;
     this.browserPrograms = undefined;
     this.shell = undefined;
     this.bunRegistration = undefined;
-    this.identityObserver?.dispose();
 
-    const runCleanup = (fn: () => Promise<unknown> | void): Promise<void> => {
-      try { return Promise.resolve(fn()).then(() => {}); } catch (err) { return Promise.reject(err); }
-    };
+    if (runtime) this.intentionallyDisposedRuntimes.add(runtime);
+    const bundle = this.trackUnsettled(disposeAll([
+      () => shell?.dispose(),
+      () => bunRegistration?.dispose(),
+      () => sharedObjects?.close(),
+      () => runtime?.dispose(),
+      () => browserPrograms?.dispose(),
+    ], "Playground runtime disposal failed"));
+    const dispRes = await withDeadline(bundle, deadline);
+    if (dispRes.timedOut) return false;
+    if (dispRes.rejected) return true;
 
-    if (runtime || sharedObjects || browserPrograms || shell || bunReg) {
-      if (runtime) this.intentionallyDisposedRuntimes.add(runtime);
-      this.runtimeRetiredCleanly = false;
-      const bundle = this.trackUnsettled(
-        Promise.allSettled([
-          runCleanup(() => shell?.dispose()),
-          runCleanup(() => bunReg?.dispose()),
-          runCleanup(() => sharedObjects?.close()),
-          runCleanup(() => runtime?.dispose()),
-          runCleanup(() => browserPrograms?.dispose()),
-        ]).then((results) => {
-          const errs = results
-            .filter((r): r is PromiseRejectedResult => r.status === "rejected")
-            .map((r) => r.reason);
-          if (errs.length > 0) {
-            throw errs.length === 1 ? errs[0] : new AggregateError(errs, "Playground runtime disposal failed");
-          }
-          if (this.terminalDisposalFailures.length === 0) {
-            this.runtimeRetiredCleanly = true;
-          }
-        }),
-      );
-      const dispRes = await withDeadline(bundle, deadline);
-      if (dispRes.timedOut) return "pending-settlement";
-      if (dispRes.rejected) return "failed";
-    } else if (this.unsettledDisposals.size === 0 && this.terminalDisposalFailures.length === 0) {
-      this.runtimeRetiredCleanly = true;
-    }
-
-    if (
-      this.previews instanceof HostedPreviews &&
-      !this.previews.hasActiveConsumer() &&
-      this.unsettledDisposals.size === 0 &&
-      this.terminalDisposalFailures.length === 0
-    ) {
+    if (this.previews instanceof HostedPreviews && !this.previews.hasActiveConsumer() && this.unsettledDisposals.size === 0) {
       const prevRes = await withDeadline(this.trackUnsettled(this.previews.dispose()), deadline);
-      if (prevRes.timedOut) return "pending-settlement";
-      if (prevRes.rejected) return "failed";
+      if (prevRes.timedOut) return false;
     }
-
-    if (this.unsettledDisposals.size > 0) {
-      const remRes = await withDeadline(Promise.allSettled(Array.from(this.unsettledDisposals)), deadline);
-      if (remRes.timedOut) return "pending-settlement";
-    }
-
-    const anyRollbackFailed = Array.from(this.provisioningState.values()).some((s) => s === "rollback-failed" || s === "pending");
-    return this.runtimeRetiredCleanly && this.terminalDisposalFailures.length === 0 && !anyRollbackFailed ? "ok" : "failed";
+    if (this.unsettledDisposals.size === 0) return true;
+    const remRes = await withDeadline(Promise.allSettled(Array.from(this.unsettledDisposals)), deadline);
+    return !remRes.timedOut;
   }
 
-  private async finalizeTeardown(
-    retireOutcome: "ok" | "pending-settlement" | "failed",
-    initialFs: Filesystem | null,
-    initialWorkerIdentity: { workerClientId: string | null; peerAliveLock: string | null } | null,
-    failedBeforeStartup: boolean,
-  ): Promise<void> {
-    if (retireOutcome === "pending-settlement" || this.unsettledDisposals.size > 0) {
-      const pending: Promise<unknown>[] = [
-        ...Array.from(this.admittedPageWrites),
-        ...Array.from(this.uncommittedProvisions, (p) => p.settled),
-        ...Array.from(this.unsettledDisposals),
-      ];
-      this.teardownContinuation ??= Promise.allSettled(pending).then(async () => {
-        this.teardownContinuation = null;
-        const nextOutcome = await this.retireRuntimeForTeardown(performance.now() + STOP_WAIT_MS);
-        await this.finalizeTeardown(nextOutcome, initialFs, initialWorkerIdentity, failedBeforeStartup);
-      });
-      return;
-    }
-
-    if (!this.attachEnabled) return;
-
-    const anyRollbackFailed = Array.from(this.provisioningState.values()).some((s) => s === "rollback-failed" || s === "pending");
-    const releaseAllLocks = async () => {
-      const claim = this.shellClaimHandle;
-      this.shellClaimHandle = null;
-      await claim?.release(performance.now() + 1_000).catch(() => {});
-      this.liveWritersLock?.release();
-      this.liveWritersLock = null;
-      this.presenceLock?.release();
-      this.presenceLock = null;
-      this.pageAliveLock?.release();
-      this.pageAliveLock = null;
-    };
-
-    // Case A: clean positive retirement.
-    if (retireOutcome === "ok" && this.terminalDisposalFailures.length === 0 && !anyRollbackFailed) {
-      await releaseAllLocks();
-      return;
-    }
-
-    // Case B: failed before startup with verified zero worker locks held.
-    if (
-      failedBeforeStartup &&
-      !anyRollbackFailed &&
-      (initialFs?.state.status === "disposed" || initialFs?.state.status === "failed") &&
-      (await verifyWorkerLocksReleased(initialWorkerIdentity))
-    ) {
-      await releaseAllLocks();
-      return;
-    }
-    // Case C: retain all locks until page destruction.
+  /** Retires the runtime again after the work that outlived the teardown deadline settles. */
+  private continueTeardown(): void {
+    const pending: Promise<unknown>[] = Array.from(this.admittedPageWrites).concat(
+      Array.from(this.uncommittedProvisions, (p) => p.settled),
+      Array.from(this.unsettledDisposals),
+    );
+    this.teardownContinuation ??= Promise.allSettled(pending).then(async () => {
+      this.teardownContinuation = null;
+      const retired = await this.retireRuntimeForTeardown(performance.now() + STOP_WAIT_MS);
+      if (!retired) this.continueTeardown();
+    });
   }
 
-  private async boot(): Promise<void> {
-    installCompileObserver();
-    const engineEnv = {
-      ...(this.engine === "spidermonkey" ? { BUN_WASM_SPIDERMONKEY_TIER: "interp" } : {}),
-      ...measurementEnvironment(this.params),
-    };
-    const mode = getVfsDescriptor(this.params.get("mode") ?? "fast").mode;
-    const hasWebLocks = typeof navigator !== "undefined" && Boolean(navigator.locks);
-    const hasBroadcastChannel = typeof BroadcastChannel === "function";
-    this.attachEnabled = mode === "fast" && hasWebLocks && hasBroadcastChannel;
+  /**
+   * Opens the runtime over the page's workspace. Another tab can remove the workspace between this
+   * tab's catalog lookup and its open; the open then fails ENOENT, and the lookup runs once more,
+   * which creates a new workspace.
+   */
+  private async openWorkspaceRuntime(storage: ReturnType<typeof pageStorage>, bootSignal: AbortSignal): Promise<Runtime> {
+    const runtime = this.createWorkspaceRuntime(storage, await this.filesystemName(storage), bootSignal);
+    if (!await workspaceRemoved(runtime)) return runtime;
+    this.workspaceId = undefined;
+    await this.disposeRuntime(runtime);
+    const next = this.createWorkspaceRuntime(storage, await this.filesystemName(storage), bootSignal);
+    await next.filesystem.mkdirp("/tmp");
+    return next;
+  }
 
-    const bootController = new AbortController();
-    this.bootAbortController = bootController;
-    const bootSignal = bootController.signal;
-
-    if (typeof addEventListener === "function") {
-      addEventListener("pagehide", this.pagehideHandler);
-    }
-
-    if (this.attachEnabled) {
-      this.presenceLock = await acquireLockHandle(presenceLockName(this.workspaceName), { mode: "shared", signal: bootSignal });
-      this.pageAliveLock = await acquireLockHandle(pageAliveLockName(this.workspaceName, this.tabId), { mode: "exclusive", signal: bootSignal });
-    }
-
-    const workerInstanceId = crypto.randomUUID();
-    const pageAlive = pageAliveLockName(this.workspaceName, this.tabId);
-    let observer: WorkerIdentityObserver | undefined;
+  /** Creates the runtime, its shared objects and programs, and publishes them on the page. */
+  private createWorkspaceRuntime(storage: ReturnType<typeof pageStorage>, name: string, bootSignal: AbortSignal): Runtime {
     let runtime: Runtime | undefined;
     let sharedObjects: ReturnType<typeof installRuntimeSharedObjects> | undefined;
     let browserPrograms: BrowserPrograms | undefined;
-
     try {
-      if (this.attachEnabled) {
-        observer = createWorkerIdentityObserver(workerInstanceId, this.tabId, pageAlive);
-      }
-      const baseWorkerUrl = entryAssetUrl("./fs-worker.js");
-      const fsWorkerUrl = this.attachEnabled
-        ? new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`)
-        : baseWorkerUrl;
-
-      const filesystem = mode === "memory"
-        ? { mode: "memory" as const, name: this.workspaceName }
-        : {
-          mode,
-          name: this.workspaceName,
-          ...(this.attachEnabled ? { whenBusy: "attach" as const } : {}),
-        };
       runtime = createRuntime({
-        filesystem,
-        workers: { fs: fsWorkerUrl },
+        filesystem: {
+          storage,
+          name,
+          onBusy: "error",
+          workspaceOwnership: { reloadGraceMs: RELOAD_GRACE_MS, signal: bootSignal },
+        },
+        workers: { fs: entryAssetUrl("./fs-worker.js") },
         memoryGroups: memoryGroupPolicy(this.engine, navigator.userAgent),
       });
       sharedObjects = installRuntimeSharedObjects(runtime);
@@ -952,56 +809,70 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
           shell: new URL("./programs/shell-engine.wasm", globalThis.location?.href ?? import.meta.url),
           shellWorker: entryAssetUrl("./shell-worker.js"),
         },
-        {
-          runTransaction: (fn) => this.admitProvision(createdRuntime, fn),
-          onStateChange: (state) => { this.provisioningState.set("base", state); },
-        },
+        { runTransaction: (fn) => this.admitProvision(createdRuntime, fn) },
       );
     } catch (error) {
-      try { observer?.dispose(); } catch {}
-      if (!runtime && !sharedObjects && !browserPrograms) {
-        if (this.unsettledDisposals.size === 0 && this.terminalDisposalFailures.length === 0) {
-          this.runtimeRetiredCleanly = true;
-        }
-      } else {
-        if (runtime) this.intentionallyDisposedRuntimes.add(runtime);
-        this.runtimeRetiredCleanly = false;
-        const r = runtime;
-        const s = sharedObjects;
-        const b = browserPrograms;
-        const runCleanup = (fn: () => Promise<unknown> | void): Promise<void> => {
-          try { return Promise.resolve(fn()).then(() => {}); } catch (e) { return Promise.reject(e); }
-        };
-        const partialCleanup = Promise.allSettled([
-          runCleanup(() => s?.close()),
-          runCleanup(() => r?.dispose()),
-          runCleanup(() => b?.dispose()),
-        ]).then((results) => {
-          const errs = results
-            .filter((res): res is PromiseRejectedResult => res.status === "rejected")
-            .map((res) => res.reason);
-          if (errs.length > 0) {
-            throw errs.length === 1 ? errs[0] : new AggregateError(errs, "Partial playground runtime cleanup failed");
-          }
-          if (!this.runtime && this.terminalDisposalFailures.length === 0) {
-            this.runtimeRetiredCleanly = true;
-          }
-        });
-        this.trackUnsettled(partialCleanup);
-      }
+      if (runtime) this.intentionallyDisposedRuntimes.add(runtime);
+      const r = runtime;
+      const s = sharedObjects;
+      const b = browserPrograms;
+      void this.trackUnsettled(disposeAll([
+        () => s?.close(),
+        () => r?.dispose(),
+        () => b?.dispose(),
+      ], "Partial playground runtime cleanup failed"));
       throw error;
     }
 
-    this.identityObserver = observer;
     this.runtime = runtime;
     this.sharedObjects = sharedObjects;
     this.browserPrograms = browserPrograms;
+    return runtime;
+  }
+
+  /** Disposes a runtime this page created and no longer uses, without tearing the page down. */
+  private async disposeRuntime(runtime: Runtime): Promise<void> {
+    const { sharedObjects, browserPrograms } = this;
+    this.runtime = undefined;
+    this.sharedObjects = undefined;
+    this.browserPrograms = undefined;
+    this.intentionallyDisposedRuntimes.add(runtime);
+    await this.trackUnsettled(disposeAll([
+      () => sharedObjects?.close(),
+      () => runtime.dispose(),
+      () => browserPrograms?.dispose(),
+    ], "Removed workspace runtime cleanup failed"));
+  }
+
+  private async boot(): Promise<void> {
+    installCompileObserver();
+    const engineEnv = {
+      ...(this.engine === "spidermonkey" ? { BUN_WASM_SPIDERMONKEY_TIER: "interp" } : {}),
+      ...measurementEnvironment(this.params),
+    };
+    const storage = pageStorage(pageMode(this.params));
+
+    const bootController = new AbortController();
+    this.bootAbortController = bootController;
+    const bootSignal = bootController.signal;
+
+    if (typeof addEventListener === "function") {
+      addEventListener("pagehide", this.pagehideHandler);
+    }
+
+    // The engine and shell downloads start first, so they overlap the workspace lookup and open.
+    const wasmReady = this.loadEngine().then(value => { stage("engine-ready"); return value; });
+    const sessionModule = import("bash-web/session");
+    const promptModule = this.params.get("prompt") === "off" ? Promise.resolve(undefined) : import("bash-web/prompt");
+    for (const pending of [sessionModule, promptModule]) pending.catch(() => {});
+
+    const runtime = await this.openWorkspaceRuntime(storage, bootSignal);
+    const { browserPrograms, sharedObjects } = this;
+    if (!browserPrograms) throw new Error("Playground runtime is unavailable");
     const fs = this.fs = runtime.filesystem;
 
     fs.onStateChange = (state) => {
-      if (state.status === "waiting") {
-        this.setStatus("Waiting for this workspace to close in another tab. It will open here automatically.");
-      } else if (state.status === "disposed" && !this.intentionallyDisposedRuntimes.has(runtime!)) {
+      if (state.status === "disposed" && !this.intentionallyDisposedRuntimes.has(runtime)) {
         void this.teardown();
       }
     };
@@ -1027,67 +898,13 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       this.changed();
     };
 
-    const wasmReady = this.loadEngine().then(value => { stage("engine-ready"); return value; });
-    const sessionModule = import("bash-web/session");
-    const promptModule = this.params.get("prompt") === "off" ? Promise.resolve(undefined) : import("bash-web/prompt");
-    for (const pending of [sessionModule, promptModule]) pending.catch(() => {});
-
-    if (this.attachEnabled && observer) {
-      await Promise.all([
-        raceAbort(observer.identityReady, bootSignal),
-        probeFilesystemReady(fs, bootSignal),
-      ]);
-      const identity = observer.getIdentity()!;
-      await withProvisionSeedLock(
-        this.workspaceName,
-        fs,
-        this.ownClaimIds,
-        async () => {
-          await withWriterClaim(this.workspaceName, identity, this.ownClaimIds, () => fs.mkdirp("/tmp"), { signal: bootSignal });
-          stage("filesystem-open");
-          await withExclusiveLiveWriters(
-            this.workspaceName,
-            fs,
-            this.ownClaimIds,
-            async () => {
-              await withWriterClaim(
-                this.workspaceName,
-                identity,
-                this.ownClaimIds,
-                async () => {
-                  // No guest runs in any tab while live writers are excluded.
-                  await clearEarlyStaging(fs);
-                  if (this.template) {
-                    const { loadTemplate } = await import("../../../sandbox/src/template");
-                    await loadTemplate(fs, HOME, this.template.file, false, { signal: bootSignal });
-                  } else {
-                    await seedExamples(fs);
-                  }
-                  await upgradeReactRouterPreviewMount(fs, HOME);
-                },
-                { signal: bootSignal },
-              );
-            },
-            { signal: bootSignal },
-          );
-        },
-        { signal: bootSignal },
-      );
-      this.liveWritersLock = await acquireLockHandle(liveWritersLockName(this.workspaceName), {
-        mode: "shared",
-        signal: bootSignal,
-      });
+    await clearEarlyStaging(fs);
+    stage("filesystem-open");
+    if (this.template) {
+      const { loadTemplate } = await import("../../../sandbox/src/template");
+      await loadTemplate(fs, HOME, this.template.file, false, { signal: bootSignal });
     } else {
-      await fs.mkdirp("/tmp");
-      await clearEarlyStaging(fs);
-      stage("filesystem-open");
-      if (this.template) {
-        const { loadTemplate } = await import("../../../sandbox/src/template");
-        await loadTemplate(fs, HOME, this.template.file, false, { signal: bootSignal });
-      } else {
-        await seedExamples(fs);
-      }
-      await upgradeReactRouterPreviewMount(fs, HOME);
+      await seedExamples(fs);
     }
 
     const moduleScope = registerModuleScope().then(value => { stage("module-scope-ready"); return value; });
@@ -1095,7 +912,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     programsReady.catch(() => {});
     stage("workspace-ready");
 
-    const previews = this.previews = this.createPreviews(`pg-${this.tabId}`, () => runtime!);
+    const previews = this.previews = this.createPreviews(`pg-${this.tabId}`, () => runtime);
 
     const term = this.term = createTerminal();
     term.loadAddon(this.fit);
@@ -1171,10 +988,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     await this.terminalOpen;
     await editor.open(this.template ? `${HOME}/${this.template.editorFile}` : editor.path);
 
-    if (this.attachEnabled) {
-      const watch = this.startWorkspaceWatch(fs, editor);
-      await raceAbort(watch.ready, bootSignal);
-    }
+    this.startWorkspaceWatch(fs, editor);
 
     this.printWelcomeBanner(term, fs);
 
@@ -1189,7 +1003,6 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     const shellReady = this.startShellSession({
       runtime,
       term,
-      bootSignal,
       programsReady,
       sessionModule,
       promptModule,
@@ -1227,7 +1040,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       try { shell.input(data); } catch (error) { this.report(error); }
     });
 
-    Object.assign(globalThis, { playground: { runtime, fs, shell, term, editor, previews, sharedObjects, engine, profile: registration.profile, dispose: () => this.teardown() } });
+    // `workspaces` is Waffle's catalog, where tests find the workspace behind the page.
+    Object.assign(globalThis, { playground: { runtime, fs, shell, term, editor, previews, sharedObjects, engine, profile: registration.profile, workspaces: browserCatalog, dispose: () => this.teardown() } });
     this.abandonHooks.clear();
     this.ready = !fs.ownershipLost && !this.disposed;
     const seconds = (performance.now() / 1000).toFixed(1);
@@ -1264,7 +1078,6 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   private async startShellSession(params: {
     runtime: Runtime;
     term: Terminal;
-    bootSignal: AbortSignal;
     programsReady: Promise<{ path: string }>;
     sessionModule: Promise<typeof import("bash-web/session")>;
     promptModule: Promise<typeof import("bash-web/prompt") | undefined>;
@@ -1272,17 +1085,12 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     shellState: (state: SessionState, detail?: string) => void;
     onStarted: (shell: BrowserSession) => void;
   }): Promise<BrowserSession> {
-    const { runtime, term, bootSignal, programsReady, sessionModule, promptModule, engineEnv, shellState, onStarted } = params;
+    const { runtime, term, programsReady, sessionModule, promptModule, engineEnv, shellState, onStarted } = params;
     const [programs, { BrowserSession }, prompts] = await Promise.all([
       programsReady,
       sessionModule,
       promptModule,
     ]);
-    if (this.attachEnabled) {
-      const identity = this.getIdentity();
-      if (!identity) throw new Error("Worker identity missing before shell start");
-      this.shellClaimHandle = await acquireWriterClaim(this.workspaceName, identity, this.ownClaimIds, { signal: bootSignal });
-    }
     const prompt = prompts?.createPrompt({
       filesystem: runtime.filesystem,
       versions: HOST_VERSIONS,
@@ -1308,7 +1116,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     return shell;
   }
 
-  /** Registers Bun once its engine and module scope are ready, with flush & rollback inside the admitted bins lock. */
+  /** Registers Bun once its engine and module scope are ready; it flushes before committing and rolls back on failure. */
   private async registerBun(runtime: Runtime, network: BunNetworkOptions, moduleScope: Promise<boolean>, wasmReady: ReturnType<Playground["loadEngine"]>) {
     const [scoped, wasm] = await Promise.all([moduleScope, wasmReady]);
     if (wasm instanceof Error) throw wasm;
@@ -1335,7 +1143,6 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       abandoned: () => this.abandoned,
       onAbandon: (cleanup) => this.onAbandon(cleanup),
       runTransaction: (fn) => this.admitProvision(runtime, fn),
-      onStateChange: (state) => { this.provisioningState.set("bun", state); },
     });
     this.onAbandon(() => registration.dispose());
     stage("bun-registered");
@@ -1458,6 +1265,28 @@ export function wrapWords(text: string, width: number): string[] {
 /** Text width without SGR colour sequences (ESC [ ... m). */
 export function visibleLength(text: string): number {
   return text.split("\x1b[").reduce((length, part, index) => length + (index === 0 ? part : part.replace(/^[0-9;]*m/, "")).length, 0);
+}
+
+/** Runs every cleanup, then rejects with whatever failed. */
+/**
+ * Whether the runtime's workspace was removed before it opened: its first operation fails ENOENT,
+ * which a page-side mkdirp cannot cause itself. Every other failure propagates.
+ */
+async function workspaceRemoved(runtime: Runtime): Promise<boolean> {
+  try {
+    await runtime.filesystem.mkdirp("/tmp");
+    return false;
+  } catch (error) {
+    if (hasErrno(error, Errno.ENOENT) || hasErrno(runtime.filesystem.state.error, Errno.ENOENT)) return true;
+    throw error;
+  }
+}
+
+async function disposeAll(cleanups: ReadonlyArray<() => unknown>, message: string): Promise<void> {
+  const results = await Promise.allSettled(cleanups.map(async (cleanup) => { await cleanup(); }));
+  const errors = results.filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => r.reason);
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, message);
 }
 
 function warmFirstCommand(): void {

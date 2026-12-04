@@ -83,7 +83,7 @@ async function prepare(surviving: boolean, cleanup: Cleanup) {
   let sourceSections: SharedArrayBuffer | undefined;
   let sectionActive = false;
   let adapterStopped = false;
-  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) },
+  const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) },
     memoryGroups: BUN_MEMORY_GROUP_POLICY,
     processHost: options => new BrowserProcessBroker({ ...options, filesystem: { ...options.filesystem,
       async quiesce(identity) {

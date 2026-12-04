@@ -9,8 +9,8 @@
         "@types/bun": "^1.4.5",
         "@types/node": "26.6.5",
         "@waffle-os/base": "0.0.25",
-        "@waffle-os/relay": "0.0.168",
-        "@waffle-os/runtime": "0.0.168",
+        "@waffle-os/relay": "0.0.174",
+        "@waffle-os/runtime": "0.0.174",
         "esbuild": "0.28.2",
         "jscpd": "5.4.1",
         "knip": "6.41.0",
@@ -21,12 +21,12 @@
         "typescript-api": "npm:typescript@6.0.2",
         "unknot": "0.1.2",
         "vite": "8.3.4",
-        "waffle": "npm:@waffle-os/runtime@0.0.168",
+        "waffle": "npm:@waffle-os/runtime@0.0.174",
         "wrangler": "4.151.0",
       },
       "peerDependencies": {
         "@waffle-os/base": "0.0.25",
-        "@waffle-os/relay": "0.0.168",
+        "@waffle-os/relay": "0.0.174",
         "waffle": "*",
       },
       "optionalPeers": [
@@ -439,11 +439,11 @@
 
     "@waffle-os/grep": ["@waffle-os/grep@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-rnQuTZ1c0/VE54ATjqUwRRuz6HDAqIdE5KLe0t1JIXNxQ9X8QB76aR/LxNczOr91t2jDxlGg8qYbeNix9ygsWw=="],
 
-    "@waffle-os/relay": ["@waffle-os/relay@0.0.168", "", { "dependencies": { "ws": "8.22.1" }, "peerDependencies": { "@fails-components/webtransport": "1.6.11", "@fails-components/webtransport-transport-http3-quiche": "1.6.11", "@waffle-os/runtime": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche"], "bin": { "waffle-relay": "dist/cli.js" } }, "sha512-oKoGVbtojtVGThHYcYUnQgEmvBpFSjZy1oDd29dIb2vPnjFh7njWaRXpxT1FaTpnWkERZxdua74llWEdBBaJPw=="],
+    "@waffle-os/relay": ["@waffle-os/relay@0.0.174", "", { "dependencies": { "ws": "8.22.1" }, "peerDependencies": { "@fails-components/webtransport": "1.6.11", "@fails-components/webtransport-transport-http3-quiche": "1.6.11", "@waffle-os/runtime": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche"], "bin": { "waffle-relay": "dist/cli.js" } }, "sha512-ocq+tcoZvhAoZLz1U4Js6iePN3iMFVuc747iZy6HHfTVVVQVPVtycmVZRiFRCuYaNTAwSnID82KWXYPcFCPIiw=="],
 
     "@waffle-os/ripgrep": ["@waffle-os/ripgrep@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-5tdWKrMM+YKf6BRuYJLwduCRodT5G1TYXwfEBGucHQUvwavXUzgffbaVBxU0T/jrskCt0kkUxgDy9RG+S39buA=="],
 
-    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.168", "", {}, "sha512-57zuO4JD6Dp+eygvjbhwuBW9q5eutfBjLQxUtmR/emyskcWhdHHxqQiLEGA3BChMxz5dpuFRF6nvbFsACML+0g=="],
+    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.174", "", { "peerDependencies": { "playwright": "^1.64.1" }, "optionalPeers": ["playwright"] }, "sha512-s1hGsIxIxfg9vDyuoBpvvA5e7Pgmj39vqgRx3w25zfmUQvHIna9Eir1w5rNvBoDi5S2AC94aDodnYlmfWYKS0g=="],
 
     "@waffle-os/sed": ["@waffle-os/sed@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-i6Hyu0KC1/mHR50RN947yTsMoA3KftucXPT804GklrmSjzsxhNycdgi9KDU5dF9c0Q1KDhgINflOP4H3wINHsg=="],
 
@@ -587,7 +587,7 @@
 
     "vite": ["vite@8.3.4", "", { "dependencies": { "lightningcss": "^1.33.0", "picomatch": "^4.0.7", "postcss": "^8.5.29", "rolldown": "~1.2.12", "tinyglobby": "^0.2.17" }, "optionalDependencies": { "fsevents": "~2.3.3" }, "peerDependencies": { "@types/node": "^20.19.0 || >=22.12.0", "@vitejs/devtools": "^0.7.1", "esbuild": "^0.27.0 || ^0.28.0", "jiti": ">=1.21.0", "less": "^4.0.0", "sass": "^1.70.0", "sass-embedded": "^1.70.0", "stylus": ">=0.54.8", "sugarss": "^5.0.0", "terser": "^5.16.0", "tsx": "^4.8.1", "yaml": "^2.4.2" }, "optionalPeers": ["@types/node", "@vitejs/devtools", "esbuild", "jiti", "less", "sass", "sass-embedded", "stylus", "sugarss", "terser", "tsx", "yaml"], "bin": { "vite": "bin/vite.js" } }, "sha512-IftLE8phJhdNRIGNEV4JCCvfNScoZQVfcXaN8TQropWGJtOHcu+iAB9pHcuGvmEb/kddw0LBe/jS8ztdC6xdiQ=="],
 
-    "waffle": ["@waffle-os/runtime@0.0.168", "", {}, "sha512-57zuO4JD6Dp+eygvjbhwuBW9q5eutfBjLQxUtmR/emyskcWhdHHxqQiLEGA3BChMxz5dpuFRF6nvbFsACML+0g=="],
+    "waffle": ["@waffle-os/runtime@0.0.174", "", { "peerDependencies": { "playwright": "^1.64.1" }, "optionalPeers": ["playwright"] }, "sha512-s1hGsIxIxfg9vDyuoBpvvA5e7Pgmj39vqgRx3w25zfmUQvHIna9Eir1w5rNvBoDi5S2AC94aDodnYlmfWYKS0g=="],
 
     "walk-up-path": ["walk-up-path@4.0.0", "", {}, "sha512-3hu+tD8YzSLGuFYtPRb48vdhKMi0KQV5sn+uWr8+7dMEq/2G/dtLrdDinkLjqq5TIbIBjYJ4Ax/n3YiaW7QM8A=="],
 

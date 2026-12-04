@@ -17,7 +17,7 @@ const gate = new Int32Array(new SharedArrayBuffer(8));
 const scratch = await mkdtemp(join(tmpdir(), "bun-wasm-entry-observation-"));
 let worker: Worker | undefined;
 let stopWorker = () => Promise.resolve();
-const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("../../src/fs-worker.ts", import.meta.url) } });
+const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL("../../src/fs-worker.ts", import.meta.url) } });
 const filesystem = runtime.filesystem.fork();
 try {
   // The bootstrap module behind the worker entry; worker-signals.test.ts covers the entry itself.

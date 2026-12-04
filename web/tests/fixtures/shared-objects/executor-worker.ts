@@ -1,6 +1,6 @@
 import { workerControlFixture } from "../../worker-control-fixture.ts";
 import { bootstrap } from "waffle/adapter/worker";
-import { createFilesystemConnection } from "waffle/adapter/worker";
+import { createTestFilesystemConnection as createFilesystemConnection } from "../../../../tests/helpers/filesystem-identity.ts";
 import { createWorkerProcessTransport } from "waffle/adapter/host";
 import { createBunExecutor, type RunRequest, type WorkerMessage } from "../../../src/bun-executor.ts";
 import { guest } from "../../../../scripts/fixtures/shared-objects/executor-guest.ts";

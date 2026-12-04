@@ -35,7 +35,7 @@ globalThis.Worker = class extends NativeWorker {
   override terminate() { super.terminate(); workers.delete(this); }
 };
 const runtime = createRuntime({
-  filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) },
+  filesystem: { storage: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) },
   onProcessAdmission: event => workerJobs.admission(event, supervisor?.get(event.pid)),
 });
 let tailAvailable = false;

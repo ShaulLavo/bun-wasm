@@ -1,4 +1,5 @@
 import { fixtureModule } from "./process-module-fixture.ts";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { prepareProgram } from "../../src/assets.ts";
 import { quickjsPair } from "../../tests/package/quickjs-plan-fixture.ts";
 import { initializationPair } from "../../tests/package/engine-initialization-fixture.ts";
@@ -13,14 +14,13 @@ import { ENGINES, type Engine } from "../src/engine-loader";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { ENGINE_BIN } from "../../src/executable-paths.js";
 import { PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.ts";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
 import { claimOutcome, readOutcome } from "waffle/adapter/host";
 import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
 import { WorkerProcessClient } from "waffle/adapter/worker";
 import { workerProcessState } from "waffle/adapter/host";
 import { DescriptorTable } from "waffle/adapter/worker";
-import { createFilesystemIdentity } from "waffle/adapter/host";
 import { installRuntimeSharedObjects } from "../src/shared-objects/runtime";
 import { createSharedObjects } from "../src/shared-objects/service";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
@@ -75,7 +75,7 @@ function isolatedRoot(isolated = true, engine: Engine = "browser", options: Para
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: isolated });
   globalThis.Worker = FakeWorker as unknown as typeof Worker;
   const filesystem = {
-    fork: () => fixtureFilesystemConnection(createFilesystemIdentity(), channel.port1),
+    fork: () => fixtureFilesystemConnection(createTestFilesystemIdentity(), channel.port1),
     connect(identity: object) {
       const child = new MessageChannel(); child.port2.close(); ports.push(child.port1);
       return { ...identity, port: child.port1 };
@@ -209,7 +209,7 @@ for (const failure of ["fork", "retainConsumer", "registerAdapter"] as const) te
   const channel = new MessageChannel();
   const runtime = processRuntimeFixture(failure === "fork"
     ? { fork: () => { throw new Error("fork failed"); } }
-    : { fork: () => fixtureFilesystemConnection(createFilesystemIdentity(), channel.port1) });
+    : { fork: () => fixtureFilesystemConnection(createTestFilesystemIdentity(), channel.port1) });
   const installation = installRuntimeSharedObjects(runtime);
   const NativeChannel = globalThis.MessageChannel;
   const lookups: MessageChannel[] = [];
@@ -251,7 +251,7 @@ function rootClient(request: RunRequest, deliver: (message: object) => void) {
   const client = new WorkerProcessClient({ transport, descriptors,
     codec: { export() { throw new Error("unexpected export"); }, import() { throw new Error("unexpected import"); }, discard() {} },
     postMessage: message => deliver(message),
-    prepareSpawn: () => ({ data: { filesystem: createFilesystemIdentity(), pipeRegistry: (transport.data as { pipeRegistry: unknown }).pipeRegistry } }),
+    prepareSpawn: () => ({ data: { filesystem: createTestFilesystemIdentity(), pipeRegistry: (transport.data as { pipeRegistry: unknown }).pipeRegistry } }),
   });
   const which = async (command: string) => {
     const candidates = command.includes("/") ? [command] : request.env.PATH!.split(":").map(directory => `${directory || "."}/${command}`);
@@ -371,7 +371,7 @@ test("concurrent roots on one runtime inherit independent engine PATHs without r
   const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof globalThis.fetch>[0]) =>
     String(input).endsWith(".gz") ? new Response(null, { status: 404 })
       : new Response(wasm, { headers: { "content-type": "application/wasm" } }), { preconnect: globalThis.fetch.preconnect }));
-  function connect(identity = createFilesystemIdentity()) {
+  function connect(identity = createTestFilesystemIdentity()) {
     const channel = new MessageChannel(); channel.port2.close(); ports.push(channel.port1);
     return fixtureFilesystemConnection(identity, channel.port1);
   }
@@ -446,7 +446,7 @@ test("Preview1 roots keep independent explicit modules and 100 launches register
   const launched = new Set<FakeWorker>();
   const runs: ReturnType<typeof startRun>[] = [];
   const registered: string[] = [];
-  function connect(identity = createFilesystemIdentity()) {
+  function connect(identity = createTestFilesystemIdentity()) {
     const channel = new MessageChannel(); channel.port2.close(); ports.push(channel.port1);
     return fixtureFilesystemConnection(identity, channel.port1);
   }

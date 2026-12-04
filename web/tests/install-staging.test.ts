@@ -1,26 +1,29 @@
 import { expect, test } from "bun:test";
-import { MemFS } from "waffle/adapter/worker";
+import type { SharedFilesystem } from "waffle/adapter/host";
+import { createTestKernelFilesystem } from "../../tests/helpers/kernel-filesystem.ts";
 import { clearEarlyStaging } from "../src/install-staging";
 
-test("boot clears every early-install staging directory in /tmp and nothing else", async () => {
-  const fs = new MemFS();
-  fs.mkdirp("/tmp/bun-wasm-early-0123/1/lib");
-  fs.writeFile("/tmp/bun-wasm-early-0123/1/lib/index.js", "staged");
-  fs.mkdirp("/tmp/bun-wasm-early-4567");
-  fs.writeFile("/tmp/kept.txt", "kept");
-  fs.mkdirp("/tmp/other-bun-wasm-early-89");
-  fs.mkdirp("/home/user/bun-wasm-early-project");
+async function withKernel(run: (fs: SharedFilesystem) => Promise<void>): Promise<void> {
+  const fs = createTestKernelFilesystem();
+  try { await run(fs); }
+  finally { await fs.dispose(); }
+}
 
-  const names = (path: string) => {
-    const entry = fs.lookup(path);
-    return entry?.kind === "dir" ? Array.from(entry.children.keys()).toSorted() : [];
-  };
+test("boot clears every early-install staging directory in /tmp and nothing else", () => withKernel(async fs => {
+  await fs.mkdirp("/tmp/bun-wasm-early-0123/1/lib");
+  await fs.writeFile("/tmp/bun-wasm-early-0123/1/lib/index.js", "staged");
+  await fs.mkdirp("/tmp/bun-wasm-early-4567");
+  await fs.writeFile("/tmp/kept.txt", "kept");
+  await fs.mkdirp("/tmp/other-bun-wasm-early-89");
+  await fs.mkdirp("/home/user/bun-wasm-early-project");
 
   expect(await clearEarlyStaging(fs)).toBe(2);
-  expect(names("/tmp")).toEqual(["kept.txt", "other-bun-wasm-early-89"]);
-  expect(fs.lookup("/home/user/bun-wasm-early-project")?.kind).toBe("dir");
-});
+  const tmp = await fs.lookup("/tmp");
+  expect(tmp?.kind === "dir" ? Array.from(tmp.children.keys()).toSorted() : []).toEqual(["kept.txt", "other-bun-wasm-early-89"]);
+  expect((await fs.lookup("/home/user/bun-wasm-early-project"))?.kind).toBe("dir");
+}));
 
-test("boot cleanup tolerates a missing temporary directory", async () => {
-  expect(await clearEarlyStaging(new MemFS())).toBe(0);
-});
+test("boot cleanup tolerates a missing temporary directory", () => withKernel(async fs => {
+  // The kernel always mounts /tmp, so a fresh path stands in for a missing temporary directory.
+  expect(await clearEarlyStaging(fs, "/home/user/tmp")).toBe(0);
+}));

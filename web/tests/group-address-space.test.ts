@@ -4,7 +4,7 @@
 // The last valid byte is 0x7fffffff. 0x80000000 is a legal one-past-end address and nothing more.
 import { describe, expect, test } from "bun:test";
 import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { noFilesystem } from "../scripts/no-filesystem.ts";
 import { GroupErrno, GroupOp } from "../node_modules/waffle/group/protocol.ts";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { PAGE, counters, errorText, group, handle, type Member, type Owner, type ReplyOf } from "./nested-host-owner";
@@ -60,7 +60,7 @@ describe("a Bun group filled to its 2 GiB end", () => {
     const member = join();
     const output: string[] = [];
     const diagnostics: string[] = [];
-    const wasi = new Wasi({ args: [], env: {}, fs: new MemFS(), preopens: {}, stdout: data => { output.push(decoder.decode(data)); },
+    const wasi = new Wasi({ args: [], env: {}, fs: noFilesystem, preopens: {}, stdout: data => { output.push(decoder.decode(data)); },
       stderr: data => { diagnostics.push(decoder.decode(data)); }, sleep() {} });
     wasi.bindMemory(member.memory);
     try {

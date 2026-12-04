@@ -1,10 +1,9 @@
 {
   "owner": "browser-guest",
-  "batch": "11-multitab",
+  "batch": "11-workspace-owner",
   "path": "scripts/isolated-preview-origins-browser.test.ts",
   "inputs": [
     "sandbox/src/sandbox.ts",
-    "sandbox/src/dev-server-coordinator.ts",
     "sandbox/src/preview-owner.ts",
     "sandbox/src/preview-pane.tsx",
     "sandbox/src/app.tsx",

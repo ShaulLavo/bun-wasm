@@ -167,13 +167,13 @@ function resolveEffectiveTsProject(projectPath: string, fromComparisonCommit: bo
   return ts.parseJsonConfigFileContent(parsed.config, host, dirname(absPath), undefined, absPath);
 }
 
+/** `paths` comes last: it is compared by resolving imports, which assumes every other option is equal. */
 const resolutionOptions: readonly string[] = [
   "allowJs",
   "checkJs",
   "allowImportingTsExtensions",
   "allowArbitraryExtensions",
   "baseUrl",
-  "paths",
   "pathsBasePath",
   "rootDir",
   "rootDirs",
@@ -193,7 +193,35 @@ const resolutionOptions: readonly string[] = [
   "preserveSymlinks",
   "allowSyntheticDefaultImports",
   "esModuleInterop",
+  "paths",
 ];
+
+/** Where TypeScript resolves `specifier` with `options`' path map and `resolver`'s other settings. */
+function resolvedTarget(specifier: string, options: ts.CompilerOptions, resolver: ts.CompilerOptions): string | undefined {
+  const base = options.baseUrl ?? (options.pathsBasePath as string | undefined) ?? root;
+  const mapped = { ...resolver, paths: options.paths, pathsBasePath: options.pathsBasePath, baseUrl: options.baseUrl };
+  return ts.resolveModuleName(specifier, resolve(base, "__paths__.ts"), mapped, ts.sys).resolvedModule?.resolvedFileName;
+}
+
+/**
+ * Whether two `paths` maps resolve every import the same way. Wildcard patterns must match
+ * exactly. Each exact alias either map names must resolve to the same file under both, so
+ * removing an alias whose targets are gone passes, while removing a live one, or a dead exact
+ * alias that shadowed a working wildcard, fails. `resolver` supplies every other resolver
+ * setting to both sides, so a change to another option is reported as itself.
+ */
+export function samePathResolution(current: ts.CompilerOptions, base: ts.CompilerOptions, resolver: ts.CompilerOptions = base): boolean {
+  const wildcards = (options: ts.CompilerOptions) => canonicalJson(Object.fromEntries(Object.entries(options.paths ?? {}).filter(([alias]) => alias.includes("*"))));
+  if (wildcards(current) !== wildcards(base)) return false;
+  const exact = new Set(Object.keys(current.paths ?? {}).concat(Object.keys(base.paths ?? {})).filter(alias => !alias.includes("*")));
+  return Array.from(exact).every(alias => resolvedTarget(alias, current, resolver) === resolvedTarget(alias, base, resolver));
+}
+
+/** Equal values, or `paths` maps that resolve every import the same way. */
+function sameResolutionOption(current: Record<string, unknown>, base: Record<string, unknown>, option: string): boolean {
+  if (canonicalJson(current[option]) === canonicalJson(base[option])) return true;
+  return option === "paths" && samePathResolution(current as ts.CompilerOptions, base as ts.CompilerOptions);
+}
 
 function verifyEffectiveProjectFiles(projectPath: string): void {
   const baseResolved = resolveEffectiveTsProject(projectPath, true);
@@ -201,7 +229,7 @@ function verifyEffectiveProjectFiles(projectPath: string): void {
   const baseOptions = baseResolved.options as Record<string, unknown>;
   const currentOptions = currentResolved.options as Record<string, unknown>;
   for (const option of resolutionOptions) {
-    if (canonicalJson(currentOptions[option]) !== canonicalJson(baseOptions[option])) {
+    if (!sameResolutionOption(currentOptions, baseOptions, option)) {
       throw new Error(`structure project ${projectPath} changes resolution option: ${option}`);
     }
   }

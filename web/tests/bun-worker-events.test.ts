@@ -1,7 +1,7 @@
 import { workerControlFixture } from "./worker-control-fixture.ts";
 import { afterAll, expect, mock, test } from "bun:test";
 import { bootstrap, type RuntimeWorkerHost, type WorkerSetupContext } from "waffle/adapter/worker";
-import { createFilesystemConnection } from "waffle/adapter/worker";
+import { createTestFilesystemConnection as createFilesystemConnection } from "../../tests/helpers/filesystem-identity.ts";
 import { readOutcome } from "waffle/adapter/worker";
 import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { DefaultSignal } from "../src/default-signal";

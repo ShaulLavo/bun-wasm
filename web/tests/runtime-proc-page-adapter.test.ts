@@ -107,10 +107,11 @@ test("only the exact run database is owned, and finish uses the shared ledger cl
   expect(name).toBe(`bun-runtime-proc-${run}`);
   expect(runtimeProcAdapter.inventory().map(row => row.request(run))).toEqual(Array.from({ length: 4 }, () => ({ databaseName: name })));
   const policy = ownedDatabase("bun-runtime-proc");
-  expect(() => policy({ kind: "indexeddb", name }, runtimeProcIds, run)).not.toThrow();
-  for (const foreign of ["waffle-workspace", name + "-1", runtimeProcFilesystemName("another")]) expect(() => policy({ kind: "indexeddb", name: foreign }, runtimeProcIds, run)).toThrow();
-  expect(() => policy({ kind: "opfs-directory", name }, runtimeProcIds, run)).toThrow();
-  expect(() => policy({ kind: "indexeddb", name }, [], run)).toThrow();
+  const database = `waffle-diskfs-${name}`;
+  expect(() => policy({ kind: "indexeddb", name: database }, runtimeProcIds, run)).not.toThrow();
+  for (const foreign of ["waffle-workspace", name, database + "-1", `waffle-diskfs-${runtimeProcFilesystemName("another")}`]) expect(() => policy({ kind: "indexeddb", name: foreign }, runtimeProcIds, run)).toThrow();
+  expect(() => policy({ kind: "opfs-directory", name: database }, runtimeProcIds, run)).toThrow();
+  expect(() => policy({ kind: "indexeddb", name: database }, [], run)).toThrow();
 });
 
 test("the actual original finalizer gates observation, restores Worker and revokes owned URLs", async () => {
@@ -168,6 +169,7 @@ function preservedSource(): string {
 }
 
 test("the complete original fixture, diagnostics, guest assertions and finalizer are frozen", () => {
-  // Printer hash updated for Waffle v4 adapter/options migration.
-  expect(new Bun.CryptoHasher("sha256").update(preservedSource()).digest("hex")).toBe("05d37763f107f71fe7e7242f0403986c11a005bcdcd9b476ed692681d70c5b00");
+  // Printer hash updated for Waffle v4 adapter/options migration, then for the kernel filesystem
+  // cutover's storage option.
+  expect(new Bun.CryptoHasher("sha256").update(preservedSource()).digest("hex")).toBe("40866d032582e85697c819d76429a2ceb8d327136f800b17b8c9ee78ef9b74f6");
 });

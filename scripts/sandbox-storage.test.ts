@@ -1,17 +1,19 @@
 import { storageReportPath } from "../sandbox/tests/storage-browser";
 import { describe, expect, test } from "bun:test";
-import { MemoryBackend } from "waffle/adapter/host";
-import { pageEntry } from "../web/tests/page-entry";
+import { createTestKernelFilesystem } from "../tests/helpers/kernel-filesystem";
 import { templates } from "../sandbox/src/template-catalog";
 import { templateFiles } from "../sandbox/template-files";
 import { evictIdle, type EvictionDependencies } from "../sandbox/src/workspace-eviction";
+import { Errno, VfsErrnoError } from "waffle";
+import { childPath } from "../sandbox/src/workspace-catalog";
+import { retryableLoad } from "../web/src/workspace-catalog";
 import { evictionOrder, IDLE_INSTALLS_KEPT, isStorageFull, regenerableOutputs, StorageRecovery, workspaceName } from "../sandbox/src/workspace-policy";
 import { restoreSource } from "../sandbox/src/workspace-restore";
 import { APP, excludedRoots, parseSnapshot, PreservationRefused, readSource, retainedPath, RESTORE_MARKER, SEED_MARKER, SOURCE_LIMIT_BYTES, SOURCE_LIMIT_ENTRIES, type SourceMetadata, type SourceReader, type SourceSnapshot } from "../sandbox/src/workspace-source";
 
 const encode = (text: string) => new TextEncoder().encode(text);
 function metadata(path: string, kind: SourceMetadata["kind"] = "file", size = 0): SourceMetadata {
-  return { path, kind, size, ino: 1, nlink: 1, mode: kind === "dir" ? 0o700 : 0o600, mtime: 1 };
+  return { path, kind, size, nlink: 1, mode: kind === "dir" ? 0o755 : 0o644, mtime: 1 };
 }
 
 function reader(entries: readonly SourceMetadata[], files: ReadonlyMap<string, Uint8Array> = new Map()) {
@@ -63,7 +65,7 @@ describe("whole stored user tree", () => {
   test("entry count, unsupported metadata, failed reads and cancellation refuse the entire snapshot", async () => {
     const cases = [
       Array.from({ length: SOURCE_LIMIT_ENTRIES + 1 }, (_, i) => metadata(`/dir${i}`, "dir")),
-      [metadata("/link", "symlink")], [metadata("/socket", "socket")],
+      [metadata("/link", "symlink")], [metadata("/socket", "other")],
       [{ ...metadata("/hard"), nlink: 2 }], [{ ...metadata("/mode"), mode: 0o400 }],
       [metadata("/missing", "file", 4)], [metadata("/bad/../path")],
     ];
@@ -154,6 +156,45 @@ test("native deletion failure retains its backup and actual failure", async () =
   expect(snapshots.has("old")).toBe(true);
 });
 
+test("Waffle's POSIX ENOSPC is storage-full; its other errnos and a WASI 28 are not", () => {
+  expect(isStorageFull(new VfsErrnoError(Errno.ENOSPC, "IndexedDB quota exceeded"))).toBe(true);
+  expect(isStorageFull(new Error("save failed", { cause: new VfsErrnoError(Errno.ENOSPC, "IndexedDB quota exceeded") }))).toBe(true);
+  expect(isStorageFull(new VfsErrnoError(Errno.EIO, "disk failed"))).toBe(false);
+  // Errno 28 is EINVAL in WASI, so only Waffle's own error class carries ENOSPC by number.
+  expect(isStorageFull(Object.assign(new Error("invalid argument"), { errno: 28 }))).toBe(false);
+});
+
+test("snapshots keep the plain permission modes they recorded; restore writes kernel defaults", () => {
+  const data = encode("saved before the kernel VFS");
+  const stored = { id: crypto.randomUUID(), template: "vanilla", takenAt: 1, bytes: data.length, entries: [
+    { kind: "dir", path: APP, mode: 0o700, mtime: 1 }, { kind: "file", path: `${APP}/index.ts`, mode: 0o600, mtime: 1, data },
+  ] };
+  expect(parseSnapshot(structuredClone(stored)).entries.map(entry => entry.mode)).toEqual([0o700, 0o600]);
+  for (const mode of [0o4755, 0o1000, 2 ** 32 + 0o644, -1, 1.5, "644"]) {
+    expect(() => parseSnapshot({ ...stored, entries: [{ ...stored.entries[1]!, mode }] })).toThrow(PreservationRefused);
+  }
+});
+
+test("a failed catalog load is retried; a successful one is shared", async () => {
+  let loads = 0;
+  const load = retryableLoad(async () => { if (++loads === 1) throw new Error("chunk failed"); return { loads }; });
+  await expect(load()).rejects.toThrow("chunk failed");
+  const loaded = await load();
+  expect(loaded).toEqual({ loads: 2 });
+  expect(await load()).toBe(loaded);
+  expect(loads).toBe(2);
+});
+
+test("stored names decode losslessly or refuse the snapshot", () => {
+  const bom = Uint8Array.of(0xef, 0xbb, 0xbf, ...encode("node_modules"));
+  const path = childPath(APP, bom);
+  expect(path).toBe(`${APP}/\uFEFFnode_modules`);
+  expect(encode(path.slice(APP.length + 1))).toEqual(bom);
+  expect(retainedPath(path, excludedRoots([], new Set()))).toBe(true);
+  expect(childPath("/", encode("home"))).toBe("/home");
+  expect(() => childPath(APP, Uint8Array.of(0x66, 0xff))).toThrow(PreservationRefused);
+});
+
 test("quota detection includes bounded installer output and cyclic causes", () => {
   for (const text of ["filesystem errno 51", "QuotaExceededError: Filesystem worker failed: QuotaExceededError", "error: ENOSPC"]) expect(isStorageFull(new Error("install failed", { cause: text }))).toBe(true);
   const cycle = { cause: undefined as unknown };
@@ -162,40 +203,73 @@ test("quota detection includes bounded installer output and cyclic causes", () =
   expect(isStorageFull(new Error("network error"))).toBe(false);
 });
 
-test("concurrent reports share one reclaim, retry exited operations, and bound retries", async () => {
-  let finish!: () => void;
+test("concurrent reports share one reclaim; a retry reopens the faulted mount first", async () => {
+  let finish!: (freed: boolean) => void;
   let reclaims = 0;
-  const recovery = new StorageRecovery(() => { reclaims++; return new Promise<void>(resolve => { finish = resolve; }); });
+  const recovery = new StorageRecovery(() => { reclaims++; return new Promise<boolean>(resolve => { finish = resolve; }); });
   const full = new Error("errno 51");
   const a = recovery.recover(full);
   const b = recovery.recover(full);
   expect(a).toBe(b);
   expect(reclaims).toBe(1);
-  finish();
-  await a;
-  let installs = 0;
-  const retried = recovery.retry(async () => { if (++installs === 1) throw full; return "installed"; });
+  finish(true);
+  expect(await a).toBe(true);
+  const events: string[] = [];
+  let mount = 0;
+  const retried = recovery.retry(async () => {
+    events.push(`write on mount ${mount}`);
+    if (mount === 0) throw full;
+    return "saved";
+  }, async () => { events.push("reopen"); mount++; });
   await Promise.resolve();
-  finish();
-  expect(await retried).toBe("installed");
-  expect(installs).toBe(2);
+  finish(true);
+  expect(await retried).toBe("saved");
+  expect(events).toEqual(["write on mount 0", "reopen", "write on mount 1"]);
 });
 
+test("a reclaim that frees nothing shows the quota error without reopening or retrying", async () => {
+  const recovery = new StorageRecovery(async () => false);
+  const full = Object.assign(new Error("No space left on device"), { name: "VfsErrnoError", errno: 28 });
+  const events: string[] = [];
+  const refused = await rejection(recovery.retry(async () => { events.push("write"); throw full; }, async () => { events.push("reopen"); }));
+  expect(refused).toBe(full);
+  expect(events).toEqual(["write"]);
+});
+
+test("a failed reopen or a non-quota retry failure still shows the quota error", async () => {
+  const full = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  const reopenFailed = new StorageRecovery(async () => true);
+  expect(await rejection(reopenFailed.retry(async () => { throw full; }, async () => { throw new Error("retire timed out"); }))).toBe(full);
+  let writes = 0;
+  const otherFailure = await rejection(reopenFailed.retry(async () => {
+    if (++writes === 1) throw full;
+    throw new Error("worker gone");
+  }, async () => {}));
+  expect(otherFailure).toBe(full);
+  expect(await rejection(reopenFailed.retry(async () => { throw new Error("not quota"); }, async () => {}))).toEqual(new Error("not quota"));
+});
+
+/** The error a promise rejects with. `expect(promise).rejects` never settled on these kernel-backed restores. */
+function rejection(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(() => { throw new Error("expected a rejection"); }, (error: unknown) => error);
+}
+
+/** Restore over Waffle's real kernel filesystem, whose root also holds the runtime's mounts. */
 function restoreFixture() {
-  const memory = new MemoryBackend().fs;
+  const kernel = createTestKernelFilesystem();
   const events: string[] = [];
   const control = { failWrite: "", failFlush: false };
   const fs: Parameters<typeof restoreSource>[0] = {
-    lookup: async path => pageEntry(memory.lookup(path)), readFile: async path => memory.readFile(path),
-    mkdirp: async path => { memory.mkdirp(path); }, remove: async path => memory.remove(path),
+    lookup: path => kernel.lookup(path), readFile: path => kernel.readFile(path),
+    mkdirp: path => kernel.mkdirp(path), remove: path => kernel.remove(path),
     writeFile: async (path, data) => {
       if (path === control.failWrite) throw new Error("interrupted restore");
-      memory.writeFile(path, typeof data === "string" ? encode(data) : data);
+      await kernel.writeFile(path, data);
       events.push(`write:${path}`);
     },
     flush: async () => { events.push("flush"); if (control.failFlush) throw new Error("errno 51"); },
   };
-  return { memory, fs, events, control };
+  return { kernel, fs, events, control, [Symbol.asyncDispose]: () => kernel.dispose() };
 }
 
 test("whole-tree restore retries interruption without resurrecting deleted template files", async () => {
@@ -203,41 +277,45 @@ test("whole-tree restore retries interruption without resurrecting deleted templ
   const source = await readSource(fixture.source, "vanilla", []);
   const { deps, snapshots } = evictionFixture();
   snapshots.set("vanilla", source);
-  const { memory, fs, events, control } = restoreFixture();
-  memory.mkdirp(APP);
-  memory.writeFile(`${APP}/old-deleted.ts`, encode("old template"));
+  await using fixtureFs = restoreFixture();
+  const { kernel, fs, events, control } = fixtureFs;
+  await kernel.mkdirp(APP);
+  await kernel.writeFile(`${APP}/old-deleted.ts`, encode("old template"));
   control.failWrite = "/outside";
-  await expect(restoreSource(fs, deps.index, "vanilla")).rejects.toThrow("interrupted restore");
-  expect(memory.lookup(SEED_MARKER)).toBeUndefined();
+  expect(String(await rejection(restoreSource(fs, kernel.mounts, deps.index, "vanilla")))).toContain("interrupted restore");
+  expect(await kernel.lookup(SEED_MARKER)).toBeUndefined();
   expect(snapshots.get("vanilla")).toBe(source);
   control.failWrite = "";
   let acknowledged = false;
   deps.index.restored = async (_, id) => { expect(id).toBe(source.id); expect(events.at(-1)).toBe("flush"); acknowledged = true; snapshots.delete("vanilla"); return true; };
-  await restoreSource(fs, deps.index, "vanilla");
+  await restoreSource(fs, kernel.mounts, deps.index, "vanilla");
   expect(acknowledged).toBe(true);
-  expect(memory.lookup(`${APP}/old-deleted.ts`)).toBeUndefined();
-  expect(memory.lookup(`${APP}/empty`)?.kind).toBe("dir");
-  expect(memory.readFile("/outside")).toEqual(new Uint8Array([0, 255]));
-  expect(memory.readFile(`${APP}/.env`)).toEqual(encode("env"));
+  expect(await kernel.lookup(`${APP}/old-deleted.ts`)).toBeUndefined();
+  expect((await kernel.lookup(`${APP}/empty`))?.kind).toBe("dir");
+  expect(await kernel.readFile("/outside")).toEqual(new Uint8Array([0, 255]));
+  expect(await kernel.readFile(`${APP}/.env`)).toEqual(encode("env"));
+  // The wipe spares the runtime's mounts, which the workspace never stored.
+  for (const mount of ["/dev", "/proc", "/tmp"]) expect((await kernel.lookup(mount))?.kind).toBe("dir");
 });
 
 test("marker must name the snapshot; failed flush retains source and a later matching ack is safe", async () => {
   const source = await readSource(reader([metadata("/", "dir")]).source, "vanilla", []);
   const { deps, snapshots } = evictionFixture();
   snapshots.set("vanilla", source);
-  const { memory, fs, control } = restoreFixture();
+  await using fixtureFs = restoreFixture();
+  const { kernel, fs, control } = fixtureFs;
   control.failFlush = true;
   let acks = 0;
   deps.index.restored = async () => { acks++; return true; };
-  await expect(restoreSource(fs, deps.index, "vanilla")).rejects.toThrow("errno 51");
+  expect(String(await rejection(restoreSource(fs, kernel.mounts, deps.index, "vanilla")))).toContain("errno 51");
   expect(acks).toBe(0);
-  expect(memory.lookup(SEED_MARKER)).toBeDefined();
-  memory.writeFile(RESTORE_MARKER, encode("another snapshot"));
-  await restoreSource(fs, deps.index, "vanilla");
+  expect(await kernel.lookup(SEED_MARKER)).toBeDefined();
+  await kernel.writeFile(RESTORE_MARKER, encode("another snapshot"));
+  await restoreSource(fs, kernel.mounts, deps.index, "vanilla");
   expect(acks).toBe(0);
-  memory.writeFile(RESTORE_MARKER, encode(source.id));
+  await kernel.writeFile(RESTORE_MARKER, encode(source.id));
   control.failFlush = false;
-  await restoreSource(fs, deps.index, "vanilla");
+  await restoreSource(fs, kernel.mounts, deps.index, "vanilla");
   expect(acks).toBe(1);
 });
 

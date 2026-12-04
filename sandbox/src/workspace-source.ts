@@ -1,5 +1,3 @@
-import type { StoredWorkspaceEntry } from "waffle/workspaces";
-
 export const SOURCE_LIMIT_BYTES = 8 * 1024 * 1024;
 export const SOURCE_LIMIT_ENTRIES = 10_000;
 const SOURCE_TIMEOUT_MS = 5_000;
@@ -7,7 +5,25 @@ export const APP = "/home/user/app";
 export const SEED_MARKER = `${APP}/.bunwasm-initialized`;
 export const RESTORE_MARKER = `${APP}/.bunwasm-restored`;
 
-export type SourceMetadata = StoredWorkspaceEntry;
+/** One entry of a stored workspace: permission bits only, mtime in milliseconds. */
+export interface SourceMetadata {
+  readonly path: string;
+  readonly kind: "file" | "dir" | "symlink" | "other";
+  readonly size: number;
+  readonly mode: number;
+  readonly mtime: number;
+  readonly nlink: number;
+}
+
+/** The modes the kernel gives files and directories the page writes; eviction captures only these. */
+const FILE_MODE = 0o644;
+const DIR_MODE = 0o755;
+/**
+ * Restore writes every entry with the kernel's default mode, so a stored snapshot's mode is a
+ * record, not an instruction. Any plain permission bits parse: snapshots saved before Waffle's
+ * kernel VFS recorded that store's 0600 files and 0700 directories and restore just as well.
+ */
+const PERMISSION_BITS = 0o777;
 
 export interface SourceReader {
   walk(path: string, options: { signal: AbortSignal; ignoreRoots: readonly string[] }): {
@@ -59,7 +75,7 @@ function supported(entry: SourceMetadata): void {
   if (!Number.isSafeInteger(entry.size) || entry.size < 0 || !Number.isFinite(entry.mtime)) throw new PreservationRefused(`invalid metadata at ${entry.path}`);
   if (entry.kind !== "file" && entry.kind !== "dir") throw new PreservationRefused(`${entry.kind} at ${entry.path} cannot be restored`);
   if (entry.kind === "file" && entry.nlink !== 1) throw new PreservationRefused(`hard links at ${entry.path} cannot be restored`);
-  const mode = entry.kind === "dir" ? 0o700 : 0o600;
+  const mode = entry.kind === "dir" ? DIR_MODE : FILE_MODE;
   if (entry.mode !== mode) throw new PreservationRefused(`permissions at ${entry.path} cannot be restored`);
 }
 
@@ -127,8 +143,9 @@ export function parseSnapshot(value: unknown): SourceSnapshot {
 function parseEntry(value: unknown): SourceEntry {
   if (!value || typeof value !== "object" || !("path" in value) || typeof value.path !== "string" || !canonicalPath(value.path)) throw new PreservationRefused("invalid snapshot path");
   if (!("mtime" in value) || typeof value.mtime !== "number" || !Number.isFinite(value.mtime) || !("mode" in value) || !("kind" in value)) throw new PreservationRefused("invalid snapshot entry metadata");
-  const base = { path: value.path, mtime: value.mtime };
-  if (value.kind === "dir" && value.mode === 0o700) return { ...base, mode: value.mode, kind: "dir" };
-  if (value.kind === "file" && value.mode === 0o600 && "data" in value && value.data instanceof Uint8Array) return { ...base, mode: value.mode, kind: "file", data: value.data };
+  if (typeof value.mode !== "number" || !Number.isInteger(value.mode) || value.mode < 0 || value.mode > PERMISSION_BITS) throw new PreservationRefused("unsupported snapshot entry mode");
+  const base = { path: value.path, mtime: value.mtime, mode: value.mode };
+  if (value.kind === "dir") return { ...base, kind: "dir" };
+  if (value.kind === "file" && "data" in value && value.data instanceof Uint8Array) return { ...base, kind: "file", data: value.data };
   throw new PreservationRefused("unsupported snapshot entry");
 }

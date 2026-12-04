@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { navigateTestPage } from "./navigate-test-page.ts";
 import { resolve, sep } from "node:path";
 import { chromium, webkit, type Browser, type Page } from "playwright";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
+import type { WorkspaceCatalog } from "../src/workspace-catalog";
 
 declare global {
   interface Window {
-    playground?: { fs: SharedFilesystem };
-    sandbox?: { fs: SharedFilesystem };
+    playground?: { fs: SharedFilesystem; workspaces: () => Promise<WorkspaceCatalog> };
+    sandbox?: { fs: SharedFilesystem; workspaces: () => Promise<WorkspaceCatalog> };
   }
 }
 let browser: Browser | undefined;
@@ -34,11 +35,21 @@ async function startup(page: Page, url: string, app: string): Promise<void> {
 async function checkUnsupportedMode(page: Page, root: string, app: string, selected: string): Promise<void> {
   await navigateTestPage(page, `${root}?mode=${selected}${app === "sandbox" ? "&template=vanilla" : ""}`);
   await page.waitForFunction(() => document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
-  assert.match(await page.locator("#status").innerText(), /UNSUPPORTED_VFS/);
+  assert.match(await page.locator("#status").innerText(), /INVALID_VFS_SETTINGS/);
   assert.match(await page.locator("#status").innerText(), new RegExp(selected));
   assert.equal(await page.locator(app === "web" ? "#run" : "#restart").isEnabled(), true);
   assert.deepEqual(await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name)), []);
   report.push({ app, mode: selected, error: await page.locator("#status").innerText(), databases: [] });
+}
+
+/** Both pages keep their workspace in Waffle's catalog, which issues it a UUID: `waffle-diskfs-<uuid>`. */
+async function workspaceDatabase(page: Page, app: string, name: string): Promise<string> {
+  const id = await page.evaluate(async ({ app, name }) => {
+    const owner = app === "web" ? window.playground! : window.sandbox!;
+    return (await (await owner.workspaces()).list()).find(entry => entry.name === name)?.id;
+  }, { app, name });
+  assert.ok(id, `the catalog has no workspace named ${name}`);
+  return `waffle-diskfs-${id}`;
 }
 
 async function checkModes(app: string): Promise<void> {
@@ -51,15 +62,15 @@ async function checkModes(app: string): Promise<void> {
   try {
     for (const selected of ["safe", "invalid"]) await checkUnsupportedMode(page, root, app, selected);
     await startup(page, `${root}?mode=memory${app === "sandbox" ? "&template=vanilla" : ""}`, app);
-    assert.equal(await page.evaluate(app => (app === "web" ? window.playground : window.sandbox)!.fs.vfs.mode, app), "memory");
+    assert.equal(await page.evaluate(app => (app === "web" ? window.playground : window.sandbox)!.fs.vfs.storage, app), "memory");
     await page.evaluate(async app => { const fs = (app === "web" ? window.playground : window.sandbox)!.fs; await fs.writeFile("/mode-check", "volatile"); await fs.flush(); }, app);
     await page.reload();
     await page.waitForFunction(app => !!(app === "web" ? window.playground : window.sandbox), app);
     assert.equal(await page.evaluate(async app => !!await (app === "web" ? window.playground : window.sandbox)!.fs.lookup("/mode-check"), app), false);
     await startup(page, base, app);
-    assert.equal(await page.evaluate(app => (app === "web" ? window.playground : window.sandbox)!.fs.vfs.mode, app), "fast");
+    assert.equal(await page.evaluate(app => (app === "web" ? window.playground : window.sandbox)!.fs.vfs.storage, app), "indexeddb");
     await page.evaluate(async app => { const fs = (app === "web" ? window.playground : window.sandbox)!.fs; await fs.writeFile("/mode-check", "saved"); await fs.flush(); }, app);
-    assert.ok((await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name))).includes(expectedName));
+    assert.ok((await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name))).includes(await workspaceDatabase(page, app, expectedName)));
     await page.reload();
     await page.waitForFunction(app => !!(app === "web" ? window.playground : window.sandbox), app);
     assert.equal(await page.evaluate(async app => new TextDecoder().decode(await (app === "web" ? window.playground : window.sandbox)!.fs.readFile("/mode-check")), app), "saved");

@@ -7,7 +7,6 @@
         "scripts/build-body-consumer-probe.ts",
         "scripts/app-matrix/engine-memory-hook.ts",
         "scripts/engine-producer.ts",
-        "scripts/sandbox-storage-measure.ts",
         "scripts/bun-api-probe.ts",
         "scripts/c1-controller.ts",
         "scripts/goals-matrix/run.ts",
@@ -96,10 +95,7 @@
         "scripts/ci-browser-guest-run.ts",
         "scripts/ci-web-browser-run.ts",
         "tests/shell-consumer/{main,worker,fs-worker,notification-worker,sw}.ts",
-        "scripts/storage-fs-observation.ts",
-        "scripts/storage-routing-collector.ts",
-        "scripts/storage-fs-page-prelude.ts",
-        "scripts/storage-fs-worker-prelude.ts"
+        "scripts/storage-routing-collector.ts"
       ],
       "project": [
         "src/**/*.ts",
@@ -135,18 +131,18 @@
         "tests/compare-memory.mjs",
         "tests/node-root-signals.ts",
         "tests/engine-interruption-{page,worker}.ts",
-        "tests/filesystem-{bench-main,bench-worker,browser-failure,browser-guest,browser-main}.ts",
-        "tests/persistence-browser-{main,worker}.ts",
+        "tests/filesystem-{browser-failure,browser-guest,browser-main}.ts",
         "tests/process-{bench-baseline,browser-main}.ts",
         "tests/runtime-proc-browser-main.ts",
         "tests/fixtures/interrupt/interrupt-browser{,-worker}.ts",
         "tests/playground-preview-main.ts",
-        "tests/fixtures/{editor-execution,filesystem-lifecycle,module-records-hardening,node-file-ownership,safari-driver-listener,site-assets-host,startup-filesystem}.ts",
+        "tests/fixtures/{editor-execution,module-records-hardening,node-file-ownership,safari-driver-listener,site-assets-host,startup-filesystem}.ts",
         "tests/bun-runtime-proc-main.ts",
         "tests/wasm-transfer-page.ts",
         "tests/safari-{observers,open-descriptor-worker}.ts",
         "tests/worker-bootstrap-browser.ts",
         "tests/worker-bootstrap-browser-main.ts",
+        "tests/worker-bootstrap-browser-worker.ts",
         "tests/shared-wasm-memory-browser{,-main}.ts",
         "tests/explicit-profile-browser.ts",
         "tests/shared-wasm-agent/worker.ts",
@@ -159,7 +155,6 @@
         "guest-tests/**/*.ts"
       ],
       "ignoreDependencies": [
-        "benchmark",
         "pg"
       ],
       "ignoreUnresolved": [

@@ -1,50 +1,58 @@
 # Browser storage modes
 
-The playground and sandbox accept `?mode=fast`, `?mode=safe` or `?mode=memory`.
+The playground and sandbox accept `?mode=fast` or `?mode=memory`.
 Omitting the parameter selects `fast`. In the sandbox, combine it with the existing
 `template` parameter, for example `?template=vanilla&mode=memory`.
 
-- `fast` preserves the current IndexedDB workspace. A completed `flush()` checkpoints
+- `fast` opens the page's IndexedDB workspace. A completed `flush()` checkpoints
   data and metadata; changes after the last completed checkpoint can be lost.
 - `memory` keeps an isolated, nonpersistent workspace. Reloading discards its contents.
-- `safe` is a named Waffle mode that is not implemented at the pinned revision. Startup
-  fails with `UNSUPPORTED_VFS`. Invalid mode names fail the same way.
 
-Neither page falls back to another mode or store. Missing storage capabilities also fail
-with a visible typed error, including before filesystem construction finishes.
-Unsupported startup modes offer Reload. Storage failures keep pending editor text
-in the page and offer Retry. A terminal filesystem startup failure can reload only
-before an editor document, text or pending save exists.
+Any other mode name fails startup with `INVALID_VFS_SETTINGS`. Neither page falls back
+to another mode or store. Missing storage capabilities also fail with a visible typed
+error, including before filesystem construction finishes. Storage failures keep pending
+editor text in the page and offer Retry.
 
-Existing names stay unchanged: `bun-wasm-workspace` for the playground and
-`bun-wasm-sandbox-${template}` for the sandbox. The old `storage=opfs` selector is no
-longer a product setting. Physical backend overrides exist only in conformance fixtures.
+In fast mode both pages keep their workspace in Waffle's workspace catalog, created the
+first time it opens. The playground's is named `bun-wasm-workspace` (or
+`bun-wasm-workspace-${template}` with a template). Each sandbox template's is named
+`bun-wasm-sandbox-${template}`. Start fresh removes the workspace through the catalog.
+Memory mode never touches the catalog. Physical backend overrides exist only in
+conformance fixtures.
+
+## One tab per workspace
+
+A workspace has one owner tab. A second tab that opens the same workspace stops at
+startup with "This workspace is open in another tab. Close it there, then reload." The
+first tab keeps working. A reloading tab waits up to three seconds for its previous
+document to release the workspace. If a tab loses its workspace anyway, it shows that
+its unsaved changes are lost and offers Reload. `memory` tabs never share a workspace.
 
 ## Sandbox install retention
 
-In `fast` mode, the sandbox keeps active workspaces and one eligible idle install.
-It preserves an older idle project's user tree before removing its installed
-packages. Opening that template again restores the tree and reinstalls packages.
-Hidden or frozen tabs still count as active owners.
+In `fast` mode, the sandbox keeps the workspaces tabs have open and one idle install.
+It saves an older idle project's user tree, then deletes that workspace from the
+catalog. Opening the template again creates a fresh workspace, restores the tree and
+reinstalls packages. A workspace another tab holds is never deleted; hidden or frozen
+tabs still hold theirs.
 
-Preservation keeps dotfiles, unknown build and dist paths, binary bytes, empty
+The saved tree keeps dotfiles, unknown build and dist paths, binary bytes, empty
 directories, files outside the app directory, and intentional template-file
-deletions. It excludes only exact regenerable roots, including the app's
-`node_modules`, its Bun install cache, initialization markers, and catalog-owned
-framework outputs. An edited package manifest cannot add exclusions.
+deletions. It leaves out only regenerable roots: the app's `node_modules`, its Bun
+install cache, initialization markers, and catalog-owned framework outputs. An edited
+package manifest cannot add exclusions.
 
-The limits are 8 MiB of retained file payload, 10,000 retained entries and five
-seconds for source copying. Paths and metadata need additional storage. Restored
-files use mode 0600, directories use 0700, and modification times are fresh.
-Links, sockets, hardlinks, nondefault modes, incomplete seeds and failed or
-over-budget reads refuse eviction and keep the original install. Busy or
-unpreservable workspaces can exceed the one-idle target.
+The limits are 8 MiB of saved file payload, 10,000 saved entries and five seconds
+for reading the tree. Paths and metadata need additional storage. Restored files use
+mode 0644, directories use 0755, and modification times are fresh. Links, sockets,
+hard links, other modes, incomplete seeds and failed or over-budget reads keep the
+original workspace. Busy or unsaveable workspaces can exceed the one-idle target.
 
-When a write runs out of space, the sandbox reclaims other eligible idle installs
-and retries the failed install or checkpoint once. It waits for the post-install
-checkpoint before starting the dev server. If saving still fails, keep the page
-open and copy unsaved text. Browser quota estimates do not guarantee that a
-project fits, especially in private windows.
+When a write runs out of space, the sandbox reclaims every other idle install, clears
+the install download cache if that frees nothing, and retries the failed install or
+checkpoint once. It waits for the post-install checkpoint before starting the dev
+server. If saving still fails, keep the page open and copy unsaved text. Browser quota
+estimates do not guarantee that a project fits, especially in private windows.
 
 ## Focused verification
 

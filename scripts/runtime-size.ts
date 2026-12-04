@@ -35,7 +35,7 @@ export function initialJavaScript(outputs: OutputGraph, roots: readonly string[]
 export function processServiceInputs(inputs: readonly string[], runtime: RuntimePackage): string[] {
   return inputs.filter(path => {
     const match = /^(?:dist\/)?proc\/(.+)\.(?:ts|js)$/.exec(runtime.relativeInput(path) ?? "");
-    return match !== null && !["identity", "stub", "intrinsics", "intrinsics/core", "intrinsics/host", "errors", "control", "directory", "outcome", "observation", "start-errno", "start-failure", "start-diagnostic", "wait-status", "signals", "terminal-turn", "types", "command", "command-options", "exec"].includes(match[1]!);
+    return match !== null && !["identity", "stub", "intrinsics", "intrinsics/core", "intrinsics/host", "intrinsics/channels", "errors", "control", "directory", "outcome", "observation", "start-errno", "start-failure", "start-diagnostic", "wait-status", "signals", "terminal-turn", "types", "command", "command-options", "exec"].includes(match[1]!);
   });
 }
 export function checkLazyProcessService(inputs: readonly string[], runtime: RuntimePackage): void {
@@ -195,7 +195,6 @@ export async function runtimeSizeReport(root = repositoryRoot) {
   const previewSocketScript = await previewWebsocketScript();
   const layers = await Promise.all([
     layer(context, "core", ["waffle:core/index.ts"]),
-    layer(context, "fs", ["waffle:fs/index.ts"]),
     layer(context, "net", ["waffle:browser/net/host.ts", "waffle:browser/net/helper.ts", "waffle:browser/preview.ts"]),
     layer(context, "proc", ["waffle:proc/index.ts"]),
     layer(context, "proc-stub", ["waffle:proc/stub.ts", "waffle:proc/outcome.ts"]),
@@ -217,7 +216,7 @@ export async function runtimeSizeReport(root = repositoryRoot) {
     const serviceWorker = await bytes(sw.outputs[0]!);
     applications[name] = { beforeUnsplit: await application(context, name, false, serviceWorker), afterSplit: await application(context, name, true, serviceWorker) };
   }
-  return { method: "Same-source before/after splitting. gzip level 9; source maps and debug IDs disabled. Generated chunk hashes are normalized for compression so checkout paths do not affect the comparison. Layer closures export all public symbols, include transitive dependencies and overlap (not additive). Initial graph lists statically reachable request URLs with a scoped worker, counting root/scoped chunk copies separately regardless of SW proxy/cache reuse. The two-registration cold estimate adds a second classic SW fetch; neither estimate is a network capture. No WASM or app dist is read/built.", layers, applications };
+  return { method: "Same-source before/after splitting. gzip level 9; source maps and debug IDs disabled. Generated chunk hashes are normalized for compression so checkout paths do not affect the comparison. Layer closures export all public symbols, include transitive dependencies and overlap (not additive). Initial graph lists statically reachable request URLs with a scoped worker, counting root/scoped chunk copies separately regardless of SW proxy/cache reuse. The two-registration cold estimate adds a second classic SW fetch; neither estimate is a network capture. No WASM or app dist is read/built. Waffle gates its own filesystem kernel worker, and the application rows count fs-worker.js.", layers, applications };
 }
 
 if (import.meta.main) {

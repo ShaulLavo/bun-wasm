@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createRuntime } from "waffle";
 import { BrowserProcessBroker } from "waffle/adapter/host";
-import { FilesystemService, MemoryBackend, type FilesystemConnection } from "waffle/adapter/host";
 import { workerProcessState } from "waffle/adapter/host";
 import { startRun } from "../../src/runner.ts";
 import type { RunRequest, WorkerMessage } from "../../src/bun-executor.ts";
@@ -15,7 +14,7 @@ interface State {
   posted: ReturnType<typeof Promise.withResolvers<StopWorker>>;
   joined: ReturnType<typeof Promise.withResolvers<void>>;
   workers: StopWorker[];
-  ports: MessagePort[];
+  kernels: Worker[];
   receipts: number[];
   physicallyStopped: boolean;
   broker?: BrowserProcessBroker;
@@ -23,11 +22,9 @@ interface State {
 class StopWorker {
   onmessage: ((event: MessageEvent<WorkerMessage>) => void) | null = null;
   request?: RunRequest;
-  service = new FilesystemService(new MemoryBackend());
   constructor(_url: string | URL, private state: State) { state.workers.push(this); }
   addEventListener() {}
-  postMessage(message: RunRequest | { connect: FilesystemConnection }) {
-    if ("connect" in message) { this.state.ports.push(message.connect.port); this.service.connect(message.connect); return; }
+  postMessage(message: RunRequest) {
     this.request = message;
     this.state.posted.resolve(this);
   }
@@ -51,13 +48,20 @@ function trackBroker(options: ConstructorParameters<typeof BrowserProcessBroker>
 }
 function install(mode: Mode) {
   const state: State = { mode, barrier: Promise.withResolvers<void>(), posted: Promise.withResolvers<StopWorker>(), joined: Promise.withResolvers<void>(),
-    workers: [], ports: [], receipts: [], physicallyStopped: false };
+    workers: [], kernels: [], receipts: [], physicallyStopped: false };
   const previous = new Map(["Worker", "location", "crossOriginIsolated"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
-  class OwnedWorker extends StopWorker { constructor(url: string | URL) { super(url, state); } }
+  // The filesystem is Waffle's real kernel worker; only guest workers are replaced.
+  const NativeWorker = globalThis.Worker;
+  function OwnedWorker(url: string | URL, options?: WorkerOptions): Worker | StopWorker {
+    if (!String(url).includes("fs-worker")) return new StopWorker(url, state);
+    const worker = new NativeWorker(new URL(import.meta.resolve("waffle/workers/fs")), options);
+    state.kernels.push(worker);
+    return worker;
+  }
   Object.defineProperty(globalThis, "Worker", { configurable: true, value: OwnedWorker });
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.test/") });
   Object.defineProperty(globalThis, "crossOriginIsolated", { configurable: true, value: false });
-  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: "https://example.test/fs-worker.js" }, processHost: options => trackBroker(options, state) });
+  const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: "https://example.test/fs-worker.js" }, processHost: options => trackBroker(options, state) });
   return { state, runtime, previous };
 }
 function contains(error: unknown, reason: Error): boolean {
@@ -68,8 +72,8 @@ function contains(error: unknown, reason: Error): boolean {
 async function cleanup(probe: ReturnType<typeof install>): Promise<void> {
   probe.state.barrier.resolve();
   await probe.runtime.dispose().catch(() => {});
-  for (const worker of probe.state.workers) { worker.request?.filesystem.port.close(); worker.service.dispose(); }
-  for (const port of probe.state.ports) port.close();
+  for (const worker of probe.state.workers) worker.request?.filesystem.port.close();
+  for (const kernel of probe.state.kernels) kernel.terminate();
   for (const [key, descriptor] of probe.previous) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else Reflect.deleteProperty(globalThis, key);

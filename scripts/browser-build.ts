@@ -1,4 +1,4 @@
-import { storageObservationPlugin } from "./storage-fs-build";
+import { storageRoutingPlugin } from "./storage-routing-build";
 import { baseProgramAssets } from "./base-program-build";
 import { relative, join, resolve, isAbsolute, dirname } from "node:path";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
@@ -102,7 +102,7 @@ export function browserBuildConfig(entrypoints: string[], outdir: string, option
     // The pages' components use Remix's JSX. Bun 1.4.4 drops tsconfig's jsxImportSource once a
     // plugin resolves relative imports (the runtime plugin below), so the build states it too.
     jsx: { runtime: "automatic", importSource: "@remix-run/component" },
-    plugins: (process.env.BUN_WASM_STORAGE_DIAGNOSTICS === "1" ? [storageObservationPlugin(() => (runtimePackage ??= resolveRuntimePackage(main)).path)] : []).concat([baseProgramAssets(main), {
+    plugins: (process.env.BUN_WASM_STORAGE_DIAGNOSTICS === "1" ? [storageRoutingPlugin(() => (runtimePackage ??= resolveRuntimePackage(main)).path)] : []).concat([baseProgramAssets(main), {
       name: "consumer-runtime-package",
       setup(build) {
         // Shared web sources still use the app's installation. Explicit package

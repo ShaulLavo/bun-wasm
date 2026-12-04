@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DescriptorTable, type Stream } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { noFilesystem } from "../scripts/no-filesystem.ts";
 import { ProcessABI } from "waffle/adapter/worker";
 import { ExecutableRegistry } from "waffle/adapter/host";
 import { ProcessSupervisor } from "waffle/adapter/node";
@@ -36,7 +36,7 @@ function fixture() {
   const descriptors = new DescriptorTable();
   const pid = supervisor.createRoot({ descriptors });
   const memory = new WebAssembly.Memory({ initial: 1 });
-  const abi = new ProcessABI({ memory, descriptors, fs: new MemFS(), pid, processIdentity: supervisor.get(pid)!.processIdentity, service: supervisor,
+  const abi = new ProcessABI({ memory, descriptors, fs: noFilesystem, pid, processIdentity: supervisor.get(pid)!.processIdentity, service: supervisor,
     signals: supervisor.get(pid)!, wait() { throw new Error("nonblocking operation slept"); } });
   const view = new DataView(memory.buffer);
   const bytes = new Uint8Array(memory.buffer);

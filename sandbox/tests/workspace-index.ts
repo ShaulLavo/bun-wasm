@@ -1,5 +1,12 @@
+import { createRuntime, type Runtime } from "waffle";
+import { workspaces } from "waffle/workspaces";
+import { holdWorkspacePresence, openIdleWorkspace, storedWorkspaceNames, templateWorkspace } from "../src/workspace-catalog";
+import { removeWorkspace, type WorkspaceCatalog } from "../../web/src/workspace-catalog";
+import { evictIdle } from "../src/workspace-eviction";
 import { WorkspaceIndex } from "../src/workspace-index";
-import { parseSnapshot, type SourceSnapshot } from "../src/workspace-source";
+import { restoreSource } from "../src/workspace-restore";
+import { workspaceName } from "../src/workspace-policy";
+import { APP, parseSnapshot, SEED_MARKER, type SourceSnapshot } from "../src/workspace-source";
 import { WorkspaceStorage } from "../src/workspace-storage";
 
 function assert(value: unknown, message: string): asserts value {
@@ -8,7 +15,7 @@ function assert(value: unknown, message: string): asserts value {
 
 function snapshot(text: string): SourceSnapshot {
   const data = new TextEncoder().encode(text);
-  return { id: crypto.randomUUID(), template: "vanilla", takenAt: Date.now(), bytes: data.length, entries: [{ kind: "file", path: "/home/user/data", mode: 0o600, mtime: 1, data }] };
+  return { id: crypto.randomUUID(), template: "vanilla", takenAt: Date.now(), bytes: data.length, entries: [{ kind: "file", path: "/home/user/data", mode: 0o644, mtime: 1, data }] };
 }
 
 async function deleted(name: string): Promise<void> {
@@ -130,7 +137,7 @@ export async function refusedQuotaTransaction(): Promise<string[]> {
   const source = snapshot("refused");
   const random = new Uint8Array(8 * 1024 * 1024 - 1024);
   for (let offset = 0; offset < random.length; offset += 65536) crypto.getRandomValues(random.subarray(offset, offset + 65536));
-  const large = { ...source, bytes: random.length, entries: [{ kind: "file" as const, path: "/random", mode: 0o600, mtime: 1, data: random }] };
+  const large = { ...source, bytes: random.length, entries: [{ kind: "file" as const, path: "/random", mode: 0o644, mtime: 1, data: random }] };
   let failure: unknown;
   let failedTemplate = "";
   for (let attempt = 0; attempt < 8 && !failure; attempt++) {
@@ -145,4 +152,101 @@ export async function refusedQuotaTransaction(): Promise<string[]> {
   } finally { index.close(); await deleted(name); Reflect.deleteProperty(globalThis, "storageQuotaTest"); }
 }
 
-Object.assign(globalThis, { sandboxIndexChecks: { indexTransactions, quotaTransaction, refusedQuotaTransaction } });
+const fsWorker = () => new URL("/fs-worker.js", location.href);
+/** A name whose leading U+FEFF a default TextDecoder strips, turning it into an excluded root. */
+const BOM_FILE = `${APP}/\uFEFFnode_modules/user.txt`;
+
+/** A runtime on a template's catalog workspace, as the sandbox opens it; it holds the workspace while open. */
+async function seededRuntime(template: string, text: string): Promise<Runtime> {
+  const runtime = createRuntime({ filesystem: { storage: "indexeddb", name: await templateWorkspace(template), onBusy: "error" }, workers: { fs: fsWorker() } });
+  await runtime.filesystem.mkdirp(APP);
+  await runtime.filesystem.writeFile(`${APP}/index.ts`, text);
+  await runtime.filesystem.mkdirp(BOM_FILE.slice(0, BOM_FILE.lastIndexOf("/")));
+  await runtime.filesystem.writeFile(BOM_FILE, "kept");
+  await runtime.filesystem.mkdirp(SEED_MARKER);
+  await runtime.filesystem.flush();
+  return runtime;
+}
+
+/** Seeds a template's workspace and closes it, leaving it idle. */
+export async function seedIdleWorkspace(template: string, text: string): Promise<string> {
+  await (await seededRuntime(template, text)).dispose();
+  return templateWorkspace(template);
+}
+
+/** Seeds a template's workspace and keeps it open, as another tab would; the page holds it until closed. */
+export async function holdWorkspace(template: string, text: string): Promise<string> {
+  const runtime = await seededRuntime(template, text);
+  Object.assign(globalThis, { heldRuntime: runtime });
+  return templateWorkspace(template);
+}
+
+/** Disposes the held runtime, releasing its workspace. */
+export async function releaseWorkspace(): Promise<void> {
+  const runtime: unknown = Reflect.get(globalThis, "heldRuntime");
+  if (runtime && typeof runtime === "object" && "dispose" in runtime && typeof runtime.dispose === "function") await runtime.dispose();
+  Reflect.deleteProperty(globalThis, "heldRuntime");
+}
+
+/**
+ * Eviction over Waffle's real workspace catalog: the idle template's workspace is preserved, deleted
+ * and restored into its fresh workspace; the held one is reported busy and kept. Removes what it made.
+ */
+export async function catalogEviction(idle: string, active: string, created: readonly string[]): Promise<string[]> {
+  const indexName = `sandbox-eviction-test-${crypto.randomUUID()}`;
+  const index = await WorkspaceIndex.open(indexedDB, indexName);
+  const ids = new Set(created);
+  // Removal runs while eviction still holds the presence lock that every opening page shares.
+  let removedUnderPresence = false;
+  const catalog: WorkspaceCatalog = { ...workspaces, remove: async (id, options) => {
+    removedUnderPresence = await navigator.locks.request(`bun-wasm-sandbox-presence:${workspaceName(idle)}`, { mode: "shared", ifAvailable: true }, lock => lock === null);
+    return workspaces.remove(id, options);
+  } };
+  try {
+    const release = await holdWorkspacePresence(idle);
+    try { assert(await openIdleWorkspace(workspaceName(idle)) === "busy", "a page's presence did not keep its closed workspace from eviction"); }
+    finally { release(); }
+    const report = await evictIdle({
+      index,
+      stored: () => storedWorkspaceNames(),
+      openIdle: (name, signal) => openIdleWorkspace(name, signal, catalog),
+      policy: async () => ({ outputs: [], templatePaths: new Set<string>() }),
+      clearDownloadCache: async () => false,
+    }, [idle, active], "current", 0);
+    assert(report.kept.length === 0, `eviction kept workspaces: ${report.kept.map(item => `${item.template}: ${String(item.error)}`).join("; ")}`);
+    assert(report.evicted.join() === idle && report.busy.join() === active, `evicted ${report.evicted} busy ${report.busy}`);
+    const names = await storedWorkspaceNames();
+    assert(!names.includes(workspaceName(idle)) && names.includes(workspaceName(active)), "the catalog does not match the eviction");
+    const preserved = await index.source(idle);
+    const file = preserved?.entries.find(entry => entry.path === `${APP}/index.ts`);
+    assert(file?.kind === "file" && new TextDecoder().decode(file.data) === "idle edit", "the idle workspace's source was not preserved");
+    assert(removedUnderPresence, "eviction released the presence lock before removing the workspace");
+    assert(preserved?.entries.some(entry => entry.path === BOM_FILE), "a name with a leading U+FEFF was dropped from the snapshot");
+    const freshId = await templateWorkspace(idle);
+    assert(!ids.has(freshId), "the evicted workspace id was reused");
+    ids.add(freshId);
+    const fresh = createRuntime({ filesystem: { storage: "indexeddb", name: freshId, onBusy: "error" }, workers: { fs: fsWorker() } });
+    try {
+      await restoreSource(fresh.filesystem, fresh.mounts, index, idle);
+      assert(await fresh.filesystem.readText(`${APP}/index.ts`) === "idle edit", "the preserved source was not restored");
+      assert(await fresh.filesystem.readText(BOM_FILE) === "kept", "the U+FEFF name was not restored");
+      assert(await index.source(idle) === undefined, "the restored source was not acknowledged");
+    } finally { await fresh.dispose(); }
+    return ["presence-holder-keeps-idle-workspace", "idle-workspace-preserved-and-evicted-under-presence", "active-workspace-busy-and-kept", "evicted-source-restored-into-fresh-workspace"];
+  } finally {
+    index.close();
+    await deleted(indexName);
+    Object.assign(globalThis, { evictionTestWorkspaces: Array.from(ids) });
+  }
+}
+
+/** Removes the test's workspaces once no page holds them. */
+export async function removeTestWorkspaces(): Promise<string[]> {
+  const ids: unknown = Reflect.get(globalThis, "evictionTestWorkspaces");
+  assert(Array.isArray(ids), "no eviction test workspaces recorded");
+  const results: string[] = [];
+  for (const id of ids) results.push((await removeWorkspace(String(id))).status);
+  return results;
+}
+
+Object.assign(globalThis, { sandboxIndexChecks: { indexTransactions, quotaTransaction, refusedQuotaTransaction, seedIdleWorkspace, holdWorkspace, releaseWorkspace, catalogEviction, removeTestWorkspaces } });

@@ -72,30 +72,9 @@ try {
   report.capabilities = opened.capabilities;
   if (record(opened.capabilities) && typeof opened.capabilities["safari:deviceUDID"] === "string") device = opened.capabilities["safari:deviceUDID"];
   await request(`/session/${session}/timeouts`, "POST", { script: 120_000, pageLoad: 60_000, implicit: 0 });
-  if (process.env.SAFARI_SEED_URL) {
-    await navigate(process.env.SAFARI_SEED_URL); await ready();
-    const seed = await evaluate(`
-      await playground.fs.writeFile('/safari-startup.txt','durable Safari edit'); await playground.fs.flush();
-      const get=request=>new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});
-      const db=await get(indexedDB.open('bun-wasm-workspace'));
-      const stores=Array.from(db.objectStoreNames),tx=db.transaction(stores,'readonly');
-      const rows=await Promise.all(stores.map(async name=>{const store=tx.objectStore(name);const [keys,values]=await Promise.all([get(store.getAllKeys()),get(store.getAll())]);return {name,keys,values:values.map(value=>value instanceof Uint8Array?{bytes:Array.from(value)}:{json:value})}}));
-      db.close(); return rows;
-    `);
-    await navigate(new URL("__safari-empty.html", url).href);
-    await evaluate(`
-      const rows=arguments[0];
-      const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('bun-wasm-workspace',1);request.onupgradeneeded=()=>{for(const row of rows)request.result.createObjectStore(row.name)};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});
-      const tx=db.transaction(rows.map(row=>row.name),'readwrite');
-      for(const row of rows)row.values.forEach((value,index)=>tx.objectStore(row.name).put(value.bytes?new Uint8Array(value.bytes):value.json,row.keys[index]));
-      await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)});db.close();return true;
-    `, [seed]);
-    report.seedUrl = process.env.SAFARI_SEED_URL;
-  }
   report.phase = "initial startup";
   await navigate(); await ready();
   assert.equal(await evaluate("return globalThis.crossOriginIsolated;"), true);
-  if (process.env.SAFARI_SEED_URL) assert.equal(await evaluate("return new TextDecoder().decode(await playground.fs.readFile('/safari-startup.txt'));"), "durable Safari edit");
   await evaluate("await playground.fs.writeFile('/safari-startup.txt','durable Safari edit'); await playground.fs.flush('/safari-startup.txt'); return true;");
   for (let reload = 0; reload < 3; reload++) {
     report.phase = `reload ${reload + 1}`;
@@ -105,55 +84,28 @@ try {
   report.reloads = 3;
   report.phase = "owner window";
   const owner = await request(`/session/${session}/window`);
-  report.phase = "new attach tab";
+  report.phase = "second tab";
   const peer = await request(`/session/${session}/window/new`, "POST", { type: "tab" });
   assert.ok(record(peer) && typeof peer.handle === "string");
   await request(`/session/${session}/window`, "POST", { handle: peer.handle });
-  report.phase = "peer attach navigation";
+  report.phase = "second tab navigation";
   await navigate();
-  await ready();
-  assert.equal(await evaluate("return new TextDecoder().decode(await playground.fs.readFile('/safari-startup.txt'));"), "durable Safari edit");
-  assert.equal(await evaluate("return playground.fs.ownershipLost;"), false);
-  await evaluate("await playground.fs.writeFile('/safari-startup.txt','durable Safari peer edit'); await playground.fs.flush('/safari-startup.txt'); return true;");
-  await request(`/session/${session}/window`, "POST", { handle: owner });
-  assert.equal(await evaluate("return playground.fs.ownershipLost;"), false);
-  assert.equal(await evaluate("return new TextDecoder().decode(await playground.fs.readFile('/safari-startup.txt'));"), "durable Safari peer edit");
-  await evaluate("await playground.fs.writeFile('/safari-startup.txt','durable Safari edit'); await playground.fs.flush('/safari-startup.txt'); return true;");
-  await request(`/session/${session}/window`, "POST", { handle: peer.handle });
-  await request(`/session/${session}/window`, "DELETE");
-  await request(`/session/${session}/window`, "POST", { handle: owner });
-  report.multiTabAttach = true;
-  report.phase = "new tab";
-  const contender = await request(`/session/${session}/window/new`, "POST", { type: "tab" });
-  assert.ok(record(contender) && typeof contender.handle === "string");
-  report.phase = "switch tab";
-  await request(`/session/${session}/window`, "POST", { handle: contender.handle });
-  report.phase = "contender navigation";
-  const takeoverUrl = new URL(url);
-  takeoverUrl.searchParams.set("takeover-startup", "1");
-  await navigate(takeoverUrl.href);
-  report.windows = await request(`/session/${session}/window/handles`);
-  report.currentWindow = await request(`/session/${session}/window`);
-  report.phase = "contender synchronous state";
-  report.document = await request(`/session/${session}/execute/sync`, "POST", { script: "return {url:location.href,ready:document.readyState,status:document.querySelector('#status')?.textContent,kind:document.querySelector('#status')?.dataset.kind};", args: [] });
-  await ready();
-  assert.equal(await evaluate("return new TextDecoder().decode(await playground.fs.readFile('/safari-startup.txt'));"), "durable Safari edit");
-  await request(`/session/${session}/window`, "POST", { handle: owner });
-  report.phase = "displaced owner diagnostic";
-  const diagnostic = await evaluate("const end=Date.now()+15000;while(!playground.fs.ownershipLost){if(Date.now()>end)throw Error('Displacement was not reported');await new Promise(r=>setTimeout(r,25));}const status=document.querySelector('#status');return {message:status.textContent,whiteSpace:getComputedStyle(status).whiteSpace,clipped:status.scrollWidth>status.clientWidth||status.scrollHeight>status.clientHeight,retry:document.querySelector('#run')?.textContent,editor:!!globalThis.playground};");
+  report.phase = "busy diagnostic";
+  const diagnostic = await evaluate("const end=Date.now()+15000;const status=()=>document.querySelector('#status');while(!status()?.textContent?.includes('open in another tab')){if(Date.now()>end)throw Error('The busy workspace was not reported');await new Promise(r=>setTimeout(r,25));}const element=status();return {message:element.textContent,whiteSpace:getComputedStyle(element).whiteSpace,clipped:element.scrollWidth>element.clientWidth||element.scrollHeight>element.clientHeight,retry:document.querySelector('#run')?.textContent,editor:!!globalThis.playground?.editor};");
   report.diagnostic = diagnostic;
   if (process.env.SAFARI_SCREENSHOT) {
     const screenshot = await request(`/session/${session}/screenshot`);
     if (typeof screenshot === "string") await Bun.write(process.env.SAFARI_SCREENSHOT, Buffer.from(screenshot, "base64"));
   }
   assert.ok(record(diagnostic) && typeof diagnostic.message === "string");
-  assert.match(diagnostic.message, /This workspace was opened in another tab. Reload to continue here./);
-  assert.match(diagnostic.message, /Unsaved changes in this tab weren't kept./);
+  assert.match(diagnostic.message, /This workspace is open in another tab. Close it there, then reload./);
   assert.equal(diagnostic.whiteSpace, "pre-wrap"); assert.equal(diagnostic.clipped, false);
-  assert.equal(diagnostic.retry, "Reload"); assert.equal(diagnostic.editor, true);
-  await request(`/session/${session}/window`, "POST", { handle: contender.handle });
+  assert.equal(diagnostic.retry, "Reload"); assert.equal(diagnostic.editor, false);
   await request(`/session/${session}/window`, "DELETE");
   await request(`/session/${session}/window`, "POST", { handle: owner });
+  assert.equal(await evaluate("return playground.fs.ownershipLost;"), false);
+  assert.equal(await evaluate("return new TextDecoder().decode(await playground.fs.readFile('/safari-startup.txt'));"), "durable Safari edit");
+  report.secondTabBusy = true;
   report.phase = "recovery";
   await request(`/session/${session}/refresh`, "POST", {});
   await ready();
@@ -161,7 +113,7 @@ try {
   await evaluate("await playground.fs.remove('/safari-startup.txt'); await playground.fs.flush(); return true;");
   report.recovered = true;
   report.ok = true;
-  console.log("Safari playground: fresh startup, three durable reloads, newest writer wins, complete displacement diagnostic and retry passed");
+  console.log("Safari playground: fresh startup, three durable reloads, a complete busy message for a second tab, and recovery passed");
 
   };
   await checkSafariCase();

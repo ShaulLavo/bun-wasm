@@ -41,7 +41,7 @@ export async function processBundle(fixture: Fixture, out: string): Promise<void
   if (fixture === "interrupt") {
     const fixtures = join(web, "tests/fixtures/interrupt");
     const result = await Bun.build({
-      entrypoints: [join(fixtures, "interrupt-browser.ts"), join(fixtures, "interrupt-browser-worker.ts")],
+      entrypoints: [join(fixtures, "interrupt-browser.ts"), join(fixtures, "interrupt-browser-worker.ts"), join(web, "src/fs-worker.ts")],
       outdir: out, target: "browser", format: "esm", splitting: true, minify: true,
       naming: { entry: "[name].[ext]", chunk: "chunks/[name]-[hash].[ext]" },
     });

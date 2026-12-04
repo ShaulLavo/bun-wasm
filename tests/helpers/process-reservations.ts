@@ -20,7 +20,7 @@ async function createOwner() {
   let runtime: ReturnType<typeof createRuntime>;
   try {
     runtime = construct({
-      filesystem: { mode: "memory" }, workers: { fs: typeof Bun === "undefined" ? new URL("./fs-worker.js", location.href) : new URL("../../web/src/fs-worker.ts", import.meta.url) },
+      filesystem: { storage: "memory" }, workers: { fs: typeof Bun === "undefined" ? new URL("./fs-worker.js", location.href) : new URL("../../web/src/fs-worker.ts", import.meta.url) },
       processHost(options) { ready.resolve(options.reservations); return new Broker(options); },
     });
   } finally { globalThis.Worker = previous; }

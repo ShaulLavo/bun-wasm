@@ -15,7 +15,7 @@ type PlaygroundGlobal = typeof globalThis & {
   playground: {
     shell: { submit(command: string): Promise<void>; lastExit: number; running: boolean; input(text: string): void };
     previews: { serves(port: number): boolean; url(port: number): string };
-    fs: Pick<Runtime["filesystem"], "readFile" | "createIdentity" | "revoke" | "reap">;
+    fs: Pick<Runtime["filesystem"], "readFile" | "listFiles" | "vfs">;
   };
   nextFinished: boolean;
 };
@@ -83,18 +83,11 @@ async function serverStage(page: Page, stage: "dev" | "start", command: string) 
 }
 
 async function storageCounters(page: Page) {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
     const fs = (globalThis as PlaygroundGlobal).playground.fs;
-    const identity = fs.createIdentity();
-    try {
-      // Read-only f6017d12 shared allocator layout; the guest digest is checked above.
-      const cells = new Int32Array(identity.shared);
-      const pageBytes = 65536;
-      const totalPages = identity.maxBytes / pageBytes;
-      const slots = new Int32Array(identity.shared, (16 + totalPages) * 4, 4096 * 12);
-      const files = Array.from({ length: 4095 }, (_value, slot) => Atomics.load(slots, (slot + 1) * 12)).filter(value => value !== 0).length;
-      return { usedBytes: Atomics.load(cells, 2) * pageBytes, maxBytes: identity.maxBytes, files };
-    } finally { fs.revoke(identity); fs.reap(identity); }
+    const files = (await fs.listFiles("/")).length;
+    const { usage } = await navigator.storage.estimate();
+    return { files, originUsageBytes: usage ?? 0, storage: fs.vfs.storage };
   });
 }
 

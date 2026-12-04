@@ -4,11 +4,10 @@ import { quickjsPair } from "./quickjs-plan-fixture.ts";
 import { expect, test } from "bun:test";
 import { installBunAdapters } from "../../src/bun-adapter";
 import { ENGINE_BIN, engineEnvironment } from "../../src/executable-paths";
-import { socketRuntimeFixture as processRuntimeFixture } from "../../web/tests/socket-runtime-fixture";
+import { processRuntimeFixture } from "../../web/tests/process-runtime-fixture";
 import { startRun } from "../../web/src/runner";
-import { MemoryBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import { connectFilesystemIdentity, createFilesystemIdentity, revokeFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
+import { createProcessFilesystemIdentity } from "waffle/adapter/host";
+import { createTestKernelFilesystem } from "../helpers/kernel-filesystem.ts";
 import { WorkerProcessClient } from "waffle/adapter/worker";
 import { createWorkerProcessTransport } from "waffle/adapter/host";
 import { DescriptorTable } from "waffle/adapter/worker";
@@ -31,35 +30,11 @@ function observation(line: string) {
 }
 
 function environmentRuntime() {
-  const identity = createFilesystemIdentity();
-  const connections: ReturnType<typeof connectFilesystemIdentity>[] = [];
-  const backend = new MemoryBackend();
-  const filesystem = new FilesystemService(backend);
-  const connect = (identity: FilesystemIdentity) => {
-    const connection = connectFilesystemIdentity(identity);
-    connections.push(connection);
-    filesystem.connect(connection.server);
-    return connection.client;
-  };
-  const runtime = processRuntimeFixture({ fork: () => connect(createFilesystemIdentity(identity)), connect, revoke: revokeFilesystem, reap() {}, async quiesce() {} });
-  backend.execute = (operation, args, data) => {
-    const path = args[0];
-    if (typeof path !== "string") throw new TypeError("filesystem path required");
-    switch (operation) {
-      case "lookup": return runtime.filesystem.lookup(path);
-      case "readFile": return runtime.filesystem.readFile(path);
-      case "mkdirp": return runtime.filesystem.mkdirp(path);
-      case "remove": return runtime.filesystem.remove(path);
-      case "writeFile": return runtime.filesystem.writeFile(path, data);
-      default: throw new Error(`unexpected filesystem operation ${operation}`);
-    }
-  };
-  return { runtime, identity, async dispose() {
+  const filesystem = createTestKernelFilesystem();
+  const runtime = processRuntimeFixture(filesystem);
+  return { runtime, identity: filesystem.createIdentity(), async dispose() {
     try { await runtime.dispose(); }
-    finally {
-      filesystem.dispose();
-      for (const connection of connections) { connection.server.port.close(); connection.client.port.close(); }
-    }
+    finally { await filesystem.dispose(); }
   } };
 }
 
@@ -75,14 +50,14 @@ async function admittedEnvironment(env: Record<string, string>, engine: "browser
     const service = await fixture.runtime.processes();
     const pid = fixture.runtime.identities.pid();
     const transport = createWorkerProcessTransport({ pid, job: fixture.runtime.identities.job(), identity: fixture.runtime.identities.buffer });
-    transport.data = { filesystem: createFilesystemIdentity(fixture.identity) };
+    transport.data = { filesystem: createProcessFilesystemIdentity(fixture.identity) };
     await service.adoptRuntimeRoot(transport, { memory: [], output(_fd, data) { chunks.push(data); } });
     const rootData = transport.data;
     if (!rootData || typeof rootData !== "object" || !("pipeRegistry" in rootData)) throw new Error("root pipe registry required");
     const client = new WorkerProcessClient({ transport, descriptors,
       codec: { export() { throw new Error("unexpected descriptor export"); }, import() { throw new Error("unexpected descriptor import"); }, discard() {} },
       postMessage(message) { pending.push(service.runtimeMessage(message, pid)); },
-      prepareSpawn: () => ({ data: { filesystem: createFilesystemIdentity(fixture.identity), pipeRegistry: rootData.pipeRegistry } }),
+      prepareSpawn: () => ({ data: { filesystem: createProcessFilesystemIdentity(fixture.identity), pipeRegistry: rootData.pipeRegistry } }),
     });
     const child = client.spawn(pid, { executable: `${ENGINE_BIN[engine]}/bun`, argv: ["bun", spawnChild ? "--spawn-child" : "--environment-control"], cwd: "/project", env, job: -1, fds: [] });
     await Promise.all(pending);

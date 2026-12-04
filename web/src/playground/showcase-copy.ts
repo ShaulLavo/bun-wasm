@@ -64,8 +64,6 @@ export const copy = {
     terminal: "Terminal",
     previewLive: "Server running",
   },
-  /** Printed once in a second sandbox tab, whose dev server runs (and prints) in another tab. */
-  sandboxFollower: "This tab shows another tab's dev server. Its terminal output is in that tab.",
   /** The line the terminal prints when a server's preview is ready. */
   terminal: {
     previewLabel: "preview",

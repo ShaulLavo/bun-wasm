@@ -254,7 +254,7 @@ test("the launcher fixture honors a TMPDIR override and removes its files", () =
 });
 
 test("fixture admission removes all seeded and stale project files, not runtime files", async () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
+  const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
   const fs = runtime.filesystem;
   try {
     await fs.mkdirp("/home/user/stale/nested");

@@ -162,7 +162,7 @@ export async function runHostedProcess(engine: Engine, resultPath: string, port:
     ? ["list", "case", "finish", "finish"] : ["list", "case", "finish"];
   assert.deepEqual(observations.roles, expectedRoles);
   assert.equal(result.ledger.length, 1);
-  assert.deepEqual(result.ledger[0], { kind: "indexeddb", name: processFilesystemName(result.run) });
+  assert.deepEqual(result.ledger[0], { kind: "indexeddb", name: `waffle-diskfs-${processFilesystemName(result.run)}` });
   assert.deepEqual(result.storageRemaining, []);
   checkProcessResult(result.results[processCommandId]);
   for (const key of ["session", "launcher", "server", "storage", "scratch"] as const) {

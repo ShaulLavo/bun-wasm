@@ -23,7 +23,7 @@ globalThis.Worker = class extends NativeWorker {
   }
   override terminate() { workers.delete(this); super.terminate(); }
 };
-const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
+const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
 const previews = new Previews();
 const listeners = new Map<number, RuntimeNetworkHelper>();
 const stopped: number[] = [];

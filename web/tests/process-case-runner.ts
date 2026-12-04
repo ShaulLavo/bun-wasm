@@ -3,7 +3,7 @@ import { createRuntime, type Runtime, type RuntimeOptions, type ProcessService }
 import { BrowserProcessBroker } from "waffle/adapter/host";
 import { bunLauncher, preview1Launcher } from "../src/bun-launcher";
 import { DescriptorTable } from "waffle/adapter/worker";
-import { FilesystemClient, createProcessFilesystemIdentity, revokeFilesystem, reapFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
+import { FilesystemClient, createProcessFilesystemIdentity, isRevoked, revokeFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
 import { ProcessABI } from "waffle/adapter/worker";
 import { ProcessError, ProcessErrno, type ProcessExit, type SpawnRequest } from "waffle/adapter/host";
 import { readOutcome } from "waffle/adapter/host";
@@ -73,10 +73,10 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
       prepareSpawn: pid => {
         const filesystem = createProcessFilesystemIdentity(identity);
         try { pipes.registry.registerProcess(pid); }
-        catch (error) { revokeFilesystem(filesystem); reapFilesystem(filesystem); throw error; }
+        catch (error) { revokeFilesystem(filesystem); throw error; }
         return {
           data: { filesystem, pipeRegistry: pipes.registry.handle() },
-          cancel() { revokeFilesystem(filesystem); reapFilesystem(filesystem); pipes.registry.collectProcess(pid); },
+          cancel() { revokeFilesystem(filesystem); pipes.registry.collectProcess(pid); },
         };
       },
     });
@@ -87,7 +87,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
   }
   async function scope(entries: Record<string, ExecutableRegistration>, options: RuntimeOptions = {}, owner?: Runtime) {
     const connectionScope = diagnostics.capture?.scope(currentTest);
-    const runtime = owner ?? createRuntime({ ...options, filesystem: { mode: "fast", name: databaseName, ...options.filesystem }, workers: { fs: new URL("./fs-worker.js", location.href), ...options.workers } });
+    const runtime = owner ?? createRuntime({ ...options, filesystem: { storage: "indexeddb", name: databaseName, ...options.filesystem }, workers: { fs: new URL("./fs-worker.js", location.href), ...options.workers } });
     activeRuntime = runtime;
     const filesystem = runtime.filesystem;
     const children = new Map<number, Child>(), controllers: Controller[] = [], failures: unknown[] = [];
@@ -202,7 +202,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
           const result = await recorded;
           equal(result.kind, "signaled", "signal outcome kind"); equal(result.code, signal, "unregistered signal is claimed by the supervisor");
           equal(controlLoad(child.state.signals.signalState, signal!), 0, "default signal never becomes pending handled work");
-          truth(controlLoad(new Int32Array(child.filesystem.revocations[0]!), 0) !== 0, "signal default action revokes filesystem access");
+          truth(isRevoked(child.filesystem), "signal default action revokes filesystem access");
         } finally { await s.dispose(); }
       });
     }
@@ -237,7 +237,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
         equal(controlLoad(child.state.signals.signalState, 13), 1, "ignored PIPE has no pending bit");
         equal(controlLoad(child.state.signals.interrupt, 0), interruptBefore, "ignored PIPE does not request an interrupt wake");
         equal(waitStatus(child), -2, "ignored PIPE leaves guest alive");
-        equal(controlLoad(new Int32Array(child.filesystem.revocations[0]!), 0), 0, "ignored PIPE does not revoke filesystem");
+        equal(isRevoked(child.filesystem), false, "ignored PIPE does not revoke filesystem");
         const recorded = s.wait(child.pid);
         await s.service.kill(child.pid, 2); await exit(child, 0);
         equal((await recorded).kind, "exited", "ignored PIPE cannot overwrite later ordinary exit");
@@ -281,7 +281,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
         // The acknowledgement proves dequeue completed; no arbitrary delay is needed.
         equal(controlLoad(child.state.signals.signalState, 2), 2, "INT pending bit was consumed, disposition remains handled");
         equal(waitStatus(child), -2, "catchable INT must not force termination");
-        equal(controlLoad(new Int32Array(child.filesystem.revocations[0]!), 0), 0, "handled INT must not revoke");
+        equal(isRevoked(child.filesystem), false, "handled INT must not revoke");
         const recorded = s.wait(child.pid); await s.service.kill(child.pid, 9); await exit(child, 137);
         equal((await recorded).code, 9, "KILL overrides an in-progress handler");
         equal(child.stdout.split("handling\n").length - 1, 1, "broker observation never redelivers a consumed INT request");
@@ -303,7 +303,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
         equal(waitStatus(parent), -2, "handled member remains alive");
         equal(waitStatus(ignored), -2, "ignored member remains alive");
         equal(controlLoad(ignored.state.signals.signalState, 2), 1, "ignored member never queues INT");
-        for (const child of [parent, ignored]) equal(controlLoad(new Int32Array(child.filesystem.revocations[0]!), 0), 0, "nondefault member keeps filesystem capability");
+        for (const child of [parent, ignored]) equal(isRevoked(child.filesystem), false, "nondefault member keeps filesystem capability");
         const remaining = Promise.all([s.wait(parent.pid), s.wait(ignored.pid)]);
         await s.service.killJob(parent.state.job, 9);
         for (const result of await remaining) { equal(result.kind, "signaled", "KILL ignores member dispositions"); equal(result.status, 137, "KILL member status"); }
@@ -364,7 +364,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
         }
         await exit(foreground, 130);
         truth(readOutcome(foreground.state.signals.outcome), "parent has selected its terminal outcome");
-        truth(controlLoad(new Int32Array(foreground.filesystem.revocations[0]!), 0) !== 0, "exited parent guest capability is revoked");
+        truth(isRevoked(foreground.filesystem), "exited parent guest capability is revoked");
         const supervisor = await s.service.ready();
         await until(() => supervisor.jobEmpty(foreground.state.parentPid, foreground.state.job), "foreground job host-work fences");
         supervisor.reapJob(foreground.state.parentPid, foreground.state.job);
@@ -427,7 +427,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
     if (query.has("benchmark")) {
       // Filesystem startup is outside both candidate and baseline timing intervals. All
       // samples share the page owner, while each cold module gets a distinct registration.
-      const owner = createRuntime({ filesystem: { mode: "fast" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
+      const owner = createRuntime({ filesystem: { storage: "indexeddb" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
       activeRuntime = owner;
       try {
         await owner.filesystem.mkdirp("/home/user"); await owner.filesystem.flush();

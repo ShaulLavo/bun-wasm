@@ -22,7 +22,7 @@ if (!suppliedBridge) throw new Error("Missing native fixture bridge");
 const bridgeURL = new URL(suppliedBridge);
 if (bridgeURL.protocol !== "ws:" || bridgeURL.hostname !== "127.0.0.2" || bridgeURL.username || bridgeURL.password) throw new Error("Invalid native fixture bridge");
 
-const runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
+const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL("./fs-worker.js", location.href) } });
 const previews = new HostedPreviews(() => runtime);
 Reflect.set(globalThis, "playground", { previews });
 observePreviewPaths();

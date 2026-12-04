@@ -8,30 +8,18 @@ const remoteSyncAnnotation = Annotation.define<boolean>();
 
 export type SaveState = { text: string; kind: "" | "ok" | "error" };
 
-interface EditorReadResult {
-  readonly text: string | null;
-  readonly resetGeneration: number;
-}
-
 export type EditorHost = {
   /** The project's directory in the guest's filesystem. */
   app: string;
-  /** Reads a file atomically paired with the workspace's current resetGeneration. */
-  readFile(path: string, existingLease?: unknown, signal?: AbortSignal): Promise<EditorReadResult>;
+  /** Reads a file; null when it does not exist. */
+  readFile(path: string, signal?: AbortSignal): Promise<string | null>;
   /** Optional file listing used for active-file deletion fallback. */
-  listFiles?(existingLease?: unknown, signal?: AbortSignal): Promise<string[]>;
+  listFiles?(signal?: AbortSignal): Promise<string[]>;
   /** True while listing must wait (a command is installing); the host calls chooseFallbackFile() after. */
   deferListing?(): boolean;
   /** Persists one save and tells the dev server; `revision` identifies the edit being saved. */
-  save(
-    path: string,
-    text: string,
-    revision: number,
-    editResetGen: number,
-    options?: { resolveConflict?: boolean },
-  ): Promise<void>;
+  save(path: string, text: string, revision: number): Promise<void>;
   checkpoint(signal?: AbortSignal): Promise<void>;
-  currentResetGeneration?(): number;
   isResetting?(): boolean;
   /** The open file or the save state changed. */
   changed(): void;
@@ -68,7 +56,6 @@ export class Editor {
 
   private states = new Map<string, EditorState>();
   private saved = new Map<string, string>();
-  private bufferResetGen = new Map<string, number>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private pending = new Map<string, number>();
   private pathRevision = new Map<string, number>();
@@ -161,7 +148,7 @@ export class Editor {
     return this.pending.size !== 0;
   }
 
-  /** Invalidates in-flight loads WITHOUT touching published states, saved text, path, or bufferResetGen. */
+  /** Invalidates in-flight loads WITHOUT touching published states, saved text or path. */
   invalidatePendingLoads(): void {
     this.loadGeneration++;
     this.loading.clear();
@@ -170,7 +157,6 @@ export class Editor {
 
   private async stateFor(
     path: string,
-    existingLease?: unknown,
     signal?: AbortSignal,
   ): Promise<EditorState | null> {
     const existing = this.states.get(path);
@@ -184,7 +170,7 @@ export class Editor {
         this.invalidatedLoads.delete(path);
         const loadGen = this.loadGeneration;
         const discardGen = this.discardGeneration;
-        const { text, resetGeneration } = await this.host.readFile(path, existingLease, signal);
+        const text = await this.host.readFile(path, signal);
         if (!cachedExtensions) cachedExtensions = await this.extensions(path);
         if (
           loadGen !== this.loadGeneration ||
@@ -203,7 +189,6 @@ export class Editor {
           : base;
         this.states.set(path, created);
         this.saved.set(path, docText);
-        this.bufferResetGen.set(path, resetGeneration);
         return created;
       }
     } finally {
@@ -267,12 +252,9 @@ export class Editor {
     const revision = this.pending.get(path) ?? ++this.editRevision;
     this.pending.set(path, revision);
     const capturedText = this.text(path);
-    const capturedResetGen = options.resolveConflict
-      ? (this.host.currentResetGeneration?.() ?? this.bufferResetGen.get(path) ?? 0)
-      : (this.bufferResetGen.get(path) ?? this.host.currentResetGeneration?.() ?? 0);
     const capturedPathRev = this.pathRevision.get(path) ?? 0;
 
-    const runSave = () => this.host.save(path, capturedText, revision, capturedResetGen, options);
+    const runSave = () => this.host.save(path, capturedText, revision);
     const save = this.saves ? this.saves.then(runSave) : runSave();
     const settled = save.catch(() => {}).finally(() => {
       if (this.saves === settled) this.saves = undefined;
@@ -284,18 +266,12 @@ export class Editor {
     try {
       await save;
       this.saved.set(path, capturedText);
-      this.bufferResetGen.set(path, capturedResetGen);
       if (options.resolveConflict) this.conflicted.delete(path);
       if (this.pending.get(path) === revision && (this.pathRevision.get(path) ?? 0) === capturedPathRev) {
         this.pending.delete(path);
       }
     } catch (error) {
-      if (error instanceof Error && error.name === "ResetGenerationMismatchError") {
-        this.conflicted.add(path);
-        this.settle(revision, { text: "workspace was reset · press Ctrl/Cmd-S to overwrite", kind: "error" });
-      } else {
-        this.settle(revision, { text: `not saved: ${String(error)}`, kind: "error" });
-      }
+      this.settle(revision, { text: `not saved: ${String(error)}`, kind: "error" });
       throw error;
     } finally {
       if (this.deferredSync.delete(path) && !this.inFlight.has(path)) {
@@ -328,13 +304,13 @@ export class Editor {
     await this.saves;
   }
 
-  async open(path: string, existingLease?: unknown, signal?: AbortSignal): Promise<void> {
+  async open(path: string, signal?: AbortSignal): Promise<void> {
     if (this.host.isResetting?.()) return;
     const openRev = ++this.openRevision;
     const loadGen = this.loadGeneration;
     const discardGen = this.discardGeneration;
     if (path === this.path && this.states.has(path)) return;
-    const loaded = await this.stateFor(path, existingLease, signal);
+    const loaded = await this.stateFor(path, signal);
     if (
       !loaded ||
       openRev !== this.openRevision ||
@@ -351,7 +327,7 @@ export class Editor {
     this.host.changed();
   }
 
-  async syncPaths(paths: readonly string[], existingLease?: unknown, signal?: AbortSignal): Promise<void> {
+  async syncPaths(paths: readonly string[], signal?: AbortSignal): Promise<void> {
     if (this.host.isResetting?.() || signal?.aborted) return;
     const changedSet = new Set(paths.map((p) => p.replace(/^\/+/, "")));
     for (const loadingPath of this.loading.keys()) {
@@ -365,12 +341,12 @@ export class Editor {
     const targets = Array.from(this.states.keys()).filter((p) => matchesChangedPath(p, changedSet));
     for (const p of targets) {
       if (signal?.aborted || this.host.isResetting?.()) return;
-      await this.syncFile(p, existingLease, signal);
+      await this.syncFile(p, signal);
     }
-    await this.ensureActiveBufferValid(existingLease, signal);
+    await this.ensureActiveBufferValid(signal);
   }
 
-  async syncFromFs(existingLease?: unknown, signal?: AbortSignal): Promise<void> {
+  async syncFromFs(signal?: AbortSignal): Promise<void> {
     if (this.host.isResetting?.() || signal?.aborted) return;
     for (const loadingPath of this.loading.keys()) {
       this.invalidatedLoads.add(loadingPath);
@@ -380,12 +356,12 @@ export class Editor {
     }
     for (const p of Array.from(this.states.keys())) {
       if (signal?.aborted || this.host.isResetting?.()) return;
-      await this.syncFile(p, existingLease, signal);
+      await this.syncFile(p, signal);
     }
-    await this.ensureActiveBufferValid(existingLease, signal);
+    await this.ensureActiveBufferValid(signal);
   }
 
-  private async syncFile(path: string, existingLease?: unknown, signal?: AbortSignal): Promise<void> {
+  private async syncFile(path: string, signal?: AbortSignal): Promise<void> {
     if (this.conflicted.has(path)) return;
     if (this.inFlight.has(path)) {
       this.deferredSync.add(path);
@@ -394,7 +370,7 @@ export class Editor {
     const discardGen = this.discardGeneration;
     const loadGen = this.loadGeneration;
     const revBefore = this.pathRevision.get(path) ?? 0;
-    const { text, resetGeneration } = await this.host.readFile(path, existingLease, signal);
+    const text = await this.host.readFile(path, signal);
     if (signal?.aborted || this.host.isResetting?.()) return;
     if (discardGen !== this.discardGeneration || loadGen !== this.loadGeneration) return;
     if (this.inFlight.has(path)) {
@@ -403,24 +379,11 @@ export class Editor {
     }
 
     const revAfter = this.pathRevision.get(path) ?? 0;
-    const dirtyNow = this.isDirty(path) || revAfter !== revBefore;
-    const prevGen = this.bufferResetGen.get(path) ?? 0;
-
-    if (dirtyNow) {
-      if (resetGeneration !== prevGen) {
-        this.conflicted.add(path);
-        clearTimeout(this.timers.get(path));
-        this.timers.delete(path);
-        this.saveState = { text: "workspace was reset · press Ctrl/Cmd-S to overwrite", kind: "error" };
-        this.host.changed();
-      }
-      return;
-    }
+    if (this.isDirty(path) || revAfter !== revBefore) return;
 
     if (text === null) {
       this.states.delete(path);
       this.saved.delete(path);
-      this.bufferResetGen.delete(path);
       if (this.path === path) {
         this.path = "";
         this.view.setState(EditorState.create({ extensions: [EditorState.readOnly.of(true)] }));
@@ -429,8 +392,6 @@ export class Editor {
       return;
     }
 
-    // Clean buffer: always adopt latest resetGeneration even when bytes are identical.
-    this.bufferResetGen.set(path, resetGeneration);
     if (text === this.saved.get(path)) return;
     const state = path === this.path ? this.view.state : this.states.get(path);
     if (!state) return;
@@ -449,15 +410,15 @@ export class Editor {
     return this.ensureActiveBufferValid();
   }
 
-  private async ensureActiveBufferValid(existingLease?: unknown, signal?: AbortSignal): Promise<void> {
+  private async ensureActiveBufferValid(signal?: AbortSignal): Promise<void> {
     if (this.path !== "" || signal?.aborted || this.host.isResetting?.()) return;
     if (!this.host.listFiles || this.host.deferListing?.()) return;
     const openRev = this.openRevision;
-    const files = await this.host.listFiles(existingLease, signal);
+    const files = await this.host.listFiles(signal);
     if (signal?.aborted || this.host.isResetting?.() || openRev !== this.openRevision) return;
     const first = files.find((p) => !p.startsWith("node_modules/"));
     if (first) {
-      await this.open(first, existingLease, signal);
+      await this.open(first, signal);
     } else {
       this.view.setState(EditorState.create({ extensions: [EditorState.readOnly.of(true)] }));
       this.host.changed();
@@ -509,7 +470,6 @@ export class Editor {
     this.pending.clear();
     this.states.clear();
     this.saved.clear();
-    this.bufferResetGen.clear();
     this.conflicted.clear();
     this.deferredSync.clear();
     this.loading.clear();

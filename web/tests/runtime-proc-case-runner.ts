@@ -269,7 +269,7 @@ Reflect.set(globalThis, "runtimeProcDiagnostics", () => result ?? {
 });
 try {
   equal(crossOriginIsolated, true, "SharedArrayBuffer isolation");
-  runtime = createRuntime({ filesystem: { ...(databaseName ? { mode: "fast" as const, name: databaseName } : {}) }, workers: { fs: new URL("./fs-worker.js", location.href) },
+  runtime = createRuntime({ filesystem: { ...(databaseName ? { storage: "indexeddb" as const, name: databaseName } : {}) }, workers: { fs: new URL("./fs-worker.js", location.href) },
     onProcessAdmission(event) {
       admissionReports++;
       if (admissions.length === 128) admissions.shift();

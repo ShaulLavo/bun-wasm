@@ -31,13 +31,13 @@ The `browser` engine creates a `blob:` URL for each module. If the page sets a C
 "$CARGO_TARGET_DIR/release/bun-wasm" --wasm "$PWD/dist/bun.wasm" --dir "$PWD::/" --env PWD=/ -- run /index.ts
 ```
 
-## Startup fails with `UNSUPPORTED_VFS`
+## Startup fails with `INVALID_VFS_SETTINGS`
 
-The URL has `?mode=safe`, or a mode name that does not exist. Use `?mode=fast` or `?mode=memory`. `safe` is not implemented and the pages never fall back to another mode. See [Browser storage modes](storage-modes.md).
+The URL has a mode name other than `fast` or `memory`. The pages never fall back to another mode. See [Browser storage modes](storage-modes.md).
 
-## "This workspace was opened in another tab" or "Waiting for this workspace to close in another tab"
+## "This workspace is open in another tab"
 
-A workspace has one owner tab. In the default `fast` mode the newest tab takes the workspace, and the older tab stops with a Reload button, and its unsaved changes are not kept. The page shows "Waiting for this workspace to close in another tab" instead when a storage backend refuses to take ownership. It then opens the workspace on its own when the other tab closes.
+A workspace has one owner tab. Close the tab that has it open, then reload. A tab that loses its workspace says "This tab no longer has the workspace open" and offers Reload; its unsaved changes are not kept. See [One tab per workspace](storage-modes.md#one-tab-per-workspace).
 
 ## `error: bun upgrade is not supported in bun-wasm`
 

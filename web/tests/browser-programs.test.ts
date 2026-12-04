@@ -110,7 +110,7 @@ async function withPrograms(run: (runtime: Runtime, programs: BrowserPrograms, f
   let runtime: Runtime | undefined;
   let programs: BrowserPrograms | undefined;
   try {
-    runtime = createRuntime({ filesystem: { mode: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
+    runtime = createRuntime({ filesystem: { storage: "memory" }, workers: { fs: new URL(import.meta.resolve("waffle/workers/fs")) } });
     programs = new BrowserPrograms(runtime, urls);
     await run(runtime, programs, fetches);
   }

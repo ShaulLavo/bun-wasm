@@ -86,7 +86,7 @@ function Header(handle: Handle<Props>) {
           ? <button id="start-fresh" type="button" title="Delete the workspace that cannot be opened and start from the template" disabled={resetting || navigating} mix={startFresh}>Start fresh</button>
           : <button id="reset" type="button" aria-label="Reset template" title="Discard this workspace and restore its template" disabled={locked || !sandbox.workspaceInitialized} mix={reset}><ResetIcon /><span class="label">Reset template</span></button>}
         {failure
-          ? <button id="restart" type="button" title={RELOAD_TITLES[failure]} mix={restart}>{failure === "storage" ? "Retry" : "Reload"}</button>
+          ? <button id="restart" type="button" title={RELOAD_TITLES[failure]} disabled={sandbox.removalPending} mix={restart}>{failure === "storage" ? "Retry" : "Reload"}</button>
           : <button id="restart" type="button" aria-label="Restart" title="Restart the dev server" disabled={resetting || navigating} mix={restart}><RestartIcon /><span class="label">Restart</span></button>}
       </header>
     );

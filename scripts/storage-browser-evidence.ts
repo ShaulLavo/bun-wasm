@@ -1,7 +1,6 @@
 import { appendFileSync } from "node:fs";
 import type { Browser, BrowserContext, Frame, Page, Request, Response } from "playwright";
 import { StorageRoutingEvidence } from "./storage-routing-evidence";
-import { retainMetadata } from "./storage-fs-metadata";
 
 export type StorageObservation = Pick<StorageLifetime, "step" | "event" | "acquire" | "own" | "observeContext" | "secondary" | "qualifyRouting" | "routingReport">;
 type RecordEvent = (event: { sequence: number; time: string; kind: string; detail: unknown }) => void;
@@ -36,10 +35,7 @@ export class StorageLifetime {
   private sequence = 0;
   private operation = 0;
   private page = 0;
-  private readonly filesystemRings = new Map<number, { rows: object[]; dropped: number }>();
-  private filesystemFailed = false;
-  private filesystemRetained = false;
-  private filesystemPagesDropped = 0;
+  private failed = false;
 
   constructor(private readonly write?: RecordEvent) {}
 
@@ -51,29 +47,7 @@ export class StorageLifetime {
     if (kind === "begin" && detail && typeof detail === "object" && "phase" in detail && detail.phase === "restart.click") this.routing.beginRestart();
     if (!["error", "preservation-error", "primary-error", "secondary-error"].includes(kind)) return;
     this.event("routing-failure", { summary: this.routing.summaries(), trace: this.routing.snapshot() });
-    this.filesystemFailed = true;
-    this.retainFilesystemFailure();
-  }
-
-  private retainFilesystemFailure(final = false): void {
-    if (!this.filesystemRings.size || (final ? !this.filesystemFailed : this.filesystemRetained)) return;
-    this.filesystemRetained = true;
-    this.event(final ? "filesystem-retained-final" : "filesystem-retained", { pagesDropped: this.filesystemPagesDropped,
-      streams: Array.from(this.filesystemRings, ([page, ring]) => ({ page, rows: ring.rows.slice(), dropped: ring.dropped })), limits: { pages: 8, recentPerPage: 32 } });
-  }
-
-  private filesystemMetadata(page: number, text: string): void {
-    try {
-      if (text.length > 32768) throw Error("Filesystem observation metadata exceeded its bound");
-      const row: unknown = JSON.parse(text);
-      if (!row || typeof row !== "object") throw Error("Filesystem observation has no metadata object");
-      let ring = this.filesystemRings.get(page);
-      if (!ring) { ring = { rows: [], dropped: 0 }; this.filesystemRings.set(page, ring); }
-      if (retainMetadata(ring.rows, row)) ring.dropped++;
-      if (this.filesystemRings.size <= 8) return;
-      this.filesystemRings.delete(this.filesystemRings.keys().next().value!);
-      this.filesystemPagesDropped++;
-    } catch (error) { this.secondary("filesystem-observation.metadata", error); }
+    this.failed = true;
   }
 
   private failProgress(error: unknown): void {
@@ -142,8 +116,7 @@ export class StorageLifetime {
   cleanup(): Promise<void> {
     this.closing = true;
     return this.cleanupTask ??= Promise.all(this.releases.map(release => release()).concat(this.acquisitions)).then(() => {
-      this.retainFilesystemFailure(true);
-      if (this.filesystemFailed) this.event("routing-final", { summary: this.routing.summaries(), trace: this.routing.snapshot() });
+      if (this.failed) this.event("routing-final", { summary: this.routing.summaries(), trace: this.routing.snapshot() });
     });
   }
 
@@ -183,7 +156,7 @@ export class StorageLifetime {
   async observeContext(context: BrowserContext): Promise<void> {
     context.on("page", page => this.observePage(page));
     context.on("close", () => this.event("context-close"));
-    if (this.write) await this.step("filesystem-observation.install", () =>
+    if (this.write) await this.step("routing-observation.install", () =>
       context.addInitScript(() => { Reflect.set(globalThis, "__bunwasmStorageFirstEvent", true); }));
   }
 
@@ -223,10 +196,7 @@ export class StorageLifetime {
         return;
       }
       if (message.text().startsWith("[storage-routing-error] ")) this.secondary("routing.transport", Error(message.text()));
-      const metadata = "[storage-fs-metadata] ";
-      if (message.text().startsWith(metadata)) { this.filesystemMetadata(id, message.text().slice(metadata.length)); return; }
       this.event("console", { page: id, type: message.type(), text: message.text(), location: message.location() });
-      if (message.text().startsWith("[storage-fs-observation-error] ")) this.secondary("filesystem-observation", new Error(message.text()));
     });
     page.on("pageerror", error => this.event("pageerror", { page: id, ...errorObject(error) }));
     page.on("request", request => {

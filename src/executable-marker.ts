@@ -1,4 +1,7 @@
-import type { FilesystemClient } from "waffle/adapter/host";
+import type { Runtime } from "waffle";
+
+/** The page filesystem calls an installer needs; each reports its own failure. */
+export type InstallerFilesystem = Pick<Runtime["filesystem"], "lookup" | "readFile" | "writeFile" | "remove">;
 
 export class BunWasmExecutableConflictError extends Error {
   readonly code = "BUN_WASM_EXECUTABLE_CONFLICT";
@@ -8,29 +11,47 @@ export class BunWasmExecutableConflictError extends Error {
   }
 }
 
-export const executableMarker = new TextEncoder().encode("bun-wasm registered executable\n");
-export const matchesMarker = (bytes: Uint8Array | undefined): boolean => bytes !== undefined
+/** WASI's EEXIST, which Waffle's page filesystem reports for an exclusive create over an entry. */
+const ERRNO_EXIST = 20;
+const executableMarker = new TextEncoder().encode("bun-wasm registered executable\n");
+const matchesMarker = (bytes: Uint8Array | undefined): boolean => bytes !== undefined
   && bytes.length === executableMarker.length && bytes.every((byte, index) => byte === executableMarker[index]);
 
-export async function createExecutable(filesystem: FilesystemClient, name: string): Promise<boolean> {
+/** Throws unless `name` is absent or already holds the marker. */
+export async function checkExecutable(filesystem: InstallerFilesystem, name: string): Promise<void> {
+  const entry = await filesystem.lookup(name);
+  if (!entry) return;
+  if (entry.kind === "file" && matchesMarker(await filesystem.readFile(name))) return;
+  throw new BunWasmExecutableConflictError(name);
+}
+
+export async function createExecutable(filesystem: InstallerFilesystem, name: string): Promise<boolean> {
   try {
-    await filesystem.asyncCall("writeFile", [name, false, true], executableMarker);
+    await filesystem.writeFile(name, executableMarker, "exclusive");
     return true;
   } catch (error) {
-    if (!error || typeof error !== "object" || !("errno" in error) || error.errno !== 20) throw error;
-    const entry = await filesystem.asyncCall("lookup", [name]);
-    if (entry?.kind !== "file" || !matchesMarker(await filesystem.asyncCall("readFile", [name]))) {
-      throw new BunWasmExecutableConflictError(name);
-    }
-    return false;
+    if (!await exists(filesystem, name, error)) throw error;
+    if (matchesMarker(await filesystem.readFile(name))) return false;
+    throw new BunWasmExecutableConflictError(name);
   }
 }
 
-export async function rollbackExecutables(filesystem: FilesystemClient, created: string[]): Promise<void> {
+/**
+ * Whether an exclusive create failed because a file is already at `name`. The caller's runtime may
+ * come from another Waffle copy, so this matches the errno, not the class. Errno 20 is also POSIX
+ * ENOTDIR, which the kernel reports when a parent is a file, so the entry must really exist.
+ */
+async function exists(filesystem: InstallerFilesystem, name: string, error: unknown): Promise<boolean> {
+  if (!error || typeof error !== "object" || !("errno" in error) || error.errno !== ERRNO_EXIST) return false;
+  const entry = await filesystem.lookup(name).catch(() => undefined);
+  if (!entry) return false;
+  if (entry.kind !== "file") throw new BunWasmExecutableConflictError(name);
+  return true;
+}
+
+export async function rollbackExecutables(filesystem: InstallerFilesystem, created: string[]): Promise<void> {
   const results = await Promise.allSettled(
-    Array.from(created).reverse().map((name) =>
-      filesystem.asyncCall("remove", [name, true], new Uint8Array(executableMarker)),
-    ),
+    Array.from(created).reverse().map((name) => filesystem.remove(name, { ifContent: executableMarker })),
   );
   const errors = results
     .filter((r): r is PromiseRejectedResult => r.status === "rejected")

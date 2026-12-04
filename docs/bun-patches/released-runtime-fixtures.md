@@ -2,12 +2,12 @@
 
 | Area | Classification | Upstream source and revision | Local change | Reason |
 | --- | --- | --- | --- | --- |
-| `web/tests/process-runtime-fixture.ts` and its callers | Original test adapter | Waffle `packages/waffle/fs/protocol.ts` at `ea051e5e9061bcd2bfed6faf363be0f21d211acc` | Allocate connection request memory through `connectFilesystemIdentity`, then substitute the fixture-owned port | A filesystem identity alone does not contain the connection request pool |
+| `web/tests/process-runtime-fixture.ts`, `tests/helpers/filesystem-identity.ts` and their callers | Original test adapter | Waffle `packages/waffle/vfs/runtime-bridge.ts` at `d63fb82f539b953606b6f624d0c56de2810efb77` (0.0.174) | Allocate a standalone identity with `allocateVfsIdentity` and bind the fixture-owned port to it directly | A filesystem connection is an identity plus its doorbell port, and the fixture owns that port |
 | `web/tests/terminal-output-fixture.ts`, its callers, and `web/tests/fixtures/telemetry-environment-worker.ts` | Original test adapter | Waffle `packages/waffle/browser/terminal-output.ts` at the same revision | Write into the broker-owned ring and dispatch its output notification | Generic workers publish terminal bytes through the bounded output ring |
 
 These adapters call the released APIs. They copy no upstream implementation.
-The filesystem adapter closes the temporary pair's ports before returning the
-fixture's port. The terminal adapter rejects partial writes so a fixture cannot
+The filesystem adapter opens no temporary port pair: it binds the fixture's own
+port to the identity. The terminal adapter rejects partial writes so a fixture cannot
 silently lose bytes. Its notification remains separate from its write so tests
 can prove that completion waits for queued terminal output.
 

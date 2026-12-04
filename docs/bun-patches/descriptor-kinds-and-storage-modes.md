@@ -30,11 +30,11 @@ files, directories, terminals and runtime pipes remain distinct through duplicat
 `web/src/playground/playground.ts` and `sandbox/src/sandbox.ts` use the public `fast|safe|memory` mode contract.
 Their outer startup handlers share `web/src/startup.ts` to expose typed failures even when
 construction fails before a filesystem exists. Both pages retain the existing workspace
-names and never switch stores on failure. The original editor-gate fixture in
-`web/tests/fixtures/startup-filesystem.ts` selects Waffle's supported `whenBusy: "wait"`
-policy for an explicit fast-mode control. It does not expose a product backend selector or
-alter default takeover behavior; the real page and filesystem worker still own waiting,
-recovery and persistence. The editor gate uses the production consumer-package
+names and never switch stores on failure. The editor-gate fixture
+`web/tests/fixtures/startup-filesystem.ts` only injects faults (a paused startup, a failed
+startup and a failed write) into the real page filesystem. It does not expose a product
+backend selector or change workspace ownership; the real page and Waffle's filesystem worker
+still own the busy refusal, recovery and persistence. The editor gate uses the production consumer-package
 resolver, so shared root and web source select the sandbox's runtime when building
 the sandbox. Its fault-injection plugin runs first, and the original assertion
 still requires exactly one runtime-owned filesystem. No runtime copy or editor

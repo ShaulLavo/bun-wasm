@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { noFilesystem } from "../../web/scripts/no-filesystem.ts";
 import { adoptLinkPlan, instantiateLinkPlan, prepareLinkPlan, type LinkHost } from "waffle/adapter/host";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";
@@ -9,7 +9,7 @@ import { initializationPair } from "./engine-initialization-fixture.ts";
 function host(trace: number[], shared: boolean): LinkHost {
   const env = { trace: (value: number) => trace.push(value) };
   const runtime_proc = { signal: () => 0 };
-  const wasi = new Wasi({ args: [], env: {}, fs: new MemFS(), preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { env, runtime_proc } });
+  const wasi = new Wasi({ args: [], env: {}, fs: noFilesystem, preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { env, runtime_proc } });
   if (!shared) return { wasi, checkActive() {} };
   return { wasi, checkActive() {}, coreImports: { runtime_proc, env: {
     ...env, memory: new WebAssembly.Memory({ initial: 1, maximum: BUN_MEMORY_GROUP_POLICY.maximumPages, shared: true }),

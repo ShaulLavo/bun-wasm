@@ -3,7 +3,7 @@ import type { Framework } from "./catalog";
 import type { Transport } from "./transport";
 import { admit, awaitWithin, type Admission } from "./scope";
 import { phases, type Attempt, type Phase } from "./model";
-import type { Runtime } from "waffle";
+import type { GuestRoots } from "./guest-file";
 function evidence(phase: Phase): unknown {
   switch (phase) {
     case "startup": return { ready: true, status: "ready", engine: "browser", agent: "fixture" };
@@ -22,7 +22,7 @@ export function completeAttempt(): Attempt {
 }
 
 /** `buildDelayMs` is a delay, or a promise that holds the build open until the test releases it. */
-export async function withPlayground<T>(framework: Framework, installDelayMs: number, action: (transport: Transport) => Promise<T>, buildDelayMs: number | Promise<void> = 0, filesystem?: Pick<Runtime["filesystem"], "fork">): Promise<T> {
+export async function withPlayground<T>(framework: Framework, installDelayMs: number, action: (transport: Transport) => Promise<T>, buildDelayMs: number | Promise<void> = 0, filesystem?: GuestRoots): Promise<T> {
   const pending: Promise<void>[] = [];
   let listening = false, count = 0, message = framework.text;
   const shell = { running: false, lastExit: 0,
@@ -44,13 +44,6 @@ export async function withPlayground<T>(framework: Framework, installDelayMs: nu
     addEventListener(_type: string, listener: typeof clickListener) { clickListener = listener; },
   };
   const context = createContext({ crypto, performance, URL, TextDecoder, TextEncoder, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, AbortSignal, EventTarget, Event, location: { href: "http://fixture/?engine=browser" }, navigator: { userAgent: "goals-deadline-unit-fixture" },
-    indexedDB: {
-      deleteDatabase() {
-        const request: { onsuccess: (() => void) | null; onerror: (() => void) | null; onblocked: (() => void) | null; error: null } = { onsuccess: null, onerror: null, onblocked: null, error: null };
-        queueMicrotask(() => request.onsuccess?.());
-        return request;
-      },
-    },
     __bunRetainedMemorySnapshots: () => [],
     __goalsFixtureNativeClick() { count++; clickListener?.({ isTrusted: true, currentTarget: counter }); clickListener = undefined; },
     document: { querySelector(selector: string) {
@@ -59,7 +52,7 @@ export async function withPlayground<T>(framework: Framework, installDelayMs: nu
       if (selector === framework.button || selector === framework.clicked) return counter;
       return { textContent: message };
     } },
-    playground: { profile: "split", runtime: { async dispose() {} }, fs: filesystem, shell, previews: { ready: Promise.resolve("ready"), serves: () => listening, url: () => "http://fixture/preview", linkFor: (url: string) => url },
+    playground: { profile: "split", runtime: { async dispose() {} }, workspaces: async () => ({ list: async () => [], remove: async () => ({ status: "deleted" }) }), fs: filesystem, shell, previews: { ready: Promise.resolve("ready"), serves: () => listening, url: () => "http://fixture/preview", linkFor: (url: string) => url },
       editor: { async open() {}, async save() {}, view },
       term: { write(_text: string, callback: () => void) { callback(); }, buffer: { active: { length: 0 } } },
     },

@@ -1,9 +1,7 @@
 import { workerControlFixture } from "./worker-control-fixture.ts";
 import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
 import { DescriptorTable, OpenDescription } from "waffle/adapter/worker";
-import { FilesystemClient, createFilesystemConnection } from "waffle/adapter/worker";
-import { FilesystemService, MemoryBackend, connectFilesystemIdentity, createProcessFilesystemIdentity } from "waffle/adapter/host";
+import { FilesystemClient, type FilesystemConnection } from "waffle/adapter/host";
 import { createFilesystemDescriptorCodec } from "waffle/adapter/worker";
 import { WorkerProcessClient, installWorkerBindings, type WorkerProcessMessage } from "waffle/adapter/worker";
 import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
@@ -25,30 +23,38 @@ const module = new WebAssembly.Module(Uint8Array.from([0,97,115,109,1,0,0,0].con
   section(10, [1,2,0,11]),
 )));
 
-/** Runs unchanged under Bun and a real isolated browser. No mock filesystem or WASI bindings. */
-export async function inheritedFilesystemControl() {
-  const backend = new MemoryBackend(), service = new FilesystemService(backend);
-  const root = createFilesystemConnection(); service.connect(root.server);
-  const fs = new FilesystemClient(root.client), parent = new DescriptorTable();
+/**
+ * Connections to one real kernel filesystem: the parent's, and the child process's lane the
+ * parent hands over at spawn. Both callers make them from the page filesystem's `fork` and
+ * `connect`; the control runs where synchronous filesystem calls may block (Bun, or a Worker).
+ */
+export interface ControlConnections {
+  readonly parent: FilesystemConnection;
+  readonly child: FilesystemConnection;
+}
+
+/** Runs unchanged under Bun and in a real isolated browser Worker. No mock filesystem or WASI bindings. */
+export async function inheritedFilesystemControl({ parent: parentConnection, child: childConnection }: ControlConnections) {
+  const fs = new FilesystemClient(parentConnection), parent = new DescriptorTable();
   const control = await workerControlFixture();
-  let childConnection: ReturnType<typeof connectFilesystemIdentity> | undefined;
   let workerTable: DescriptorTable | undefined;
   let launched = false, reads = "", finalOffset = 0;
   try {
-    await fs.asyncCall("writeFile", ["/inherited"], new TextEncoder().encode("abcdef"));
-    const directory = await fs.asyncCall("preopen", ["/"]);
-    const path = await fs.asyncCall("resolve", [directory, "inherited"]);
+    fs.writeFile("/inherited", new TextEncoder().encode("abcdef"));
+    const directory = fs.preopen("/");
+    const path = fs.resolve(directory, "inherited");
+    check(typeof path !== "number" && path.node !== undefined, "fixture file did not resolve");
     fs.retain(path.node); fs.retain(directory);
     const file = { kind: "file" as const, handle: path.node, offset: 1, append: false };
-    const fd = parent.open(file, 0x123n, 0n, () => fs.release(path.node));
+    const fd = parent.open(file, 0x123n, 0n, () => fs.release(path.node!));
     const dir = parent.open({ kind: "directory", handle: directory }, 0x456n, 0x789n, () => fs.release(directory));
     const notices: WorkerProcessMessage[] = [];
     const process = new WorkerProcessClient({
       transport: createWorkerProcessTransport(), descriptors: parent, codec: createFilesystemDescriptorCodec(fs),
       postMessage(message) { notices.push(message); },
       prepareSpawn() {
-        const end = fs.beginTransfer(), filesystem = createProcessFilesystemIdentity(fs.connection);
-        return { data: { filesystem }, codec: createFilesystemDescriptorCodec(fs, filesystem), commit: end, cancel: end };
+        const end = fs.beginTransfer();
+        return { data: { filesystem: childConnection }, codec: createFilesystemDescriptorCodec(fs, childConnection), commit: end, cancel: end };
       },
     });
     process.spawn(process.pid, { executable: "fixture", argv: [], env: {}, cwd: "/", job: 1, fds: [
@@ -57,12 +63,10 @@ export async function inheritedFilesystemControl() {
     const child = notices[0]!.transport;
     check(child.resources.length === 2, "duplicate fd must transfer only one file lifetime");
     parent.dispose();
-    const identity = (child.data as { filesystem: Parameters<typeof connectFilesystemIdentity>[0] }).filesystem;
-    childConnection = connectFilesystemIdentity(identity); service.connect(childConnection.server);
+    check((child.data as { filesystem: unknown }).filesystem === childConnection, "spawn data lost the child filesystem");
     const messages: RuntimeWorkerMessage[] = [];
     control.attach(child);
-    await bootstrap({ controlGrant: control.grant, module, args: [], env: {}, filesystem: childConnection.client, runtimeProcess: child }, {
-      setup({ fs: workerFs }) { workerFs.preopen = () => directory; },
+    await bootstrap({ controlGrant: control.grant, module, args: [], env: {}, filesystem: childConnection, runtimeProcess: child }, {
       async run({ wasi, instance }) {
         launched = true; workerTable = wasi.descriptors;
         const first = wasi.descriptors.get(17)!, duplicate = wasi.descriptors.get(31)!, dir = wasi.descriptors.get(42)!;
@@ -81,8 +85,7 @@ export async function inheritedFilesystemControl() {
           return new TextDecoder().decode(new Uint8Array(memory, 128, view.getUint32(32, true)).slice());
         };
         reads += read(17); check(reads === "bc" && file.offset === 3, "first read did not advance shared offset");
-        await fs.asyncCall("removePath", [path, false]); service.sweep();
-        check(backend.shared.hasFile(path.node), "unlink released an open file");
+        check(fs.removePath(path, false) === 0, "parent unlink failed");
         reads += read(31); check(reads === "bcde" && Number(file.offset) === 5, "duplicate did not share file offset after unlink");
         wasi.descriptors.close(17); reads += read(31); finalOffset = file.offset;
         check(reads === "bcdef" && finalOffset === 6, "closing one duplicate invalidated the other");
@@ -96,24 +99,20 @@ export async function inheritedFilesystemControl() {
     const terminal = messages.find(message => message.type === "exit" || message.type === "error" || message.type === "cleanup-error");
     check(terminal?.type === "exit" && terminal.code === 0, `bootstrap failed: ${JSON.stringify(terminal)}`);
     check(launched && workerTable?.get(17) === undefined && workerTable?.get(31) === undefined, "child descriptors were not released");
-    await fs.asyncCall("listFiles", ["/"]); service.sweep();
-    check(!backend.shared.hasFile(path.node), "last descriptor close did not release the unlinked file");
+    const gone = fs.resolve(directory, "inherited");
+    check(typeof gone === "number" || gone.node === undefined, "unlinked name came back");
     const outcome = readOutcome(workerProcessState(child).signals.outcome);
     check(outcome?.kind === "exited" && outcome.code === 0, "child outcome was not published");
     return { reads, finalOffset, sharedDescription: true, preservedRights: true, unlinkedOpenRead: true, released: true, startupStatus: 0 };
   } finally {
-    try { workerTable?.dispose(); parent.dispose(); fs.dispose(); await control.dispose(); }
-    finally {
-      childConnection?.client.port.close(); childConnection?.server.port.close();
-      root.client.port.close(); root.server.port.close(); service.dispose();
-    }
+    workerTable?.dispose(); parent.dispose(); fs.dispose(); await control.dispose();
   }
 }
 
-/** Synchronous MemFS keeps path lookup local while exercising production WASI decoding. */
-export function webIdlBoundaryControl() {
-  const fs = new MemFS(), output: string[] = [];
-  fs.writeFile("/inherited", new TextEncoder().encode("file"));
+/** WASI over a real kernel connection, exercising production path and stdio decoding. */
+export function webIdlBoundaryControl(connection: FilesystemConnection) {
+  const fs = new FilesystemClient(connection), output: string[] = [];
+  fs.writeFile("/webidl", new TextEncoder().encode("file"));
   const wasi = new Wasi({ args: [], env: {}, fs, preopens: { "/": "/" },
     sleep() { throw new Error("unexpected synchronous wait"); },
     stdout(data) { output.push(new TextDecoder().decode(data)); }, stderr() {},
@@ -122,7 +121,7 @@ export function webIdlBoundaryControl() {
     const instance = new WebAssembly.Instance(module, wasi.imports(module));
     wasi.start(instance);
     const memory = (instance.exports.memory as WebAssembly.Memory).buffer, view = new DataView(memory);
-    const bytes = new Uint8Array(memory), path = new TextEncoder().encode("inherited");
+    const bytes = new Uint8Array(memory), path = new TextEncoder().encode("webidl");
     bytes.set(path, 256);
     check((instance.exports.stat as (...args: number[]) => number)(3, 0, 256, path.length, 512) === 0, "WASI path decoding failed");
     const text = new TextEncoder().encode("stdio snapshot"); bytes.set(text, 768);
@@ -130,7 +129,7 @@ export function webIdlBoundaryControl() {
     check((instance.exports.write as (...args: number[]) => number)(1, 64, 1, 32) === 0, "WASI fd_write failed");
     check(output.join("") === "stdio snapshot", "stdio reached WebIDL decoder without a snapshot");
     return { pathDecoded: true, stdioDecoded: true, wasmResizable: Reflect.get(memory, "resizable") === true };
-  } finally { wasi.descriptors.dispose(); }
+  } finally { wasi.descriptors.dispose(); fs.dispose(); }
 }
 
 /** Transactional import control shared with the real-browser gate. */

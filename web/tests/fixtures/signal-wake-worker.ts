@@ -17,14 +17,15 @@ Atomics.wait = ((word: Int32Array, index: number, expected: number, milliseconds
 }) as typeof Atomics.wait;
 // Install this fixture's native-wait observer before Waffle captures its intrinsics.
 // The production modules remain unchanged and expose no mutable instrumentation hook.
-const { controlLoad, DescriptorTable, MemFS, ProcessABI } = await import("waffle/adapter/worker");
+const { controlLoad, DescriptorTable, ProcessABI } = await import("waffle/adapter/worker");
+const { noFilesystem } = await import("../../scripts/no-filesystem.ts");
 const { workerProcessState } = await import("waffle/adapter/host");
 const state = workerProcessState((workerData as { transport: WorkerProcessTransport }).transport);
 const { signals } = state;
 wake = state.wake;
 const descriptors = new DescriptorTable();
 const unused = (): never => { throw new Error("unexpected service operation"); };
-const abi = new ProcessABI({ memory: new WebAssembly.Memory({ initial: 1 }), descriptors, fs: new MemFS(), pid: 1, processIdentity: state.processIdentity, signals, wake,
+const abi = new ProcessABI({ memory: new WebAssembly.Memory({ initial: 1 }), descriptors, fs: noFilesystem, pid: 1, processIdentity: state.processIdentity, signals, wake,
   service: { waitJob: unused, jobEmpty: unused, childExited: unused, startStatus: unused, spawn: unused, wait: unused, kill: unused, killJob: unused, jobOf: unused, defaultSignal: unused, cwd: unused, jobCleanupReady: unused } });
 try {
   abi.imports.poll!(0, 0, -1, 0);

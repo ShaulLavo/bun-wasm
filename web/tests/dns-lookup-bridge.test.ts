@@ -58,7 +58,7 @@ test("prepared Waffle exports keep the native worker lookup control green", () =
     import assert from "node:assert/strict";
     import { createRuntime, RuntimeNetworkLookupError } from "waffle";
     const runtime = createRuntime({
-      filesystem: { mode: "memory" }, workers: { fs: new URL(${JSON.stringify(workerUrl) }) },
+      filesystem: { storage: "memory" }, workers: { fs: new URL(${JSON.stringify(workerUrl) }) },
       processHost() { throw Error("lookup control must not activate processes"); },
     });
     const network = await runtime.network();

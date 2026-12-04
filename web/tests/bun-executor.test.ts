@@ -1,6 +1,7 @@
 import { workerControlFixture } from "./worker-control-fixture.ts";
 import { afterAll, expect, mock, spyOn, test } from "bun:test";
-import { createFilesystemConnection, revokeFilesystem } from "waffle/adapter/worker";
+import { revokeFilesystem } from "waffle/adapter/worker";
+import { createTestFilesystemConnection as createFilesystemConnection } from "../../tests/helpers/filesystem-identity.ts";
 import { controlAdd, controlLoad } from "waffle/adapter/worker";
 import { WasiExit, type Wasi } from "waffle/adapter/worker";
 import { claimOutcome, readOutcome } from "waffle/adapter/worker";
@@ -187,7 +188,7 @@ test("the browser host transfers only executor-owned controls to the real bootst
 }));
 
 test("the private exec throw passes unchanged through browser policy to bootstrap replacement cleanup", controlled(async () => {
-  const { ProcessReplaced, bootstrap, createFilesystemConnection, childTransport, controlLoad } =
+  const { ProcessReplaced, bootstrap, childTransport, controlLoad } =
     await import("../../tests/package/fixtures/engine-host-exec.ts");
   const marker = new ProcessReplaced("process image replaced");
   const connection = createFilesystemConnection();

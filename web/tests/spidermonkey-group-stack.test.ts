@@ -2,8 +2,9 @@ import { workerControlFixture } from "./worker-control-fixture.ts";
 import { expect, test } from "bun:test";
 import { Wasi } from "waffle/adapter/worker";
 import { prepareLinkPlan } from "waffle/adapter/host";
-import { createFilesystemConnection, FilesystemClient } from "waffle/adapter/host";
-import { MemFS } from "waffle/adapter/worker";
+import { FilesystemClient } from "waffle/adapter/host";
+import { createTestFilesystemConnection as createFilesystemConnection } from "../../tests/helpers/filesystem-identity.ts";
+import { noFilesystem } from "../scripts/no-filesystem.ts";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";
 import { initializationPair } from "../../tests/package/engine-initialization-fixture.ts";
@@ -40,7 +41,7 @@ async function exercise(options: { engine?: RunRequest["engine"]; stackBytes?: n
     trace(value: number) { trace.push(value); if (value === options.unbalance) pointer.value -= 16; },
   };
   const trace: number[] = [];
-  const wasi = new Wasi({ args: [], env: {}, fs: new MemFS(), preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { env, "GOT.mem": got, runtime_proc: { signal: () => 0 } } });
+  const wasi = new Wasi({ args: [], env: {}, fs: noFilesystem, preopens: {}, stdout() {}, stderr() {}, sleep() {}, namespaces: { env, "GOT.mem": got, runtime_proc: { signal: () => 0 } } });
   const imports = wasi.imports(module, { env, "GOT.mem": got });
   // The real Wasi implementation must preserve object identity, not rebuild globals.
   expect(imports.env?.__stack_pointer).toBe(env.__stack_pointer);

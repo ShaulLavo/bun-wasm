@@ -1,12 +1,13 @@
 import { terminalOutputFixture } from "./terminal-output-fixture";
+import { createTestFilesystemIdentity } from "../../tests/helpers/filesystem-identity.ts";
 import { controlLoad, controlStore } from "waffle/adapter/host";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import { afterAll, expect, mock, test } from "bun:test";
 import { DescriptorTable } from "waffle/adapter/worker";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
+import { revokeFilesystem } from "waffle/adapter/host";
 import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
 import { WorkerProcessClient } from "waffle/adapter/worker";
-import type { SharedFilesystem } from "../src/shared-fs";
+import type { SharedFilesystem } from "waffle/adapter/host";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { claimOutcome } from "waffle/adapter/host";
 import { setSignalDisposition } from "waffle/adapter/host";
@@ -52,14 +53,14 @@ function fixture(options?: ConstructorParameters<typeof SubprocessBroker>[2] & {
   } as unknown as SharedFilesystem;
   const runtime = processRuntimeFixture(filesystem, { activate: options?.activate });
   const root = createWorkerProcessTransport({ pid: runtime.identities.pid(), job: runtime.identities.job(), identity: runtime.identities.buffer });
-  root.data = { filesystem: createFilesystemIdentity() };
+  root.data = { filesystem: createTestFilesystemIdentity() };
   const broker = new SubprocessBroker("http://localhost/worker.js", runtime, options);
   const descriptors = new DescriptorTable();
   const messages: WorkerProcessMessage[] = [];
   const codec = { export() { throw new Error("unexpected descriptor export"); }, import() { throw new Error("unexpected descriptor import"); }, discard() {} };
   function client(transport: WorkerProcessTransport, send: (message: WorkerProcessMessage) => void) {
     return new WorkerProcessClient({ transport, descriptors, codec, postMessage: send,
-      prepareSpawn: () => ({ data: { filesystem: createFilesystemIdentity(), pipeRegistry: (root.data as { pipeRegistry: unknown }).pipeRegistry } }) });
+      prepareSpawn: () => ({ data: { filesystem: createTestFilesystemIdentity(), pipeRegistry: (root.data as { pipeRegistry: unknown }).pipeRegistry } }) });
   }
   const parent = client(root, message => messages.push(message));
   return { root, runtime, broker, workers, parent, client, messages,
@@ -140,12 +141,14 @@ for (const failure of ["error-event", "initial-post-message"] as const) test(`ge
     const pid = state.parent.spawn(1, { executable: "/bin/child", argv: [], env: {}, cwd: "/", job: 1, fds: [] });
     await state.broker.runtimeMessage(state.messages[0]!, 1);
     await until(() => state.workers.length === 1, "failed child launch");
-    const worker = state.workers[0]!, shared = workerProcessState(worker.request!.runtimeProcess!);
+    // A failed publication retires the image, so its own bootstrap handle no longer decodes;
+    // observe confirmation through the parent's directory view instead.
+    const worker = state.workers[0]!;
     if (failure === "error-event") worker.onerror!({ preventDefault() {}, message: "worker module import failed" });
     await until(() => worker.terminated, "failed child physically stopped");
     // Let every watcher/microtask observe failure; a missing acknowledgement must not strand wait.
     await pause(25);
-    expect(controlLoad(shared.confirmed, 0)).toBe(1);
+    expect(state.parent.childExited(1, pid)).toBe(true);
     expect(state.parent.wait(1, pid)).toEqual({ kind: "start-failed", code: 5, error: "EIO", status: null });
   } finally { await state.dispose(); }
 });
