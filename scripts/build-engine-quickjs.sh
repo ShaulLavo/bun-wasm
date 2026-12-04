@@ -5,12 +5,27 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 source env.sh
-guest_environment=$(bun "$root/scripts/guest-build-receipt.ts" environment)
-eval "$guest_environment"
 out=${QUICKJS_BUILD_DIR:?Set QUICKJS_BUILD_DIR to a lane-private build directory}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 export CARGO_TARGET_DIR="$out/target"
+# The lane-private build directory reserves tmp for this producer.
+scratch="$out/tmp"
+trap 'rm -rf -- "$scratch"' EXIT
+rm -rf -- "$scratch"
+mkdir -m 700 -- "$scratch"
+select_tmpdir() {
+  local candidate=$1 probe
+  [[ -n "$candidate" ]] || return 1
+  candidate=$(CDPATH= cd -- "$candidate" 2>/dev/null && pwd -P) || return 1
+  # A signal between creation and removal may leave one empty probe directory in TMPDIR.
+  probe=$(mktemp -d "$candidate/bun-quickjs-probe-XXXXXX" 2>/dev/null) || return 1
+  rmdir -- "$probe" 2>/dev/null || return 1
+  export TMPDIR="$candidate"
+}
+select_tmpdir "${TMPDIR:-}" || export TMPDIR="$scratch"
+guest_environment=$(bun "$root/scripts/guest-build-receipt.ts" environment)
+eval "$guest_environment"
 # QUICKJS_PROFILE=shared-group: the opt-in memory-group side (docs/shared-group-profile.md).
 profile=${QUICKJS_PROFILE:-split}
 link_profile=()
@@ -37,9 +52,6 @@ profile_argument=()
 engine_environment=$(bun "$root/scripts/guest-engine-receipt.ts" environment quickjs "${profile_argument[@]}")
 eval "$engine_environment"
 inputs=''
-trap 'if [[ -n "$inputs" ]]; then rm -f -- "$inputs"; fi' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 # QUICKJS_TRANSFER_FAULT=1: a validation side that refuses every allocation from a transfer's
 # first detach on (crates/bunwasm-engine-quickjs/src/transfer_fault.rs). Never a release: like
 # a smoke side it gets no receipt, so no program can be staged from it.
@@ -55,7 +67,7 @@ if [[ -n "$unreceipted" ]]; then
     exit 1
   fi
 else
-  inputs=$(mktemp "$TMPDIR/bun-quickjs-engine-inputs-XXXXXX")
+  inputs="$scratch/inputs.json"
   bun "$root/scripts/guest-engine-receipt.ts" inputs quickjs "${profile_argument[@]}" > "$inputs"
   if [[ -e "$out/engine.wasm" || -e "$out/engine.wasm.engine.json" ]]; then
     bun "$root/scripts/guest-engine-receipt.ts" verify "$out/engine.wasm" "$inputs"
