@@ -584,8 +584,8 @@ length spans.
 The pathname, every link target and the result are exact bytes, which need not be UTF-8. The
 `realpath` native returns the result's bytes, and the fs layer decodes them only for a string
 encoding (UTF-8 by default), so the `"buffer"` encoding keeps a raw `0xff` distinct from a literal
-U+FFFD. Module resolution keeps a module at the path it was found when its canonical path is not
-UTF-8, since a module path is a string and decoding would name a different file.
+U+FFFD. A module whose canonical path is not UTF-8 is not found, since a module path is a string
+and decoding the bytes would name a different file. Bun decodes them and loads that file.
 
 Browser hosts get the import from Waffle. The native launcher implements it in
 `crates/bunwasm-host/src/process/wasi/links.rs` with the byte walk it uses for

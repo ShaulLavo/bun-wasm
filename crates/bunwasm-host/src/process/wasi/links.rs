@@ -1915,13 +1915,10 @@ fn install_permissions(
                 relative,
                 is_dir,
                 ..
-            } = match state.roots.resolve_bytes_in(
-                &start,
-                &path_bytes,
-                walk,
-                &live,
-                virtual_index,
-            ) {
+            } = match state
+                .roots
+                .resolve_bytes_in(&start, &path_bytes, walk, &live, virtual_index)
+            {
                 Ok(resolved) => resolved,
                 Err(errno) => return Ok(errno),
             };
@@ -2303,7 +2300,10 @@ mod tests {
         let cases: [(&[u8], Result<&[u8], i32>); 7] = [
             (b"live", Ok(b"/home/user/raw\xff.cjs")),
             (b"raw\xff.cjs", Ok(b"/home/user/raw\xff.cjs")),
-            ("raw\u{FFFD}.cjs".as_bytes(), Ok("/home/user/raw\u{FFFD}.cjs".as_bytes())),
+            (
+                "raw\u{FFFD}.cjs".as_bytes(),
+                Ok("/home/user/raw\u{FFFD}.cjs".as_bytes()),
+            ),
             (b"gone", Err(NOENT)),
             (b"into/../into", Ok(b"/home/user/dir\x80")),
             (b"dir\x80/..", Ok(b"/home/user")),

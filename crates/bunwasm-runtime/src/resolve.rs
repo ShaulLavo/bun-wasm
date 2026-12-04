@@ -699,8 +699,10 @@ impl Resolver {
         self.translate_result(result, kind)
     }
 
+    /// A resolved path that is not UTF-8 resolves nothing: a module path is a string, and
+    /// decoding the bytes would name a different file, as `U+FFFD` stands for any invalid byte.
     fn translate_result(&self, result: bun_resolver::ResolvedPath, kind: Kind) -> Option<Resolved> {
-        let text = String::from_utf8_lossy(&result.path).into_owned();
+        let text = String::from_utf8(result.path).ok()?;
         if result.is_external {
             return self.resolve_plugin_or_builtin(&text, kind);
         }
@@ -732,9 +734,8 @@ enum MockTarget {
     Name(String),
 }
 
-/// The canonical spelling of module path `path`, every link followed. A canonical path that is
-/// not UTF-8 has no module-path spelling, so the caller keeps the path it found, which names the
-/// same file; decoding it would name a different one, as `U+FFFD` stands for any invalid byte.
+/// The canonical spelling of module path `path`, every link followed, or `None` when it has no
+/// module-path spelling (it is not UTF-8) and the caller keeps the path it found.
 fn real_module_path(path: &str) -> Option<String> {
     String::from_utf8(host::realpath(path).ok()?).ok()
 }
