@@ -201,19 +201,22 @@ const resolutionOptions: readonly string[] = [
  * alias and removing it is not a resolution change. TypeScript's own resolver decides, so a target
  * written without its extension (`./src/fs` for `src/fs.ts`) stays live. Wildcards always stay.
  */
-export function livePaths(options: ts.CompilerOptions): ts.MapLike<string[]> | undefined {
+export function livePaths(options: ts.CompilerOptions, resolver: ts.CompilerOptions = options): ts.MapLike<string[]> | undefined {
   const { paths } = options;
   const base = options.baseUrl ?? (options.pathsBasePath as string | undefined);
   if (!paths || !base) return paths;
   const importer = resolve(base, "__paths__.ts");
-  const live = (alias: string) => alias.includes("*") || ts.resolveModuleName(alias, importer, options, ts.sys).resolvedModule !== undefined;
+  // The rest of the resolver settings come from `resolver`, so a change to another option is
+  // reported as itself rather than as a change in which aliases resolve.
+  const live = (alias: string) => alias.includes("*") || ts.resolveModuleName(alias, importer, { ...resolver, paths, pathsBasePath: options.pathsBasePath, baseUrl: options.baseUrl }, ts.sys).resolvedModule !== undefined;
   return Object.fromEntries(Object.entries(paths).filter(([alias]) => live(alias)));
 }
 
 /** Equal values, or `paths` maps that differ only in aliases TypeScript cannot resolve. */
 function sameResolutionOption(current: Record<string, unknown>, base: Record<string, unknown>, option: string): boolean {
   if (canonicalJson(current[option]) === canonicalJson(base[option])) return true;
-  return option === "paths" && canonicalJson(livePaths(current as ts.CompilerOptions)) === canonicalJson(livePaths(base as ts.CompilerOptions));
+  const resolver = base as ts.CompilerOptions;
+  return option === "paths" && canonicalJson(livePaths(current as ts.CompilerOptions, resolver)) === canonicalJson(livePaths(resolver));
 }
 
 function verifyEffectiveProjectFiles(projectPath: string): void {
