@@ -16,6 +16,8 @@ import type { WatchdogMessage, WatchdogReply } from "./embed-browser-watchdog";
 const TEST_LIMIT_MS = 240_000;
 /** Bun abandons a test at its limit, so a hang anywhere is reported this long before it. */
 const REPORT_MARGIN_MS = 15_000;
+/** A watchdog starts in milliseconds. One that takes this long fails its test instead of using up Bun's hook limit. */
+const WATCHDOG_READY_MS = 10_000;
 setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = resolve(import.meta.dir, "..");
@@ -141,27 +143,66 @@ function progressReport(test: string, watchdog: Worker) {
 
 type ProgressReport = ReturnType<typeof progressReport>;
 
+/** Starts a watchdog and waits for its ready message. One that fails, exits or stays silent is reported and terminated. */
+async function startWatchdog(): Promise<Worker> {
+  const watchdog = new Worker(new URL("./embed-browser-watchdog.ts", import.meta.url));
+  watchdog.unref();
+  const stopped = Promise.withResolvers<never>();
+  const onExit = (code: number) => stopped.reject(new Error(`exited with code ${code} before it was ready`));
+  watchdog.once("exit", onExit);
+  const timer = setTimeout(() => stopped.reject(new Error(`sent no ready message within ${WATCHDOG_READY_MS} ms`)), WATCHDOG_READY_MS);
+  try {
+    // once() also rejects when the worker emits an error.
+    await Promise.race([once(watchdog, "message"), stopped.promise]);
+    return watchdog;
+  } catch (error) {
+    console.error(`The embed test's watchdog did not start: ${error instanceof Error ? error.message : String(error)}`);
+    // Not awaited: a worker stuck in synchronous code stops only when that code returns.
+    void watchdog.terminate();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    watchdog.off("exit", onExit);
+  }
+}
+
 /**
  * The running test's watchdog. It starts before the test, outside the test's time limit, so its
  * startup cannot delay the report. Bun runs afterEach even for a test it timed out, whose finally
- * never runs, so a watchdog never outlives its test.
+ * never runs, so a watchdog never outlives its test. The tests are serial because they share it.
  */
 let testWatchdog: Worker | undefined;
 beforeEach(async () => {
-  testWatchdog = new Worker(new URL("./embed-browser-watchdog.ts", import.meta.url));
-  testWatchdog.unref();
-  await once(testWatchdog, "message");
+  testWatchdog = await startWatchdog();
 });
 afterEach(async () => {
   await testWatchdog?.terminate();
   testWatchdog = undefined;
 });
 
-/** Runs the embed page in one browser, reporting each phase. A failure is reported before the browser closes. */
+/** Runs every cleanup step even when an earlier one fails, and returns their errors. */
+async function cleanUp(steps: readonly (() => unknown)[]): Promise<unknown[]> {
+  const errors: unknown[] = [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  return errors;
+}
+
+/**
+ * Runs the embed page in one browser, reporting each phase. A failure is reported before the
+ * browser closes. Teardown always stops the server and removes the scratch directory, and the
+ * first error, from the run or else from teardown, is the one thrown.
+ */
 async function runEmbedPage(type: BrowserType, report: ProgressReport): Promise<void> {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "bun-wasm-embed-"));
   let server: ReturnType<typeof serve> | undefined;
   let browser: Browser | undefined;
+  let failure: { error: unknown } | undefined;
   try {
     report.enter("launch");
     browser = await type.launch({ headless: true });
@@ -217,19 +258,20 @@ async function runEmbedPage(type: BrowserType, report: ProgressReport): Promise<
     expect(result.published.install.exitCode, result.published.install.stderr).toBe(0);
     expect(errors).toEqual([]);
   } catch (error) {
+    failure = { error };
     // Report now: closing a stuck browser can itself outlast the test's limit.
     await report.fail();
-    throw error;
-  } finally {
-    report.enter("close");
-    await browser?.close();
-    server?.stop(true);
-    rmSync(scratch, { recursive: true, force: true });
   }
+  report.enter("close");
+  const teardownErrors = await cleanUp([() => browser?.close(), () => server?.stop(true), () => rmSync(scratch, { recursive: true, force: true })]);
+  if (!failure && teardownErrors.length > 0) throw teardownErrors[0];
+  if (!failure) return;
+  for (const error of teardownErrors) console.error("Embed test teardown also failed:", error);
+  throw failure.error;
 }
 
 for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").split(",")) {
-  test(`${name}: the embed guide's runBun example runs real Bun commands in a page`, async () => {
+  test.serial(`${name}: the embed guide's runBun example runs real Bun commands in a page`, async () => {
     const type = browsers[name];
     if (!type) throw new Error(`Unsupported browser ${name}`);
     if (!testWatchdog) throw new Error("The embed test's watchdog did not start");
