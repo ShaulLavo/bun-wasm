@@ -60,9 +60,9 @@ test("packed package includes a working public worker, no demo or guest binaries
       import "bun-wasm/notification-worker";
       import type { Runtime } from "waffle";
       import { RootPreviews, handlePreviewOriginRequest, showPreviewFrame, type PreviewOriginConfig } from "bun-wasm/preview-origins";
-      const previewConfig: PreviewOriginConfig = { domain: "sprockt.dev" };
+      const previewConfig: PreviewOriginConfig = { domain: "example.dev" };
       export const previews = () => new RootPreviews({ config: previewConfig, identity: "workspace" });
-      export const previewHost = (request: Request) => handlePreviewOriginRequest(request, { domain: previewConfig.domain, ideOrigins: ["https://sprockt.dev"], asset: name => name });
+      export const previewHost = (request: Request) => handlePreviewOriginRequest(request, { domain: previewConfig.domain, ideOrigins: ["https://ide.example.dev"], asset: name => name });
       export const previewFrame = () => showPreviewFrame(previewConfig);
       export async function install(runtime: Runtime) { return installBunAdapters(runtime, { workerUrl: "https://example.test/worker.js", notificationWorkerUrl: "https://example.test/notification-worker.js" }); }
       export { loadBunWasm, BunWasmExecutableConflictError };

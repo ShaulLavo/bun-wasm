@@ -35,6 +35,10 @@ await verifySiteGuests(root, process.env, spiderMonkey);
 // instead of deleting it: a variable the app builds find unset could be loaded from their own
 // .env files, while an explicit value wins (scripts/wasm-name-sections.ts).
 process.env.BUN_WASM_KEEP_NAMES = "0";
+// The site's previews run on bun-wasm's own preview Worker, so the pages take its domain. Assigned, not
+// defaulted, so a shell that exported another preview domain cannot point the site at someone else's hosts.
+const previewWorker = Bun.JSONC.parse(await Bun.file(join(import.meta.dir, "wrangler.preview.jsonc")).text()) as { vars: { PREVIEW_DOMAIN: string } };
+process.env.BUN_WASM_PREVIEW_ORIGIN = previewWorker.vars.PREVIEW_DOMAIN;
 requireSharedProgramInputs(spiderMonkey ? ["quickjs", "jsc", "spidermonkey"] : ["quickjs", "jsc"]);
 if (spiderMonkey) process.env.SPIDERMONKEY_WASM = spiderMonkey;
 

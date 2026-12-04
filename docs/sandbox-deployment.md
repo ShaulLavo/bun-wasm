@@ -62,10 +62,15 @@ With Cloudflare authentication available to the pinned Wrangler, publish:
 (cd site && bun run deploy)
 ```
 
-This command builds both apps and the pinned shell guests, deploys the existing
-Worker and domain, and waits for the ordinary live URLs to match the local build.
-It checks both template catalogs and engine manifests as well as the page and
-worker files. Run builds through the execution host's normal build scheduler.
+This command builds both apps and the pinned shell guests, then runs `site/deploy.ts`.
+That script records the version each Worker is serving and uploads this build as a new
+version of each. It moves the preview Worker's traffic to its new version and waits
+until a preview host answers exactly as this build would: the service worker, the
+relay, the framed bootstrap and the top-level refusal. Only then does it move the site
+Worker's traffic and wait for the ordinary live URLs to match the local build,
+including both template catalogs and engine manifests as well as the page and worker
+files. If any step fails, it moves both Workers back to the recorded versions and
+exits non-zero. Run builds through the execution host's normal build scheduler.
 
 The sandbox picker and template payload build use
 `sandbox/src/template-catalog.ts`, which includes every entry from
@@ -89,12 +94,18 @@ It reads `/deployment.json`, checks the root sandbox at `/`, writes each cell's 
 `result.json`, and exits 0 only when the root check passes and startup, install, dev,
 render, click and cleanup pass in every cell. Hot reload,
 build and preview are recorded but not judged. `--base-url` checks another origin.
+Previews run on their own origins, so the smoke reads and clicks them through
+Playwright's frame access, and opens a cell's preview in the IDE's
+`preview-frame.html` wrapper because preview hosts refuse top-level tabs. Point
+`GOALS_CHROME_EXECUTABLE` at Chrome for Testing when the machine has no
+`/opt/google/chrome`, and give the heavy runner `--net host` so the job reaches the site.
 
 Run the same three cells on iPhone Safari (simulator C4D2) with
 `scripts/iphone-smoke.ts --base-url=https://bun.shaulavo.dev/`, as
 [the iPhone smoke guide](development/iphone-smoke.md#check-the-deployed-site)
-describes. Its Mac wrapper holds the FIFO admission; the runner checks that ticket
-before every native command and owns navigation, taps and the Safari finish state.
+describes. It drives the real site through the bound `agent-device` command, with
+no Mac wrapper. The runner checks the FIFO ticket before every native command and
+owns navigation, taps and the Safari finish state.
 To check another template by hand on C4D2, open its URL with the bound
 `agent-device` command, `open com.apple.mobilesafari '<url>'`. Don't type URLs
 into Safari's address bar with `fill` or `type`. On 2026-12-03 `fill` failed there twice
@@ -122,4 +133,36 @@ To inspect the current deployment or restore a previous version:
 ```sh
 (cd site && bun run wrangler deployments list)
 (cd site && bun run wrangler rollback <previous-version-id>)
+(cd site && bun run wrangler deployments list --config wrangler.preview.jsonc)
+(cd site && bun run wrangler rollback <previous-version-id> --config wrangler.preview.jsonc)
 ```
+
+`site/deploy.ts` prints both recorded versions before it deploys. Roll the two Workers back
+together when a release changed the preview protocol.
+
+Routes and custom domains are not versioned, and a rollback does not restore them, so
+`bun run deploy` never changes them. Change them on their own, then check both hosts:
+
+```sh
+(cd site && bun run wrangler triggers deploy)
+(cd site && bun run wrangler triggers deploy --config wrangler.preview.jsonc)
+```
+
+A Worker's first deploy, which creates it and its routes, is
+`(cd site && bun run wrangler deploy)`, with `--config wrangler.preview.jsonc` for the
+preview Worker.
+
+## Preview origins
+
+Each running dev server gets its own origin, `https://<id>-<port>-pv.waffleos.dev/`
+([preview origins](preview-origins.md)). The site sets `BUN_WASM_PREVIEW_ORIGIN`
+itself: `site/build.ts` reads `PREVIEW_DOMAIN` (`waffleos.dev`) from
+`site/wrangler.preview.jsonc` and overwrites any value in the environment, so don't
+export it for a site build. Only the playground and sandbox builds on their own
+(`bun web/build.ts`, `bun sandbox/build.ts`) read it from the environment.
+
+The `bun-wasm-preview` Worker (`site/wrangler.preview.jsonc`) answers every
+`*-pv.waffleos.dev/*` request and accepts frames only from `https://bun.shaulavo.dev`.
+Its route depends on the proxied wildcard record `AAAA *.waffleos.dev 100::`.
+Previews don't use `shaulavo.dev` because `*.shaulavo.dev` is a DNS-only wildcard for
+private Mesh apps.

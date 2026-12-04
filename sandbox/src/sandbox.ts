@@ -75,6 +75,7 @@ import { fetchTemplateSources, loadTemplate, writeTemplateSources, type Template
 import { defaultTemplate, selectTemplate, type Template } from "./template-catalog";
 import { isStorageFull, workspaceName } from "./workspace-policy";
 import { restoreSource } from "./workspace-restore";
+import { previewOwnerText } from "./preview-owner";
 import { PreservationRefused } from "./workspace-source";
 import { WorkspaceStorage } from "./workspace-storage";
 import type { EvictionReport } from "./workspace-eviction";
@@ -1443,6 +1444,12 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       };
     }
     this.setStatus(errorText(error), "error");
+  }
+
+  /** Who serves the running preview: this tab on its engine, or another tab whose server it shows. */
+  get previewOwner(): string | undefined {
+    if (this.serverState.state !== "up" || !this.server) return undefined;
+    return previewOwnerText(this.server.remoteKey === undefined ? ENGINES[this.engine].name : null);
   }
 
   private setServerState(state: NonNullable<ServerState["state"]>, text: string, url?: string): void {

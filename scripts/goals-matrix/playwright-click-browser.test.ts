@@ -114,3 +114,33 @@ for (const kind of ["chrome", "chromium", "firefox"] as const) {
     }
   }, 30_000);
 }
+
+const counterHtml = decodeURIComponent(counter.slice("data:text/html,".length));
+
+test("a preview framed on another origin opens in its wrapper and takes a trusted click", async () => {
+  // Two loopback names are two origins: the wrapper page on one frames the counter on the other.
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
+    const url = new URL(request.url);
+    const html = url.pathname === "/preview-frame.html"
+      ? `<!doctype html><body style="margin:0"><div style="height:120px">IDE wrapper</div><iframe style="border:0;margin-left:60px;width:400px;height:300px" src="${url.searchParams.get("url")}"></iframe></body>`
+      : counterHtml;
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+  } });
+  const preview = `http://localhost:${server.port}/`;
+  const wrapper = `http://127.0.0.1:${server.port}/preview-frame.html?url=${encodeURIComponent(preview)}`;
+  const transport = await createChromiumClickFixture(clickStageEvidence("chromium").logger);
+  try {
+    await withScoped(transport, async page => {
+      await page.navigate(`http://127.0.0.1:${server.port}/host`);
+      await page.openPreview(wrapper);
+      expect(await page.evaluate("location.href")).toBe(preview);
+      expect(await checkClick(page, framework, 5000)).toMatchObject({ before: "count is 0", after: "count is 1", trusted: true });
+      expect(await page.evaluate("document.body.dataset.trusted")).toBe("true");
+      await page.useHost();
+      expect(await page.evaluate("document.body.dataset.trusted")).toBeUndefined();
+    });
+  } finally {
+    await transport.close();
+    await server.stop(true);
+  }
+}, 30_000);
