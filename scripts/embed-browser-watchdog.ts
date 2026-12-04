@@ -22,6 +22,8 @@ let phase = "setup";
 let phaseStarted = 0;
 let reported = false;
 const lines: string[] = [];
+/** The latest `embed step:` marker from tests/embed/main.ts, kept apart so a noisy scenario cannot push it out of `lines`. */
+let lastStep = "none yet";
 
 /**
  * Prints once per test: the phase, how long it has lasted, and the last console lines. It writes
@@ -30,7 +32,7 @@ const lines: string[] = [];
 function report(why: string, at: number): void {
   if (reported) return;
   reported = true;
-  writeSync(2, `The ${test} embed test ${why} in ${phase}, ${at - phaseStarted} ms into that phase and ${at - started} ms into the test. The last ${lines.length} console lines:\n${lines.join("\n")}\n`);
+  writeSync(2, `The ${test} embed test ${why} in ${phase}, ${at - phaseStarted} ms into that phase and ${at - started} ms into the test. The page's last scenario marker: ${lastStep}. The last ${lines.length} console lines:\n${lines.join("\n")}\n`);
 }
 
 port.on("message", (message: WatchdogMessage) => {
@@ -47,6 +49,7 @@ port.on("message", (message: WatchdogMessage) => {
       phaseStarted = message.at;
       return;
     case "line":
+      if (message.text.includes("embed step: ")) lastStep = message.text;
       lines.push(message.text);
       if (lines.length > 40) lines.shift();
       return;

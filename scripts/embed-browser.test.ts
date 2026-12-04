@@ -18,6 +18,8 @@ const TEST_LIMIT_MS = 240_000;
 const REPORT_MARGIN_MS = 15_000;
 /** A watchdog starts in milliseconds. One that takes this long fails its test instead of using up Bun's hook limit. */
 const WATCHDOG_READY_MS = 10_000;
+/** Closing a browser takes about a second. A stuck close must not keep the server running or the scratch directory. */
+const BROWSER_CLOSE_MS = 10_000;
 setDefaultTimeout(TEST_LIMIT_MS);
 
 const root = resolve(import.meta.dir, "..");
@@ -166,22 +168,31 @@ async function startWatchdog(): Promise<Worker> {
   }
 }
 
-/**
- * The running test's watchdog. It starts before the test, outside the test's time limit, so its
- * startup cannot delay the report. Bun runs afterEach even for a test it timed out, whose finally
- * never runs, so a watchdog never outlives its test. The tests are serial because they share it.
- */
-let testWatchdog: Worker | undefined;
-beforeEach(async () => {
-  testWatchdog = await startWatchdog();
-});
-afterEach(async () => {
-  await testWatchdog?.terminate();
-  testWatchdog = undefined;
-});
+/** What a test has started. afterEach releases it, because Bun never runs the rest of a test it timed out. */
+type TestResources = { scratch?: string; server?: ReturnType<typeof serve>; browser?: Browser; released?: boolean };
 
-/** Runs every cleanup step even when an earlier one fails, and returns their errors. */
-async function cleanUp(steps: readonly (() => unknown)[]): Promise<unknown[]> {
+/** Rejects if `work` takes longer than `ms`, so one stuck step cannot hold the steps after it. */
+async function withDeadline(work: Promise<unknown>, ms: number, what: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms);
+  });
+  try {
+    await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Closes the browser, stops the server and removes the scratch directory, each even if an earlier one fails, and returns their errors. */
+async function release(resources: TestResources): Promise<unknown[]> {
+  resources.released = true;
+  const { scratch, server, browser } = resources;
+  const steps = [
+    () => browser && withDeadline(browser.close(), BROWSER_CLOSE_MS, "Closing the browser"),
+    () => server?.stop(true),
+    () => scratch && rmSync(scratch, { recursive: true, force: true }),
+  ];
   const errors: unknown[] = [];
   for (const step of steps) {
     try {
@@ -194,80 +205,89 @@ async function cleanUp(steps: readonly (() => unknown)[]): Promise<unknown[]> {
 }
 
 /**
- * Runs the embed page in one browser, reporting each phase. A failure is reported before the
- * browser closes. Teardown always stops the server and removes the scratch directory, and the
- * first error, from the run or else from teardown, is the one thrown.
+ * The running test's watchdog, report and resources. The watchdog starts before the test, outside
+ * the test's time limit, so its startup cannot delay the report. Bun runs afterEach even for a test
+ * it timed out, so the test's resources and watchdog never outlive it. The tests are serial because
+ * they share these.
  */
-async function runEmbedPage(type: BrowserType, report: ProgressReport): Promise<void> {
+let testWatchdog: Worker | undefined;
+let testReport: ProgressReport | undefined;
+let testResources: TestResources | undefined;
+beforeEach(async () => {
+  testWatchdog = await startWatchdog();
+});
+afterEach(async () => {
+  const report = testReport;
+  const resources = testResources;
+  testReport = undefined;
+  testResources = undefined;
+  report?.enter("close");
+  const errors = resources ? await release(resources) : [];
+  if (errors.length > 0) await report?.fail();
+  await testWatchdog?.terminate();
+  testWatchdog = undefined;
+  if (errors.length > 0) throw errors[0];
+});
+
+/** Runs the embed page in one browser, reporting each phase and recording what it starts in `resources`. */
+async function runEmbedPage(type: BrowserType, report: ProgressReport, resources: TestResources): Promise<void> {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "bun-wasm-embed-"));
-  let server: ReturnType<typeof serve> | undefined;
-  let browser: Browser | undefined;
-  let failure: { error: unknown } | undefined;
-  try {
-    report.enter("launch");
-    browser = await type.launch({ headless: true });
-    report.enter("reading and verifying the guest");
-    const guest = guestBytes();
-    const pm = pmBytes();
-    report.enter("bundle");
-    await bundle(scratch);
-    server = serve(scratch, guest, pm);
-    report.enter("newPage");
-    const page = await browser.newPage();
-    const errors: string[] = [];
-    page.on("pageerror", error => errors.push(error.message));
-    report.watch(page);
-    report.enter("goto");
-    await page.goto(`http://127.0.0.1:${server.port}/`);
-    report.enter("the page's scenarios");
-    await page.waitForFunction(() => Reflect.get(globalThis, "embedResult"), undefined, { timeout: 200_000 });
-    report.enter("checking the result");
-    const result = await page.evaluate(() => Reflect.get(globalThis, "embedResult"));
-    expect(result.ok, result.error).toBe(true);
-    expect(result.example.exitCode).toBe(0);
-    expect(result.example.stdout).toMatch(/^\d+\.\d+\.\d+\n$/);
-    expect(result.inspected).toEqual({ exitCode: 0, stdout: "{\n  a: 1,\n}\nfalse\n", stderr: "[ true ]\n", stopped: false });
-    expect(result.terminal.exitCode).toBe(0);
-    expect(result.terminal.stdout).toContain("\x1b[");
-    expect(Bun.stripANSI(result.terminal.stdout)).toBe("true\n");
-    expect(result.typescript).toEqual({ exitCode: 3, stdout: "hello from TypeScript\n", stderr: "to stderr\n", stopped: false });
-    expect(result.tests.exitCode, result.tests.stderr).toBe(0);
-    expect(result.tests.stderr).toContain("1 pass");
-    expect(result.tests.stderr).toContain("0 fail");
-    expect(result.install.exitCode, result.install.stderr).toBe(0);
-    expect(result.tarballRewrite.exitCode, result.tarballRewrite.stderr).toBe(0);
-    expect(result.tarballRewrite.rewrittenKinds).toContain("tarball");
-    expect(result.tarballRewrite.installedName).toBe("rewritten-pkg");
-    expect(result.customBunx.exitCode, result.customBunx.stderr).toBe(0);
-    expect(result.customBunx.stdout.trim()).toBe("review-tool-ok");
-    expect(result.bunxAlias.exitCode, result.bunxAlias.stderr).toBe(0);
-    expect(result.bunxAlias.stdout.trim()).toBe("review-tool-ok");
-    expect(result.bunfigBunx.exitCode, result.bunfigBunx.stderr).toBe(0);
-    expect(result.bunfigBunx.stdout.trim()).toBe("review-tool-ok");
-    expect(result.bunfigBunxRepeat.exitCode, result.bunfigBunxRepeat.stderr).toBe(0);
-    expect(result.bunfigBunxRepeat.stdout.trim()).toBe("review-tool-ok");
-    expect(result.mirrorCoreInstall.exitCode, result.mirrorCoreInstall.stderr).toBe(0);
-    expect(result.stdin).toEqual({ exitCode: 0, stdout: "piped input\n", stderr: "", stopped: false, chunks: "piped input\n" });
-    expect(result.killed.stopped).toBe(true);
-    expect(result.killed.stdout).toBe("running\n");
-    expect(result.killed.exitCode).toBe(137);
-    expect(result.refused).toContain("Command output callbacks must return undefined synchronously");
-    // No asset: the published default guest downloads and must match this host.
-    expect(result.published.tests.exitCode, result.published.tests.stderr).toBe(0);
-    expect(result.published.tests.stderr).toContain("1 pass");
-    expect(result.published.install.exitCode, result.published.install.stderr).toBe(0);
-    expect(errors).toEqual([]);
-  } catch (error) {
-    failure = { error };
-    // Report now: closing a stuck browser can itself outlast the test's limit.
-    await report.fail();
-  }
-  report.enter("close");
-  const teardownErrors = await cleanUp([() => browser?.close(), () => server?.stop(true), () => rmSync(scratch, { recursive: true, force: true })]);
-  if (!failure && teardownErrors.length > 0) throw teardownErrors[0];
-  if (!failure) return;
-  for (const error of teardownErrors) console.error("Embed test teardown also failed:", error);
-  throw failure.error;
+  resources.scratch = scratch;
+  report.enter("launch");
+  const browser = await type.launch({ headless: true });
+  resources.browser = browser;
+  report.enter("reading and verifying the guest");
+  const guest = guestBytes();
+  const pm = pmBytes();
+  report.enter("bundle");
+  await bundle(scratch);
+  const server = serve(scratch, guest, pm);
+  resources.server = server;
+  report.enter("newPage");
+  const page = await browser.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  report.watch(page);
+  report.enter("goto");
+  await page.goto(`http://127.0.0.1:${server.port}/`);
+  report.enter("the page's scenarios");
+  await page.waitForFunction(() => Reflect.get(globalThis, "embedResult"), undefined, { timeout: 200_000 });
+  report.enter("checking the result");
+  const result = await page.evaluate(() => Reflect.get(globalThis, "embedResult"));
+  expect(result.ok, result.error).toBe(true);
+  expect(result.example.exitCode).toBe(0);
+  expect(result.example.stdout).toMatch(/^\d+\.\d+\.\d+\n$/);
+  expect(result.inspected).toEqual({ exitCode: 0, stdout: "{\n  a: 1,\n}\nfalse\n", stderr: "[ true ]\n", stopped: false });
+  expect(result.terminal.exitCode).toBe(0);
+  expect(result.terminal.stdout).toContain("\x1b[");
+  expect(Bun.stripANSI(result.terminal.stdout)).toBe("true\n");
+  expect(result.typescript).toEqual({ exitCode: 3, stdout: "hello from TypeScript\n", stderr: "to stderr\n", stopped: false });
+  expect(result.tests.exitCode, result.tests.stderr).toBe(0);
+  expect(result.tests.stderr).toContain("1 pass");
+  expect(result.tests.stderr).toContain("0 fail");
+  expect(result.install.exitCode, result.install.stderr).toBe(0);
+  expect(result.tarballRewrite.exitCode, result.tarballRewrite.stderr).toBe(0);
+  expect(result.tarballRewrite.rewrittenKinds).toContain("tarball");
+  expect(result.tarballRewrite.installedName).toBe("rewritten-pkg");
+  expect(result.customBunx.exitCode, result.customBunx.stderr).toBe(0);
+  expect(result.customBunx.stdout.trim()).toBe("review-tool-ok");
+  expect(result.bunxAlias.exitCode, result.bunxAlias.stderr).toBe(0);
+  expect(result.bunxAlias.stdout.trim()).toBe("review-tool-ok");
+  expect(result.bunfigBunx.exitCode, result.bunfigBunx.stderr).toBe(0);
+  expect(result.bunfigBunx.stdout.trim()).toBe("review-tool-ok");
+  expect(result.bunfigBunxRepeat.exitCode, result.bunfigBunxRepeat.stderr).toBe(0);
+  expect(result.bunfigBunxRepeat.stdout.trim()).toBe("review-tool-ok");
+  expect(result.mirrorCoreInstall.exitCode, result.mirrorCoreInstall.stderr).toBe(0);
+  expect(result.stdin).toEqual({ exitCode: 0, stdout: "piped input\n", stderr: "", stopped: false, chunks: "piped input\n" });
+  expect(result.killed.stopped).toBe(true);
+  expect(result.killed.stdout).toBe("running\n");
+  expect(result.killed.exitCode).toBe(137);
+  expect(result.refused).toContain("Command output callbacks must return undefined synchronously");
+  // No asset: the published default guest downloads and must match this host.
+  expect(result.published.tests.exitCode, result.published.tests.stderr).toBe(0);
+  expect(result.published.tests.stderr).toContain("1 pass");
+  expect(result.published.install.exitCode, result.published.install.stderr).toBe(0);
+  expect(errors).toEqual([]);
 }
 
 for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").split(",")) {
@@ -276,10 +296,15 @@ for (const name of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").spl
     if (!type) throw new Error(`Unsupported browser ${name}`);
     if (!testWatchdog) throw new Error("The embed test's watchdog did not start");
     const report = progressReport(name, testWatchdog);
+    const resources: TestResources = {};
+    testReport = report;
+    testResources = resources;
     try {
-      await runEmbedPage(type, report);
+      await runEmbedPage(type, report, resources);
     } catch (error) {
-      // Covers failures outside the page run, such as scratch creation or closing the browser.
+      // A test Bun timed out fails again once afterEach closes its browser; the timeout already reported it.
+      if (resources.released) return;
+      // Report now: closing a stuck browser in afterEach can itself take a while.
       await report.fail();
       throw error;
     }
