@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { needsRust, needsJsc } from "./ci-changes";
-import { batchSeconds, browserCoverageOutputs, browserCoverageSnapshot } from "./ci-browser-coverage";
+import { batchSeconds, browserCoverageOutputs, browserCoverageSnapshot, browserGuestMatrix } from "./ci-browser-coverage";
 import { browserGuestSeconds } from "./browser-guest-seconds";
 import { selectBrowserGuestCoverage, browserGuestManifest } from "./browser-guest-selection";
 import { expectedBrowserGuestRows, fullBrowserGuestSelection, coverageOwners } from "./browser-guest-catalogue";
@@ -98,26 +98,64 @@ test("a batch deadline is twice its checks' measured seconds, at least two minut
   expect(() => batchSeconds(["scripts/a.test.ts", "scripts/new.test.ts"], measured)).toThrow("scripts/new.test.ts: add it to scripts/browser-guest-seconds.ts");
 });
 
-test("the full matrix derives batch deadlines and job timeouts from measured seconds", () => {
+type MatrixJob = { browser: string; batch: string; timeoutMinutes: number; batches: { name: string; group: string; seconds: number }[] };
+const jobLine = (job: MatrixJob) => `${job.browser} ${job.batch} ${job.timeoutMinutes} ${job.batches.map(batch => `${batch.name}=${batch.seconds}`).join(",")}`;
+const longestGroup = (job: MatrixJob) => Math.max(...Array.from(Map.groupBy(job.batches, batch => batch.group).values(), group => group.reduce((sum, batch) => sum + batch.seconds, 0)));
+
+/** The limits of the Storage-only steps after the batches, read from ci.yml; the Chromium job runs each check for Chromium and Firefox. */
+function storageStepLimits(): number {
+  const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const job = workflow.split("\n  browser-guest:\n")[1]!.split("\n  shared-consumers:\n")[0]!;
+  const steps = job.split("\n      - ").filter(step => step.includes("if: matrix.batch == 'storage'"));
+  expect(steps).toHaveLength(3);
+  return steps.reduce((sum, step) => {
+    const minutes = step.match(/timeout-minutes: (\d+)/);
+    if (minutes) return sum + Number(minutes[1]) * 60;
+    const commands = Array.from(step.matchAll(/run-with-timeout\.mts (\d+)/g), match => Number(match[1]));
+    expect(commands.length).toBeGreaterThan(0);
+    return sum + 2 * commands.reduce((total, seconds) => total + seconds, 0);
+  }, 0);
+}
+
+test("job timeouts add setup and diagnostics to the longest group, and Storage's own steps to its job", () => {
+  const measured = { "scripts/a.test.ts": 300, "scripts/b.test.ts": 100, "scripts/c.test.ts": 50, "scripts/d.test.ts": 10 };
+  const { include } = browserGuestMatrix([
+    { name: "10-storage", paths: ["scripts/a.test.ts"] }, { name: "11-multitab", paths: ["scripts/d.test.ts"] },
+    { name: "21-subprocess-aliases", paths: ["scripts/c.test.ts"] }, { name: "default", paths: ["scripts/b.test.ts"] },
+  ], measured);
+  // Storage: 600 + 120 s of batches, 900 s of setup and diagnostics, 1500 s of its own steps.
+  // Suite: its groups run side by side, so the longer one, default's 200 s, counts with the 900 s.
+  expect(include.map(jobLine)).toEqual([
+    "chromium storage 52 10-storage=600,11-multitab=120", "webkit storage 52 10-storage=600,11-multitab=120",
+    "chromium suite 19 21-subprocess-aliases=120,default=200", "webkit suite 19 21-subprocess-aliases=120,default=200",
+  ]);
+});
+
+test("the Storage job's timeout covers its batches, its own steps' limits, and setup and diagnostics", () => {
   const [matrix] = browserCoverageOutputs(fullBrowserGuestSelection).split("\n");
-  const { include } = JSON.parse(matrix!.slice("matrix=".length)) as { include: { browser: string; batch: string; timeoutMinutes: number; batches: { name: string; group: string; seconds: number }[] }[] };
-  const webkit = Object.fromEntries(include.filter(job => job.browser === "webkit").map(job => [job.batch, job]));
-  const seconds = Object.fromEntries(Object.values(webkit).flatMap(job => job.batches.map(batch => [batch.name, batch.seconds])));
-  for (const [name, deadline] of Object.entries(seconds)) {
-    const measured = selectCheckBatch("browser-guest", name).reduce((sum, path) => sum + browserGuestSeconds[path]!, 0);
-    expect(deadline).toBe(Math.max(120, 2 * measured));
+  const { include } = JSON.parse(matrix!.slice("matrix=".length)) as { include: MatrixJob[] };
+  const storage = include.find(job => job.browser === "chromium" && job.batch === "storage")!;
+  expect(storage.timeoutMinutes * 60 - longestGroup(storage) - storageStepLimits()).toBeGreaterThanOrEqual(900);
+});
+
+test("the live table gives every batch at least twice its measured time and keeps four jobs", () => {
+  const [matrix] = browserCoverageOutputs(fullBrowserGuestSelection).split("\n");
+  const { include } = JSON.parse(matrix!.slice("matrix=".length)) as { include: MatrixJob[] };
+  expect(include.map(job => `${job.browser} ${job.batch}`)).toEqual(["chromium storage", "webkit storage", "chromium suite", "webkit suite"]);
+  for (const job of include) {
+    for (const batch of job.batches) {
+      const measured = selectCheckBatch("browser-guest", batch.name).reduce((sum, path) => sum + browserGuestSeconds[path]!, 0);
+      expect(batch.seconds).toBeGreaterThanOrEqual(Math.max(120, 2 * measured));
+    }
+    expect(job.timeoutMinutes * 60).toBeGreaterThanOrEqual(900 + longestGroup(job));
   }
-  // The slowest default batch on main took 518 s and the slowest 10-storage 389 s; both fit 40% slower.
-  expect(seconds.default).toBe(1144);
-  expect(seconds["10-storage"]).toBe(802);
-  expect(seconds.default! >= 1.4 * 518 && seconds["10-storage"]! >= 1.4 * 389).toBe(true);
-  // Groups run side by side; a job's timeout covers its longest group plus 15 minutes of setup and diagnostics.
-  for (const job of Object.values(webkit)) {
-    const groups = Map.groupBy(job.batches, batch => batch.group);
-    const longest = Math.max(...Array.from(groups.values(), group => group.reduce((sum, batch) => sum + batch.seconds, 0)));
-    expect(job.timeoutMinutes).toBe(Math.ceil((900 + longest) / 60));
-  }
-  expect(include.map(job => `${job.browser} ${job.batch} ${job.timeoutMinutes}`)).toEqual(["chromium storage 35", "webkit storage 35", "chromium suite 52", "webkit suite 52"]);
+});
+
+test("a change to only the timing table selects every browser-guest batch", () => {
+  const snapshots = (["base", "head", "merge-ancestor"] as const).map(role => ({ role, ref: "a".repeat(40), manifests: [] }));
+  const selection = selectBrowserGuestCoverage({ changedPaths: ["scripts/browser-guest-seconds.ts"], snapshots, full: false });
+  expect(selection).toEqual(fullBrowserGuestSelection);
+  expect(browserCoverageOutputs(selection)).toContain("needed=true");
 });
 
 test("11-multitab dispatches chromium and firefox in parallel and propagates firefox failure nonzero", () => {

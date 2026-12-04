@@ -1,8 +1,11 @@
 /**
  * The longest each split-profile browser-guest check took in CI, in whole seconds: the most its
  * tests took in Chromium, Firefox or WebKit over eight main runs (47211922585 to 47330768934).
- * `scripts/ci-browser-coverage.ts` derives each batch's deadline from these. Every such check
- * has a row; measure a new check in CI and add it, and remeasure a check whose batch overruns.
+ * `scripts/ci-browser-coverage.ts` derives each batch's deadline from these, and CI fails
+ * selection for a check without a row. A new check starts with a conservative estimate, such
+ * as three times its local run; its PR's CI then runs it under that budget. Replace the
+ * estimate with the slowest time that PR's browser-guest logs show for it, and remeasure a
+ * check whose batch overruns.
  */
 export const browserGuestSeconds: Readonly<Record<string, number>> = {
   "scripts/browser-import-rejections.test.ts": 11,

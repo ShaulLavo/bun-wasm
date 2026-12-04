@@ -49,6 +49,12 @@ const HEADROOM = 2;
 const MIN_BATCH_SECONDS = 120;
 /** Job setup before the first batch and diagnostics after the last; measured setup is 50-105 s. */
 const JOB_OVERHEAD_SECONDS = 900;
+/**
+ * Storage-only steps after the batches, at their own limits (ci.yml): two artifact downloads of
+ * five minutes each, then the source-cache and transfer checks (300 s and 120 s per browser),
+ * which the Chromium job runs for Chromium and Firefox, and a minute to verify and install.
+ */
+const STORAGE_STEPS_SECONDS = 2 * 300 + 2 * (300 + 120) + 60;
 /** GitHub's longest job timeout. */
 const MAX_JOB_MINUTES = 360;
 
@@ -63,13 +69,14 @@ export function batchSeconds(paths: readonly string[], measured: Readonly<Record
 }
 
 /** Each group runs its batches one after another, and a job's groups run side by side. */
-function browserGuestMatrix(batches: readonly { name: string; paths: readonly string[] }[]) {
-  const entries = batches.map(batch => ({ name: batch.name, group: groupForBatch(batch.name), seconds: batchSeconds(batch.paths) }));
+export function browserGuestMatrix(batches: readonly { name: string; paths: readonly string[] }[], measured: Readonly<Record<string, number>> = browserGuestSeconds) {
+  const entries = batches.map(batch => ({ name: batch.name, group: groupForBatch(batch.name), seconds: batchSeconds(batch.paths, measured) }));
   const shards = Map.groupBy(entries, batch => shardForBatch(batch.name));
   const include = Array.from(shards, ([shard, batches]) => {
     const groups = Map.groupBy(batches, batch => batch.group);
     const longest = Math.max(...Array.from(groups.values(), group => group.reduce((sum, batch) => sum + batch.seconds, 0)));
-    const timeoutMinutes = Math.min(MAX_JOB_MINUTES, Math.ceil((JOB_OVERHEAD_SECONDS + longest) / 60));
+    const steps = shard === "storage" ? STORAGE_STEPS_SECONDS : 0;
+    const timeoutMinutes = Math.min(MAX_JOB_MINUTES, Math.ceil((JOB_OVERHEAD_SECONDS + longest + steps) / 60));
     return ["chromium", "webkit"].map(browser => ({ browser, batch: shard, batches, timeoutMinutes }));
   }).flat();
   return { include };
