@@ -69,5 +69,4 @@ web/tests/memory-views.test.js
 web/tests/phone-ui.mjs
 web/tests/playground.mjs
 web/tests/subprocess.mjs
-web/tests/wasi.test.js
 web/tests/websocket.test.js

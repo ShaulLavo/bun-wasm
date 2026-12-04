@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { VfsError } from "waffle";
 import { method, models, turn } from "../web/tests/ui-model-helpers";
 
 const sources = { "package.json": JSON.stringify({ scripts: { dev: "vite", build: "vite build" } }), "src/App.tsx": "app" };
@@ -31,8 +30,9 @@ test("a workspace that cannot be opened offers Start fresh, which deletes only i
     expect(html).toContain(">Start fresh</button>");
     expect(html).not.toContain(">Reset template</button>");
     await sandbox.startFresh();
-    const name = `bun-wasm-sandbox-${sandbox.template}`;
-    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", `delete-unreadable ${name}`]);
+    const name = `catalog-${sandbox.template}`;
+    // Teardown closes the source index before the workspace is deleted.
+    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "close", `delete-unreadable ${name}`]);
     expect(page.boundary.location.reloads).toBe(1);
   } finally { await page.cleanup(); }
 });
@@ -61,7 +61,7 @@ test("a filesystem that failed for a reason a retry can fix keeps the workspace 
   } finally { await page.cleanup(); }
 });
 
-test("Start fresh on an old database another tab holds open deletes nothing and asks to close that tab", async () => {
+test("Start fresh on a workspace another tab holds deletes nothing and asks to close that tab", async () => {
   const { page, sandbox } = await unreadableSandbox("busy");
   try {
     await sandbox.startFresh();
@@ -157,7 +157,8 @@ test("startup rejection cannot turn ownership loss into a storage retry", async 
 
 test("a workspace another tab owns stops startup with the busy message and Reload", async () => {
   const page = await models(undefined, sources);
-  const busy = new VfsError("WORKSPACE_BUSY", "indexeddb", "Workspace is open in another tab");
+  // The page's own Waffle class: scripts/ and web/ install separate copies, so a root import fails `instanceof`.
+  const busy = new page.boundary.VfsError("WORKSPACE_BUSY", "indexeddb", "Workspace is open in another tab");
   page.fixture.fs.mkdirp = async () => { throw busy; };
   Object.assign(page.fixture.fs, { state: { status: "failed", error: busy } });
   const sandbox = new page.Sandbox("?mode=fast");

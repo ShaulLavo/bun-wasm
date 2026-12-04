@@ -649,7 +649,7 @@ test("sandbox retries an exited installer after quota output, then checkpoints t
   const page = await pageFixture({ "package.json": projectPackage, "src/App.tsx": "app" });
   const sandbox = await startSandbox(page);
   let reclaims = 0;
-  Reflect.set(sandbox, "recovery", new StorageRecovery(async () => { reclaims++; }));
+  Reflect.set(sandbox, "storage", { recovery: new StorageRecovery(async () => { reclaims++; }), initialize: async (_fs: unknown, _mounts: unknown, seed: () => Promise<void>) => seed(), close() {} });
   method<() => void>(sandbox, "terminalOpened")();
   await turn();
   page.runs[0]!.hooks.stderr(encoder.encode("error: ENOSPC\n"));
@@ -668,7 +668,7 @@ test("quota save failure retains pending text and offers Retry without reloading
   const { sandbox, sandboxEditor: editor, fixture, boundary, renderSandbox } = await editorFixture("sandbox");
   fixture.control.holdWrites = false;
   let reclaims = 0;
-  Reflect.set(sandbox, "recovery", new StorageRecovery(async () => { reclaims++; throw new Error("errno 51"); }));
+  Reflect.set(sandbox, "storage", { recovery: new StorageRecovery(async () => { reclaims++; throw new Error("errno 51"); }), initialize: async (_fs: unknown, _mounts: unknown, seed: () => Promise<void>) => seed(), close() {} });
   await editor.open("src/main.ts");
   editor.setText("pending source must stay here");
   const checkpoint = deferred<void>();

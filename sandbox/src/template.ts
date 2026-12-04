@@ -20,7 +20,7 @@ export function templateFiles(text: string): TemplateSources | null {
   } catch { return null; }
 }
 
-function templateUrl(templateFile: string): string {
+export function templateUrl(templateFile: string): string {
   const build = assetBuild(templateFile);
   return build ? `./${templateFile}?v=${encodeURIComponent(build)}` : `./${templateFile}`;
 }

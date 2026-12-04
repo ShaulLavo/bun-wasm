@@ -5,7 +5,6 @@ import { createRuntime, type FilesystemWatchBatch, type FilesystemWatchHandle, t
 import { memoryGroupPolicy } from "../../web/src/host-memory-policy";
 import { PAGE_INSTALL_ENV } from "../../web/src/install-cache";
 import { clearEarlyStaging } from "../../web/src/install-staging";
-import { clearInstallCache } from "../../web/src/net/install-cache";
 import { parseMemoryProfile, type ProgramMemoryProfile } from "../../web/src/program-profile";
 import { templateProfile } from "../../web/src/playground/program-profile";
 import { installBunSharedObjects } from "../../src/shared-objects";
@@ -21,7 +20,7 @@ import { createPreviewIdentity, readPreviewIdentity } from "../../web/src/previe
 import type { Run, RunHooks, RunOptions, RunResult } from "../../web/src/runner";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy, type PageMode } from "../../web/src/page-mode";
 import { raceAbort, trackUnsettledPromise, withDeadline } from "../../web/src/settle";
-import { START_FRESH_BUSY, startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
+import { START_FRESH_BUSY, unreadableWorkspace } from "../../web/src/start-fresh";
 import { errorText, measureStartup } from "../../web/src/startup";
 import { entryAssetUrl } from "../../web/src/entry-assets";
 import { openTerminal } from "../../web/src/terminal-mount";
@@ -30,7 +29,10 @@ import { Editor } from "./editor";
 import { StartupOutput } from "./startup-output";
 import { fetchTemplateSources, loadTemplate, writeTemplateSources, type TemplateSources } from "./template";
 import { defaultTemplate, selectTemplate, type Template } from "./template-catalog";
-import { isStorageFull, StorageRecovery, workspaceName } from "./workspace-policy";
+import { isStorageFull, workspaceName } from "./workspace-policy";
+import { openIdleWorkspace, removeWorkspace, storedWorkspaceNames, templateWorkspace } from "./workspace-catalog";
+import type { EvictionReport } from "./workspace-eviction";
+import { WorkspaceStorage } from "./workspace-storage";
 import { previewOwnerText } from "./preview-owner";
 
 type Filesystem = Runtime["filesystem"];
@@ -126,8 +128,11 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private provisionalReopen: WorkspaceRuntime | null = null;
   private editorInstance: Editor | undefined;
   private termInstance: Terminal | undefined;
-  /** Persistent workspaces retry an operation that ran out of space once the install cache is cleared. */
-  private recovery?: StorageRecovery;
+  /** Persistent workspaces: the template's catalog workspace, and idle-workspace eviction with source restore. */
+  private workspaceId?: string;
+  private storage?: WorkspaceStorage;
+  /** Why idle workspaces were kept, shown beside the status. */
+  storageNotice = "";
   private storageError = "";
   private startup?: Promise<void>;
   private frame?: HTMLIFrameElement;
@@ -356,7 +361,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       runtime = createRuntime({
         filesystem: {
           storage: pageStorage(pageMode(this.params)),
-          name: workspaceName(this.template),
+          ...this.persistent ? { name: this.catalogWorkspace() } : {},
           onBusy: "error",
           workspaceOwnership: { reloadGraceMs: RELOAD_GRACE_MS },
         },
@@ -749,7 +754,15 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
 
   private async startPersistent(signal: AbortSignal): Promise<void> {
     const engine = this.wasm ? Promise.resolve() : this.loadEngine();
-    this.recovery ??= new StorageRecovery(async () => { await clearInstallCache(); });
+    this.setStatus("checking stored projects…");
+    this.workspaceId ??= await templateWorkspace(this.template);
+    this.storage ??= await WorkspaceStorage.open({
+      stored: () => storedWorkspaceNames(),
+      openIdle: (name, sig) => openIdleWorkspace(name, sig),
+    }, this.template, report => this.storageResult(report));
+    stage("storage-open");
+    await this.storage.prepare();
+    stage("storage-prepared");
     if (!this.workspace) {
       this.workspace = this.createWorkspaceRuntime();
       this.editorMounted = true;
@@ -758,6 +771,22 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     }
     this.changed();
     await this.boot(signal, engine);
+  }
+
+  /** The catalog id a persistent runtime opens; startPersistent resolves it first. */
+  private catalogWorkspace(): string {
+    if (this.workspaceId === undefined) throw new Error("The template's workspace is not resolved yet");
+    return this.workspaceId;
+  }
+
+  private storageResult(report: EvictionReport): void {
+    this.storageNotice = report.kept.map(item => {
+      const label = item.template === this.project.id ? this.project.label : item.template;
+      const reason = item.error instanceof DOMException ? `${item.error.name}${item.error.message ? `: ${item.error.message}` : ""}` : errorText(item.error);
+      return `${label}: ${reason}`;
+    }).join("; ");
+    if (this.storageNotice) this.storageNotice = `Some idle installs were kept. ${this.storageNotice}`;
+    this.changed();
   }
 
   openTerminal(term: Terminal, node: HTMLElement, signal: AbortSignal): void {
@@ -856,7 +885,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     this.resetting = true;
     this.changed();
     try {
-      const result = await startFresh(() => this.teardown(), workspaceName(this.template));
+      try { await this.teardown(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
+      const result = this.workspaceId === undefined ? "deleted" : await removeWorkspace(this.workspaceId);
       if (result !== "busy") { location.reload(); return; }
       this.storageError = START_FRESH_BUSY;
     } catch (error) {
@@ -917,10 +947,12 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       if (this.disposed || this.teardownRequested || !this.workspace) return;
       const ws = this.workspace;
       try {
-        await this.trackDurableWrite(() => this.retryStorage(async () => {
+        const replace = async () => {
           await ws.fs.mkdirp("/tmp");
           await writeTemplateSources(ws.fs, APP, files, true);
-        }));
+        };
+        // A reset also drops source saved by an earlier eviction, so it is never restored over the template.
+        await this.trackDurableWrite(() => this.retryStorage(() => this.storage ? this.storage.reset(replace) : replace()));
       } catch (error) {
         if (this.disposed || this.teardownRequested) return;
         this.editorInstance?.invalidatePendingLoads();
@@ -1021,7 +1053,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     await this.retryStorage(() => clearEarlyStaging(ws.fs));
     stage("filesystem-open");
     await Promise.all([
-      this.retryStorage(() => loadTemplate(ws.fs, APP, this.project.file, false, { signal })).then(() => stage("workspace-ready")),
+      this.retryStorage(() => this.initializeWorkspace(ws, signal)).then(() => stage("workspace-ready")),
       engine,
     ]);
     this.storageError = "";
@@ -1456,7 +1488,13 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   }
 
   private retryStorage<T>(operation: () => Promise<T>): Promise<T> {
-    return this.recovery ? this.recovery.retry(operation) : operation();
+    return this.storage ? this.storage.recovery.retry(operation) : operation();
+  }
+
+  /** Seeds the template; a persistent workspace first restores source saved when it was evicted. */
+  private initializeWorkspace(ws: WorkspaceRuntime, signal: AbortSignal): Promise<void> {
+    const seed = async () => { await loadTemplate(ws.fs, APP, this.project.file, false, { signal }); };
+    return this.storage ? this.storage.initialize(ws.fs, ws.runtime.mounts, seed, { signal }) : seed();
   }
 
   private loadEngine(): Promise<void> {
@@ -1701,7 +1739,10 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     } else {
       void this.previews.dispose();
     }
-    await this.retireForTeardown(teardownDeadline);
+    try { await this.retireForTeardown(teardownDeadline); } finally {
+      this.storage?.close();
+      this.storage = undefined;
+    }
   }
 
   /** Retires the runtime; whatever outlives the deadline retires it again once it settles. */

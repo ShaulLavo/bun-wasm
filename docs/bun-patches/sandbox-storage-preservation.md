@@ -2,25 +2,30 @@
 
 Class **Host feature**, original sandbox adapter. No upstream source is copied.
 
-The public maintenance API is consumed from Waffle 0.0.124, source
-`318ad8cc9c0b50d2d8009214dbcfb98522273426`, with runtime and relay host interface 2.
+The workspace catalog (`waffle/workspaces`: `list`, `create`, read-only `open` and
+`remove`) is consumed from Waffle 0.0.173, source
+`f010195ceb33104b042dfd0d84b4020d779e4cff`. Each template's runtime opens its catalog
+workspace by id through `createRuntime({ filesystem: { name } })`, so idle workspaces
+stay listable.
 
 The sandbox retains complete user trees before reclaiming idle installed projects.
-Its policy, bounded reader, snapshot index, restore markers, and editor recovery
-live in `sandbox/src/workspace-*.ts`, `editor.ts`, and `sandbox.ts`. The side index
+Its catalog adapter, policy, bounded reader, snapshot index, restore markers, and editor
+recovery live in `sandbox/src/workspace-*.ts`, `editor.ts`, and `sandbox.ts`. The side index
 uses native strict IndexedDB transactions and immutable snapshot identities.
 Acknowledgement removes only the matching snapshot after the restored tree flushes.
 
 Only exact catalog-owned generated roots are omitted. Dotfiles, unknown build and
 dist paths, files outside the app, binary bytes, deleted template files, and empty
-directories are retained. Fresh files use mode 0600 and directories use 0700.
+directories are retained. Restored files use the kernel's mode 0644 and directories 0755.
 Restored mtimes are deliberately fresh. Links, sockets, hard links, nondefault
 modes, incomplete template seeds, file payloads over 8 MiB or 10,000 retained entries,
 and reads exceeding five seconds refuse eviction and keep the original workspace.
 
-Waffle owns stored-tree inspection, runtime ownership, and native deletion. The
-sandbox adapter uses its public maintenance contract and does not access its
-private IndexedDB schema or lock names. Preservation failure never authorizes
+Waffle owns the catalog, workspace locks and deletion. A workspace a tab holds
+fails to open with `EBUSY` and is kept. The adapter reads an idle workspace through a
+read-only catalog session, closes it, then removes it; it never touches Waffle's
+IndexedDB schema or lock names. Restore rewrites the workspace root around the
+runtime's mounts. Preservation failure never authorizes
 deletion. Live recovery reclaims only idle projects and retries the failed phase
 once. Active-project destruction is outside this adapter.
 

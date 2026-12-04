@@ -14,6 +14,7 @@ import { appendCustomSection } from "../../src/engine-kind";
 import type { Playground } from "../src/playground/playground";
 import type { Sandbox } from "../../sandbox/src/sandbox";
 import type { RunHooks, RunOptions, RunResult } from "../src/runner";
+import { StorageRecovery } from "../../sandbox/src/workspace-policy";
 
 export function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -145,8 +146,21 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
         return request;
       },
     },
-    /** The sandbox's storage recovery: clearing the install download cache. */
-    clearInstallCache: async () => { storageEvents.push("recover"); return true; },
+    /** Waffle's workspace catalog as the sandbox sees it: one workspace id per template. */
+    templateWorkspace: async (template: string) => `catalog-${template}`,
+    storedWorkspaceNames: async () => [],
+    openIdleWorkspace: async (): Promise<"missing"> => "missing",
+    removeWorkspace: async (id: string) => { storageEvents.push(`delete-unreadable ${id}`); return boundary.deleteResult; },
+    openStorage: async () => {}, prepareStorage: async () => {},
+    /** Idle-workspace eviction and source restore; recovery reclaims space and the operation retries once. */
+    WorkspaceStorage: class {
+      readonly recovery = new StorageRecovery(async () => { storageEvents.push("recover"); });
+      static async open() { storageEvents.push("open"); await boundary.openStorage(); return new this(); }
+      prepare() { storageEvents.push("prepare"); return boundary.prepareStorage(); }
+      async initialize(_fs: unknown, _mounts: unknown, seed: () => Promise<void>) { storageEvents.push("initialize"); await seed(); storageEvents.push("initialized"); }
+      reset(replace: () => Promise<void>) { storageEvents.push("reset"); return replace(); }
+      close() { storageEvents.push("close"); }
+    },
     BrowserPrograms: class { preload() {} ready() { return boundary.programsReady(); } dispose() { return Promise.resolve(); } },
     ProvisionAbortedError: class extends Error { constructor(message = "Aborted") { super(message); this.name = "ProvisionAbortedError"; } },
     ProvisionRollbackError: class extends Error { constructor(message = "Rollback failed") { super(message); this.name = "ProvisionRollbackError"; } },
@@ -214,7 +228,8 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     "@xterm/addon-fit": ["FitAddon"], "@xterm/xterm": ["Terminal"],
     waffle: ["CommandStdioError", "Errno", "VfsError", "createRuntime", "declareModuleMemory", "pages"],
     "browser-programs": ["BrowserPrograms", "ProvisionAbortedError", "ProvisionRollbackError", "trackProvision"],
-    "net/install-cache": ["clearInstallCache"],
+    "workspace-catalog": ["templateWorkspace", "storedWorkspaceNames", "openIdleWorkspace", "removeWorkspace"],
+    "workspace-storage": ["WorkspaceStorage"],
     "engine-loader": ["ENGINES", "WasmMissing", "createPmLoader", "createToolsLoader", "engineBuildHint", "engineUnavailable", "isEngine", "loadEngineProgram", "loadWasm", "mb", "registerModuleScope"],
     "preview": ["Previews"], "hosted-previews": ["HostedPreviews"], "root-previews": ["RootPreviews"], "terminal-links": ["linkLocalUrls"],
     "terminal-mount": ["openTerminal"],

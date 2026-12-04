@@ -13,9 +13,10 @@ to another mode or store. Missing storage capabilities also fail with a visible 
 error, including before filesystem construction finishes. Storage failures keep pending
 editor text in the page and offer Retry.
 
-Workspace names are `bun-wasm-workspace` for the playground and
-`bun-wasm-sandbox-${template}` for the sandbox. Physical backend overrides exist only
-in conformance fixtures.
+The playground's workspace is named `bun-wasm-workspace`. Each sandbox template has a
+workspace in Waffle's workspace catalog named `bun-wasm-sandbox-${template}`, created
+the first time the template opens. Physical backend overrides exist only in conformance
+fixtures.
 
 ## One tab per workspace
 
@@ -25,10 +26,28 @@ first tab keeps working. A reloading tab waits up to three seconds for its previ
 document to release the workspace. If a tab loses its workspace anyway, it shows that
 its unsaved changes are lost and offers Reload. `memory` tabs never share a workspace.
 
-## Sandbox storage
+## Sandbox install retention
 
-In `fast` mode the sandbox keeps every template's workspace. When a write runs out of
-space, it clears the install download cache and retries the failed install or
+In `fast` mode, the sandbox keeps the workspaces tabs have open and one idle install.
+It saves an older idle project's user tree, then deletes that workspace from the
+catalog. Opening the template again creates a fresh workspace, restores the tree and
+reinstalls packages. A workspace another tab holds is never deleted; hidden or frozen
+tabs still hold theirs.
+
+The saved tree keeps dotfiles, unknown build and dist paths, binary bytes, empty
+directories, files outside the app directory, and intentional template-file
+deletions. It leaves out only regenerable roots: the app's `node_modules`, its Bun
+install cache, initialization markers, and catalog-owned framework outputs. An edited
+package manifest cannot add exclusions.
+
+The limits are 8 MiB of saved file payload, 10,000 saved entries and five seconds
+for reading the tree. Paths and metadata need additional storage. Restored files use
+mode 0644, directories use 0755, and modification times are fresh. Links, sockets,
+hard links, other modes, incomplete seeds and failed or over-budget reads keep the
+original workspace. Busy or unsaveable workspaces can exceed the one-idle target.
+
+When a write runs out of space, the sandbox reclaims every other idle install, clears
+the install download cache if that frees nothing, and retries the failed install or
 checkpoint once. It waits for the post-install checkpoint before starting the dev
 server. If saving still fails, keep the page open and copy unsaved text. Browser quota
 estimates do not guarantee that a project fits, especially in private windows.
