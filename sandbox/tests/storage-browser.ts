@@ -281,7 +281,8 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     url.searchParams.set("engine", "browser");
     // The catalog issues the sandbox's workspace a UUID on first open, so let the sandbox create it.
     await step("start-fresh.sandbox.create", () => page.goto(url.href));
-    await step("start-fresh.sandbox.created", () => page.waitForFunction(() => typeof sandbox !== "undefined" && sandbox.fs?.state.status === "ready", undefined, { timeout: STARTUP_MS }));
+    // Leave only once it is fully up, so no install is cut off mid-download.
+    await step("start-fresh.sandbox.created", () => ready(page, "vanilla", Date.now() + STARTUP_MS, observer));
     const oldDatabase = await workspaceDatabase(page, "vanilla");
     assert.ok(oldDatabase, "the sandbox did not create its catalog workspace");
     await step("start-fresh.sandbox.leave", () => page.goto(origin));
