@@ -449,3 +449,28 @@ fn realpath_from_a_directory_answers_from_it_after_the_link_it_was_opened_by_is_
         );
     }
 }
+
+#[test]
+fn realpath_from_a_removed_directory_is_enoent() {
+    let (_scratch, root) = scratch("realpath-removed");
+    for (index, mut f) in fixtures(&root).into_iter().enumerate() {
+        // Linux gives a removed directory no path, and a new one in its place is another
+        // directory, which the descriptor does not hold.
+        let removed = format!("removed-{index}");
+        let replaced = format!("replaced-{index}");
+        fs::create_dir(root.join(&removed)).unwrap();
+        fs::create_dir(root.join(&replaced)).unwrap();
+        let gone = open(&mut f, 3, true, &removed, 2).unwrap();
+        let swapped = open(&mut f, 3, true, &replaced, 2).unwrap();
+        assert_eq!(realpath(&mut f, gone, "."), Ok(format!("/{removed}")));
+        assert_eq!(path_call(&mut f, "path_remove_directory", 3, &removed), 0);
+        assert_eq!(path_call(&mut f, "path_remove_directory", 3, &replaced), 0);
+        fs::create_dir(root.join(&replaced)).unwrap();
+        for (fd, path) in [(gone, "."), (gone, "x"), (swapped, "."), (swapped, "..")] {
+            assert_eq!(realpath(&mut f, fd, path), Err(NOENT), "{fd} {path}");
+        }
+        // The directory now at that name answers for a new descriptor.
+        let fresh = open(&mut f, 3, true, &replaced, 2).unwrap();
+        assert_eq!(realpath(&mut f, fresh, "."), Ok(format!("/{replaced}")));
+    }
+}
