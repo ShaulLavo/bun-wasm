@@ -9,16 +9,35 @@ out=${QUICKJS_BUILD_DIR:?Set QUICKJS_BUILD_DIR to a lane-private build directory
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 export CARGO_TARGET_DIR="$out/target"
-scratch=''
-trap 'if [[ -n "$scratch" ]]; then rm -rf -- "$scratch"; fi' EXIT
+suffix="$$-$RANDOM-$RANDOM"
+scratch="$out/bun-quickjs-build-$suffix"
+probe=''
+if [[ -e "$scratch" || -L "$scratch" ]]; then
+  echo "error: QuickJS scratch path already exists: $scratch" >&2
+  exit 1
+fi
+cleanup() {
+  if [[ -n "$probe" ]]; then rmdir -- "$probe" 2>/dev/null || true; fi
+  rm -rf -- "$scratch"
+}
+trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# Keep receipt inputs in the build directory and give tools a fallback when TMPDIR is unusable.
-scratch=$(mktemp -d "$out/bun-quickjs-build-XXXXXX")
-if [[ ! -d "${TMPDIR:-}" || ! -w "$TMPDIR" || ! -x "$TMPDIR" ]]; then
-  export TMPDIR="$scratch"
-fi
+mkdir -m 700 -- "$scratch"
+select_tmpdir() {
+  local candidate=$1
+  [[ -n "$candidate" ]] || return 1
+  candidate=$(CDPATH= cd -- "$candidate" 2>/dev/null && pwd -P) || return 1
+  local path="$candidate/bun-quickjs-probe-$suffix"
+  [[ ! -e "$path" && ! -L "$path" ]] || return 1
+  probe="$path"
+  mkdir -m 700 -- "$probe" 2>/dev/null || return 1
+  rmdir -- "$probe" 2>/dev/null || return 1
+  probe=''
+  export TMPDIR="$candidate"
+}
+select_tmpdir "${TMPDIR:-}" || export TMPDIR="$scratch"
 guest_environment=$(bun "$root/scripts/guest-build-receipt.ts" environment)
 eval "$guest_environment"
 # QUICKJS_PROFILE=shared-group: the opt-in memory-group side (docs/shared-group-profile.md).

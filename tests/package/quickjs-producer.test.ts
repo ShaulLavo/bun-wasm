@@ -11,17 +11,46 @@ async function executable(path: string, source: string) {
   await chmod(path, 0o700);
 }
 
-async function producer(fetchStatus: number, interrupt?: "TERM") {
+type ProducerOptions = {
+  fetchStatus: number;
+  tmpdir?: "proc-fd" | "working";
+  interrupt?: "fetch" | "scratch-creation";
+};
+
+async function interruptScratchCreation(bin: string) {
+  for (const name of ["mkdir", "mktemp"]) {
+    const command = Bun.which(name);
+    if (!command) throw new Error(`Missing ${name}`);
+    await executable(join(bin, name), `
+case "$*" in
+  *"$QUICKJS_BUILD_DIR/bun-quickjs-build-"*)
+    ${JSON.stringify(command)} "$@" > /dev/null
+    printf 'scratch created\n' >> "$TRACE"
+    kill -s TERM "$PRODUCER_PID"
+    exit 143;;
+esac
+exec ${JSON.stringify(command)} "$@"
+`);
+  }
+}
+
+async function producer({ fetchStatus, tmpdir, interrupt }: ProducerOptions) {
   return withCliReceiptFixture(async fixture => {
     const { root } = fixture;
     const bin = join(root, "sdk/bin");
     const sysroot = join(root, "private/toolchain");
     const trace = join(root, "private/trace");
+    const workingTmpdir = join(root, "private/tmp");
+    const setup = ['export CC_wasm32_wasip1="$WASI_SDK_PATH/bin/clang"', "export PRODUCER_PID=$$"];
+    if (tmpdir === "working") {
+      await mkdir(workingTmpdir);
+      setup.push('if [ "${0##*/}" = build-engine-quickjs.sh ]; then unset TMPDIR; TMPDIR=private/tmp; fi');
+    }
     await writeFile(trace, "");
     await copyFile(new URL("../../scripts/build-engine-quickjs.sh", import.meta.url), join(root, "scripts/build-engine-quickjs.sh"));
     await mkdir(join(root, "scripts/src"), { recursive: true });
     await copyFile(new URL("../../scripts/src/transfer-fault.sh", import.meta.url), join(root, "scripts/src/transfer-fault.sh"));
-    await writeFile(join(root, "env.sh"), 'export CC_wasm32_wasip1="$WASI_SDK_PATH/bin/clang"\n');
+    await writeFile(join(root, "env.sh"), setup.join("\n") + "\n");
     await writeFile(join(root, "private/quickjs.wasm"), quickjsPair().side);
     await executable(fixture.rustc, 'printf "compiler %s\\n" "$*" >> "$TRACE"\n' + (await readFile(fixture.rustc, "utf8")).replace(/^#![^\n]*\n/, "").replace('case "$2"', 'case "${2:-}"'));
     await executable(join(root, "fake-tool"), `
@@ -29,6 +58,7 @@ case "$1" in
   --version|-Vv) echo 'fixture tool 1'; exit 0;;
   fetch)
     printf 'cargo %s\\n' "$*" >> "$TRACE"
+    printf 'tmpdir %s\\n' "$TMPDIR" >> "$TRACE"
     if [ -n "$INTERRUPT" ]; then kill -s "$INTERRUPT" "$PPID"; fi
     [ "$FETCH_STATUS" = 0 ] || exit "$FETCH_STATUS"
     touch "$PREPARED"; exit 0;;
@@ -59,26 +89,28 @@ cp private/quickjs.wasm "$4"
     fixtureGit(root, "add", "scripts", "env.sh", "crates");
     fixtureGit(root, "commit", "-m", "captured QuickJS producer with real receipt CLIs");
     const output = join(root, "private/out");
+    if (interrupt === "scratch-creation") await interruptScratchCreation(bin);
     const result = Bun.spawnSync(["bash", join(root, "scripts/build-engine-quickjs.sh")], {
       cwd: root, stdin: "ignore",
       env: {
         ...fixture.env,
-        TMPDIR: join(root, "private/missing-tmpdir"),
+        TMPDIR: tmpdir === "proc-fd" ? "/proc/self/fd" : join(root, "private/missing-tmpdir"),
         QUICKJS_BUILD_DIR: output,
         QUICKJS_SMOKE_EXPORTS: "0",
         CARGO_BUILD_JOBS: "2",
         TRACE: trace,
         PREPARED: join(root, "private/prepared"),
         FETCH_STATUS: String(fetchStatus),
-        INTERRUPT: interrupt ?? "",
+        INTERRUPT: interrupt === "fetch" ? "TERM" : "",
       },
     });
     const scratchEntries = (await readdir(output)).filter(name => name.startsWith("bun-quickjs-build-"));
+    const tmpEntries = tmpdir === "working" ? await readdir(workingTmpdir) : [];
     const calls = (await readFile(trace, "utf8")).trim().split("\n");
     const receiptPath = `${output}/engine.wasm.engine.json`;
     const receipt = await Bun.file(receiptPath).exists() ? parseProgramReceipt(await Bun.file(receiptPath).json()) : undefined;
     const identities = await Promise.all(([ ["rustc", fixture.rustc], ["cargo", join(root, "fake-tool")], ["node", fixture.node] ] as const).map(async ([name, path]) => ({ name, path, sha256: hash(await readFile(path)) })));
-    return { scratchEntries, exitCode: result.exitCode, stderr: result.stderr.toString(), calls, sysroot, receipt, identities, libc: fixture.env.BUN_WASM_SYSROOT };
+    return { scratchEntries, workingTmpdir, tmpEntries, exitCode: result.exitCode, stderr: result.stderr.toString(), calls, sysroot, receipt, identities, libc: fixture.env.BUN_WASM_SYSROOT };
   });
 }
 
@@ -87,7 +119,7 @@ function producerCommands(calls: readonly string[]): string[] {
 }
 
 test("QuickJS producer prepares the selected compiler's locked std before the offline PIC build", async () => {
-  const result = await producer(0);
+  const result = await producer({ fetchStatus: 0 });
   expect(result.exitCode, result.stderr).toBe(0);
   expect(result.scratchEntries).toEqual([]);
   expect(result.stderr).toBe("");
@@ -104,7 +136,7 @@ test("QuickJS producer prepares the selected compiler's locked std before the of
 });
 
 test("failed pinned std preparation stops before compilation, linking or validation", async () => {
-  const result = await producer(23);
+  const result = await producer({ fetchStatus: 23 });
   expect(result.exitCode, result.stderr).toBe(23);
   expect(result.scratchEntries).toEqual([]);
   const fetch = `cargo fetch --locked --offline --manifest-path ${result.sysroot}/lib/rustlib/src/rust/library/Cargo.toml --target wasm32-wasip1`;
@@ -114,8 +146,30 @@ test("failed pinned std preparation stops before compilation, linking or validat
 });
 
 test("termination during pinned std preparation removes QuickJS build scratch", async () => {
-  const result = await producer(0, "TERM");
+  const result = await producer({ fetchStatus: 0, interrupt: "fetch" });
   expect(result.exitCode, result.stderr).toBe(143);
+  expect(result.scratchEntries).toEqual([]);
+  expect(result.receipt).toBeUndefined();
+});
+
+test.skipIf(process.platform !== "linux")("QuickJS falls back when a searchable TMPDIR refuses directory creation", async () => {
+  const result = await producer({ fetchStatus: 0, tmpdir: "proc-fd" });
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.receipt?.inputs.scope).toBe("quickjs");
+  expect(result.scratchEntries).toEqual([]);
+});
+
+test("QuickJS exports a usable relative TMPDIR to its tools and removes the probe", async () => {
+  const result = await producer({ fetchStatus: 0, tmpdir: "working" });
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.calls).toContain(`tmpdir ${result.workingTmpdir}`);
+  expect(result.tmpEntries).toEqual([]);
+});
+
+test("termination after scratch creation removes the directory before any tools run", async () => {
+  const result = await producer({ fetchStatus: 0, interrupt: "scratch-creation" });
+  expect(result.exitCode, result.stderr).toBe(143);
+  expect(result.calls).toEqual(["scratch created"]);
   expect(result.scratchEntries).toEqual([]);
   expect(result.receipt).toBeUndefined();
 });
