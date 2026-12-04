@@ -141,12 +141,14 @@ for (const failure of ["error-event", "initial-post-message"] as const) test(`ge
     const pid = state.parent.spawn(1, { executable: "/bin/child", argv: [], env: {}, cwd: "/", job: 1, fds: [] });
     await state.broker.runtimeMessage(state.messages[0]!, 1);
     await until(() => state.workers.length === 1, "failed child launch");
-    const worker = state.workers[0]!, shared = workerProcessState(worker.request!.runtimeProcess!);
+    // A failed publication retires the image, so its own bootstrap handle no longer decodes;
+    // observe confirmation through the parent's directory view instead.
+    const worker = state.workers[0]!;
     if (failure === "error-event") worker.onerror!({ preventDefault() {}, message: "worker module import failed" });
     await until(() => worker.terminated, "failed child physically stopped");
     // Let every watcher/microtask observe failure; a missing acknowledgement must not strand wait.
     await pause(25);
-    expect(controlLoad(shared.confirmed, 0)).toBe(1);
+    expect(state.parent.childExited(1, pid)).toBe(true);
     expect(state.parent.wait(1, pid)).toEqual({ kind: "start-failed", code: 5, error: "EIO", status: null });
   } finally { await state.dispose(); }
 });

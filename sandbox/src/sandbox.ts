@@ -1,6 +1,7 @@
 import { TypedEventTarget } from "@remix-run/component";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
+import { workspaces } from "waffle/workspaces";
 import { createRuntime, type FilesystemWatchBatch, type FilesystemWatchHandle, type Runtime } from "waffle";
 import { memoryGroupPolicy } from "../../web/src/host-memory-policy";
 import { PAGE_INSTALL_ENV } from "../../web/src/install-cache";
@@ -30,7 +31,7 @@ import { StartupOutput } from "./startup-output";
 import { fetchTemplateSources, loadTemplate, writeTemplateSources, type TemplateSources } from "./template";
 import { defaultTemplate, selectTemplate, type Template } from "./template-catalog";
 import { isStorageFull, workspaceName } from "./workspace-policy";
-import { openIdleWorkspace, removeWorkspace, storedWorkspaceNames, templateWorkspace } from "./workspace-catalog";
+import { holdWorkspacePresence, openIdleWorkspace, removeWorkspace, storedWorkspaceNames, templateWorkspace } from "./workspace-catalog";
 import type { EvictionReport } from "./workspace-eviction";
 import { WorkspaceStorage } from "./workspace-storage";
 import { previewOwnerText } from "./preview-owner";
@@ -130,6 +131,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private termInstance: Terminal | undefined;
   /** Persistent workspaces: the template's catalog workspace, and idle-workspace eviction with source restore. */
   private workspaceId?: string;
+  /** Held from before the catalog id resolves until teardown, so eviction never deletes this page's workspace. */
+  private releasePresence?: () => void;
   private storage?: WorkspaceStorage;
   /** Why idle workspaces were kept, shown beside the status. */
   storageNotice = "";
@@ -340,6 +343,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       engine: this.engine,
       profile: this.profile,
       template: this.template,
+      /** Waffle's workspace catalog, where tests find the database behind each template's workspace. */
+      workspaces,
     };
     Object.defineProperties(api, {
       runtime: { get: () => this.workspace?.runtime, enumerable: true },
@@ -755,6 +760,14 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private async startPersistent(signal: AbortSignal): Promise<void> {
     const engine = this.wasm ? Promise.resolve() : this.loadEngine();
     this.setStatus("checking stored projects…");
+    this.releasePresence ??= await holdWorkspacePresence(this.template, signal);
+    if (this.disposed) {
+      // Teardown ran while the lock was pending, and released nothing; release it here.
+      this.releasePresence();
+      this.releasePresence = undefined;
+      signal.throwIfAborted();
+      throw new Error("The sandbox closed while opening its workspace");
+    }
     this.workspaceId ??= await templateWorkspace(this.template);
     this.storage ??= await WorkspaceStorage.open({
       stored: () => storedWorkspaceNames(),
@@ -1742,6 +1755,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     try { await this.retireForTeardown(teardownDeadline); } finally {
       this.storage?.close();
       this.storage = undefined;
+      this.releasePresence?.();
+      this.releasePresence = undefined;
     }
   }
 

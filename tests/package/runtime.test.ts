@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createRuntime, type Runtime, type RuntimeOptions } from "waffle";
+import { createRuntime, Errno, VfsErrnoError, type Runtime, type RuntimeOptions } from "waffle";
 import type { ExecutableRegistry } from "waffle/adapter/host";
 import { ProcessSupervisor } from "waffle/adapter/node";
 import { installBunAdapters as installReal, type BunAdapterOptions, BunWasmExecutableConflictError } from "../../src/bun-adapter.js";
@@ -75,8 +75,9 @@ const blockParent: Interceptor = async (filesystem, path) => {
 test("real Runtime rolls back markers after a later filesystem mutation fails", async () => {
   await withRuntime(async runtime => {
     const error = await installBunAdapters(runtime, { executables: ["/bin/bun", "/blocked/bun"] }).catch(error => error);
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(BunWasmExecutableConflictError);
+    // The kernel's ENOTDIR shares errno 20 with WASI's EEXIST; it must surface as itself.
+    expect(error).toBeInstanceOf(VfsErrnoError);
+    expect(error).toMatchObject({ errno: Errno.ENOTDIR, message: "Not a directory: /blocked" });
     expect(await runtime.filesystem.readFile("/bin/bun")).toBeUndefined();
     expect(new TextDecoder().decode(await runtime.filesystem.readFile("/blocked"))).toBe("caller-owned parent file");
     (await installBunAdapters(runtime)).dispose();

@@ -15,9 +15,15 @@ export interface SourceMetadata {
   readonly nlink: number;
 }
 
-/** The modes the kernel gives files and directories the page writes; restore recreates only these. */
+/** The modes the kernel gives files and directories the page writes; eviction captures only these. */
 const FILE_MODE = 0o644;
 const DIR_MODE = 0o755;
+/**
+ * Restore writes every entry with the kernel's default mode, so a stored snapshot's mode is a
+ * record, not an instruction. Any plain permission bits parse: snapshots saved before Waffle's
+ * kernel VFS recorded that store's 0600 files and 0700 directories and restore just as well.
+ */
+const PERMISSION_BITS = 0o777;
 
 export interface SourceReader {
   walk(path: string, options: { signal: AbortSignal; ignoreRoots: readonly string[] }): {
@@ -137,8 +143,9 @@ export function parseSnapshot(value: unknown): SourceSnapshot {
 function parseEntry(value: unknown): SourceEntry {
   if (!value || typeof value !== "object" || !("path" in value) || typeof value.path !== "string" || !canonicalPath(value.path)) throw new PreservationRefused("invalid snapshot path");
   if (!("mtime" in value) || typeof value.mtime !== "number" || !Number.isFinite(value.mtime) || !("mode" in value) || !("kind" in value)) throw new PreservationRefused("invalid snapshot entry metadata");
-  const base = { path: value.path, mtime: value.mtime };
-  if (value.kind === "dir" && value.mode === DIR_MODE) return { ...base, mode: value.mode, kind: "dir" };
-  if (value.kind === "file" && value.mode === FILE_MODE && "data" in value && value.data instanceof Uint8Array) return { ...base, mode: value.mode, kind: "file", data: value.data };
+  if (typeof value.mode !== "number" || !Number.isInteger(value.mode) || (value.mode & ~PERMISSION_BITS) !== 0) throw new PreservationRefused("unsupported snapshot entry mode");
+  const base = { path: value.path, mtime: value.mtime, mode: value.mode };
+  if (value.kind === "dir") return { ...base, kind: "dir" };
+  if (value.kind === "file" && "data" in value && value.data instanceof Uint8Array) return { ...base, kind: "file", data: value.data };
   throw new PreservationRefused("unsupported snapshot entry");
 }

@@ -11,6 +11,7 @@ export class BunWasmExecutableConflictError extends Error {
   }
 }
 
+/** WASI's EEXIST, which Waffle's page filesystem reports for an exclusive create over an entry. */
 const ERRNO_EXIST = 20;
 const executableMarker = new TextEncoder().encode("bun-wasm registered executable\n");
 const matchesMarker = (bytes: Uint8Array | undefined): boolean => bytes !== undefined
@@ -29,12 +30,23 @@ export async function createExecutable(filesystem: InstallerFilesystem, name: st
     await filesystem.writeFile(name, executableMarker, "exclusive");
     return true;
   } catch (error) {
-    // The caller's runtime may come from another Waffle copy, so match the errno, not the class.
-    if (!error || typeof error !== "object" || !("errno" in error) || error.errno !== ERRNO_EXIST) throw error;
-    const entry = await filesystem.lookup(name);
-    if (entry?.kind === "file" && matchesMarker(await filesystem.readFile(name))) return false;
+    if (!await exists(filesystem, name, error)) throw error;
+    if (matchesMarker(await filesystem.readFile(name))) return false;
     throw new BunWasmExecutableConflictError(name);
   }
+}
+
+/**
+ * Whether an exclusive create failed because a file is already at `name`. The caller's runtime may
+ * come from another Waffle copy, so this matches the errno, not the class. Errno 20 is also POSIX
+ * ENOTDIR, which the kernel reports when a parent is a file, so the entry must really exist.
+ */
+async function exists(filesystem: InstallerFilesystem, name: string, error: unknown): Promise<boolean> {
+  if (!error || typeof error !== "object" || !("errno" in error) || error.errno !== ERRNO_EXIST) return false;
+  const entry = await filesystem.lookup(name).catch(() => undefined);
+  if (!entry) return false;
+  if (entry.kind !== "file") throw new BunWasmExecutableConflictError(name);
+  return true;
 }
 
 export async function rollbackExecutables(filesystem: InstallerFilesystem, created: string[]): Promise<void> {

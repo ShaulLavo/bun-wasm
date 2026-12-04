@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import ts from "typescript-api";
 import { loadComparisonFile, verifyNoNestedConfigs } from "./quality-lint";
@@ -196,20 +196,22 @@ const resolutionOptions: readonly string[] = [
 ];
 
 /**
- * `paths` without aliases whose every target is missing. TypeScript falls back to ordinary
- * resolution when no mapped target exists, so such an alias resolves exactly like no alias and
- * removing it is not a resolution change. Wildcard targets are always kept.
+ * `paths` without the aliases TypeScript cannot resolve in the current tree. TypeScript falls back
+ * to ordinary resolution when no mapped target resolves, so such an alias resolves exactly like no
+ * alias and removing it is not a resolution change. TypeScript's own resolver decides, so a target
+ * written without its extension (`./src/fs` for `src/fs.ts`) stays live. Wildcards always stay.
  */
-function livePaths(options: Record<string, unknown>): unknown {
-  const paths = options.paths as Record<string, readonly string[]> | undefined;
-  const base = (options.baseUrl ?? options.pathsBasePath) as string | undefined;
+export function livePaths(options: ts.CompilerOptions): ts.MapLike<string[]> | undefined {
+  const { paths } = options;
+  const base = options.baseUrl ?? (options.pathsBasePath as string | undefined);
   if (!paths || !base) return paths;
-  const live = (target: string) => target.includes("*") || existsSync(resolve(base, target));
-  return Object.fromEntries(Object.entries(paths).filter(([, targets]) => targets.some(live)));
+  const importer = resolve(base, "__paths__.ts");
+  const live = (alias: string) => alias.includes("*") || ts.resolveModuleName(alias, importer, options, ts.sys).resolvedModule !== undefined;
+  return Object.fromEntries(Object.entries(paths).filter(([alias]) => live(alias)));
 }
 
 function resolutionOption(options: Record<string, unknown>, option: string): string {
-  return canonicalJson(option === "paths" ? livePaths(options) : options[option]);
+  return canonicalJson(option === "paths" ? livePaths(options as ts.CompilerOptions) : options[option]);
 }
 
 function verifyEffectiveProjectFiles(projectPath: string): void {

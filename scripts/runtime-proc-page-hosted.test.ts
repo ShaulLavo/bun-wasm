@@ -129,7 +129,8 @@ for (const { engine, control, exit } of [
     expect(result.required).toEqual(runtimeProcIds);
     expect(result.selected).toEqual(runtimeProcIds);
     expect(result.storageRemaining).toEqual([]);
-    expect(result.ledger).toEqual([{ kind: "indexeddb", name: runtimeProcFilesystemName(result.run) }]);
+    // Waffle keeps the named workspace in its physical database `waffle-diskfs-<name>`.
+    expect(result.ledger).toEqual([{ kind: "indexeddb", name: `waffle-diskfs-${runtimeProcFilesystemName(result.run)}` }]);
     expect(driver?.verified).toBe(true);
     if (control === "observe" || control === "worker-console" || control === "late-console") {
       expect(driver?.roles).toEqual(["list", "case", "case", "case", "case", "finish"]);

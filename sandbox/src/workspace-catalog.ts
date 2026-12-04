@@ -1,7 +1,7 @@
 import { Errno, VfsErrnoError, workspaces as browserWorkspaces, type WorkspaceSession, type WorkspacesApi } from "waffle/workspaces";
 import { settleQueuedDeletion } from "../../web/src/start-fresh";
 import { workspaceName } from "./workspace-policy";
-import type { SourceMetadata, SourceReader } from "./workspace-source";
+import { PreservationRefused, type SourceMetadata, type SourceReader } from "./workspace-source";
 
 /** The part of Waffle's workspace catalog the sandbox uses; tests pass their own. */
 export type WorkspaceCatalog = Pick<WorkspacesApi, "list" | "create" | "open" | "remove">;
@@ -13,8 +13,37 @@ export interface IdleWorkspace extends SourceReader {
   close(): Promise<void>;
 }
 
-const decoder = new TextDecoder();
+/** Keeps a leading U+FEFF and refuses bytes that are not UTF-8, so a decoded name re-encodes to the stored bytes. */
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const catalogLock = (name: string) => `bun-wasm-sandbox-catalog:${name}`;
+const presenceLock = (name: string) => `bun-wasm-sandbox-presence:${name}`;
+type Locks = Pick<LockManager, "request">;
+
+/**
+ * Takes a Web Lock and keeps it until the returned release runs; null when `ifAvailable` finds it
+ * held. Rejects when `signal` aborts the wait.
+ */
+async function holdLock(locks: Locks, name: string, options: LockOptions): Promise<(() => void) | null> {
+  const granted = Promise.withResolvers<(() => void) | null>();
+  const released = Promise.withResolvers<void>();
+  const request = locks.request(name, options, lock => {
+    granted.resolve(lock ? released.resolve : null);
+    return released.promise;
+  });
+  request.catch(granted.reject);
+  return granted.promise;
+}
+
+/**
+ * Marks a template's workspace as in use by this page until the returned release runs. Every page
+ * holds it shared while its runtime may open the workspace, and resolves the catalog id only after
+ * taking it, so eviction's exclusive hold covers the whole preserve-then-delete pass.
+ */
+export async function holdWorkspacePresence(template: string, signal?: AbortSignal, locks: Locks = navigator.locks): Promise<() => void> {
+  const release = await holdLock(locks, presenceLock(workspaceName(template)), { mode: "shared", ...signal ? { signal } : {} });
+  if (!release) throw new Error("A shared workspace presence lock was refused");
+  return release;
+}
 
 /**
  * The catalog id of a template's workspace, created on first use. Opening the runtime with this id
@@ -34,31 +63,53 @@ export async function storedWorkspaceNames(catalog: WorkspaceCatalog = browserWo
   return Array.from(await catalog.list(), info => info.name);
 }
 
-/** Opens a stored workspace that no tab holds; "busy" when one does. */
-export async function openIdleWorkspace(name: string, signal?: AbortSignal, catalog: WorkspaceCatalog = browserWorkspaces): Promise<IdleWorkspace | "busy" | "missing"> {
+/**
+ * Opens a stored workspace that no page holds; "busy" when one does. The handle keeps the
+ * template's presence lock exclusively until `close`, so no page can open, save and close the
+ * workspace between the snapshot and `delete`.
+ */
+export async function openIdleWorkspace(name: string, signal?: AbortSignal, catalog: WorkspaceCatalog = browserWorkspaces, locks: Locks = navigator.locks): Promise<IdleWorkspace | "busy" | "missing"> {
+  const release = await holdLock(locks, presenceLock(name), { mode: "exclusive", ifAvailable: true });
+  if (!release) return "busy";
+  try {
+    const opened = await openSession(name, signal, catalog);
+    if (typeof opened === "string") release();
+    else return idleWorkspace(opened.id, opened.session, catalog, release);
+    return opened;
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+async function openSession(name: string, signal: AbortSignal | undefined, catalog: WorkspaceCatalog): Promise<{ id: string; session: WorkspaceSession } | "busy" | "missing"> {
   const info = (await catalog.list()).find(entry => entry.name === name);
   if (!info) return "missing";
-  let session: WorkspaceSession;
   try {
-    session = await catalog.open(info.id, { writable: false, onBusy: "error", ...signal ? { signal } : {} });
+    return { id: info.id, session: await catalog.open(info.id, { writable: false, onBusy: "error", ...signal ? { signal } : {} }) };
   } catch (error) {
     if (hasErrno(error, Errno.EBUSY)) return "busy";
     if (hasErrno(error, Errno.ENOENT)) return "missing";
     throw error;
   }
+}
+
+function idleWorkspace(id: string, session: WorkspaceSession, catalog: WorkspaceCatalog, releasePresence: () => void): IdleWorkspace {
+  let sessionClosed: Promise<void> | undefined;
+  const closeSession = () => sessionClosed ??= session.close();
   let closed: Promise<void> | undefined;
-  const close = () => closed ??= session.close();
   return {
     walk: (path, options) => walkTree(session.filesystem, path, options),
     readFile: async (path, options) => {
       options.signal.throwIfAborted();
       return (await session.filesystem.readFile(path, { maxBytes: options.maxBytes })).bytes;
     },
-    close,
+    close: () => closed ??= closeSession().finally(releasePresence),
     async delete() {
-      // Removal takes the workspace's exclusive lock, which this read session holds until closed.
-      await close();
-      if (await removeWorkspace(info.id, catalog) === "busy") throw new Error("Workspace deletion is waiting for another connection to close it");
+      // Removal takes the workspace's exclusive Waffle lock, which this read session holds until
+      // closed. The presence lock stays held across both, so the snapshot is still current.
+      await closeSession();
+      if (await removeWorkspace(id, catalog) === "busy") throw new Error("Workspace deletion is waiting for another connection to close it");
     },
   };
 }
@@ -83,6 +134,13 @@ function hasErrno(error: unknown, errno: number): boolean {
   return error instanceof VfsErrnoError && error.errno === errno;
 }
 
+/** A directory entry's path; a name that is not UTF-8 refuses the snapshot, keeping the workspace. */
+export function childPath(directory: string, name: Uint8Array): string {
+  let text: string;
+  try { text = decoder.decode(name); } catch { throw new PreservationRefused(`a name in ${directory} is not UTF-8`); }
+  return directory === "/" ? `/${text}` : `${directory}/${text}`;
+}
+
 function within(path: string, root: string): boolean {
   return path === root || path.startsWith(`${root}/`);
 }
@@ -99,7 +157,7 @@ function walkTree(fs: RootedFilesystem, root: string, options: { signal: AbortSi
       for await (const page of fs.readdir(directory)) {
         for (const entry of page) {
           options.signal.throwIfAborted();
-          const path = directory === "/" ? `/${decoder.decode(entry.name)}` : `${directory}/${decoder.decode(entry.name)}`;
+          const path = childPath(directory, entry.name);
           if (options.ignoreRoots.some(ignored => within(path, ignored))) continue;
           const metadata = await describe(fs, path);
           entries.push(metadata);

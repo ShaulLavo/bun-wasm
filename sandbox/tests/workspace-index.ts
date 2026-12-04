@@ -1,5 +1,6 @@
 import { createRuntime, type Runtime } from "waffle";
-import { openIdleWorkspace, removeWorkspace, storedWorkspaceNames, templateWorkspace } from "../src/workspace-catalog";
+import { workspaces } from "waffle/workspaces";
+import { holdWorkspacePresence, openIdleWorkspace, removeWorkspace, storedWorkspaceNames, templateWorkspace, type WorkspaceCatalog } from "../src/workspace-catalog";
 import { evictIdle } from "../src/workspace-eviction";
 import { WorkspaceIndex } from "../src/workspace-index";
 import { restoreSource } from "../src/workspace-restore";
@@ -151,12 +152,16 @@ export async function refusedQuotaTransaction(): Promise<string[]> {
 }
 
 const fsWorker = () => new URL("/fs-worker.js", location.href);
+/** A name whose leading U+FEFF a default TextDecoder strips, turning it into an excluded root. */
+const BOM_FILE = `${APP}/\uFEFFnode_modules/user.txt`;
 
 /** A runtime on a template's catalog workspace, as the sandbox opens it; it holds the workspace while open. */
 async function seededRuntime(template: string, text: string): Promise<Runtime> {
   const runtime = createRuntime({ filesystem: { storage: "indexeddb", name: await templateWorkspace(template), onBusy: "error" }, workers: { fs: fsWorker() } });
   await runtime.filesystem.mkdirp(APP);
   await runtime.filesystem.writeFile(`${APP}/index.ts`, text);
+  await runtime.filesystem.mkdirp(BOM_FILE.slice(0, BOM_FILE.lastIndexOf("/")));
+  await runtime.filesystem.writeFile(BOM_FILE, "kept");
   await runtime.filesystem.mkdirp(SEED_MARKER);
   await runtime.filesystem.flush();
   return runtime;
@@ -190,11 +195,20 @@ export async function catalogEviction(idle: string, active: string, created: rea
   const indexName = `sandbox-eviction-test-${crypto.randomUUID()}`;
   const index = await WorkspaceIndex.open(indexedDB, indexName);
   const ids = new Set(created);
+  // Removal runs while eviction still holds the presence lock that every opening page shares.
+  let removedUnderPresence = false;
+  const catalog: WorkspaceCatalog = { ...workspaces, remove: async (id, options) => {
+    removedUnderPresence = await navigator.locks.request(`bun-wasm-sandbox-presence:${workspaceName(idle)}`, { mode: "shared", ifAvailable: true }, lock => lock === null);
+    return workspaces.remove(id, options);
+  } };
   try {
+    const release = await holdWorkspacePresence(idle);
+    try { assert(await openIdleWorkspace(workspaceName(idle)) === "busy", "a page's presence did not keep its closed workspace from eviction"); }
+    finally { release(); }
     const report = await evictIdle({
       index,
       stored: () => storedWorkspaceNames(),
-      openIdle: (name, signal) => openIdleWorkspace(name, signal),
+      openIdle: (name, signal) => openIdleWorkspace(name, signal, catalog),
       policy: async () => ({ outputs: [], templatePaths: new Set<string>() }),
       clearDownloadCache: async () => false,
     }, [idle, active], "current", 0);
@@ -205,6 +219,8 @@ export async function catalogEviction(idle: string, active: string, created: rea
     const preserved = await index.source(idle);
     const file = preserved?.entries.find(entry => entry.path === `${APP}/index.ts`);
     assert(file?.kind === "file" && new TextDecoder().decode(file.data) === "idle edit", "the idle workspace's source was not preserved");
+    assert(removedUnderPresence, "eviction released the presence lock before removing the workspace");
+    assert(preserved?.entries.some(entry => entry.path === BOM_FILE), "a name with a leading U+FEFF was dropped from the snapshot");
     const freshId = await templateWorkspace(idle);
     assert(!ids.has(freshId), "the evicted workspace id was reused");
     ids.add(freshId);
@@ -212,9 +228,10 @@ export async function catalogEviction(idle: string, active: string, created: rea
     try {
       await restoreSource(fresh.filesystem, fresh.mounts, index, idle);
       assert(await fresh.filesystem.readText(`${APP}/index.ts`) === "idle edit", "the preserved source was not restored");
+      assert(await fresh.filesystem.readText(BOM_FILE) === "kept", "the U+FEFF name was not restored");
       assert(await index.source(idle) === undefined, "the restored source was not acknowledged");
     } finally { await fresh.dispose(); }
-    return ["idle-workspace-preserved-and-evicted", "active-workspace-busy-and-kept", "evicted-source-restored-into-fresh-workspace"];
+    return ["presence-holder-keeps-idle-workspace", "idle-workspace-preserved-and-evicted-under-presence", "active-workspace-busy-and-kept", "evicted-source-restored-into-fresh-workspace"];
   } finally {
     index.close();
     await deleted(indexName);

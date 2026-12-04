@@ -4,6 +4,8 @@ import { createTestKernelFilesystem } from "../tests/helpers/kernel-filesystem";
 import { templates } from "../sandbox/src/template-catalog";
 import { templateFiles } from "../sandbox/template-files";
 import { evictIdle, type EvictionDependencies } from "../sandbox/src/workspace-eviction";
+import { Errno, VfsErrnoError } from "waffle";
+import { childPath } from "../sandbox/src/workspace-catalog";
 import { evictionOrder, IDLE_INSTALLS_KEPT, isStorageFull, regenerableOutputs, StorageRecovery, workspaceName } from "../sandbox/src/workspace-policy";
 import { restoreSource } from "../sandbox/src/workspace-restore";
 import { APP, excludedRoots, parseSnapshot, PreservationRefused, readSource, retainedPath, RESTORE_MARKER, SEED_MARKER, SOURCE_LIMIT_BYTES, SOURCE_LIMIT_ENTRIES, type SourceMetadata, type SourceReader, type SourceSnapshot } from "../sandbox/src/workspace-source";
@@ -151,6 +153,35 @@ test("native deletion failure retains its backup and actual failure", async () =
   expect(report.evicted).toEqual([]);
   expect(report.kept[0]?.error).toBe(failure);
   expect(snapshots.has("old")).toBe(true);
+});
+
+test("Waffle's POSIX ENOSPC is storage-full; its other errnos and a WASI 28 are not", () => {
+  expect(isStorageFull(new VfsErrnoError(Errno.ENOSPC, "IndexedDB quota exceeded"))).toBe(true);
+  expect(isStorageFull(new Error("save failed", { cause: new VfsErrnoError(Errno.ENOSPC, "IndexedDB quota exceeded") }))).toBe(true);
+  expect(isStorageFull(new VfsErrnoError(Errno.EIO, "disk failed"))).toBe(false);
+  // Errno 28 is EINVAL in WASI, so only Waffle's own error class carries ENOSPC by number.
+  expect(isStorageFull(Object.assign(new Error("invalid argument"), { errno: 28 }))).toBe(false);
+});
+
+test("snapshots keep the plain permission modes they recorded; restore writes kernel defaults", () => {
+  const data = encode("saved before the kernel VFS");
+  const stored = { id: crypto.randomUUID(), template: "vanilla", takenAt: 1, bytes: data.length, entries: [
+    { kind: "dir", path: APP, mode: 0o700, mtime: 1 }, { kind: "file", path: `${APP}/index.ts`, mode: 0o600, mtime: 1, data },
+  ] };
+  expect(parseSnapshot(structuredClone(stored)).entries.map(entry => entry.mode)).toEqual([0o700, 0o600]);
+  for (const mode of [0o4755, -1, 1.5, "644"]) {
+    expect(() => parseSnapshot({ ...stored, entries: [{ ...stored.entries[1]!, mode }] })).toThrow(PreservationRefused);
+  }
+});
+
+test("stored names decode losslessly or refuse the snapshot", () => {
+  const bom = Uint8Array.of(0xef, 0xbb, 0xbf, ...encode("node_modules"));
+  const path = childPath(APP, bom);
+  expect(path).toBe(`${APP}/\uFEFFnode_modules`);
+  expect(encode(path.slice(APP.length + 1))).toEqual(bom);
+  expect(retainedPath(path, excludedRoots([], new Set()))).toBe(true);
+  expect(childPath("/", encode("home"))).toBe("/home");
+  expect(() => childPath(APP, Uint8Array.of(0x66, 0xff))).toThrow(PreservationRefused);
 });
 
 test("quota detection includes bounded installer output and cyclic causes", () => {

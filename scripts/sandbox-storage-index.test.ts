@@ -65,7 +65,7 @@ async function idleAndActiveEviction(context: BrowserContext, page: Page, origin
     await navigateTestPage(tab, origin);
     await tab.waitForFunction(() => !!globalThis.sandboxIndexChecks);
     activeId = await tab.evaluate(([template]) => sandboxIndexChecks.holdWorkspace(template!, "active edit"), [active]);
-    expect(await page.evaluate(([a, b, ids]) => sandboxIndexChecks.catalogEviction(a!, b!, ids!), [idle, active, [idleId, activeId]] as const)).toHaveLength(3);
+    expect(await page.evaluate(([a, b, ids]) => sandboxIndexChecks.catalogEviction(a!, b!, ids!), [idle, active, [idleId, activeId]] as const)).toHaveLength(4);
   } finally {
     await tab.evaluate(() => sandboxIndexChecks.releaseWorkspace()).catch(() => {});
     await tab.close();
