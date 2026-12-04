@@ -898,10 +898,12 @@
       withPath(path, (abs) => native.truncate(abs, length));
     },
     // A link target is bytes. The "buffer" encoding returns them unchanged; any other encoding
-    // decodes them, UTF-8 by default, as Node does. The encoding is checked before the lookup.
+    // decodes them, UTF-8 by default, as Node does. Bun checks the path, then the encoding, then
+    // looks the link up.
     readlinkSync: (path, options) => {
+      const given = toPath(path);
       const encoding = encodingOf(options);
-      return encodedPath(withPath(path, (abs) => native.readlink(abs)), encoding);
+      return encodedPath(withPath(given, (abs) => native.readlink(abs)), encoding);
     },
     symlinkSync: (target, path) => withPath(path, (abs) => native.symlink(linkTarget(target), abs)),
     linkSync: (from, to) => withPath(from, (abs) => native.link(abs, absolute(toPath(to, "newPath")))),

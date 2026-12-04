@@ -241,7 +241,7 @@ show_files() {
 # line of the fixture's `seed` is a hex-encoded relative path, created as an empty file along with
 # its parent directories.
 seed_files() {
-  local dir="$1" hex name
+  local dir="$1" hex name i
   [[ -f "$dir/seed" ]] || return 0
   while IFS= read -r hex; do
     [[ -z "$hex" ]] && continue
@@ -249,8 +249,12 @@ seed_files() {
       echo "error: $dir/seed: not a hex-encoded path: $hex" >&2
       return 1
     fi
-    name="$dir/$(printf "$(sed 's/../\\x&/g' <<<"$hex")")"
-    mkdir -p "$(dirname "$name")" && : >"$name" || return 1
+    # printf -v and parameter expansion keep every byte; command substitution drops trailing newlines.
+    name=""
+    for ((i = 0; i < ${#hex}; i += 2)); do name+="\\x${hex:i:2}"; done
+    printf -v name "$name"
+    name="$dir/$name"
+    mkdir -p "${name%/*}" && : >"$name" || return 1
   done <"$dir/seed"
 }
 

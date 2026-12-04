@@ -170,6 +170,19 @@ struct ProbeScope<'a> {
 }
 
 impl<'a> ProbeScope<'a> {
+    /// A scope for a start that is not UTF-8 grants only the live preopens: no string path can
+    /// lie beneath it.
+    fn from_bytes(roots: &Roots, start: &[u8], live: &'a [bool]) -> Self {
+        match std::str::from_utf8(start) {
+            Ok(start) => Self::new(roots, start, live),
+            Err(_) => Self {
+                live,
+                start: String::new(),
+                start_mount: None,
+            },
+        }
+    }
+
     fn new(roots: &Roots, start: &str, live: &'a [bool]) -> Self {
         let start = normalize(start);
         let start_mount = roots.mount(&start).map(|(index, _)| index);
@@ -495,7 +508,7 @@ impl Roots {
     /// link targets and the result are exact bytes, which need not be UTF-8.
     pub fn realpath(
         &mut self,
-        start: &str,
+        start: &[u8],
         path: &[u8],
         virtual_root: Option<usize>,
     ) -> Result<Vec<u8>, i32> {
@@ -507,20 +520,56 @@ impl Roots {
             follow: true,
             directories: true,
         };
-        // A descriptor opened through a link records the path it was opened by; the directory it
-        // holds is that path resolved, which must be a directory (`start/.`).
-        let opened = [start.as_bytes(), b"/."].concat();
-        let mut real = self
-            .resolve_bytes_in("/", &opened, walk, &live, virtual_root)?
-            .guest;
-        // The canonical directory has no link left to follow, so the relative path walks from it
-        // as from the descriptor itself.
-        if real != b"/" {
-            real.push(b'/');
+        // `start` is the canonical path of the directory the descriptor holds, recorded when it
+        // was opened, so a link it was opened through no longer matters, even once replaced.
+        Ok(self
+            .resolve_bytes_in(start, path, walk, &live, virtual_root)?
+            .guest)
+    }
+
+    /// The canonical guest path of `path` walked from the canonical directory `start`, following
+    /// a final link when `follow` is set: what a descriptor opened by that path holds.
+    pub fn canonical(
+        &mut self,
+        start: &[u8],
+        path: &[u8],
+        follow: bool,
+        virtual_root: Option<usize>,
+    ) -> Result<Vec<u8>, i32> {
+        let live = vec![true; self.mounts.len()];
+        let walk = ByteWalk {
+            follow,
+            directories: false,
+        };
+        Ok(self
+            .resolve_bytes_in(start, path, walk, &live, virtual_root)?
+            .guest)
+    }
+
+    /// The canonical guest path of the entry `path` names from `start`: its parent resolved, then
+    /// its last component as written, so the entry itself need not exist (a renamed source).
+    pub fn entry(
+        &mut self,
+        start: &[u8],
+        path: &[u8],
+        virtual_root: Option<usize>,
+    ) -> Option<Vec<u8>> {
+        let trimmed = &path[..path.len() - path.iter().rev().take_while(|&&b| b == b'/').count()];
+        let (parent, name) = match trimmed.iter().rposition(|&b| b == b'/') {
+            Some(0) => (&b"/"[..], &trimmed[1..]),
+            Some(at) => (&trimmed[..at], &trimmed[at + 1..]),
+            None => (&b"."[..], trimmed),
+        };
+        if name.is_empty() || name == b"." || name == b".." {
+            return None;
         }
-        real.extend_from_slice(path);
-        let resolved = self.resolve_bytes_in("/", &real, walk, &live, virtual_root)?;
-        Ok(resolved.guest)
+        let parent = [parent, b"/."].concat();
+        let mut entry = self.canonical(start, &parent, true, virtual_root).ok()?;
+        if entry != b"/" {
+            entry.push(b'/');
+        }
+        entry.extend_from_slice(name);
+        Some(entry)
     }
 }
 
@@ -536,23 +585,6 @@ fn parts(path: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
     path.split('/')
         .filter(|part| !part.is_empty() && *part != ".")
         .map(str::to_owned)
-}
-
-/// The guest path of `path` opened from the directory at guest path `base`, unresolved: links
-/// and `..` in it are resolved again when a retried call starts from it.
-pub(super) fn join(base: &str, path: &str) -> String {
-    if path.starts_with('/') {
-        return path.to_owned();
-    }
-    let mut joined = base.trim_end_matches('/').to_owned();
-    for part in parts(path) {
-        joined.push('/');
-        joined.push_str(&part);
-    }
-    if joined.is_empty() {
-        joined.push('/');
-    }
-    joined
 }
 
 /// A native filesystem failure in WASI's positive errno domain.
@@ -606,7 +638,11 @@ pub(super) fn read_path(
 }
 
 /// The guest bytes at `ptr`/`len`, which need not be UTF-8, as a link target's need not be.
-fn read_raw(caller: &mut Caller<'_, Host>, ptr: i32, len: i32) -> Result<Result<Vec<u8>, i32>> {
+pub(super) fn read_raw(
+    caller: &mut Caller<'_, Host>,
+    ptr: i32,
+    len: i32,
+) -> Result<Result<Vec<u8>, i32>> {
     let memory = memory(caller)?;
     let Some(range) = span(memory.len(&*caller), ptr, len as u32 as usize) else {
         return Ok(Err(FAULT));
@@ -624,6 +660,10 @@ fn resolve_arg(
 ) -> Result<Result<Resolved, i32>> {
     let Some(start) = namespace.paths.get(&fd).cloned() else {
         return Ok(Err(PERM));
+    };
+    // Wasmtime takes string paths, so a retry cannot start from a directory whose name is not.
+    let Ok(start) = String::from_utf8(start) else {
+        return Ok(Err(ILSEQ));
     };
     let path = match read_path(caller, ptr, len)? {
         Ok(path) => path,
@@ -708,15 +748,19 @@ fn record_rename(
     namespace: &mut Namespace,
     caller: &mut Caller<'_, Host>,
     args: &[Val],
-    mut guests: Vec<String>,
+    guests: Vec<String>,
 ) -> Result<()> {
-    if guests.len() != 2 {
-        guests.clear();
+    // Recorded paths are canonical, so the renamed entries are too: a retry's resolved paths, or
+    // each entry's parent resolved from its descriptor.
+    let mut entries: Vec<Vec<u8>> = guests.into_iter().map(String::into_bytes).collect();
+    if entries.len() != 2 {
+        entries.clear();
+        let virtual_index = namespace.virtual_root.map(|v| (v - 3) as usize);
         for arg in RENAME_PATHS {
             let Some(base) = namespace.paths.get(&args[arg.fd].unwrap_i32()).cloned() else {
                 return Ok(());
             };
-            let Ok(path) = read_path(
+            let Ok(path) = read_raw(
                 caller,
                 args[arg.ptr].unwrap_i32(),
                 args[arg.len].unwrap_i32(),
@@ -724,17 +768,19 @@ fn record_rename(
             else {
                 return Ok(());
             };
-            guests.push(join(&base, &path));
+            let Some(entry) = namespace.roots.entry(&base, &path, virtual_index) else {
+                return Ok(());
+            };
+            entries.push(entry);
         }
     }
-    let (from, to) = (normalize(&guests[0]), normalize(&guests[1]));
+    let (from, to) = (&entries[0], &entries[1]);
     for path in namespace.paths.values_mut() {
-        let current = normalize(path);
-        let Some(rest) = current.strip_prefix(&from) else {
+        let Some(rest) = path.strip_prefix(from.as_slice()) else {
             continue;
         };
-        if rest.is_empty() || rest.starts_with('/') {
-            *path = format!("{to}{rest}");
+        if rest.is_empty() || rest.starts_with(b"/") {
+            *path = [to.as_slice(), rest].concat();
         }
     }
     Ok(())
@@ -1017,6 +1063,9 @@ fn install_probe(
             let start = state.paths.get(&fd).cloned();
             let Some(start) = start.filter(|_| state.files.contains_key(&fd)) else {
                 return Ok(BADF);
+            };
+            let Ok(start) = String::from_utf8(start) else {
+                return Ok(ILSEQ);
             };
             let live: Vec<bool> = (0..state.roots.len())
                 .map(|index| state.root_fd(index).is_some())
@@ -1710,15 +1759,15 @@ impl Roots {
     /// `runtime_fs.path_realpath`.
     fn resolve_bytes_in(
         &mut self,
-        start: &str,
+        start: &[u8],
         path: &[u8],
         walk: ByteWalk,
         live_roots: &[bool],
         virtual_root: Option<usize>,
     ) -> Result<ResolvedBytes, i32> {
-        let scope = ProbeScope::new(self, start, live_roots);
+        let scope = ProbeScope::from_bytes(self, start, live_roots);
         let mut pending = VecDeque::new();
-        let start_bytes = start.as_bytes();
+        let start_bytes = start;
         let start_segments: Vec<Vec<u8>> = if path.starts_with(b"/") {
             Vec::new()
         } else {
@@ -2251,9 +2300,11 @@ mod tests {
     fn realpath_follows_every_link_in_the_guest_namespace() {
         let mounts = Mounts::new();
         let mut roots = mounts.roots();
+        // A descriptor opened by `start` records the directory it holds, then answers from there.
         let real = |roots: &mut Roots, start: &str, path: &str| {
+            let start = roots.canonical(b"/", start.as_bytes(), true, None)?;
             roots
-                .realpath(start, path.as_bytes(), None)
+                .realpath(&start, path.as_bytes(), None)
                 .map(|real| String::from_utf8(real).unwrap())
         };
         let cases = [
@@ -2322,7 +2373,7 @@ mod tests {
         ];
         for (path, expected) in cases {
             assert_eq!(
-                roots.realpath("/home/user", path, None),
+                roots.realpath(b"/home/user", path, None),
                 expected.map(<[u8]>::to_vec),
                 "{}",
                 path.escape_ascii()

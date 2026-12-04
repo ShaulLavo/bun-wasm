@@ -406,3 +406,46 @@ fn realpath_from_a_directory_opened_through_a_link_answers_from_its_target() {
         assert_eq!(realpath(&mut f, alias, "missing"), Err(NOENT));
     }
 }
+
+#[test]
+fn realpath_from_a_directory_answers_from_it_after_the_link_it_was_opened_by_is_replaced() {
+    let (_scratch, root) = scratch("realpath-replaced-alias");
+    for dir in ["tmp/d/sub/child", "tmp/o/sub/child"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    // Linux keeps the directories the descriptors hold, whatever `alias` names afterwards.
+    let linux = |path: &str| {
+        let real = fs::canonicalize(root.join(path)).unwrap();
+        let below = real.strip_prefix(fs::canonicalize(&root).unwrap()).unwrap();
+        format!("/{}", below.to_str().unwrap())
+    };
+    let held = [linux("tmp/d"), linux("tmp/d/sub"), linux("tmp/d/sub/child")];
+    for mut f in fixtures(&root) {
+        let _ = fs::remove_file(root.join("alias"));
+        std::os::unix::fs::symlink("tmp/d", root.join("alias")).unwrap();
+        let alias = open(&mut f, 3, true, "alias", 2).unwrap();
+        let sub = open(&mut f, 3, true, "alias/sub", 2).unwrap();
+        fs::remove_file(root.join("alias")).unwrap();
+        std::os::unix::fs::symlink("tmp/o", root.join("alias")).unwrap();
+        let cases = [
+            (alias, ".", &held[0]),
+            (alias, "sub/child", &held[2]),
+            (sub, ".", &held[1]),
+            (sub, "child", &held[2]),
+            (sub, "..", &held[0]),
+        ];
+        for (fd, path, expected) in cases {
+            assert_eq!(
+                realpath(&mut f, fd, path).as_ref(),
+                Ok(expected),
+                "{fd} {path}"
+            );
+        }
+        // A new open follows the replacement.
+        let replaced = open(&mut f, 3, true, "alias/sub", 2).unwrap();
+        assert_eq!(
+            realpath(&mut f, replaced, "child"),
+            Ok(linux("tmp/o/sub/child"))
+        );
+    }
+}

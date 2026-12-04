@@ -770,8 +770,9 @@ struct Namespace {
     /// Wasmtime's preview1 `fd_fdstat_get` copies a subdirectory's stripped `fs_rights_base`
     /// into `fs_rights_inheriting`, dropping `FD_WRITE`/`FD_SEEK`/`FD_FILESTAT_SET_SIZE`.
     dir_inheriting: HashMap<i32, u64>,
-    /// Each file's guest path as opened, where a guest-namespace retry starts (`links`).
-    paths: HashMap<i32, String>,
+    /// Each directory descriptor's canonical guest path as bytes, resolved when it was opened:
+    /// the directory it holds, where guest-namespace walks from it start (`links`).
+    paths: HashMap<i32, Vec<u8>>,
     roots: links::Roots,
     /// Actual Wasmtime descriptor of a synthetic read-only `/` preopen for shell children.
     virtual_root: Option<i32>,
@@ -791,7 +792,7 @@ impl Namespace {
             dir_base: HashMap::new(),
             dir_inheriting: HashMap::new(),
             paths: (3..)
-                .zip(dirs.iter().map(|(_, guest)| guest.clone()))
+                .zip(dirs.iter().map(|(_, guest)| guest.clone().into_bytes()))
                 .collect(),
             roots: links::Roots::new(dirs),
             virtual_root,
@@ -817,10 +818,10 @@ impl Namespace {
         self.preopens
             .iter()
             .copied()
-            .find(|fd| self.paths.get(fd).is_some_and(|path| path == "/"))
+            .find(|fd| self.paths.get(fd).is_some_and(|path| path == b"/"))
     }
     fn is_root_preopen(&self, fd: i32) -> bool {
-        self.preopens.contains(&fd) && self.paths.get(&fd).is_some_and(|path| path == "/")
+        self.preopens.contains(&fd) && self.paths.get(&fd).is_some_and(|path| path == b"/")
     }
     /// Wasmtime's descriptor for preopen `index`, while some guest descriptor still holds it.
     fn root_fd(&self, index: usize) -> Option<i32> {
@@ -1484,11 +1485,20 @@ fn perform_path_open(
         store_word(memory, caller, output.start, external as u32)?;
         return Ok(0);
     }
-    let guest = match (guest, state.paths.get(&req.fd)) {
-        (Some(guest), _) => Some(guest),
-        (None, Some(base)) => links::read_path(caller, req.path, req.length)?
+    // Record the directory the descriptor holds, so a link it was opened through can change
+    // without moving it, as on Linux.
+    let guest = match (guest, state.paths.get(&req.fd).cloned()) {
+        (Some(guest), _) => Some(guest.into_bytes()),
+        (None, Some(base)) => links::read_raw(caller, req.path, req.length)?
             .ok()
-            .map(|path| links::join(base, &path)),
+            .and_then(|path| {
+                let virtual_index = state.virtual_root.map(|v| (v - 3) as usize);
+                let follow = req.dirflags & 1 != 0;
+                state
+                    .roots
+                    .canonical(&base, &path, follow, virtual_index)
+                    .ok()
+            }),
         (None, None) => None,
     };
     if let Some(guest) = guest {
@@ -1715,7 +1725,7 @@ fn open_resolved_in_scratch(
         caller.data_mut().processes.adopt_file(external, endpoint);
         return Ok(Ok(external));
     }
-    state.paths.insert(external, resolved.guest);
+    state.paths.insert(external, resolved.guest.into_bytes());
     state.dir_base.insert(
         external,
         (req.rights_base as u64) & resolved.root_inheriting,
