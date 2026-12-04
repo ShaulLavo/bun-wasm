@@ -1791,6 +1791,55 @@ fn open_read_only(f: &mut Fixture, path: &[u8]) -> i32 {
     f.word(128)
 }
 
+/// A file unlinked between `fd_readdir`'s listing and either of its per-entry stats is left
+/// out of the listing. Wasmtime 39 failed the whole call with ENOENT, which `bun install`
+/// reported as a bare `error: ENOENT` while its lockfile temp file came and went.
+#[test]
+fn fd_readdir_leaves_out_entries_unlinked_during_the_listing() {
+    let root = std::env::temp_dir().join(format!("bun-wasm-readdir-churn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let _scratch = Scratch(root.clone());
+    for index in 0..64 {
+        std::fs::write(root.join(format!("stable-{index:02}")), b"").unwrap();
+    }
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let churner = {
+        let (root, stop) = (root.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut churned = 0u64;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let path = root.join(format!("churn-{}", churned % 8));
+                std::fs::write(&path, b"").unwrap();
+                std::fs::remove_file(&path).unwrap();
+                churned += 1;
+            }
+        })
+    };
+    let mut f = Fixture::at(&root);
+    let mut failures = std::collections::BTreeMap::<i32, u32>::new();
+    for _ in 0..400 {
+        let result = f.call(
+            "wasi_snapshot_preview1",
+            "fd_readdir",
+            (3, 8192, 16384, 0i64, 128),
+        );
+        if result != 0 {
+            *failures.entry(result).or_default() += 1;
+            continue;
+        }
+        let listing = f.bytes(8192, f.word(128) as usize);
+        let stable = listing.windows(7).filter(|name| name == b"stable-").count();
+        assert_eq!(stable, 64);
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    churner.join().unwrap();
+    assert!(
+        failures.is_empty(),
+        "fd_readdir errno counts while entries were unlinked: {failures:?}"
+    );
+}
+
 #[test]
 fn runtime_fs_watches_follow_an_opened_directory_and_wake_the_network_poll() {
     let root =

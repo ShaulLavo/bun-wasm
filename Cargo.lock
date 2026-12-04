@@ -5471,8 +5471,6 @@ dependencies = [
 [[package]]
 name = "wasmtime-wasi"
 version = "39.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e10672929acc96e8492d8e1e2fb02b69e1f22002aaea08dd366f790dfe11f5e9"
 dependencies = [
  "anyhow",
  "async-trait",

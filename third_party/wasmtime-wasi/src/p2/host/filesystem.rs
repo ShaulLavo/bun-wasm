@@ -178,15 +178,26 @@ impl HostDescriptor for WasiFilesystemCtxView<'_> {
                 // for entries when they're demanded later in the iterator chain.
                 Ok::<_, std::io::Error>(
                     d.entries()?
-                        .map(|entry| {
-                            let entry = entry?;
-                            let meta = entry.metadata()?;
+                        .filter_map(|entry| {
+                            let entry = match entry {
+                                Ok(entry) => entry,
+                                Err(err) => return Some(Err(err.into())),
+                            };
+                            let meta = match entry.metadata() {
+                                Ok(meta) => meta,
+                                // bun-wasm: an entry unlinked after the listing is left out, as
+                                // POSIX readdir allows, instead of failing the stream with ENOENT.
+                                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                    return None;
+                                }
+                                Err(err) => return Some(Err(err.into())),
+                            };
                             let type_ = descriptortype_from(meta.file_type());
                             let name = entry
                                 .file_name()
                                 .into_string()
-                                .map_err(|_| ReaddirError::IllegalSequence)?;
-                            Ok(types::DirectoryEntry { type_, name })
+                                .map_err(|_| ReaddirError::IllegalSequence);
+                            Some(name.map(|name| types::DirectoryEntry { type_, name }))
                         })
                         .collect::<Vec<Result<types::DirectoryEntry, ReaddirError>>>(),
                 )

@@ -1953,18 +1953,24 @@ impl wasi_snapshot_preview1::WasiSnapshotPreview1 for WasiP1Ctx {
         ];
 
         let mut dir = Vec::new();
-        for (entry, d_next) in self
-            .table
-            // remove iterator from table and use it directly:
-            .delete(stream)?
-            .into_iter()
-            .zip(3u64..)
-        {
+        // remove iterator from table and use it directly:
+        for entry in self.table.delete(stream)?.into_iter() {
             let filesystem::DirectoryEntry { type_, name } = entry?;
-            let metadata_hash = self
+            let metadata_hash = match self
                 .filesystem()
                 .metadata_hash_at(fd.borrowed(), filesystem::PathFlags::empty(), name.clone())
-                .await?;
+                .await
+            {
+                Ok(hash) => hash,
+                // bun-wasm: an entry unlinked before this stat is left out, as POSIX readdir
+                // allows, instead of failing the whole call with ENOENT.
+                Err(err) if matches!(err.downcast_ref(), Some(filesystem::ErrorCode::NoEntry)) => {
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            };
+            // bun-wasm: cookies index the entries returned, so a skipped entry leaves no gap.
+            let d_next = 3 + dir.len() as u64;
             let d_type = type_.try_into().map_err(types::Error::trap)?;
             let d_namlen: u32 = name.len().try_into().map_err(|_| types::Errno::Overflow)?;
             dir.push((
