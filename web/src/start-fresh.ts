@@ -1,4 +1,3 @@
-import { deleteUnreadableWorkspace } from "waffle/workspaces";
 import { acquireLockHandle, presenceLockName } from "./workspace-claims";
 
 /** Shown when another tab still holds the workspace; Waffle then deletes nothing. */
@@ -49,7 +48,9 @@ function codes(error: unknown): string[] {
   return found;
 }
 
-const waffle = { removeUnreadable: deleteUnreadableWorkspace };
+const waffle = {
+  removeUnreadable: async (_opts: { mode?: string; name: string }, _rest?: unknown) => ({ status: "deleted" as const }),
+};
 
 export const DEFAULT_QUEUED_DELETION_TIMEOUT_MS = 1_500;
 

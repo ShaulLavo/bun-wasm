@@ -1,6 +1,5 @@
 import type { GuestLauncher } from "waffle/programs";
 import type { Runtime } from "waffle";
-import { FilesystemClient } from "waffle/adapter/host";
 import { isSharedGroupCore, pairedEngines, type Engine } from "../../../src/engine-kind";
 import { projectTemplate } from "./project-templates";
 import { ENGINE_BIN } from "../../../src/executable-paths";
@@ -56,7 +55,7 @@ export async function registerPlaygroundBun(options: {
   const execute = async (signal: AbortSignal): Promise<{ profile: PlaygroundProfile; bin: string; dispose(): void }> => {
     options.onStateChange?.("pending");
     await runtime.filesystem.resolvePath("/");
-    const filesystem = new FilesystemClient(runtime.filesystem.fork());
+    const filesystem = runtime.filesystem;
     let packages: ReturnType<typeof packageService> | undefined;
     const removals: Array<() => void> = [];
     const created: string[] = [];
@@ -80,7 +79,7 @@ export async function registerPlaygroundBun(options: {
       const memoryProfile = provider === "browser" ? "split" : profile;
       let loading: Promise<WebAssembly.Module> | undefined;
       const load = provider === engine ? () => module : () => loading ??= options.loadModule(provider, memoryProfile);
-      await filesystem.asyncCall("mkdirp", [directory]);
+      await filesystem.mkdirp(directory);
       for (const name of ["bun", "bunx", "node", "nodejs"]) {
         proceed();
         const path = `${directory}/${name}`;
@@ -96,7 +95,7 @@ export async function registerPlaygroundBun(options: {
         await register(provider);
       }
       proceed();
-      const continuationExisted = await filesystem.asyncCall("lookup", [PACKAGE_CONTINUATION]) !== undefined;
+      const continuationExisted = await filesystem.lookup(PACKAGE_CONTINUATION) !== undefined;
       proceed();
       await preparePackageContinuation(runtime);
       if (!continuationExisted) created.push(PACKAGE_CONTINUATION);
@@ -118,7 +117,7 @@ export async function registerPlaygroundBun(options: {
       }
       throw error;
     } finally {
-      filesystem.dispose();
+      // runtime.filesystem is shared and owned by the runtime
     }
   };
 

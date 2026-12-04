@@ -1,5 +1,4 @@
 import type { ProcessRuntime } from "./process-runtime.js";
-import { FilesystemClient } from "waffle/adapter/host";
 import { createExecutable } from "./executable-marker.js";
 import { PACKAGE_ADAPTER, PACKAGE_CONTINUATION } from "./package-continuation-binding.js";
 
@@ -58,9 +57,6 @@ export async function preparePackageContinuation(runtime: ProcessRuntime): Promi
   if (runtime.disposed) throw new Error("Runtime is disposed");
   await runtime.filesystem.resolvePath("/");
   if (runtime.disposed) throw new Error("Runtime is disposed");
-  const filesystem = new FilesystemClient(runtime.filesystem.fork());
-  try {
-    await filesystem.asyncCall("mkdirp", ["/.bun-wasm"]);
-    await createExecutable(filesystem, PACKAGE_CONTINUATION);
-  } finally { filesystem.dispose(); }
+  await runtime.filesystem.mkdirp("/.bun-wasm");
+  await createExecutable(runtime.filesystem, PACKAGE_CONTINUATION);
 }

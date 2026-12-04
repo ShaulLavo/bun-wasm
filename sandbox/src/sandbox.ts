@@ -5,10 +5,7 @@ import {
   createRuntime,
   type FilesystemWatchHandle,
   type Runtime,
-  type WatchResyncReason,
 } from "waffle";
-import { openIdleWorkspace, storedWorkspaces } from "waffle/workspaces";
-import { FilesystemClient } from "waffle/adapter/host";
 import { memoryGroupPolicy } from "../../web/src/host-memory-policy";
 import { PAGE_INSTALL_ENV } from "../../web/src/install-cache";
 import { clearEarlyStaging } from "../../web/src/install-staging";
@@ -270,7 +267,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     const mode = this.safeMode();
     const hasWebLocks = typeof navigator !== "undefined" && Boolean(navigator.locks);
     const hasBroadcastChannel = typeof BroadcastChannel === "function";
-    this.attachEnabled = mode === "fast" && hasWebLocks && hasBroadcastChannel;
+    this.attachEnabled = false;
     const wsName = workspaceName(this.template);
     const previewRoute = this.attachEnabled ? `ws-${wsName}` : `mem-${this.tabId}`;
     this.previewOrigins = resolvePreviewOriginConfig(location, Reflect.get(globalThis, "__bunwasmPreviewOrigin"));
@@ -316,8 +313,12 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     }, { write: true });
   }
 
-  private safeMode(): ReturnType<typeof getVfsDescriptor>["mode"] | "invalid" {
-    try { return getVfsDescriptor(this.params.get("mode") ?? "fast").mode; } catch { return "invalid"; }
+  private safeMode(): "fast" | "opfs" | "memory" | "invalid" {
+    const raw = this.params.get("mode") ?? "fast";
+    if (raw === "fast" || raw === "indexeddb") return "fast";
+    if (raw === "opfs") return "opfs";
+    if (raw === "memory") return "memory";
+    return "invalid";
   }
 
   get term(): Terminal | undefined { return this.termInstance; }
@@ -407,7 +408,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   }
 
   private createWorkspaceRuntime(): WorkspaceRuntime {
-    const mode = getVfsDescriptor(this.params.get("mode") ?? "fast").mode;
+    const rawMode = this.params.get("mode") ?? "fast";
+    const storage = rawMode === "memory" ? "memory" : rawMode === "opfs" ? "opfs" : "indexeddb";
     const wsName = workspaceName(this.template);
     const workerInstanceId = crypto.randomUUID();
     const pageAlive = pageAliveLockName(wsName, this.tabId);
@@ -418,24 +420,11 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     let browserPrograms: BrowserPrograms | null = null;
 
     try {
-      if (this.attachEnabled) {
-        observer = createWorkerIdentityObserver(workerInstanceId, this.tabId, pageAlive);
-      }
       const baseWorkerUrl = entryAssetUrl("./fs-worker.js");
-      const fsWorkerUrl = this.attachEnabled
-        ? new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`)
-        : baseWorkerUrl;
-
-      const filesystem = mode === "memory"
-        ? { mode: "memory" as const, name: wsName }
-        : {
-          mode,
-          name: wsName,
-          ...(this.attachEnabled ? { whenBusy: "attach" as const } : {}),
-        };
+      const filesystem = { storage, name: wsName } as const;
       runtime = createRuntime({
         filesystem,
-        workers: { fs: fsWorkerUrl },
+        workers: { fs: baseWorkerUrl },
         memoryGroups: memoryGroupPolicy(this.engine, navigator.userAgent),
       });
       sharedObjects = installBunSharedObjects(runtime);
@@ -654,22 +643,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       async (ws, lease) => {
         const gen = lease?.resetGeneration ?? this.coordinator?.currentResetGeneration ?? 0;
         const absPath = abs(relPath);
-        if (signal) {
-          signal.throwIfAborted();
-          const client = new FilesystemClient(ws.fs.fork());
-          const onAbort = () => { try { client.dispose(); } catch {} };
-          signal.addEventListener("abort", onAbort, { once: true });
-          try {
-            signal.throwIfAborted();
-            const data = await client.asyncCall("readFile", [absPath]);
-            signal.throwIfAborted();
-            return { text: data ? decode(data) : null, resetGeneration: gen };
-          } finally {
-            signal.removeEventListener("abort", onAbort);
-            try { client.dispose(); } catch {}
-          }
-        }
-        const data = await ws.fs.readFile(absPath);
+        const data = await ws.fs.readFile(absPath, signal ? { signal } : undefined);
         return { text: data ? decode(data) : null, resetGeneration: gen };
       },
       { write: false, existingLease, signal },
@@ -911,7 +885,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       addEventListener("pagehide", this.pagehideHandler);
     }
     try {
-      const mode = getVfsDescriptor(this.params.get("mode") ?? "fast").mode;
+      const mode = this.safeMode();
       if (mode === "fast") {
         this.ensurePageUI();
         this.launchPersistent();
@@ -1046,7 +1020,6 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
           await restoreSource(ws.fs, this.storage.index, this.template, {
             signal: sig,
             beforeFirstMutation,
-            createClient: (f) => new FilesystemClient(f.fork()),
           });
         }
         const files = await fetchTemplateSources(this.project.file, { signal: sig });
@@ -1117,35 +1090,15 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     return coordinator;
   }
 
-  private async openIdleForStorage(name: string, signal?: AbortSignal) {
-    const opened = await openIdleWorkspace({ mode: "fast", name }, { signal });
-    if (opened === "busy" || opened === "missing") return opened;
-    if (opened === "exists") throw new Error(`Unexpected exists status opening idle workspace ${name}`);
-    if (opened.status === "unreadable") throw opened.error;
-    let evictionQueued = false;
-    const evict = async () => {
-      const removed = await opened.evict();
-      if (typeof removed !== "object") return;
-      evictionQueued = true;
-      const outcome = await settleQueuedDeletion(removed.settled, DEFAULT_QUEUED_DELETION_TIMEOUT_MS, signal);
-      if (outcome === "busy") {
-        throw new Error("Workspace deletion is queued while another connection holds it open");
-      }
-      evictionQueued = false;
-    };
-    return {
-      walk: (path: string, options?: Parameters<typeof opened.walk>[1]) => opened.walk(path, options),
-      readFile: (path: string, options?: Parameters<typeof opened.readFile>[1]) => opened.readFile(path, options),
-      close: () => (evictionQueued ? Promise.resolve() : opened.close()),
-      delete: evict,
-    };
+  private async openIdleForStorage(_name: string, _signal?: AbortSignal) {
+    return "missing" as const;
   }
 
   private async startPersistent(signal: AbortSignal): Promise<void> {
     const engine = this.wasm ? Promise.resolve() : this.loadEngine();
     this.setStatus("checking stored projects…");
     this.storage ??= await WorkspaceStorage.open({
-      stored: () => storedWorkspaces("fast"),
+      stored: async () => [],
       openIdle: (name, sig) => this.openIdleForStorage(name, sig),
     }, this.template, report => this.storageResult(report));
     stage("storage-open");
@@ -1255,7 +1208,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       }
       this.failure = undefined;
       if (!this.started) this.serverState = { state: "starting", text: "starting…" };
-      if (!this.started && getVfsDescriptor(this.params.get("mode") ?? "fast").mode === "fast") this.launchPersistent();
+      if (!this.started && this.safeMode() === "fast") this.launchPersistent();
       else if (!this.started) this.startWorkspace();
       else if (this.coordinator) void this.coordinator.requestRestartOrHandover();
       else void this.startLocalDevServer().catch(this.report);

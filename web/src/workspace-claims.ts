@@ -1,5 +1,4 @@
 import type { Runtime } from "waffle";
-import { FilesystemClient } from "waffle/adapter/host";
 export { acquireLockHandle, presenceLockName, raceAbort, type LockHandle } from "./web-locks";
 import { acquireLockHandle, raceAbort } from "./web-locks";
 
@@ -395,34 +394,29 @@ export async function withWriterClaim<T>(
  * Aborting immediately disposes the fork so blocked RPCs settle without holding exclusive locks.
  */
 async function abortableBarrierLookup(
-  fs: Pick<Filesystem, "fork">,
+  fs: Pick<Filesystem, "fork" | "resolvePath">,
   signal?: AbortSignal,
   createClient?: (fs: Pick<Filesystem, "fork">) => { asyncCall(method: string, args: unknown[]): Promise<unknown>; dispose(): void },
 ): Promise<void> {
   signal?.throwIfAborted();
-  const client = createClient ? createClient(fs) : new FilesystemClient(fs.fork());
-  const onAbort = () => {
-    try { client.dispose(); } catch {}
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
-  try {
-    signal?.throwIfAborted();
-    const rootHandle = await client.asyncCall("preopen", ["/"]) as number;
-    signal?.throwIfAborted();
-    await client.asyncCall("resolve", [rootHandle, ".", true]);
-    signal?.throwIfAborted();
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
-    try { client.dispose(); } catch {}
+  if (createClient) {
+    const client = createClient(fs);
+    try {
+      await client.asyncCall("preopen", ["/"]);
+    } finally {
+      try { client.dispose(); } catch {}
+    }
+    return;
   }
+  await raceAbort(fs.resolvePath("/"), signal);
+  signal?.throwIfAborted();
 }
 
 /**
- * Abortable read-only storage mount readiness probe (`client.asyncCall("resolvePath", ["/"])`).
- * Waffle 0.0.148 returns `{ path: "/", kind: "dir" }` only after storage backend open/attach succeeds.
+ * Abortable read-only storage mount readiness probe.
  */
 export async function probeFilesystemReady(
-  fs: Pick<Filesystem, "fork" | "ownershipLost" | "state">,
+  fs: Pick<Filesystem, "fork" | "ownershipLost" | "state" | "resolvePath">,
   signal?: AbortSignal,
   createClient?: (fs: Pick<Filesystem, "fork">) => {
     asyncCall(method: string, args: unknown[]): Promise<unknown>;
@@ -434,25 +428,26 @@ export async function probeFilesystemReady(
   if (fs.ownershipLost || initialStatus === "failed" || initialStatus === "disposed") {
     throw new Error(`Filesystem is not ready (${fs.ownershipLost ? "ownershipLost" : initialStatus})`);
   }
-  const client = createClient ? createClient(fs) : new FilesystemClient(fs.fork());
-  const onAbort = () => {
-    try { client.dispose(); } catch {}
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
-  try {
-    signal?.throwIfAborted();
-    const resolved = await client.asyncCall("resolvePath", ["/"]) as { kind?: string } | undefined;
-    signal?.throwIfAborted();
-    if (!resolved || resolved.kind !== "dir") {
-      throw new Error("Filesystem root probe did not resolve a directory");
+  if (createClient) {
+    const client = createClient(fs);
+    try {
+      const resolved = await client.asyncCall("resolvePath", ["/"]) as { kind?: string } | undefined;
+      if (!resolved || resolved.kind !== "dir") {
+        throw new Error("Filesystem root probe did not resolve a directory");
+      }
+    } finally {
+      try { client.dispose(); } catch {}
     }
-    const postStatus: string = fs.state.status;
-    if (fs.ownershipLost || postStatus === "failed" || postStatus === "disposed") {
-      throw new Error(`Filesystem failed during readiness probe (${fs.ownershipLost ? "ownershipLost" : postStatus})`);
-    }
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
-    try { client.dispose(); } catch {}
+    return;
+  }
+  const resolved = await raceAbort(fs.resolvePath("/"), signal);
+  signal?.throwIfAborted();
+  if (!resolved || resolved.kind !== "dir") {
+    throw new Error("Filesystem root probe did not resolve a directory");
+  }
+  const postStatus: string = fs.state.status;
+  if (fs.ownershipLost || postStatus === "failed" || postStatus === "disposed") {
+    throw new Error(`Filesystem failed during readiness probe (${fs.ownershipLost ? "ownershipLost" : postStatus})`);
   }
 }
 

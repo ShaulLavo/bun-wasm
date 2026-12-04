@@ -1,4 +1,4 @@
-import type { FilesystemClient } from "waffle/adapter/host";
+import type { Runtime } from "waffle";
 
 export class BunWasmExecutableConflictError extends Error {
   readonly code = "BUN_WASM_EXECUTABLE_CONFLICT";
@@ -12,24 +12,24 @@ export const executableMarker = new TextEncoder().encode("bun-wasm registered ex
 export const matchesMarker = (bytes: Uint8Array | undefined): boolean => bytes !== undefined
   && bytes.length === executableMarker.length && bytes.every((byte, index) => byte === executableMarker[index]);
 
-export async function createExecutable(filesystem: FilesystemClient, name: string): Promise<boolean> {
+export async function createExecutable(filesystem: Runtime["filesystem"], name: string): Promise<boolean> {
   try {
-    await filesystem.asyncCall("writeFile", [name, false, true], executableMarker);
+    await filesystem.writeFile(name, executableMarker, { mode: "exclusive" });
     return true;
   } catch (error) {
     if (!error || typeof error !== "object" || !("errno" in error) || error.errno !== 20) throw error;
-    const entry = await filesystem.asyncCall("lookup", [name]);
-    if (entry?.kind !== "file" || !matchesMarker(await filesystem.asyncCall("readFile", [name]))) {
+    const entry = await filesystem.lookup(name);
+    if (entry?.kind !== "file" || !matchesMarker(await filesystem.readFile(name))) {
       throw new BunWasmExecutableConflictError(name);
     }
     return false;
   }
 }
 
-export async function rollbackExecutables(filesystem: FilesystemClient, created: string[]): Promise<void> {
+export async function rollbackExecutables(filesystem: Runtime["filesystem"], created: string[]): Promise<void> {
   const results = await Promise.allSettled(
     Array.from(created).reverse().map((name) =>
-      filesystem.asyncCall("remove", [name, true], new Uint8Array(executableMarker)),
+      filesystem.remove(name, { ifContent: new Uint8Array(executableMarker) }),
     ),
   );
   const errors = results

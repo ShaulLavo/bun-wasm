@@ -8,7 +8,7 @@ import { describeStartError, diagnosticBytes, diagnosticText } from "./package-s
 import { normalize } from "waffle/adapter/worker";
 import { ContinuationIO } from "./package-continuation-io.js";
 import { FilesystemClient } from "waffle/adapter/host";
-import type { FilesystemIdentity, FilesystemReservation } from "waffle/adapter/host";
+import type { FilesystemIdentity } from "waffle/adapter/host";
 import { announcement, scriptDiagnostic, startupDiagnostic } from "./package-continuation-diagnostics.js";
 import { PackageChildren } from "./package-continuation-children.js";
 import { parsePackagePlan, type PackagePhase, type PackagePlan } from "./package-continuation-plan.js";
@@ -33,25 +33,15 @@ class LocalWork {
 }
 
 function shared(value: unknown): value is SharedArrayBuffer { return value instanceof SharedArrayBuffer && value.byteLength >= 4; }
-function reservation(value: unknown): value is FilesystemReservation {
-  return !!value && typeof value === "object" && "handle" in value && typeof value.handle === "number"
-    && "source" in value && shared(value.source) && "sourceKey" in value && typeof value.sourceKey === "number"
-    && "target" in value && shared(value.target) && "targetKey" in value && typeof value.targetKey === "number"
-    && "targetOwner" in value && typeof value.targetOwner === "number" && "state" in value && shared(value.state);
-}
 
 function filesystemIdentity(value: unknown): value is FilesystemIdentity {
   if (!value || typeof value !== "object") return false;
   return "owner" in value && typeof value.owner === "number" && Number.isSafeInteger(value.owner) && value.owner > 0
-    && "epoch" in value && shared(value.epoch) && "signal" in value && shared(value.signal)
-    && "shared" in value && shared(value.shared) && "capabilities" in value && shared(value.capabilities)
-    && "sections" in value && shared(value.sections) && "requestBudget" in value && shared(value.requestBudget)
-    && "ownerStates" in value && shared(value.ownerStates) && value.ownerStates.byteLength >= (value.owner + 1) * 4
-    && "revocations" in value && Array.isArray(value.revocations) && value.revocations.length > 0 && value.revocations.every(shared)
-    && "segments" in value && Array.isArray(value.segments) && value.segments.every(shared)
-    && "reservations" in value && Array.isArray(value.reservations) && value.reservations.every(reservation)
-    && "maxBytes" in value && typeof value.maxBytes === "number" && Number.isFinite(value.maxBytes)
-    && !("publication" in value) && !("residentPublication" in value);
+    && "sab" in value && shared(value.sab)
+    && "sections" in value && shared(value.sections)
+    && "ownerStates" in value && shared(value.ownerStates)
+    && "allocator" in value && shared(value.allocator)
+    && "revocations" in value && Array.isArray(value.revocations) && value.revocations.length > 0 && value.revocations.every(shared);
 }
 
 export function admittedIdentity(context: ProcessContext, service: Service): FilesystemIdentity {

@@ -29,9 +29,19 @@ export class ContinuationIO {
   private async transfer(bytes: Uint8Array): Promise<number> {
     for (;;) {
       const resource = this.resource();
-      const words = this.notifications(resource);
+      if (resource.kind === "file") {
+        if (resource.append) {
+          const res = await this.filesystem.appendAsync(resource.handle, bytes);
+          resource.offset = res.offset;
+          return res.written;
+        }
+        const written = await this.filesystem.writeAsync(resource.handle, bytes, resource.offset);
+        if (written > 0) resource.offset += written;
+        return written;
+      }
+      const words = resource.notification ? [resource.notification] : [];
       const observed = words.map(word => Atomics.load(word, 0));
-      const count = resource.kind === "file" ? this.file(resource, bytes) : resource.tryWrite?.([bytes]);
+      const count = resource.tryWrite?.([bytes]);
       this.check();
       if (count === undefined) throw new CommandStdioError("EIO", "Nonblocking I/O is unavailable");
       if (count >= 0) return count;
@@ -39,28 +49,6 @@ export class ContinuationIO {
       if (!words.length) throw new CommandStdioError("EIO", "I/O has no readiness notification");
       await this.ready(words, observed);
     }
-  }
-
-  private notifications(resource: Exclude<Resource, { kind: "directory" }>): Int32Array[] {
-    if (resource.kind !== "file") return resource.notification ? [resource.notification] : [];
-    const offset = shareFileResource(resource, this.filesystem.connection);
-    return [new Int32Array(this.filesystem.connection.signal), new Int32Array(offset, 0, 1)];
-  }
-
-  private file(resource: Extract<Resource, { kind: "file" }>, bytes: Uint8Array): number {
-    return withFileOffset(resource, () => {
-      if (resource.append) return this.append(resource, bytes);
-      const written = this.filesystem.tryWrite(resource.handle, [bytes], resource.offset);
-      if (written > 0) resource.offset += written;
-      return written;
-    }, true);
-  }
-
-  private append(resource: Extract<Resource, { kind: "file" }>, bytes: Uint8Array): number {
-    const result = this.filesystem.tryAppend(resource.handle, [bytes]);
-    if (typeof result === "number") return result;
-    resource.offset = result.offset;
-    return result.written;
   }
 
   private async ready(words: Int32Array[], observed: number[]): Promise<void> {
@@ -78,7 +66,6 @@ export class ContinuationIO {
   }
 
   async settle(): Promise<void> {
-    await this.filesystem.stopResidentPublication();
     this.filesystem.dispose();
   }
 }

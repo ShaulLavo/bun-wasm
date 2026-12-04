@@ -1,7 +1,7 @@
 import type { RuntimeProcessContext } from "waffle/adapter/host";
 import type { HostProcessService } from "waffle/adapter/host";
 import { FilesystemClient } from "waffle/adapter/host";
-import { createProcessFilesystemIdentity, reapFilesystem, revokeFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
+import { createProcessFilesystemIdentity, revokeFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
 import { createFilesystemDescriptorCodec } from "waffle/adapter/worker";
 import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
 import { createWorkerPipeCodec } from "waffle/adapter/worker";
@@ -16,7 +16,7 @@ function prepare(filesystem: FilesystemClient, identity: FilesystemIdentity, reg
   let child: FilesystemIdentity | undefined;
   let enrolled = false;
   const cancel = () => {
-    if (child) { revokeFilesystem(child); reapFilesystem(child); }
+    if (child) { revokeFilesystem(child); }
     if (enrolled) registry.collectProcess(pid);
   };
   try {

@@ -2,7 +2,6 @@ import { TypedEventTarget } from "@remix-run/component";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { createRuntime, type FilesystemWatchHandle, type Runtime } from "waffle";
-import { FilesystemClient } from "waffle/adapter/host";
 import { memoryGroupPolicy } from "../host-memory-policy";
 import { playgroundProfile, registerPlaygroundBun, templateProfile, type PlaygroundProfile } from "./program-profile";
 import { ENGINE_BIN } from "../../../src/executable-paths";
@@ -298,7 +297,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   }
 
   private get fast(): boolean {
-    try { return getVfsDescriptor(this.params.get("mode") ?? "fast").mode === "fast"; } catch { return false; }
+    const mode = this.params.get("mode") ?? "fast";
+    return mode === "fast" || mode === "indexeddb";
   }
 
   private get workspaceName(): string {
@@ -600,16 +600,13 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
   /** Creates `path` holding `bytes` unless it already exists. The check and create are one filesystem call. */
   private async createIfMissing(path: string, bytes: Uint8Array): Promise<boolean> {
     return this.withPlaygroundPageWrite(async (fs) => {
-      const client = new FilesystemClient(fs.fork());
       try {
-        await client.asyncCall("writeFile", [path, false, true], bytes);
+        await fs.writeFile(path, bytes, { mode: "exclusive" });
         await fs.flush(path);
         return true;
       } catch (error) {
         if (isExistsError(error)) return false;
         throw error;
-      } finally {
-        client.dispose();
       }
     });
   }
@@ -897,10 +894,10 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       ...(this.engine === "spidermonkey" ? { BUN_WASM_SPIDERMONKEY_TIER: "interp" } : {}),
       ...measurementEnvironment(this.params),
     };
-    const mode = getVfsDescriptor(this.params.get("mode") ?? "fast").mode;
+    const mode = this.params.get("mode") ?? "fast";
     const hasWebLocks = typeof navigator !== "undefined" && Boolean(navigator.locks);
     const hasBroadcastChannel = typeof BroadcastChannel === "function";
-    this.attachEnabled = mode === "fast" && hasWebLocks && hasBroadcastChannel;
+    this.attachEnabled = false;
 
     const bootController = new AbortController();
     this.bootAbortController = bootController;
@@ -931,13 +928,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
         ? new URL(`${baseWorkerUrl.href}#attach:${workerInstanceId}`)
         : baseWorkerUrl;
 
-      const filesystem = mode === "memory"
-        ? { mode: "memory" as const, name: this.workspaceName }
-        : {
-          mode,
-          name: this.workspaceName,
-          ...(this.attachEnabled ? { whenBusy: "attach" as const } : {}),
-        };
+      const storage = mode === "memory" ? "memory" : mode === "opfs" ? "opfs" : "indexeddb";
+      const filesystem = { storage, name: this.workspaceName } as const;
       runtime = createRuntime({
         filesystem,
         workers: { fs: fsWorkerUrl },
