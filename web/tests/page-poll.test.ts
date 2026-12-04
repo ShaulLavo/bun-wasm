@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { ObservationTimeout } from "../../scripts/goals-matrix/playground.ts";
 import { pollPage } from "./page-poll";
 
@@ -25,27 +25,70 @@ test("waits until an async predicate resolves truthy, and returns that value", a
   expect(calls).toBe(3);
 });
 
-test("a predicate that stays falsy fails at the timeout and reports its last value", async () => {
-  const zero = pollPage(page, async () => 0, undefined, { timeout: 50 });
-  await expect(zero).rejects.toBeInstanceOf(ObservationTimeout);
-  await expect(zero).rejects.toThrow("Timed out after 50 ms; last observation: 0");
-  await expect(pollPage(page, async () => "", undefined, { timeout: 50 })).rejects.toThrow('last observation: ""');
-});
+/**
+ * A page on a controlled clock: each evaluation returns the next of `values` and takes `step` ms.
+ * It records the clock when each evaluation is dispatched.
+ */
+function clocked(step: number, values: readonly unknown[]): { page: PollPage; dispatched: number[] } {
+  let now = 1_000_000;
+  setSystemTime(now);
+  const dispatched: number[] = [];
+  const evaluate = async () => {
+    dispatched.push(now - 1_000_000);
+    const value = values[dispatched.length - 1];
+    now += step;
+    setSystemTime(now);
+    return value;
+  };
+  return { page: { evaluate } as unknown as PollPage, dispatched };
+}
+
+async function onClock(run: () => Promise<void>): Promise<void> {
+  try { await run(); } finally { setSystemTime(); }
+}
+
+test("a falsy predicate fails at the deadline with its last accepted value, and nothing is evaluated after it", () => onClock(async () => {
+  // Evaluations start at 0, 40 and 80 ms. The third settles at 120 ms, after the 100 ms deadline,
+  // so its truthy value is not accepted, and no fourth evaluation starts.
+  const { page: slow, dispatched } = clocked(40, [false, 0, "late"]);
+  const poll = pollPage(slow, () => undefined, undefined, { timeout: 100 });
+  await expect(poll).rejects.toBeInstanceOf(ObservationTimeout);
+  await expect(poll).rejects.toThrow("Timed out after 100 ms; last observation: 0");
+  expect(dispatched).toEqual([0, 40, 80]);
+}));
+
+test("the timeout error serializes an empty string as the last value", () => onClock(async () => {
+  const { page: slow, dispatched } = clocked(60, ["", "late"]);
+  await expect(pollPage(slow, () => undefined, undefined, { timeout: 100 })).rejects.toThrow('last observation: ""');
+  expect(dispatched).toEqual([0, 60]);
+}));
 
 test("an evaluation still pending at the deadline fails the poll", async () => {
   await expect(pollPage(page, () => new Promise<boolean>(() => {}), undefined, { timeout: 50 })).rejects.toBeInstanceOf(ObservationTimeout);
 });
 
-test("nothing dispatched after the deadline is accepted", async () => {
-  // Truthy only when evaluated after the poll's deadline, which a poller must never do.
-  const late = Date.now() + 220;
-  await expect(pollPage(page, async () => Date.now() >= late, undefined, { timeout: 200 })).rejects.toBeInstanceOf(ObservationTimeout);
+test("a navigation that replaces the document keeps polling in the new one", async () => {
+  // Playwright 1.64's messages: Chromium and Firefox end with a period, WebKit does not.
+  const navigated = failingFirst(
+    new Error("evaluate: Execution context was destroyed, most likely because of a navigation."),
+    new Error("evaluate: Execution context was destroyed, most likely because of a navigation"),
+  );
+  expect(await pollPage(navigated.page, async () => "ready", undefined, { timeout: 5_000 })).toBe("ready");
+  expect(navigated.calls()).toBe(3);
 });
 
-test("a navigation that replaces the document keeps polling in the new one", async () => {
-  const navigated = failingFirst(new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation"));
-  expect(await pollPage(navigated.page, async () => "ready", undefined, { timeout: 5_000 })).toBe("ready");
-  expect(navigated.calls()).toBe(2);
+test("a predicate error that only resembles the navigation error fails the poll at once", async () => {
+  const lookalikes = [
+    "evaluate: Error: Execution context was destroyed by the test predicate",
+    // A predicate rejecting with Playwright's own text, as Chromium reports it: prefix, name and stack.
+    "evaluate: Error: Execution context was destroyed, most likely because of a navigation\n    at eval (eval at evaluate (:370:30), <anonymous>:3:15)",
+    "evaluate: \"Execution context was destroyed, most likely because of a navigation\"",
+  ];
+  for (const message of lookalikes) {
+    const thrown = failingFirst(new Error(message));
+    await expect(pollPage(thrown.page, async () => "ready", undefined, { timeout: 5_000 })).rejects.toThrow(message);
+    expect(thrown.calls()).toBe(1);
+  }
 });
 
 test("a closed page ends the poll at once", async () => {

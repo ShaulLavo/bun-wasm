@@ -1,8 +1,12 @@
 import type { Page } from "playwright";
 import { until } from "../../scripts/goals-matrix/playground.ts";
 
-/** Playwright's message when a navigation replaced the document an evaluation ran in. */
-const CONTEXT_REPLACED = /Execution context was destroyed|Cannot find context with specified id/;
+/**
+ * Playwright's whole message when a navigation replaced the document an evaluation ran in. It
+ * ends with a period in Chromium and Firefox, and without one in WebKit. A predicate's own error
+ * reaches Node with its text after the same `evaluate: ` prefix, so only the whole message counts.
+ */
+const CONTEXT_REPLACED = /^evaluate: Execution context was destroyed, most likely because of a navigation\.?$/;
 
 /**
  * Evaluates `predicate` in the page until it returns a truthy value, and returns that value.

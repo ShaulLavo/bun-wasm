@@ -544,7 +544,7 @@ function runOxlint(): { diagnostics: Diagnostic[]; files: string[] } {
 const WAIT_PROGRAM_OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
   lib: ["lib.esnext.d.ts", "lib.dom.d.ts"], types: [], allowJs: true, allowImportingTsExtensions: true,
-  jsx: ts.JsxEmit.Preserve, noEmit: true, skipLibCheck: true,
+  jsx: ts.JsxEmit.Preserve, noEmit: true, skipLibCheck: true, strictBindCallApply: true,
 };
 
 function asyncWaitPredicateFailures(files: readonly string[]): string[] {
@@ -562,7 +562,7 @@ function asyncWaitPredicateFailures(files: readonly string[]): string[] {
 function asyncWaitPredicates(sourceFile: ts.SourceFile, checker: ts.TypeChecker): string[] {
   const failures: string[] = [];
   const visit = (node: ts.Node): void => {
-    const predicate = waitPredicate(node);
+    const predicate = waitPredicate(node, checker);
     if (predicate && returnsPromise(predicate, checker)) {
       const { line, character } = sourceFile.getLineAndCharacterOfPosition(predicate.getStart(sourceFile));
       failures.push(`${relative(process.cwd(), resolve(sourceFile.fileName))}:${line + 1}:${character + 1}: waitForFunction does not await an async predicate; poll with pollPage from web/tests/page-poll.ts`);
@@ -573,11 +573,64 @@ function asyncWaitPredicates(sourceFile: ts.SourceFile, checker: ts.TypeChecker)
   return failures;
 }
 
-function waitPredicate(node: ts.Node): ts.Expression | undefined {
-  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return undefined;
-  if (node.expression.name.text !== "waitForFunction") return undefined;
+const PLAYWRIGHT_TYPES = /[\\/]playwright-core[\\/]types[\\/]types\.d\.ts$/;
+
+/**
+ * The predicate of a call that resolves to Playwright's waitForFunction, by the callee's type, so
+ * an alias, a bound or destructured method, bracket access, `.call` and `.apply` all count.
+ */
+function waitPredicate(node: ts.Node, checker: ts.TypeChecker): ts.Expression | undefined {
+  if (!ts.isCallExpression(node)) return undefined;
+  const callee = withoutWrappers(node.expression);
+  const forwarded = forwardedCall(node, callee, checker);
+  if (forwarded) return forwarded.target && isPlaywrightWait(forwarded.target, checker) ? forwarded.predicate : undefined;
+  if (!isPlaywrightWait(callee, checker) && !isUntypedWait(callee, checker)) return undefined;
   const predicate = node.arguments[0];
   return predicate && withoutWrappers(predicate);
+}
+
+type Forwarded = { target?: ts.Expression; predicate?: ts.Expression };
+
+/** For `f.call(self, a)` and `f.apply(self, [a])` on a function `f`: `f` and `a`. */
+function forwardedCall(node: ts.CallExpression, callee: ts.Expression, checker: ts.TypeChecker): Forwarded | undefined {
+  const method = calledMember(callee);
+  if (!method || (method.name !== "call" && method.name !== "apply")) return undefined;
+  const declaration = checker.getResolvedSignature(node)?.declaration;
+  const owner = declaration?.parent;
+  if (!owner || !ts.isInterfaceDeclaration(owner) || !/^(CallableFunction|Function)$/.test(owner.name.text)) return undefined;
+  const target = withoutWrappers(method.object);
+  if (method.name === "call") return { target, predicate: node.arguments[1] && withoutWrappers(node.arguments[1]) };
+  const list = node.arguments[1] && withoutWrappers(node.arguments[1]);
+  const first = list && ts.isArrayLiteralExpression(list) ? list.elements[0] : undefined;
+  return { target, predicate: first && withoutWrappers(first) };
+}
+
+/** The object and member name of `a.b` or `a["b"]`. */
+function calledMember(callee: ts.Expression): { object: ts.Expression; name: string } | undefined {
+  if (ts.isPropertyAccessExpression(callee)) return { object: callee.expression, name: callee.name.text };
+  if (ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression)) {
+    return { object: callee.expression, name: callee.argumentExpression.text };
+  }
+  return undefined;
+}
+
+/**
+ * `page.waitForFunction` on an untyped receiver, as in plain JavaScript files: the checker cannot
+ * resolve it, so the name decides.
+ */
+function isUntypedWait(callee: ts.Expression, checker: ts.TypeChecker): boolean {
+  const member = calledMember(callee);
+  if (member?.name !== "waitForFunction") return false;
+  return (checker.getTypeAtLocation(member.object).flags & ts.TypeFlags.Any) !== 0;
+}
+
+/** Whether calling `callee` runs a waitForFunction that Playwright's type declarations declare. */
+function isPlaywrightWait(callee: ts.Expression, checker: ts.TypeChecker): boolean {
+  return checker.getTypeAtLocation(callee).getCallSignatures().some(signature => {
+    const declaration = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
+    if (!declaration?.name || !ts.isIdentifier(declaration.name) || declaration.name.text !== "waitForFunction") return false;
+    return PLAYWRIGHT_TYPES.test(declaration.getSourceFile().fileName);
+  });
 }
 
 /** `node` without the parentheses and type assertions around it. */

@@ -49,9 +49,12 @@ function rejectsGate(gate: string, diagnostic: string, args: string[] = []): str
 test("lint rejects an unused authored variable", () => {
   withProbe("scripts/quality-lint-probe.ts", "const unusedQualityProbe = 17;\n", () => rejectsGate("lint", "unusedQualityProbe"));
 });
-test("lint rejects a waitForFunction predicate that can return a Promise, by its resolved binding", () => {
+test("lint rejects a Playwright waitForFunction predicate that can return a Promise, however the call reaches it", () => {
   const source = [
-    "declare const page: { waitForFunction(predicate: unknown): Promise<unknown> };",
+    "import type { Page } from \"playwright\";",
+    "declare const page: Page;",
+    "declare const untyped: any;",
+    "declare const other: { waitForFunction(predicate: () => Promise<boolean>): void };",
     "const settled = async () => true;",
     "const ready = () => Promise.resolve(false);",
     "export const inline = () => page.waitForFunction(async () => true);",
@@ -59,15 +62,22 @@ test("lint rejects a waitForFunction predicate that can return a Promise, by its
     "export const promised = () => page.waitForFunction(ready);",
     "export const template = (pattern: RegExp) => page.waitForFunction(`async () => ${pattern.toString()}.test(\"\")`);",
     "export const literal = () => page.waitForFunction(\"async () => false\");",
+    "export function bound() { const wait = page.waitForFunction.bind(page); return wait(settled); }",
+    "export function called() { const { waitForFunction } = page; return waitForFunction.call(page, settled); }",
+    "export const bracket = () => page[\"waitForFunction\"](settled);",
+    "export const applied = () => page.waitForFunction.apply(page, [settled]);",
+    "export const framed = () => page.mainFrame().waitForFunction(settled);",
+    "export const loose = () => untyped.waitForFunction(settled);",
     "export const plain = () => page.waitForFunction(() => true);",
     "export function scoped() { const later = async () => true; return later; }",
     "export function shadowed() { const later = () => true; return page.waitForFunction(later); }",
+    "export const unrelated = () => other.waitForFunction(settled);",
     "",
   ].join("\n");
   withProbe("scripts/quality-wait-probe.ts", source, () => {
     const output = rejectsGate("lint", "waitForFunction does not await an async predicate");
-    for (const line of [4, 5, 6, 7, 8]) expect(output).toContain(`scripts/quality-wait-probe.ts:${line}:`);
-    for (const line of [9, 11]) expect(output).not.toContain(`scripts/quality-wait-probe.ts:${line}:`);
+    for (const line of [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]) expect(output).toContain(`scripts/quality-wait-probe.ts:${line}:`);
+    for (const line of [18, 19, 20, 21]) expect(output).not.toContain(`scripts/quality-wait-probe.ts:${line}:`);
   });
 });
 test("lint rejects accidental ambient browser name capture", () => {
