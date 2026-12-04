@@ -141,10 +141,11 @@ async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: 
       expect(report).toMatchObject({ pageState: { outcome: "ok", value: { readyState: "complete", status: null, published: false } } });
     }
     // The route is really gone: with this test's own fixture released and removed, navigating to the same URL
-    // again reaches the server and runs none of the recorded handlers. The cap stays well under the test's limit,
-    // so a navigation that never arrives fails here instead of outliving the test.
+    // again reaches the server and runs none of the recorded handlers. Both caps together stay well under the
+    // test's limit, so a fixture that never settles or a navigation that never arrives fails here instead of
+    // outliving the test.
     release();
-    await Promise.all(handling);
+    await settleWithin(handling, 5_000, "the released fixture route");
     if (fixture) await removeFixtureRoute("**/*", fixture);
     await realGoto(target, { waitUntil: "commit", timeout: 10_000 });
     expect(documents).toBe(2);
@@ -158,6 +159,19 @@ async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: 
 }
 
 type RouteHandler = Parameters<Page["route"]>[1];
+
+/** Waits for every pending call, failing after `ms` so an unacknowledged route command cannot hang the test. */
+async function settleWithin(pending: Iterable<Promise<void>>, ms: number, what: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not settle within ${ms} ms`)), ms);
+  });
+  try {
+    await Promise.race([Promise.all(pending), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The test's own route for a mode, registered before route spying begins. `handling` holds its unsettled calls. */
 function fixtureRoute(mode: string, held: Promise<void>, handling: Set<Promise<void>>): RouteHandler | undefined {
