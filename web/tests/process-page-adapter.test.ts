@@ -220,11 +220,12 @@ test("transport carries only actual observed pageerror messages and preserves pa
 
 test("the actual shared allocation policy accepts only the exact running IndexedDB name", () => {
   const policy = ownedDatabase("bun-process");
-  const name = processFilesystemName(run);
+  // Waffle keeps the workspace named bun-process-<run> in the IndexedDB database waffle-diskfs-bun-process-<run>.
+  const name = `waffle-diskfs-${processFilesystemName(run)}`;
   expect(() => policy({ kind: "indexeddb", name }, ["bun-process: default"], run)).not.toThrow();
   expect(() => policy({ kind: "indexeddb", name }, [], run)).toThrow();
   expect(() => policy({ kind: "opfs-directory", name }, ["bun-process: default"], run)).toThrow();
-  for (const foreign of ["waffle-workspace", name + "-1", name + "-128", `bun-wasm-process-${run}-workspace`, processFilesystemName("another-run")]) {
+  for (const foreign of ["waffle-workspace", processFilesystemName(run), name + "-1", name + "-128", `bun-wasm-process-${run}-workspace`, `waffle-diskfs-${processFilesystemName("another-run")}`]) {
     expect(() => policy({ kind: "indexeddb", name: foreign }, ["bun-process: default"], run)).toThrow();
   }
 });

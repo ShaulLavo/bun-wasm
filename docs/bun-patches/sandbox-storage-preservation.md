@@ -3,8 +3,8 @@
 Class **Host feature**, original sandbox adapter. No upstream source is copied.
 
 The workspace catalog (`waffle/workspaces`: `list`, `create`, read-only `open` and
-`remove`) is consumed from Waffle 0.0.173, source
-`f010195ceb33104b042dfd0d84b4020d779e4cff`. Each template's runtime opens its catalog
+`remove`) is consumed from Waffle 0.0.174, source
+`d63fb82f539b953606b6f624d0c56de2810efb77`. Each template's runtime opens its catalog
 workspace by id through `createRuntime({ filesystem: { name } })`, so idle workspaces
 stay listable.
 

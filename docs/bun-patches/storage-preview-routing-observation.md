@@ -56,6 +56,9 @@ anchors and insertions are unchanged.
 Selected release `0.0.173`, revision
 `f010195ceb33104b042dfd0d84b4020d779e4cff`, keeps all four files byte-identical
 to `0.0.172`.
+Selected release `0.0.174`, revision
+`d63fb82f539b953606b6f624d0c56de2810efb77`, keeps all four files byte-identical
+to `0.0.173`.
 The exact installed source hashes and unique insertion anchors reject drift or
 incomplete installations. No provider source is edited.
 

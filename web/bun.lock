@@ -11,13 +11,13 @@
         "@codemirror/view": "^6.43.14",
         "@remix-run/component": "1.1.0",
         "@waffle-os/base": "0.0.25",
-        "@waffle-os/relay": "0.0.173",
-        "@waffle-os/runtime": "0.0.173",
+        "@waffle-os/relay": "0.0.174",
+        "@waffle-os/runtime": "0.0.174",
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/xterm": "^6.0.0",
         "bash-web": "https://registry.npmjs.org/bash-web/-/bash-web-0.0.117.tgz",
         "codemirror": "^6.0.2",
-        "waffle": "npm:@waffle-os/runtime@0.0.173",
+        "waffle": "npm:@waffle-os/runtime@0.0.174",
       },
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -118,11 +118,11 @@
 
     "@waffle-os/python": ["@waffle-os/python@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-ldO6oHUO40HxciZe0iqpDt9dUNINT821EC9KxZihcBQ4S+UsmSlAa+u1ZqmYiIhNVutZDsis+RvdQUkSLg173Q=="],
 
-    "@waffle-os/relay": ["@waffle-os/relay@0.0.173", "", { "dependencies": { "ws": "8.22.1" }, "peerDependencies": { "@fails-components/webtransport": "1.6.11", "@fails-components/webtransport-transport-http3-quiche": "1.6.11", "@waffle-os/runtime": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche"], "bin": { "waffle-relay": "dist/cli.js" } }, "sha512-1MmhOfrjw2fPI4yXqkvzTddtPeq+jKpDGNijbKWRvdCAz8tyvUDF55Y51JR+RrBPD+7KZRLhGWg3cEEVeqQBMg=="],
+    "@waffle-os/relay": ["@waffle-os/relay@0.0.174", "", { "dependencies": { "ws": "8.22.1" }, "peerDependencies": { "@fails-components/webtransport": "1.6.11", "@fails-components/webtransport-transport-http3-quiche": "1.6.11", "@waffle-os/runtime": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche"], "bin": { "waffle-relay": "dist/cli.js" } }, "sha512-ocq+tcoZvhAoZLz1U4Js6iePN3iMFVuc747iZy6HHfTVVVQVPVtycmVZRiFRCuYaNTAwSnID82KWXYPcFCPIiw=="],
 
     "@waffle-os/ripgrep": ["@waffle-os/ripgrep@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-5tdWKrMM+YKf6BRuYJLwduCRodT5G1TYXwfEBGucHQUvwavXUzgffbaVBxU0T/jrskCt0kkUxgDy9RG+S39buA=="],
 
-    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.173", "", { "peerDependencies": { "playwright": "^1.64.1" }, "optionalPeers": ["playwright"] }, "sha512-90rcevoqDfoxiLdd81dqpFBb/nOectxJn1uRrwQEoO4ZPQXxxdxjULYOPRhMbgEHfLTPL3kp7xwFN+rks1bbIA=="],
+    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.174", "", { "peerDependencies": { "playwright": "^1.64.1" }, "optionalPeers": ["playwright"] }, "sha512-s1hGsIxIxfg9vDyuoBpvvA5e7Pgmj39vqgRx3w25zfmUQvHIna9Eir1w5rNvBoDi5S2AC94aDodnYlmfWYKS0g=="],
 
     "@waffle-os/sed": ["@waffle-os/sed@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-i6Hyu0KC1/mHR50RN947yTsMoA3KftucXPT804GklrmSjzsxhNycdgi9KDU5dF9c0Q1KDhgINflOP4H3wINHsg=="],
 
@@ -260,7 +260,7 @@
 
     "w3c-keyname": ["w3c-keyname@2.2.8", "", {}, "sha512-dpojBhNsCNN7T82Tm7k26A6G9ML3NkhDsnw9n/eoxSRlVBB4CEtIQ/KTCLI2Fwf3ataSXRhYFkQi3SlnFwPvPQ=="],
 
-    "waffle": ["@waffle-os/runtime@0.0.173", "", { "peerDependencies": { "playwright": "^1.64.1" }, "optionalPeers": ["playwright"] }, "sha512-90rcevoqDfoxiLdd81dqpFBb/nOectxJn1uRrwQEoO4ZPQXxxdxjULYOPRhMbgEHfLTPL3kp7xwFN+rks1bbIA=="],
+    "waffle": ["@waffle-os/runtime@0.0.174", "", { "peerDependencies": { "playwright": "^1.64.1" }, "optionalPeers": ["playwright"] }, "sha512-s1hGsIxIxfg9vDyuoBpvvA5e7Pgmj39vqgRx3w25zfmUQvHIna9Eir1w5rNvBoDi5S2AC94aDodnYlmfWYKS0g=="],
 
     "which-typed-array": ["which-typed-array@1.1.24", "", { "dependencies": { "available-typed-arrays": "^1.0.7", "call-bind": "^1.0.9", "call-bound": "^1.0.4", "for-each": "^0.3.5", "get-proto": "^1.0.1", "gopd": "^1.2.0", "has-tostringtag": "^1.0.2" } }, "sha512-wk4Mf4pR5mRP7eYuuTBCIQ9d0ud2Fv2jRLQpfgnRjbOxAFHmjKFValgTpitVKzJJS8ajnYQV2Du1SZ8j6b/EUQ=="],
 
