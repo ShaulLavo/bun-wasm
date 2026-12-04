@@ -171,26 +171,6 @@ impl HostDescriptor for WasiFilesystemCtxView<'_> {
             }
         }
 
-        /// bun-wasm: the type comes from the listing's `d_type` where the platform reports one,
-        /// instead of a stat per entry, and an entry unlinked before a fallback stat is left
-        /// out, as POSIX readdir allows, instead of failing the stream with ENOENT.
-        fn listed_entry(
-            entry: std::io::Result<cap_std::fs::DirEntry>,
-        ) -> Result<Option<types::DirectoryEntry>, ReaddirError> {
-            let entry = entry?;
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(err) => return Err(err.into()),
-            };
-            let type_ = descriptortype_from(file_type);
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| ReaddirError::IllegalSequence)?;
-            Ok(Some(types::DirectoryEntry { type_, name }))
-        }
-
         let entries = d
             .run_blocking(|d| {
                 // Both `entries` and `metadata` perform syscalls, which is why they are done
@@ -198,7 +178,16 @@ impl HostDescriptor for WasiFilesystemCtxView<'_> {
                 // for entries when they're demanded later in the iterator chain.
                 Ok::<_, std::io::Error>(
                     d.entries()?
-                        .filter_map(|entry| listed_entry(entry).transpose())
+                        .map(|entry| {
+                            let entry = entry?;
+                            let meta = entry.metadata()?;
+                            let type_ = descriptortype_from(meta.file_type());
+                            let name = entry
+                                .file_name()
+                                .into_string()
+                                .map_err(|_| ReaddirError::IllegalSequence)?;
+                            Ok(types::DirectoryEntry { type_, name })
+                        })
                         .collect::<Vec<Result<types::DirectoryEntry, ReaddirError>>>(),
                 )
             })

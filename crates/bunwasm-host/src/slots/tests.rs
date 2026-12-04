@@ -1828,12 +1828,13 @@ fn readdir_scratch(label: &str, names: &[String]) -> (std::path::PathBuf, Scratc
     (root.clone(), Scratch(root))
 }
 
-/// Cookies index the listing taken when the guest starts at cookie 0, as wasi-libc's `opendir`
-/// and `rewinddir` do. Wasmtime 39 listed the directory again for every page, so unlinking an
-/// entry already returned shifted the rest and the next page skipped one that was never removed.
+/// A cookie that continues the previous page continues the same host directory stream.
+/// Wasmtime 39 listed the directory again for every page, so unlinking an entry already
+/// returned shifted the rest and the next page skipped one that was never removed.
 #[test]
 fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
-    let names: Vec<String> = (0..16).map(|index| format!("entry-{index:02}")).collect();
+    // More than one 64-entry host batch, so pages also come from the open host stream.
+    let names: Vec<String> = (0..100).map(|index| format!("entry-{index:03}")).collect();
     let (root, _scratch) = readdir_scratch("pages", &names);
     let mut f = Fixture::at(&root);
     // Room for five 32-byte entries, so the listing takes several pages.
@@ -1852,6 +1853,10 @@ fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
     std::fs::remove_file(root.join(&pending)).unwrap();
     while !done {
         let (page, next, end) = readdir_page(&mut f, cookie, 160);
+        assert!(
+            end || next > cookie,
+            "a full page left the cookie at {cookie}"
+        );
         seen.extend(page);
         (cookie, done) = (next, end);
     }
@@ -1867,13 +1872,12 @@ fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
     }
 }
 
-/// The file `UnlinkBeforeStat` removes when wasmtime-wasi traces the stat of the listed entry
-/// named `victim`, which puts the unlink between the listing and the stat every time.
-static UNLINK_BEFORE_STAT: std::sync::Mutex<Option<std::path::PathBuf>> =
-    std::sync::Mutex::new(None);
-/// A process-wide subscriber: a scoped one misses events when another test thread caches the
-/// callsite's interest first.
-struct UnlinkBeforeStat;
+/// Unlinks `path` when wasmtime-wasi traces the stat of the listed entry named `victim`, which
+/// puts the unlink between the listing and the stat every time.
+struct UnlinkBeforeStat {
+    path: std::path::PathBuf,
+    unlinked: Arc<std::sync::atomic::AtomicBool>,
+}
 struct EntryName(Option<String>);
 impl tracing::field::Visit for EntryName {
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
@@ -1884,8 +1888,17 @@ impl tracing::field::Visit for EntryName {
     fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
 }
 impl tracing::Subscriber for UnlinkBeforeStat {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::TRACE)
+    }
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event() && metadata.target() == "wasmtime_wasi::p1"
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
@@ -1898,9 +1911,9 @@ impl tracing::Subscriber for UnlinkBeforeStat {
         if name.0.as_deref() != Some("victim") {
             return;
         }
-        if let Some(path) = UNLINK_BEFORE_STAT.lock().unwrap().take() {
-            std::fs::remove_file(path).unwrap();
-        }
+        std::fs::remove_file(&self.path).unwrap();
+        self.unlinked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
@@ -1911,18 +1924,56 @@ impl tracing::Subscriber for UnlinkBeforeStat {
 /// `error: ENOENT` while its lockfile temp file came and went (CI run 47211922585).
 #[test]
 fn fd_readdir_leaves_out_an_entry_unlinked_before_its_stat() {
-    let names = ["entry-00", "entry-01", "victim"].map(String::from);
+    let names = ["entry-000", "entry-001", "victim"].map(String::from);
     let (root, _scratch) = readdir_scratch("stat", &names);
     let mut f = Fixture::at(&root);
-    // Only this test installs a global subscriber, and only for this hook.
-    let _ = tracing::subscriber::set_global_default(UnlinkBeforeStat);
-    *UNLINK_BEFORE_STAT.lock().unwrap() = Some(root.join("victim"));
-    let (mut listed, _, done) = readdir_page(&mut f, 0, 4096);
-    let pending = UNLINK_BEFORE_STAT.lock().unwrap().take();
-    assert_eq!(pending, None, "the stat of victim was not traced");
+    let unlinked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let subscriber = UnlinkBeforeStat {
+        path: root.join("victim"),
+        unlinked: unlinked.clone(),
+    };
+    // With one registered dispatcher, tracing-core computes a callsite's interest from the
+    // default of whichever thread registers it, so another test thread could cache the stat's
+    // callsite as disabled. With two, it asks every registered subscriber.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let (mut listed, _, done) =
+        tracing::subscriber::with_default(subscriber, || readdir_page(&mut f, 0, 4096));
+    let unlinked = unlinked.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(unlinked, "the subscriber never saw the stat of victim");
     assert!(done);
     listed.sort();
-    assert_eq!(listed, [".", "..", "entry-00", "entry-01"]);
+    assert_eq!(listed, [".", "..", "entry-000", "entry-001"]);
+}
+
+/// Host descriptors open on `root`: the preopen, plus a directory stream while one is held.
+fn host_descriptors_on(root: &std::path::Path) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| target == root)
+        .count()
+}
+
+/// A traversal holds one host directory stream between pages and lets it go at the end, so
+/// a handle keeps no listing once it has been read to the end.
+#[test]
+fn fd_readdir_lets_the_host_stream_go_at_the_end() {
+    // More than one 64-entry host batch, so pages also come from the open host stream.
+    let names: Vec<String> = (0..100).map(|index| format!("entry-{index:03}")).collect();
+    let (root, _scratch) = readdir_scratch("eof", &names);
+    let root = root.canonicalize().unwrap();
+    let mut f = Fixture::at(&root);
+    let idle = host_descriptors_on(&root);
+    let (_, mut cookie, mut done) = readdir_page(&mut f, 0, 160);
+    assert!(!done);
+    assert!(
+        host_descriptors_on(&root) > idle,
+        "no host stream held between pages"
+    );
+    while !done {
+        (_, cookie, done) = readdir_page(&mut f, cookie, 160);
+    }
+    assert_eq!(host_descriptors_on(&root), idle);
 }
 
 #[test]
