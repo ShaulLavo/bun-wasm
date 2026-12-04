@@ -238,9 +238,10 @@ show_files() {
 }
 
 # Files a guest cannot name itself (bytes that are not UTF-8) are made on the host first: each
-# line of the fixture's `seed` is a hex-encoded relative path, created as an empty file.
+# line of the fixture's `seed` is a hex-encoded relative path, created as an empty file along with
+# its parent directories.
 seed_files() {
-  local dir="$1" hex
+  local dir="$1" hex name
   [[ -f "$dir/seed" ]] || return 0
   while IFS= read -r hex; do
     [[ -z "$hex" ]] && continue
@@ -248,7 +249,8 @@ seed_files() {
       echo "error: $dir/seed: not a hex-encoded path: $hex" >&2
       return 1
     fi
-    : >"$dir/$(printf "$(sed 's/../\\x&/g' <<<"$hex")")"
+    name="$dir/$(printf "$(sed 's/../\\x&/g' <<<"$hex")")"
+    mkdir -p "$(dirname "$name")" && : >"$name" || return 1
   done <"$dir/seed"
 }
 

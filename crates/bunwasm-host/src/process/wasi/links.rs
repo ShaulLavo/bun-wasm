@@ -253,10 +253,6 @@ impl Roots {
             .map(|(_, index, rest)| (index, rest))
     }
 
-    pub(super) fn kind(&mut self, path: &str) -> Kind {
-        self.kind_in(path, None)
-    }
-
     fn kind_in(&mut self, path: &str, scope: Option<&ProbeScope<'_>>) -> Kind {
         // A nested preopen makes its ancestors directories in the guest namespace.
         let ancestor = self.mounts.iter().enumerate().any(|(index, (_, guest))| {
