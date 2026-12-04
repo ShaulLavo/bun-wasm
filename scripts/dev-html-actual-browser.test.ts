@@ -37,11 +37,38 @@ async function actualListening(page: Page, enabled: boolean): Promise<void> {
 }
 
 /** A preview navigation lands on the loading document first (web/src/preview-navigation.ts), which
- * replaces itself with the guest's document once the server answers. Returns that document's response. */
+ * replaces itself with the guest's document once the server answers. Returns that document's
+ * response once the document has been parsed: the response arrives with its headers, and a guest
+ * can stream the rest of its HTML, an injected client included, later. */
 async function gotoPreview(page: Page, url: string): Promise<PageResponse> {
   const document = page.waitForResponse(response => response.url() === url && response.request().isNavigationRequest() && response.status() < 300, { timeout: 60_000 });
   await page.goto(url);
-  return document;
+  const response = await document;
+  await page.waitForURL(url, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  return response;
+}
+
+/** A server that answers `/app` the way a preview does: first a redirect to a loading document that
+ * replaces itself with `/app`, then `200` at once with the page's head, and the dev marker in a
+ * later chunk. */
+function lateMarkerServer(): ReturnType<typeof Bun.serve> {
+  let visits = 0;
+  const encoder = new TextEncoder();
+  return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    const { pathname } = new URL(request.url);
+    // Like web/src/preview-navigation.ts, the loading document finishes loading first and replaces
+    // itself once the server answers.
+    if (pathname === "/loading") return new Response('<!doctype html><script>addEventListener("load", () => setTimeout(() => location.replace("/app"), 100))</script>', { headers: { "content-type": "text/html" } });
+    if (pathname !== "/app") return new Response("missing", { status: 404 });
+    if (visits++ === 0) return new Response(null, { status: 307, headers: { location: "/loading" } });
+    const body = new ReadableStream<Uint8Array>({ async start(controller) {
+      controller.enqueue(encoder.encode("<!doctype html><html><head><title>late</title></head><body><p>first chunk</p>"));
+      await Bun.sleep(500);
+      controller.enqueue(encoder.encode('<script data-bun-wasm-dev type="module"></script></body></html>'));
+      controller.close();
+    } });
+    return new Response(body, { headers: { "content-type": "text/html" } });
+  } });
 }
 
 /** The counter page is ready once its script has enabled `#increment`. While the loading document
@@ -57,7 +84,7 @@ for (const browserName of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webki
     try {
       const page = await browser.newPage();
       await page.setContent('<h1 id="message">Loading</h1>');
-      const enabled = page.waitForFunction(counterReady, undefined, { timeout: 30_000 });
+      const enabled = page.waitForFunction(counterReady, undefined, { timeout: 20_000 });
       expect(await page.evaluate(counterReady)).toBe(false);
       await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<button id="increment" type="button" disabled>Increment</button>'));
       expect(await page.evaluate(counterReady)).toBe(false);
@@ -67,7 +94,22 @@ for (const browserName of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webki
     } finally {
       await browser.close();
     }
-  });
+  }, 60_000);
+
+  test(`${browserName}: a preview's dev marker streamed after its response headers is counted`, async () => {
+    if (browserName !== "chromium" && browserName !== "webkit") throw new Error(`Unsupported browser ${browserName}`);
+    const server = lateMarkerServer();
+    const browser = await (browserName === "chromium" ? chromium : webkit).launch();
+    try {
+      const page = await browser.newPage();
+      const url = new URL("/app", server.url).href;
+      await gotoPreview(page, url);
+      expect(await page.locator("[data-bun-wasm-dev]").count()).toBe(1);
+    } finally {
+      await browser.close();
+      await server.stop(true);
+    }
+  }, 60_000);
 
   test(`${browserName}: actual Waffle filesystem commit updates the same running HTML document`, async () => {
     await withGuestSite(browserName, "bun-wasm-dev-html-actual", actualWaffleDocument);
