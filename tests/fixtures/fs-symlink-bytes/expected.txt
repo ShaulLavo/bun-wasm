@@ -5,6 +5,8 @@ callback buffer true 6c6f7374ff true
 default string "lost�" 6c6f7374efbfbd
 hex 6c6f7374ff latin1 "lostÿ"
 lstat true 5
+bad encoding ERR_INVALID_ARG_VALUE
+resolves true
 cp verbatim 6c6f7374efbfbd
 cp resolved "from/lost�"
 removed false

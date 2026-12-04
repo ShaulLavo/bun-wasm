@@ -506,15 +506,24 @@ impl Roots {
         if path.starts_with(b"/") {
             return Err(PERM);
         }
-        if !matches!(self.kind(&normalize(start)), Kind::Directory) {
-            return Err(NOTDIR);
-        }
         let live = vec![true; self.mounts.len()];
         let walk = ByteWalk {
             follow: true,
             directories: true,
         };
-        let resolved = self.resolve_bytes_in(start, path, walk, &live, virtual_root)?;
+        // A descriptor opened through a link records the path it was opened by; the directory it
+        // holds is that path resolved, which must be a directory (`start/.`).
+        let opened = [start.as_bytes(), b"/."].concat();
+        let mut real = self
+            .resolve_bytes_in("/", &opened, walk, &live, virtual_root)?
+            .guest;
+        // The canonical directory has no link left to follow, so the relative path walks from it
+        // as from the descriptor itself.
+        if real != b"/" {
+            real.push(b'/');
+        }
+        real.extend_from_slice(path);
+        let resolved = self.resolve_bytes_in("/", &real, walk, &live, virtual_root)?;
         Ok(resolved.guest)
     }
 }
@@ -2277,6 +2286,11 @@ mod tests {
             ("/", "home/user/self", Err(LOOP)),
             ("/", "/real", Err(PERM)),
             ("/real/dir/file.txt", "x", Err(NOTDIR)),
+            // A descriptor opened through a link holds the directory the link names.
+            ("/home/user/abs", ".", Ok("/real/dir")),
+            ("/home/user/abs", "file.txt", Ok("/real/dir/file.txt")),
+            ("/home/user/node_modules/pkg", "..", Ok("/real")),
+            ("/home/user/dangling", ".", Err(NOENT)),
         ];
         for (start, path, expected) in cases {
             let expected = expected.map(str::to_owned);

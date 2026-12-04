@@ -363,3 +363,46 @@ fn adopted_regular_file_matches_path_filestat_dev_ino_and_allows_readonly_futime
         assert_eq!(f.call(PREVIEW1, "fd_close", ro_fd), 0);
     }
 }
+
+/// `runtime_fs.path_realpath` from descriptor `fd`: the canonical guest path, or the errno.
+fn realpath(f: &mut Fixture, fd: i32, path: &str) -> Result<String, i32> {
+    let (path, length) = put(f, 1024, path);
+    match f.call(
+        "runtime_fs",
+        "path_realpath",
+        (fd, path, length, 2048, 256, 128),
+    ) {
+        0 => Ok(String::from_utf8(f.bytes(2048, f.word(128) as usize)).unwrap()),
+        errno => Err(errno),
+    }
+}
+
+#[test]
+fn realpath_from_a_directory_opened_through_a_link_answers_from_its_target() {
+    let (_scratch, root) = scratch("realpath-alias");
+    fs::create_dir(root.join("tmp/d/sub")).unwrap();
+    // Relative, so the host's own realpath resolves it the same way.
+    std::os::unix::fs::symlink("tmp/d", root.join("alias")).unwrap();
+    // What Linux answers for the same directories, as guest paths.
+    let linux = |path: &str| {
+        let real = fs::canonicalize(root.join(path)).unwrap();
+        let below = real.strip_prefix(fs::canonicalize(&root).unwrap()).unwrap();
+        format!("/{}", below.to_str().unwrap())
+    };
+    for mut f in fixtures(&root) {
+        let alias = open(&mut f, 3, true, "alias", 2).unwrap();
+        let sub = open(&mut f, 3, true, "alias/sub", 2).unwrap();
+        let cases = [
+            (alias, ".", linux("alias")),
+            (alias, "a.txt", linux("alias/a.txt")),
+            (alias, "sub", linux("alias/sub")),
+            (sub, ".", linux("alias/sub")),
+            (sub, "..", linux("alias/sub/..")),
+            (sub, "../a.txt", linux("alias/sub/../a.txt")),
+        ];
+        for (fd, path, expected) in cases {
+            assert_eq!(realpath(&mut f, fd, path), Ok(expected), "{fd} {path}");
+        }
+        assert_eq!(realpath(&mut f, alias, "missing"), Err(NOENT));
+    }
+}

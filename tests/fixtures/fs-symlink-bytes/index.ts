@@ -3,8 +3,9 @@ import { join, relative } from "node:path";
 
 // A link target is bytes, as the kernel stores it, and need not be UTF-8. A Buffer readlink
 // returns those bytes unchanged; a string readlink decodes them, UTF-8 by default, as Node does.
+// `seed` makes link-bytes/from/lost\xff on the host: the target exists, but its name is no
+// string a guest could pass.
 const base = join(process.cwd(), "link-bytes");
-fs.rmSync(base, { recursive: true, force: true });
 fs.mkdirSync(join(base, "from"), { recursive: true });
 const target = Buffer.concat([Buffer.from("lost"), Buffer.of(0xff)]);
 const link = join(base, "from/link");
@@ -23,11 +24,13 @@ const text = fs.readlinkSync(link);
 console.log("default", typeof text, JSON.stringify(text), Buffer.from(text).toString("hex"));
 console.log("hex", fs.readlinkSync(link, "hex"), "latin1", JSON.stringify(fs.readlinkSync(link, { encoding: "latin1" })));
 console.log("lstat", fs.lstatSync(link).isSymbolicLink(), fs.lstatSync(link).size);
+// The encoding is checked before the lookup, so a bad one fails even for a missing link.
+try { fs.readlinkSync(join(base, "missing"), "bogus" as BufferEncoding); } catch (error) { console.log("bad encoding", (error as NodeJS.ErrnoException).code); }
 
 // cp reads the target as a string, as Bun and Node do, so a byte that is not UTF-8 becomes
 // U+FFFD in the copy. A relative target resolves against the link's directory unless verbatim.
-// The target exists here: Node's cp fails on a dangling link, where Bun's copies it.
-fs.writeFileSync(Buffer.concat([Buffer.from(join(base, "from/")), target]), "x");
+// The target exists, as Node's cp fails on a dangling link where Bun's copies it.
+console.log("resolves", fs.statSync(link).isFile());
 fs.cpSync(link, join(base, "verbatim"), { verbatimSymlinks: true });
 console.log("cp verbatim", fs.readlinkSync(join(base, "verbatim"), "hex"));
 fs.cpSync(link, join(base, "resolved"));

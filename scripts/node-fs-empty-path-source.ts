@@ -25,7 +25,7 @@ async function checkSource(): Promise<void> {
     mkdir: (file: string, recursive: boolean) => fs.mkdirSync(file, { recursive }),
     rm: (file: string, recursive: boolean, force: boolean) => fs.rmSync(file, { recursive, force }),
     rmdir: (file: string) => fs.rmdirSync(file),
-    realpath: fs.realpathSync,
+    realpath: (file: string) => fs.realpathSync.native(file, { encoding: "buffer" }),
     randomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
   };
   const factory = runInNewContext(source, { Uint8Array, ArrayBuffer, URL, Date, FinalizationRegistry });

@@ -115,8 +115,8 @@ export interface NodeFileToken {
   writable: boolean;
   resizable?: boolean;
   append: boolean;
-  /** The host path's bytes. */
-  host?: Buffer;
+  /** The host path's bytes; a plain Uint8Array once the token crosses a worker. */
+  host?: Uint8Array;
   dev?: bigint;
   ino?: bigint;
 }
@@ -299,9 +299,10 @@ function closeQuietly(fd: number): void {
   try { closeSync(fd); } catch {}
 }
 
-function openVerifiedPath(path: string | Buffer, openFlags: number, dev: bigint, ino: bigint): number | { errno: number } {
+function openVerifiedPath(path: string | Uint8Array, openFlags: number, dev: bigint, ino: bigint): number | { errno: number } {
   let reopened: number;
-  try { reopened = openSync(path, openFlags | (constants.O_NOFOLLOW ?? 0)); }
+  const target = typeof path === "string" ? path : Buffer.from(path.buffer, path.byteOffset, path.byteLength);
+  try { reopened = openSync(target, openFlags | (constants.O_NOFOLLOW ?? 0)); }
   catch (error) { return { errno: nodeFsErrno(error) }; }
   try {
     const stat = fstatSync(reopened, { bigint: true });
@@ -332,7 +333,7 @@ function reopenFallbackPath(token: NodeFileToken, openFlags: number): number | {
     staleResult = direct;
   }
   const livePath = darwinLiveFdPath(token.osFd);
-  if (livePath === undefined || token.host?.equals(Buffer.from(livePath))) return staleResult;
+  if (livePath === undefined || (token.host !== undefined && Buffer.compare(token.host, Buffer.from(livePath)) === 0)) return staleResult;
   return openVerifiedPath(livePath, openFlags, live.dev, live.ino);
 }
 
@@ -654,7 +655,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
   const descriptors = new DescriptorTable();
   const createTrackedNativeFile = (
     osFd: number,
-    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: Buffer; dev?: bigint; ino?: bigint },
+    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: Uint8Array; dev?: bigint; ino?: bigint },
   ): OpenDescription => {
     const slot = claimPendingFdSlot(pendingFds, osFd);
     const state = new SharedArrayBuffer(32);
@@ -1414,7 +1415,7 @@ function reopenNativeFileDescriptor(
   base: bigint,
   createTrackedNativeFile: (
     osFd: number,
-    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: Buffer; dev?: bigint; ino?: bigint },
+    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: Uint8Array; dev?: bigint; ino?: bigint },
   ) => OpenDescription,
 ): { fd: number } | { errno: number } {
   if ((oflags & O_DIRECTORY) !== 0) return { errno: 54 };
@@ -1447,7 +1448,7 @@ function reopenAliasImport(
   descriptors: DescriptorTable,
   createTrackedNativeFile: (
     osFd: number,
-    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: Buffer; dev?: bigint; ino?: bigint },
+    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: Uint8Array; dev?: bigint; ino?: bigint },
   ) => OpenDescription,
 ) {
   const EACCES = 2, EBADF = 8, EFAULT = 21, EINVAL = 28, EISDIR = 31, ENOTDIR = 54, ENOTCAPABLE = 76;
