@@ -1295,6 +1295,15 @@ jobs:
         with:
           name: browser-program
           path: dist/browser-program
+      - name: Verify the browser program and install the transfer fixture
+        if: matrix.batch == 'storage'
+        timeout-minutes: 1
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          source ../env.sh
+          bun ../scripts/ci-browser-program.ts verify ../dist/browser-program
+          bun "$GITHUB_WORKSPACE/scripts/ci-install.ts" --cwd ../tests/fixtures/worker-wasm --frozen-lockfile --ignore-scripts
       - name: Real Bun source cache and worker transfer checks
         if: matrix.batch == 'storage'
         env:
@@ -1306,8 +1315,6 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: |
           source ../env.sh
-          bun ../scripts/ci-browser-program.ts verify ../dist/browser-program
-          bun "$GITHUB_WORKSPACE/scripts/ci-install.ts" --cwd ../tests/fixtures/worker-wasm --frozen-lockfile --ignore-scripts
           browsers=(${{ matrix.browser == 'chromium' && 'chromium firefox' || matrix.browser }})
           for b in "${browsers[@]}"; do
             bun ../scripts/run-with-timeout.mts 300 bun tests/bun-runtime-proc-browser.ts "$b"

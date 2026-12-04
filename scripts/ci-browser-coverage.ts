@@ -51,10 +51,11 @@ const MIN_BATCH_SECONDS = 120;
 const JOB_OVERHEAD_SECONDS = 900;
 /**
  * Storage-only steps after the batches, at their own limits (ci.yml): two artifact downloads of
- * five minutes each, then the source-cache and transfer checks (300 s and 120 s per browser),
- * which the Chromium job runs for Chromium and Firefox, and a minute to verify and install.
+ * five minutes each, a one-minute step that verifies the browser program and installs the transfer
+ * fixture, then the source-cache and transfer checks (300 s and 120 s per browser), which the
+ * Chromium job runs for Chromium and Firefox.
  */
-const STORAGE_STEPS_SECONDS = 2 * 300 + 2 * (300 + 120) + 60;
+const STORAGE_STEPS_SECONDS = 2 * 300 + 60 + 2 * (300 + 120);
 /** GitHub's longest job timeout. */
 const MAX_JOB_MINUTES = 360;
 

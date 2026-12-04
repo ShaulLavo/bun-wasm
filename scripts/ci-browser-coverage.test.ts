@@ -107,7 +107,7 @@ function storageStepLimits(): number {
   const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   const job = workflow.split("\n  browser-guest:\n")[1]!.split("\n  shared-consumers:\n")[0]!;
   const steps = job.split("\n      - ").filter(step => step.includes("if: matrix.batch == 'storage'"));
-  expect(steps).toHaveLength(3);
+  expect(steps).toHaveLength(4);
   return steps.reduce((sum, step) => {
     const minutes = step.match(/timeout-minutes: (\d+)/);
     if (minutes) return sum + Number(minutes[1]) * 60;
