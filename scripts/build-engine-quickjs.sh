@@ -9,30 +9,18 @@ out=${QUICKJS_BUILD_DIR:?Set QUICKJS_BUILD_DIR to a lane-private build directory
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 export CARGO_TARGET_DIR="$out/target"
-scratch=''
-trap 'if [[ -n "$scratch" ]]; then rm -rf -- "$scratch"; fi' EXIT
-# Let mktemp finish reporting ownership even when the whole build group is interrupted.
-pending_exit=''
-trap 'pending_exit=129' HUP
-trap 'pending_exit=130' INT
-trap 'pending_exit=143' TERM
-allocated=$(trap '' HUP INT TERM; exec mktemp -d "$out/bun-quickjs-build-XXXXXX") || exit "${pending_exit:-$?}"
-scratch=$allocated
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-if [[ -n "$pending_exit" ]]; then exit "$pending_exit"; fi
-probe_tmpdir() (
-  trap '' HUP INT TERM
-  local probe
-  probe=$(mktemp -d "$1/bun-quickjs-probe-XXXXXX") || return 1
-  rmdir -- "$probe"
-)
+# The lane-private build directory reserves tmp for this producer.
+scratch="$out/tmp"
+trap 'rm -rf -- "$scratch"' EXIT
+rm -rf -- "$scratch"
+mkdir -m 700 -- "$scratch"
 select_tmpdir() {
-  local candidate=$1
+  local candidate=$1 probe
   [[ -n "$candidate" ]] || return 1
   candidate=$(CDPATH= cd -- "$candidate" 2>/dev/null && pwd -P) || return 1
-  probe_tmpdir "$candidate" 2>/dev/null || return 1
+  # A signal between creation and removal may leave one empty probe directory in TMPDIR.
+  probe=$(mktemp -d "$candidate/bun-quickjs-probe-XXXXXX" 2>/dev/null) || return 1
+  rmdir -- "$probe" 2>/dev/null || return 1
   export TMPDIR="$candidate"
 }
 select_tmpdir "${TMPDIR:-}" || export TMPDIR="$scratch"

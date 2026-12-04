@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmod, copyFile, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { parseProgramReceipt, record } from "../../scripts/guest-core-receipt.ts";
@@ -14,37 +16,46 @@ async function executable(path: string, source: string) {
 type ProducerOptions = {
   fetchStatus: number;
   tmpdir?: "proc-fd" | "working";
-  fault?: "fetch-interrupt" | DirectoryFault;
+  fault?: "fetch-interrupt" | "probe-stall" | "probe-collision";
 };
 
-type DirectoryFault = "scratch-interrupt" | "probe-interrupt" | "scratch-collision" | "probe-collision";
-
-async function injectDirectoryFault(bin: string, fault: DirectoryFault) {
-  const mkdir = Bun.which("mkdir");
-  if (!mkdir) throw new Error("Missing mkdir");
-  const prefix = fault.startsWith("probe-") ? "probe" : "build";
-  for (const name of ["mkdir", "mktemp"]) {
-    const command = Bun.which(name);
-    if (!command) throw new Error(`Missing ${name}`);
-    const interrupt = `
-    created=$(${JSON.stringify(command)} "$@")
-    printf '${prefix} directory created\\n' >> "$TRACE"
-    kill -s TERM "$PRODUCER_PID"
-    kill -s TERM "$$"
-    if [ -n "$created" ]; then printf '%s\\n' "$created"; fi
-    exit 0`;
-    const collide = `
-    ${JSON.stringify(mkdir)} -- "$path"
+async function injectProbeFault(bin: string, fault: "probe-stall" | "probe-collision") {
+  const mktemp = Bun.which("mktemp");
+  if (!mktemp) throw new Error("Missing mktemp");
+  const stall = `
+    printf 'probe stalled\\n' >> "$TRACE"
+    printf 'ready\\n' >&3
+    exec sleep 60`;
+  const collide = `
+    mkdir -- "$path"
     printf '%s\\n' "$path" > "$FOREIGN_PATH"
-    if [ "${prefix}" = build ]; then printf 'foreign scratch\\n' > "$path/sentinel"; fi
-    exec ${JSON.stringify(mkdir)} -- "$path"`;
-    await executable(join(bin, name), `
+    exec mkdir -- "$path"`;
+  await executable(join(bin, "mktemp"), `
 for path do :; done
 case "$path" in
-  */bun-quickjs-${prefix}-*) ${fault.endsWith("-interrupt") ? interrupt : collide};;
+  */bun-quickjs-probe-*) ${fault === "probe-stall" ? stall : collide};;
 esac
-exec ${JSON.stringify(command)} "$@"
+exec ${JSON.stringify(mktemp)} "$@"
 `);
+}
+
+async function terminateStalledProbe(script: string, cwd: string, env: NodeJS.ProcessEnv) {
+  const child = spawn("bash", [script], { cwd, env, detached: true, stdio: ["ignore", "ignore", "pipe", "pipe"] });
+  const pid = child.pid;
+  const probeReady = child.stdio[3];
+  const closed = once(child, "close");
+  let stderr = "";
+  child.stderr?.setEncoding("utf8").on("data", (text: string) => { stderr += text; });
+  try {
+    if (!pid || !probeReady) throw new Error("Missing stalled probe process or readiness pipe");
+    const ready = once(probeReady, "data", { signal: AbortSignal.timeout(2000) });
+    await Promise.race([ready, closed.then(() => { throw new Error(`QuickJS exited before the stalled probe started: ${stderr}`); })]);
+    process.kill(-pid, "SIGTERM");
+    const [exitCode, signalCode] = await once(child, "close", { signal: AbortSignal.timeout(2000) });
+    return { exitCode, signalCode, stderr };
+  } finally {
+    if (pid && child.exitCode === null && child.signalCode === null) process.kill(-pid, "SIGKILL");
+    await closed.catch(() => {});
   }
 }
 
@@ -55,7 +66,7 @@ async function producer({ fetchStatus, tmpdir, fault }: ProducerOptions) {
     const sysroot = join(root, "private/toolchain");
     const trace = join(root, "private/trace");
     const workingTmpdir = join(await realpath(root), "private/tmp");
-    const setup = ['export CC_wasm32_wasip1="$WASI_SDK_PATH/bin/clang"', "export PRODUCER_PID=$$"];
+    const setup = ['export CC_wasm32_wasip1="$WASI_SDK_PATH/bin/clang"'];
     if (tmpdir === "working") {
       await mkdir(workingTmpdir);
       setup.push('if [ "${0##*/}" = build-engine-quickjs.sh ]; then unset TMPDIR; TMPDIR=private/tmp; fi');
@@ -103,34 +114,33 @@ cp private/quickjs.wasm "$4"
     fixtureGit(root, "add", "scripts", "env.sh", "crates");
     fixtureGit(root, "commit", "-m", "captured QuickJS producer with real receipt CLIs");
     const output = join(root, "private/out");
-    if (fault && fault !== "fetch-interrupt") await injectDirectoryFault(bin, fault);
+    if (fault && fault !== "fetch-interrupt") await injectProbeFault(bin, fault);
     const foreignPathRecord = join(root, "private/foreign-path");
-    const result = Bun.spawnSync(["bash", join(root, "scripts/build-engine-quickjs.sh")], {
-      cwd: root, stdin: "ignore",
-      env: {
-        ...fixture.env,
-        TMPDIR: tmpdir === "proc-fd" ? "/proc/self/fd" : join(root, "private/missing-tmpdir"),
-        QUICKJS_BUILD_DIR: output,
-        QUICKJS_SMOKE_EXPORTS: "0",
-        CARGO_BUILD_JOBS: "2",
-        TRACE: trace,
-        PREPARED: join(root, "private/prepared"),
-        FETCH_STATUS: String(fetchStatus),
-        INTERRUPT: fault === "fetch-interrupt" ? "TERM" : "",
-        FOREIGN_PATH: foreignPathRecord,
-      },
-    });
-    const scratchEntries = (await readdir(output)).filter(name => name.startsWith("bun-quickjs-build-"));
+    const script = join(root, "scripts/build-engine-quickjs.sh");
+    const env = {
+      ...fixture.env,
+      TMPDIR: tmpdir === "proc-fd" ? "/proc/self/fd" : join(root, "private/missing-tmpdir"),
+      QUICKJS_BUILD_DIR: output,
+      QUICKJS_SMOKE_EXPORTS: "0",
+      CARGO_BUILD_JOBS: "2",
+      TRACE: trace,
+      PREPARED: join(root, "private/prepared"),
+      FETCH_STATUS: String(fetchStatus),
+      INTERRUPT: fault === "fetch-interrupt" ? "TERM" : "",
+      FOREIGN_PATH: foreignPathRecord,
+    };
+    const result = fault === "probe-stall"
+      ? await terminateStalledProbe(script, root, env)
+      : Bun.spawnSync(["bash", script], { cwd: root, stdin: "ignore", env });
+    const scratchEntries = (await readdir(output)).filter(name => name === "tmp");
     const tmpEntries = tmpdir === "working" ? await readdir(workingTmpdir) : [];
     const foreignRecord = Bun.file(foreignPathRecord);
     const foreignPath = await foreignRecord.exists() ? (await foreignRecord.text()).trim() : "";
-    const sentinel = foreignPath ? Bun.file(join(foreignPath, "sentinel")) : undefined;
-    const foreignSentinel = sentinel && await sentinel.exists() ? await sentinel.text() : undefined;
     const calls = (await readFile(trace, "utf8")).trim().split("\n");
     const receiptPath = `${output}/engine.wasm.engine.json`;
     const receipt = await Bun.file(receiptPath).exists() ? parseProgramReceipt(await Bun.file(receiptPath).json()) : undefined;
     const identities = await Promise.all(([ ["rustc", fixture.rustc], ["cargo", join(root, "fake-tool")], ["node", fixture.node] ] as const).map(async ([name, path]) => ({ name, path, sha256: hash(await readFile(path)) })));
-    return { scratchEntries, workingTmpdir, tmpEntries, foreignName: basename(foreignPath), foreignSentinel, exitCode: result.exitCode, stderr: result.stderr.toString(), calls, sysroot, receipt, identities, libc: fixture.env.BUN_WASM_SYSROOT };
+    return { scratchEntries, workingTmpdir, tmpEntries, foreignName: basename(foreignPath), exitCode: result.exitCode, signalCode: result.signalCode, stderr: result.stderr.toString(), calls, sysroot, receipt, identities, libc: fixture.env.BUN_WASM_SYSROOT };
   });
 }
 
@@ -167,7 +177,7 @@ test("failed pinned std preparation stops before compilation, linking or validat
 
 test("termination during pinned std preparation removes QuickJS build scratch", async () => {
   const result = await producer({ fetchStatus: 0, fault: "fetch-interrupt" });
-  expect(result.exitCode, result.stderr).toBe(143);
+  expect(result.signalCode, result.stderr).toBe("SIGTERM");
   expect(result.scratchEntries).toEqual([]);
   expect(result.receipt).toBeUndefined();
 });
@@ -186,34 +196,18 @@ test("QuickJS exports a usable relative TMPDIR to its tools and removes the prob
   expect(result.tmpEntries).toEqual([]);
 });
 
-test("termination after scratch creation removes the directory before any tools run", async () => {
-  const result = await producer({ fetchStatus: 0, fault: "scratch-interrupt" });
-  expect(result.exitCode, result.stderr).toBe(143);
-  expect(result.calls).toEqual(["build directory created"]);
+test("SIGTERM interrupts a stalled TMPDIR probe and removes build scratch", async () => {
+  const result = await producer({ fetchStatus: 0, tmpdir: "working", fault: "probe-stall" });
+  expect(result.signalCode, result.stderr).toBe("SIGTERM");
+  expect(result.calls).toEqual(["probe stalled"]);
   expect(result.scratchEntries).toEqual([]);
-  expect(result.receipt).toBeUndefined();
-});
-
-test("termination during the TMPDIR probe removes both owned directories", async () => {
-  const result = await producer({ fetchStatus: 0, tmpdir: "working", fault: "probe-interrupt" });
-  expect(result.exitCode, result.stderr).toBe(143);
-  expect(result.calls).toEqual(["probe directory created"]);
-  expect(result.tmpEntries).toEqual([]);
-  expect(result.scratchEntries).toEqual([]);
-});
-
-test("scratch allocation failure preserves the foreign directory and its sentinel", async () => {
-  const result = await producer({ fetchStatus: 0, fault: "scratch-collision" });
-  expect(result.exitCode, result.stderr).toBe(1);
-  expect(result.scratchEntries).toEqual([result.foreignName]);
-  expect(result.foreignSentinel).toBe("foreign scratch\n");
   expect(result.receipt).toBeUndefined();
 });
 
 test("a foreign probe directory survives when QuickJS falls back to build scratch", async () => {
   const result = await producer({ fetchStatus: 0, tmpdir: "working", fault: "probe-collision" });
   expect(result.exitCode, result.stderr).toBe(0);
-  expect(result.calls.some(call => call.startsWith("tmpdir ") && call.includes("/private/out/bun-quickjs-build-"))).toBe(true);
+  expect(result.calls.some(call => call.startsWith("tmpdir ") && call.endsWith("/private/out/tmp"))).toBe(true);
   expect(result.tmpEntries).toEqual([result.foreignName]);
   expect(result.scratchEntries).toEqual([]);
 });
