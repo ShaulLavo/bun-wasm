@@ -1794,14 +1794,13 @@ fn open_read_only(f: &mut Fixture, path: &[u8]) -> i32 {
 /// The names of the complete entries in one `fd_readdir` page of the root preopen, the cookie
 /// that continues after them, and whether the page ended the listing.
 fn readdir_page(f: &mut Fixture, cookie: u64, len: i32) -> (Vec<String>, u64, bool) {
-    let result = f.call(
-        "wasi_snapshot_preview1",
-        "fd_readdir",
-        (3, 8192, len, cookie as i64, 128),
-    );
-    assert_eq!(result, 0, "fd_readdir at cookie {cookie}");
-    let used = f.word(128) as usize;
-    let bytes = f.bytes(8192, used);
+    let bytes = readdir_bytes(f, cookie, len);
+    let (names, next) = whole_dirents(&bytes, cookie);
+    (names, next, bytes.len() < len as usize)
+}
+
+/// The names of the whole dirents in `bytes`, and the cookie after the last of them.
+fn whole_dirents(bytes: &[u8], cookie: u64) -> (Vec<String>, u64) {
     let (mut names, mut next, mut at) = (Vec::new(), cookie, 0);
     // A dirent is d_next (u64), d_ino (u64), d_namlen (u32), d_type (u8) and padding: 24 bytes.
     while at + 24 <= bytes.len() {
@@ -1814,7 +1813,33 @@ fn readdir_page(f: &mut Fixture, cookie: u64, len: i32) -> (Vec<String>, u64, bo
         names.push(String::from_utf8(bytes[at + 24..end].to_vec()).unwrap());
         (next, at) = (d_next, end);
     }
-    (names, next, used < len as usize)
+    (names, next)
+}
+
+/// The bytes one `fd_readdir` call writes for the root preopen.
+fn readdir_bytes(f: &mut Fixture, cookie: u64, len: i32) -> Vec<u8> {
+    let result = f.call(
+        "wasi_snapshot_preview1",
+        "fd_readdir",
+        (3, 8192, len, cookie as i64, 128),
+    );
+    assert_eq!(result, 0, "fd_readdir at cookie {cookie}");
+    let used = f.word(128) as usize;
+    f.bytes(8192, used)
+}
+
+/// Every name the traversal at `cookie` returns from there on, in 160-byte pages.
+fn readdir_rest(f: &mut Fixture, mut cookie: u64) -> Vec<String> {
+    let mut seen = Vec::new();
+    loop {
+        let (page, next, end) = readdir_page(f, cookie, 160);
+        seen.extend(page);
+        if end {
+            return seen;
+        }
+        assert!(next > cookie, "a full page left the cookie at {cookie}");
+        cookie = next;
+    }
 }
 
 fn readdir_scratch(label: &str, names: &[String]) -> (std::path::PathBuf, Scratch) {
@@ -1838,7 +1863,7 @@ fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
     let (root, _scratch) = readdir_scratch("pages", &names);
     let mut f = Fixture::at(&root);
     // Room for five 32-byte entries, so the listing takes several pages.
-    let (mut seen, mut cookie, mut done) = readdir_page(&mut f, 0, 160);
+    let (mut seen, cookie, done) = readdir_page(&mut f, 0, 160);
     let returned = names
         .iter()
         .find(|name| seen.contains(name))
@@ -1851,15 +1876,8 @@ fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
         .clone();
     std::fs::remove_file(root.join(&returned)).unwrap();
     std::fs::remove_file(root.join(&pending)).unwrap();
-    while !done {
-        let (page, next, end) = readdir_page(&mut f, cookie, 160);
-        assert!(
-            end || next > cookie,
-            "a full page left the cookie at {cookie}"
-        );
-        seen.extend(page);
-        (cookie, done) = (next, end);
-    }
+    assert!(!done);
+    seen.extend(readdir_rest(&mut f, cookie));
     for name in names
         .iter()
         .filter(|name| **name != returned && **name != pending)
@@ -1922,8 +1940,26 @@ impl tracing::Subscriber for UnlinkBeforeStat {
 /// An entry unlinked between the listing and its stat is left out, as POSIX readdir allows.
 /// Wasmtime 39 failed the whole call with ENOENT, which `bun install` reported as a bare
 /// `error: ENOENT` while its lockfile temp file came and went (CI run 47211922585).
+/// Runs the stat test alone in a child test process: tracing-core caches a callsite's
+/// interest process-wide, so a test thread running beside it could register the stat's
+/// callsite as disabled before the unlinking subscriber sees it.
 #[test]
 fn fd_readdir_leaves_out_an_entry_unlinked_before_its_stat() {
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::fd_readdir_alone_leaves_out_an_entry_unlinked_before_its_stat");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--ignored", "--test-threads=1"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}\n{stderr}");
+}
+
+#[test]
+#[ignore = "run alone by fd_readdir_leaves_out_an_entry_unlinked_before_its_stat"]
+fn fd_readdir_alone_leaves_out_an_entry_unlinked_before_its_stat() {
     let names = ["entry-000", "entry-001", "victim"].map(String::from);
     let (root, _scratch) = readdir_scratch("stat", &names);
     let mut f = Fixture::at(&root);
@@ -1932,10 +1968,6 @@ fn fd_readdir_leaves_out_an_entry_unlinked_before_its_stat() {
         path: root.join("victim"),
         unlinked: unlinked.clone(),
     };
-    // With one registered dispatcher, tracing-core computes a callsite's interest from the
-    // default of whichever thread registers it, so another test thread could cache the stat's
-    // callsite as disabled. With two, it asks every registered subscriber.
-    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let (mut listed, _, done) =
         tracing::subscriber::with_default(subscriber, || readdir_page(&mut f, 0, 4096));
     let unlinked = unlinked.load(std::sync::atomic::Ordering::Relaxed);
@@ -1943,6 +1975,44 @@ fn fd_readdir_leaves_out_an_entry_unlinked_before_its_stat() {
     assert!(done);
     listed.sort();
     assert_eq!(listed, [".", "..", "entry-000", "entry-001"]);
+}
+
+#[cfg(target_os = "linux")]
+/// A page that cuts an entry short returns its `d_next`, and resuming there skips that entry
+/// in the same traversal; resuming at the last whole entry still returns it. Before, any cookie
+/// but the last whole entry's listed the directory again, so after an unlink the fresh listing
+/// skipped one more entry.
+#[test]
+fn fd_readdir_resumes_past_an_entry_it_cut_short() {
+    let names: Vec<String> = (0..8).map(|index| format!("entry-{index}")).collect();
+    let (root, _scratch) = readdir_scratch("cut", &names);
+    let mut f = Fixture::at(&root);
+    let order = readdir_rest(&mut f, 0).split_off(2);
+    // ".", "..", the first entry whole, then the second's header and one byte of its name.
+    let len = 25 + 26 + 24 + order[0].len() + 25;
+    let whole = [".", "..", order[0].as_str()];
+
+    let bytes = readdir_bytes(&mut f, 0, len as i32);
+    assert_eq!(bytes.len(), len);
+    assert_eq!(whole_dirents(&bytes, 0).0, whole);
+    let skip = u64::from_le_bytes(bytes[len - 25..len - 17].try_into().unwrap());
+    std::fs::remove_file(root.join(&order[0])).unwrap();
+    assert_eq!(
+        readdir_rest(&mut f, skip),
+        order[2..],
+        "after skipping {}",
+        order[1]
+    );
+
+    let (listed, cookie, done) = readdir_page(&mut f, 0, len as i32);
+    assert!(!done);
+    assert_eq!(listed, [".", "..", order[1].as_str()]);
+    assert_eq!(
+        readdir_rest(&mut f, cookie),
+        order[2..],
+        "retrying {}",
+        order[2]
+    );
 }
 
 /// Host descriptors open on `root`: the preopen, plus a directory stream while one is held.
@@ -1957,6 +2027,7 @@ fn host_descriptors_on(root: &std::path::Path) -> usize {
 /// A traversal holds one host directory stream between pages and lets it go at the end, so
 /// a handle keeps no listing once it has been read to the end.
 #[test]
+#[cfg(target_os = "linux")]
 fn fd_readdir_lets_the_host_stream_go_at_the_end() {
     // More than one 64-entry host batch, so pages also come from the open host stream.
     let names: Vec<String> = (0..100).map(|index| format!("entry-{index:03}")).collect();
@@ -1964,15 +2035,13 @@ fn fd_readdir_lets_the_host_stream_go_at_the_end() {
     let root = root.canonicalize().unwrap();
     let mut f = Fixture::at(&root);
     let idle = host_descriptors_on(&root);
-    let (_, mut cookie, mut done) = readdir_page(&mut f, 0, 160);
+    let (_, cookie, done) = readdir_page(&mut f, 0, 160);
     assert!(!done);
     assert!(
         host_descriptors_on(&root) > idle,
         "no host stream held between pages"
     );
-    while !done {
-        (_, cookie, done) = readdir_page(&mut f, cookie, 160);
-    }
+    readdir_rest(&mut f, cookie);
     assert_eq!(host_descriptors_on(&root), idle);
 }
 

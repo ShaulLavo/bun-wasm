@@ -261,6 +261,26 @@ struct DirStream {
     host: Option<cap_std::fs::ReadDir>,
 }
 
+impl DirStream {
+    /// Whether `cookie` continues this traversal: its next entry, or past the pending entry
+    /// the last call cut short, whose `d_next` that call returned.
+    fn continues(&self, cookie: u64) -> bool {
+        cookie == self.next
+            || self
+                .pending
+                .front()
+                .is_some_and(|(entry, _)| u64::from_le(entry.d_next) == cookie)
+    }
+
+    /// Moves to `cookie`, which `continues` accepted.
+    fn resume(&mut self, cookie: u64) {
+        if cookie != self.next {
+            self.pending.pop_front();
+            self.next = cookie;
+        }
+    }
+}
+
 /// bun-wasm: host entries read per blocking call, which bounds `DirStream::pending`.
 const DIR_STREAM_BATCH: usize = 64;
 
@@ -694,16 +714,17 @@ impl WasiP1Ctx {
         else {
             return Err(types::Errno::Badf.into());
         };
-        let saved = stream.take().filter(|stream| stream.next == cookie);
+        let saved = stream.take().filter(|stream| stream.continues(cookie));
         let dir = dir.borrowed();
         drop(t);
-        if let Some(stream) = saved {
+        if let Some(mut stream) = saved {
+            stream.resume(cookie);
             return Ok((dir, stream));
         }
         let mut stream = self.open_dir_stream(dir.borrowed()).await?;
         while stream.next < cookie && self.peek_entry(dir.borrowed(), &mut stream).await? {
             let (entry, _) = stream.pending.pop_front().expect("peeked entry");
-            stream.next = entry.d_next;
+            stream.next = u64::from_le(entry.d_next);
         }
         Ok((dir, stream))
     }
@@ -2117,6 +2138,10 @@ impl wasi_snapshot_preview1::WasiSnapshotPreview1 for WasiP1Ctx {
         buf_len: types::Size,
         cookie: types::Dircookie,
     ) -> Result<types::Size, types::Error> {
+        if buf_len == 0 {
+            self.get_dir_fd(fd)?;
+            return Ok(0);
+        }
         let (dir, mut stream) = self.dir_stream(fd, cookie).await?;
 
         // assume that `types::Dirent` size always fits in `u32`
@@ -2145,8 +2170,8 @@ impl wasi_snapshot_preview1::WasiSnapshotPreview1 for WasiP1Ctx {
             let path_len = usize::try_from(cap).map_or(path.len(), |cap| path.len().min(cap));
             cap = cap.checked_sub(path_len as _).unwrap();
             buf = write_bytes(memory, buf, &path[..path_len])?;
-            // bun-wasm: an entry cut short stays pending; the guest asks for it again with
-            // the cookie of the last whole entry, which is `stream.next`.
+            // bun-wasm: an entry cut short stays pending. The guest asks for it again with the
+            // cookie of the last whole entry, `stream.next`, or skips it with its `d_next`.
             if entry_len < DIRENT_SIZE || path_len < path.len() {
                 break;
             }

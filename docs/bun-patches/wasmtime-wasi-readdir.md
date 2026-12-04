@@ -19,14 +19,18 @@ Each directory descriptor now keeps the traversal in progress: an open host
 directory stream, at most one batch of 64 entries read from it but not yet
 returned, and the cookie of the next entry. A call with that cookie continues the
 stream, so reading a directory page by page never loses or repeats an entry that
-stays in it; the kernel's directory position copes with concurrent unlinks. Any
-other cookie, including 0, opens a new stream and skips forward to it, which is
-upstream's behavior on every call, so `seekdir` back to an earlier cookie, or a
-second traversal on the same descriptor, behaves as upstream does. The stream is
-dropped when it reaches the end or the descriptor closes, so a descriptor holds
-no listing after a full read. An entry whose inode stat, or cap-std's fallback
-stat for its type, reports not found is left out. Other errors still fail the
-call.
+stays in it; the kernel's directory position copes with concurrent unlinks. A page
+that cuts an entry short leaves it pending, and the guest may either ask for it
+again with the cookie of the last whole entry or skip it with the `d_next` the page
+returned for it; both continue the stream. Any other cookie opens a new stream and
+skips forward to it, which is upstream's behavior on every call, so `seekdir` back
+to an earlier cookie, or a second traversal on the same descriptor, behaves as
+upstream does. Cookie 0 rewinds the same way, except that it continues a saved
+stream that has not returned an entry yet. The stream is dropped when it reaches
+the end or the descriptor closes, so a descriptor holds no listing after a full
+read, and a zero-length read opens none. An entry whose inode stat, or cap-std's
+fallback stat for its type, reports not found is left out. Other errors still
+fail the call.
 
 Wasmtime 51 and upstream `main` take Unix entry types from the directory entries
 already, but still fail the call when the inode stat reports not found and still
@@ -34,10 +38,13 @@ list the directory again for every page, so updating Wasmtime does not remove
 the patch.
 
 `crates/bunwasm-host/src/slots/tests.rs` reads a directory in small pages while
-it unlinks an entry already returned and one not yet returned, unlinks an entry
-between the listing and its inode stat through a `tracing` subscriber scoped to
-that call (the patch traces each stat), and checks that the host stream is
-closed once a listing larger than one batch has been read.
+it unlinks an entry already returned and one not yet returned; skips an entry a
+page cut short after unlinking one already returned, and retries one from the last
+whole entry; unlinks an entry between the listing and its inode stat through a
+`tracing` subscriber scoped to that call (the patch traces each stat), run alone in
+a child test process because tracing caches callsite interest process-wide; and,
+on Linux, checks that the host stream is closed once a listing larger than one
+batch has been read.
 
 ## Classification
 
