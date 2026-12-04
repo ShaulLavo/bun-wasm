@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chromium, firefox, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, firefox, type Browser, type BrowserContext, type Page, type Response as PageResponse } from "playwright";
 import { counterHtml, developmentPageServer } from "../web/tests/fixtures/dev-html-browser";
 
 type PageServer = Awaited<ReturnType<typeof developmentPageServer>>;
@@ -527,25 +527,27 @@ async function actualListening(page: Page, enabled: boolean): Promise<void> {
   }, enabled, { timeout: 15_000 });
 }
 
-const integratedSite = process.env.BUN_WASM_DEV_HTML_SITE;
-test.skipIf(!integratedSite)("actual Waffle filesystem commit updates the same running HTML document", async () => {
-  if (!integratedSite) throw new Error("Provide the matching current-source development site");
-  const { verifySite } = await import("./browser-guest-site");
-  const { ready, session, terminalText, writeFile } = await import("../web/tests/playground.mjs");
+/** A preview navigation lands on the loading document first (web/src/preview-navigation.ts), which
+ * replaces itself with the guest's document once the server answers. Returns that document's response. */
+async function gotoPreview(page: Page, url: string): Promise<PageResponse> {
+  const document = page.waitForResponse(response => response.url() === url && response.request().isNavigationRequest() && response.status() < 300, { timeout: 60_000 });
+  await page.goto(url);
+  return document;
+}
+
+test("actual Waffle filesystem commit updates the same running HTML document", async () => {
+  const { withGuestSite } = await import("./browser-guest-page");
+  await withGuestSite("chromium", "bun-wasm-dev-html-actual", actualWaffleDocument);
+}, 300_000);
+
+async function actualWaffleDocument(browser: Browser, url: string): Promise<void> {
+  const { ready, terminalText, writeFile } = await import("../web/tests/playground.mjs");
   const { stopForeground } = await import("../web/tests/foreground");
-  const { resolve, join } = await import("node:path");
-  const directory = resolve(integratedSite);
-  const before = verifySite(directory);
-  const previousRoot = process.env.ROOT;
-  const task = session("bun-wasm-dev-html-actual-");
   let context: BrowserContext | undefined;
   let app: Page | undefined;
   let preview: Page | undefined;
   const evidence: unknown[] = [];
   try {
-    process.env.ROOT = join(directory, "site");
-    const url = await task.serve();
-    const browser = await task.launch(chromium);
     context = await browser.newContext();
     app = await context.newPage();
     await app.goto(`${url}?engine=browser&prompt=off`);
@@ -600,8 +602,7 @@ const server = Bun.serve({hostname:"127.0.0.1",port:5173,fetch(request) {
         return response;
       }, fetch);
     });
-    const initial = await preview.goto(previewUrl);
-    if (!initial) throw new Error("Missing initial preview response");
+    const initial = await gotoPreview(preview, previewUrl);
     const initialHeaders = await initial.allHeaders();
     const pid = initialHeaders["x-dev-pid"];
     expect(pid).toBeTruthy();
@@ -658,8 +659,7 @@ const server = Bun.serve({hostname:"127.0.0.1",port:5173,fetch(request) {
       await writeFile(app, "/home/user/server.ts", mode.entry);
       await submitActual(app, mode.command);
       await actualListening(app, true);
-      const response = await preview.goto(previewUrl);
-      if (!response) throw new Error("Missing disabled-mode response");
+      const response = await gotoPreview(preview, previewUrl);
       const headers = await response.allHeaders();
       expect(headers["x-bun-wasm-dev-stamp"]).toBeUndefined();
       expect(await preview.locator("[data-bun-wasm-dev]").count()).toBe(0);
@@ -673,18 +673,14 @@ const server = Bun.serve({hostname:"127.0.0.1",port:5173,fetch(request) {
       expect(privateRoute.body).not.toContain("data-bun-wasm-dev");
       evidence.push({ mode: mode.name, headers, privateRouteType: privateRoute.type });
     }
-    expect(verifySite(directory)).toEqual(before);
   } finally {
     if (process.env.DEV_HTML_EVIDENCE_DIR) await Bun.write(`${process.env.DEV_HTML_EVIDENCE_DIR}/actual-waffle.json`, JSON.stringify(evidence, null, 2));
     if (app) await stopForeground(app).catch(() => {});
     await preview?.close();
     await app?.close();
     await context?.close();
-    await task.cleanup();
-    if (previousRoot === undefined) delete process.env.ROOT;
-    else process.env.ROOT = previousRoot;
   }
-}, 300_000);
+}
 
 for (const lateNotice of [false, true]) {
   test(`development HTML blocks in-flight completion while disconnect is pending, late notice ${lateNotice}`, async () => {
