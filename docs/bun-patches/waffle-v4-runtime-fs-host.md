@@ -18,7 +18,7 @@ Class **Host feature**, **original adapter** in `crates/bunwasm-host/src/process
 
 ## Native Wasmtime adapter (original)
 
-- `bash-web@0.0.115` (`shell-engine.wasm`) targets Waffle host interface 4 and imports `runtime_fs.path_open_cooperative`, `runtime_fs.fd_reopen_alias`, and `runtime_fs.path_permissions_get` with bit 0 (`LOOKUPFLAGS_SYMLINK_FOLLOW`).
+- `bash-web@0.0.117` (`shell-engine.wasm`) targets Waffle host interface 4 and imports `runtime_fs.path_open_cooperative`, `runtime_fs.fd_reopen_alias`, and `runtime_fs.path_permissions_get` with bit 0 (`LOOKUPFLAGS_SYMLINK_FOLLOW`).
 - `bunwasm-host` implements these imports directly in Rust over Wasmtime's `WasiP1Ctx`, POSIX `openat`, and `process::descriptors::Endpoint` without copying TypeScript source:
   - Snapshots raw POSIX pathname bytes (including non-UTF-8 byte pathnames) and writes internal Wasmtime descriptor outputs in private scratch memory so shared-memory guest threads cannot race lookup classification or forge internal fds.
   - Performs a scoped component walk respecting live preopens, ancestor search permissions, physical non-directory rejections (`ENOTDIR`), and reserved parent identity (`dev`, `dev/fd`, `proc/self/fd`).

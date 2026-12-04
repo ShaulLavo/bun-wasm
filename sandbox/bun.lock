@@ -16,7 +16,7 @@
         "@waffle-os/runtime": "0.0.173",
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/xterm": "^6.0.0",
-        "bash-web": "https://registry.npmjs.org/bash-web/-/bash-web-0.0.115.tgz",
+        "bash-web": "https://registry.npmjs.org/bash-web/-/bash-web-0.0.117.tgz",
         "codemirror": "^6.0.2",
         "waffle": "npm:@waffle-os/runtime@0.0.173",
       },
@@ -144,7 +144,7 @@
 
     "base64-js": ["base64-js@1.5.1", "", {}, "sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA=="],
 
-    "bash-web": ["bash-web@https://registry.npmjs.org/bash-web/-/bash-web-0.0.115.tgz", { "dependencies": { "@waffle-os/base": "0.0.25", "@waffle-os/git": "0.0.25", "@waffle-os/python": "0.0.25", "@waffle-os/ripgrep": "0.0.25" }, "peerDependencies": { "@waffle-os/runtime": "*" }, "hasInstallScript": true }, "sha512-Pi47dqAF7DcIt8+G6yRa5AOP/g+QdV4Dwt6igarUUbokkQyBrNCRPj+B3x/6PMkwNa/RN7VcDOw0ma1HTU2Zpw=="],
+    "bash-web": ["bash-web@https://registry.npmjs.org/bash-web/-/bash-web-0.0.117.tgz", { "dependencies": { "@waffle-os/base": "0.0.25", "@waffle-os/git": "0.0.25", "@waffle-os/python": "0.0.25", "@waffle-os/ripgrep": "0.0.25" }, "peerDependencies": { "@waffle-os/runtime": "*" }, "hasInstallScript": true }, "sha512-0dYvjoTz8CtLRM6pChZaWVMmxd+WthYU6pK2zk/XEtl2LgzwgfycRGtPXk8x2kPl69OyBQNMvDcN67Tm0BgKRw=="],
 
     "buffer": ["buffer@6.0.3", "", { "dependencies": { "base64-js": "^1.3.1", "ieee754": "^1.2.1" } }, "sha512-FTiCpNxtwiZZHEZbcbTIcZjERVICn9yq/pDFkTl95/AxzD1naBctN7YO68riM/gLSDY7sdrMby8hofADYuuqOA=="],
 
