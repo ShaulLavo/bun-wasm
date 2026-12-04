@@ -20,7 +20,7 @@ import { createPreviewIdentity, readPreviewIdentity } from "../../web/src/previe
 import type { Run, RunHooks, RunOptions, RunResult } from "../../web/src/runner";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy, type PageMode } from "../../web/src/page-mode";
 import { raceAbort, trackUnsettledPromise, withDeadline } from "../../web/src/settle";
-import { startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
+import { START_FRESH_PENDING, startFresh, unreadableWorkspace } from "../../web/src/start-fresh";
 import { browserCatalog } from "../../web/src/workspace-catalog";
 import { errorText, measureStartup } from "../../web/src/startup";
 import { entryAssetUrl } from "../../web/src/entry-assets";
@@ -884,7 +884,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
 
   private retryStorageFailure(): void {
     if (this.startup || this.reopening) return;
-    if (this.unreadable) { location.reload(); return; }
+    // Start fresh disposed the page's runtime: only a new page opens a workspace again.
+    if (this.unreadable || this.disposed) { location.reload(); return; }
     if (!this.started && this.workspace?.fs.state.status === "failed") {
       if (this.canReloadStartup()) location.reload();
       return;
@@ -922,6 +923,11 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
     const problem = await startFresh(() => this.teardown(), this.workspaceId);
     if (problem === undefined) return;
     this.storageError = problem;
+    // The removal finishes once other tabs let go; Retry then opens a fresh workspace.
+    if (problem === START_FRESH_PENDING) {
+      this.unreadable = false;
+      this.serverState = { state: "down", text: "old workspace removal pending · press Retry" };
+    }
     this.resetting = false;
     this.changed();
   }

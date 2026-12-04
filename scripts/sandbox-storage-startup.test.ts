@@ -76,7 +76,7 @@ test("Start fresh on a workspace another tab holds deletes nothing and asks to c
   } finally { await page.cleanup(); }
 });
 
-test("Start fresh whose removal waits on another tab's connection reports it pending and does not reload", async () => {
+test("Start fresh whose removal waits on another tab's connection reports it pending and offers Retry, not Start fresh", async () => {
   const { page, sandbox } = await unreadableSandbox("pending");
   try {
     await sandbox.startFresh();
@@ -84,6 +84,12 @@ test("Start fresh whose removal waits on another tab's connection reports it pen
     expect(page.boundary.location.reloads).toBe(0);
     expect(sandbox.status.text).toContain("Removal pending");
     expect(sandbox.resetting).toBe(false);
+    const html = await page.renderSandbox(sandbox);
+    expect(html).not.toContain("Start fresh");
+    expect(html).toContain(">Retry</button>");
+    // Retry reloads into a fresh workspace.
+    sandbox.restart();
+    expect(page.boundary.location.reloads).toBe(1);
   } finally { await page.cleanup(); }
 });
 

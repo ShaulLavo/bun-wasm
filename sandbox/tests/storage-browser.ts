@@ -302,8 +302,8 @@ export async function startFreshScenario(browser: Browser, base: string, observe
     assert.equal(await page.locator("#server-dot").getAttribute("data-state"), "down", "preview dot stayed active after unreadable storage failure");
     assert.match(await page.locator("#preview-url").textContent() ?? "", /unreadable|start fresh/i, "preview bar stayed stuck on starting dev server after unreadable storage failure");
     assert.equal(await page.locator("#reset").count(), 0, "Reset template is replaced while the workspace cannot be opened");
-    // Another tab that still has the workspace's database open blocks its deletion, so Start
-    // fresh deletes nothing and says so.
+    // Another tab that still has the workspace's database open blocks its deletion: Start fresh
+    // removes the workspace from the catalog and reports the deletion pending until that tab lets go.
     const other = await step("start-fresh.other.create", () => context.newPage());
     await step("start-fresh.other.origin", () => other.goto(origin));
     await step("start-fresh.other.hold", () => other.evaluate(name => new Promise<void>((held, failed) => {
@@ -311,13 +311,23 @@ export async function startFreshScenario(browser: Browser, base: string, observe
       request.onsuccess = () => { Reflect.set(globalThis, "heldDatabase", request.result); held(); };
       request.onerror = () => failed(request.error);
     }), oldDatabase));
-    await step("start-fresh.busy.click", () => page.locator("#start-fresh").click());
-    await step("start-fresh.busy.reported", () => page.locator("#status", { hasText: "open in another tab" }).waitFor({ timeout: STARTUP_MS }));
-    observer?.event("assert", { phase: "start-fresh.busy" });
-    assert.equal(await storedName(page, oldDatabase), true, "a busy Start fresh deleted the workspace");
+    await step("start-fresh.pending.click", () => page.locator("#start-fresh").click());
+    await step("start-fresh.pending.reported", () => page.locator("#status", { hasText: "Removal pending" }).waitFor({ timeout: STARTUP_MS }));
+    observer?.event("assert", { phase: "start-fresh.pending" });
+    assert.equal(await storedName(page, oldDatabase), true, "the database was deleted while another tab held it open");
+    assert.equal(await page.locator("#start-fresh").count(), 0, "a pending removal still offered Start fresh");
+    // Once the other tab closes, this tab's removal deletes the database.
     await step("start-fresh.other.close", () => other.close());
+    await step("start-fresh.pending.settled", async () => {
+      const deadline = Date.now() + STARTUP_MS;
+      while (await storedName(page, oldDatabase)) {
+        if (Date.now() > deadline) throw new Error("The pending removal never deleted the old database");
+        await page.waitForTimeout(100);
+      }
+    });
+    // Retry opens a new page, which gets a new workspace.
     await step("start-fresh.observe-readiness", () => observeReadiness(page));
-    await step("start-fresh.sandbox.click", () => Promise.all([page.waitForEvent("load", { timeout: STARTUP_MS }), page.locator("#start-fresh").click()]));
+    await step("start-fresh.sandbox.retry", () => Promise.all([page.waitForEvent("load", { timeout: STARTUP_MS }), page.locator("#restart").click()]));
     await ready(page, "vanilla", Date.now() + STARTUP_MS, observer);
     observer?.event("assert", { phase: "start-fresh.sandbox.recovered" });
     assert.equal(await page.locator("#start-fresh").count(), 0);

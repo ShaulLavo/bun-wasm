@@ -165,6 +165,18 @@ function addEditorAssets(build: Awaited<ReturnType<typeof Bun.build>>, prefix: s
   }
 }
 
+/**
+ * Polls `check` in the page until it resolves true. Playwright's waitForFunction treats the
+ * Promise an async predicate returns as truthy, so it would stop after the first check.
+ */
+async function pollPage(page: Page, check: () => Promise<boolean>, hangMs = 120_000): Promise<void> {
+  const deadline = Date.now() + hangMs;
+  while (!await page.evaluate(check)) {
+    if (Date.now() > deadline) throw new Error("A page condition did not hold before the hang cap");
+    await page.waitForTimeout(50);
+  }
+}
+
 async function openEditorFile(page: Page, path: string): Promise<void> {
   await page.locator("#file-select").selectOption(path);
   await page.waitForFunction(path => document.querySelector("#file-name")?.textContent === path, path);
@@ -345,22 +357,24 @@ try {
     await fs.writeFile("/home/user/app/custom.ts", "reset removes me");
     await fs.flush();
   });
+  // Reset replaces the template in place; the page does not reload. It reopens the runtime.
+  await page.evaluate(() => { (globalThis as any).runtimeBeforeReset = (globalThis as any).sandbox.runtime; });
   page.once("dialog", dialog => { void dialog.accept(); });
-  // Reset replaces the template in place; the page does not reload.
   await page.locator("#reset").click();
-  // Done once the Reset control is enabled again and the template is back: its text and deleted
-  // file restored, the visitor's file gone (the text alone was already the template's).
-  await page.waitForFunction(async () => {
+  // Done once the reset's runtime holds the template (its text and deleted file back, the
+  // visitor's file gone) and the Reset control is enabled again. The control is read last: it
+  // stays enabled for a moment after the click, before the reset's first render.
+  await pollPage(page, async () => {
     const sandbox = (globalThis as any).sandbox;
-    const reset = document.querySelector<HTMLButtonElement>("#reset");
-    if (!sandbox?.fs || !reset || reset.disabled || sandbox.editor?.path !== "src/App.tsx") return false;
+    if (!sandbox?.fs || sandbox.runtime === (globalThis as any).runtimeBeforeReset || sandbox.editor?.path !== "src/App.tsx") return false;
     const { fs } = sandbox;
     try {
       if (await fs.lookup("/home/user/app/custom.ts") || !await fs.lookup("/home/user/app/deleted.ts")) return false;
-      return new TextDecoder().decode(await fs.readFile("/home/user/app/src/App.tsx")) === "export default 'original template';";
+      if (new TextDecoder().decode(await fs.readFile("/home/user/app/src/App.tsx")) !== "export default 'original template';") return false;
     } catch {
       return false;
     }
+    return document.querySelector<HTMLButtonElement>("#reset")?.disabled === false;
   });
   assert.deepEqual(await page.evaluate(async () => {
     const { fs } = (globalThis as any).sandbox;

@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { chromium, firefox, webkit, type BrowserContext, type Page } from "playwright";
 import { catalogEviction, holdWorkspace, indexTransactions, releaseWorkspace, quotaTransaction, refusedQuotaTransaction, removeTestWorkspaces, seedIdleWorkspace } from "../sandbox/tests/workspace-index";
 import { navigateTestPage } from "../web/tests/navigate-test-page.ts";
+import { browserBuildConfig } from "./browser-build";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -33,10 +34,14 @@ test("native browser source index transactions and races", async () => {
   } finally { await server.stop(true); }
 }, 120_000);
 
+/** One script per entry, built like the pages: every `waffle` import resolves to one runtime copy. */
 async function bundle(entry: string): Promise<string> {
-  const build = await Bun.build({ entrypoints: [`${import.meta.dir}/../${entry}`], target: "browser" });
+  const { outdir: _outdir, ...config } = browserBuildConfig([`${import.meta.dir}/../${entry}`], "unused", { splitting: false });
+  const build = await Bun.build({ ...config, sourcemap: "none" });
   if (!build.success) throw new AggregateError(build.logs, `${entry} bundle failed`);
-  return build.outputs[0]!.text();
+  const script = build.outputs.find(output => output.kind === "entry-point");
+  if (!script) throw new Error(`${entry} bundle has no entry point`);
+  return script.text();
 }
 
 async function nativeTransactions(engine: typeof chromium, origin: string): Promise<void> {

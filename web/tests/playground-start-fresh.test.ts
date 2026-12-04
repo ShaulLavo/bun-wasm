@@ -67,13 +67,17 @@ test("playground Start fresh on an old database another tab holds open deletes n
   expect(playground.startingFresh).toBe(false);
 });
 
-test("a removal another connection keeps pending says so, stays on the page, and the next startup gets a new workspace", async () => {
+test("a removal another connection keeps pending says so, offers Reload instead of Start fresh, and the next startup gets a new workspace", async () => {
   const { page, playground, opened, repair } = await unreadablePlayground("", "pending");
   await playground.startFresh();
   expect(page.boundary.location.reloads).toBe(0);
   expect(playground.status.text).toContain("Removal pending");
   expect(playground.status.text).not.toContain("open in another tab");
   expect(playground.startingFresh).toBe(false);
+  // Pressing Start fresh again would find this tab's own removal holding the workspace.
+  const html = await page.renderPlayground(playground);
+  expect(html).not.toContain("Start fresh");
+  expect(html).toContain(">Reload</button>");
   repair();
   const next = new page.Playground("");
   method<() => void>(next, "terminalOpened")();

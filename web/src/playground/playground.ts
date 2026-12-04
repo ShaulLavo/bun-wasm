@@ -22,7 +22,7 @@ import { installRuntimeSharedObjects } from "../shared-objects/runtime";
 import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMode, pageStorage, workspaceBusy } from "../page-mode";
 import { trackUnsettledPromise, withDeadline } from "../settle";
 import type { BrowserSession, SessionState } from "bash-web/session";
-import { startFresh, unreadableWorkspace } from "../start-fresh";
+import { START_FRESH_PENDING, startFresh, unreadableWorkspace } from "../start-fresh";
 import { browserCatalog, catalogWorkspace, hasErrno } from "../workspace-catalog";
 import { errorText } from "../startup";
 import { commandChunks } from "../startup-cache";
@@ -262,6 +262,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     this.changed();
     const problem = await startFresh(() => this.teardown(), this.workspaceId);
     if (problem === undefined) return;
+    // The removal finishes once other tabs let go; Reload then opens a fresh workspace.
+    if (problem === START_FRESH_PENDING) this.unreadable = false;
     this.setStatus(problem, "error");
     this.startingFresh = false;
     this.changed();
