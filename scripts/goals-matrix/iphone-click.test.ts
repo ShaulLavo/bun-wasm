@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { bounded } from "./execute";
 import { createIphoneTransport } from "./iphone-transport";
 import { recordIphoneClickTrace } from "./iphone-click";
+import type { IphoneSettlement } from "./iphone-bus";
 import { tabAgentScript } from "./iphone-tab-fixture";
 import { object } from "./evidence";
 import { Scope } from "./scope";
@@ -17,7 +18,7 @@ const good = { trusted: true, sameTarget: true, url: arm.url, timeOrigin: arm.ti
 async function control(observation: Record<string, unknown> | "pending", save?: (text: string) => Promise<void>, arms = [arm], holdSnapshot = false, beforeNative?: (signal: AbortSignal) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "bun-wasm-click-"));
   const agent = join(root, "agent-device");
-  const release = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<IphoneSettlement | undefined>();
   const snapshotStarted = Promise.withResolvers<number>();
   const armRequested = Promise.withResolvers<void>();
   const observationRequested = Promise.withResolvers<void>();
@@ -50,7 +51,10 @@ async function control(observation: Record<string, unknown> | "pending", save?: 
     // A second request proves the first observation did not complete the click.
     if (repeated) observationRepeated.resolve();
     else observationRequested.resolve();
-    if (observation === "pending" || repeated) await release.promise;
+    if (observation === "pending" || repeated) {
+      const reply = await release.promise;
+      if (reply) return Response.json(reply);
+    }
     return Response.json({ settled: true, ok: true, value: observation === "pending" ? good : observation });
   } });
   if (holdSnapshot) await writeFile(agent, `#!${process.execPath}\nif(process.argv[2]==='snapshot')await fetch(${JSON.stringify(server.url.origin + "/snapshot")},{method:'POST',body:String(process.pid)});console.log('@e1 [button] "Increment"');\n`);
@@ -69,8 +73,9 @@ async function control(observation: Record<string, unknown> | "pending", save?: 
     transport, rows, sources, commands, closed, deviceLog,
     snapshotStarted: snapshotStarted.promise, armRequested: armRequested.promise,
     observationRequested: observationRequested.promise, observationRepeated: observationRepeated.promise, clickFinished: clickFinished.promise,
+    failObservation(error: string) { release.resolve({ settled: true, ok: false, error }); },
     async close() {
-      release.resolve();
+      release.resolve(undefined);
       try { await transport.close(); }
       finally { await server.stop(true); await rm(root, { recursive: true, force: true }); }
     },
@@ -248,19 +253,22 @@ test("changing observations are capped but the final predicate snapshot stays cu
 test("the existing append-only native evidence hook persists failure records before teardown", async () => {
   const root = await mkdtemp(join(tmpdir(), "bun-wasm-click-log-"));
   const log = join(root, "task.native.jsonl");
-  const writes: Promise<void>[] = [];
+  let writes = Promise.resolve();
   const fixture = await control({ ...good, after: "0" }, text => {
-    const write = appendFile(log, text);
-    writes.push(write);
-    return write;
+    writes = writes.then(() => appendFile(log, text));
+    return writes;
   });
   try {
-    await cancelOuterClick(fixture, fixture.observationRepeated);
-    await Promise.all(writes);
-    const saved = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    const failure = "Fixture observer failed after the first reading";
+    const clicking = withAdmission(admission => fixture.transport.nativeClick!("button", "output", admission), hangCapMs);
+    await waitForClickEvent(fixture.observationRepeated, clicking);
+    fixture.failObservation(failure);
+    await expect(clicking).rejects.toThrow(failure);
+    await writes;
+    const saved = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line)).filter(row => row.event === "iphone-click");
     expect(saved).toContainEqual(expect.objectContaining({ stage: "observed", predicates: expect.objectContaining({ after: false }) }));
-    expect(saved).toContainEqual(expect.objectContaining({ stage: "cancelled", polls: 2 }));
-    expect(saved.filter(row => row.event === "iphone-click").every(row => typeof row.clickId === "string")).toBe(true);
+    expect(saved.at(-1)).toMatchObject({ stage: "failed", progress: "observation-pending", polls: 2, predicates: { after: false } });
+    expect(saved.every(row => typeof row.clickId === "string")).toBe(true);
   } finally { await fixture.close(); await rm(root, { recursive: true, force: true }); }
 });
 
