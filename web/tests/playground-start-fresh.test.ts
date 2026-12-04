@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { VfsError } from "waffle";
+import { Errno, VfsError, VfsErrnoError } from "waffle";
 import { method, models } from "./ui-model-helpers";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -8,7 +8,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(
 const formatError = () => Object.assign(new Error("Workspace uses a storage format this Waffle no longer reads"), { name: "VfsError", code: "UNSUPPORTED_FORMAT" });
 
 /** A playground whose filesystem failed to open with `error`; by default the stored format is unreadable. */
-async function unreadablePlayground(search: string, answer: "deleted" | "busy", error: Error = formatError()) {
+async function unreadablePlayground(search: string, answer: "deleted" | "busy" | "pending", error: Error = formatError()) {
   const page = await models();
   cleanups.push(page.cleanup);
   const healthy = { state: page.fixture.fs.state, mkdirp: page.fixture.fs.mkdirp };
@@ -67,6 +67,21 @@ test("playground Start fresh on an old database another tab holds open deletes n
   expect(playground.startingFresh).toBe(false);
 });
 
+test("a removal another connection keeps pending says so, stays on the page, and the next startup gets a new workspace", async () => {
+  const { page, playground, opened, repair } = await unreadablePlayground("", "pending");
+  await playground.startFresh();
+  expect(page.boundary.location.reloads).toBe(0);
+  expect(playground.status.text).toContain("Removal pending");
+  expect(playground.status.text).not.toContain("open in another tab");
+  expect(playground.startingFresh).toBe(false);
+  repair();
+  const next = new page.Playground("");
+  method<() => void>(next, "terminalOpened")();
+  await next.start();
+  expect(opened).toEqual(["catalog-bun-wasm-workspace-1", "catalog-bun-wasm-workspace-2"]);
+  expect(next.failure).toBeUndefined();
+});
+
 test("a startup failure with a readable workspace offers no Start fresh", async () => {
   const page = await models();
   cleanups.push(page.cleanup);
@@ -88,4 +103,43 @@ test("a playground workspace another tab owns stops startup with the busy messag
   const markup = await page.renderPlayground(playground);
   expect(markup).not.toContain("Start fresh");
   expect(markup).toContain(">Reload</button>");
+});
+
+/** A playground whose first `failures` filesystem opens fail ENOENT, as a removed workspace does. */
+async function removedBeforeOpen(failures: number) {
+  const page = await models();
+  cleanups.push(page.cleanup);
+  const opened: string[] = [];
+  const create = page.boundary.onCreateRuntime;
+  page.boundary.onCreateRuntime = options => { opened.push(options?.filesystem?.name ?? ""); return create(options); };
+  const { mkdirp } = page.fixture.fs;
+  let left = failures;
+  Object.assign(page.fixture.fs, {
+    async mkdirp(path: string) {
+      if (left === 0) return mkdirp.call(page.fixture.fs, path);
+      left--;
+      // Another tab removed the workspace after this tab looked it up.
+      page.boundary.catalogIds.clear();
+      throw new VfsErrnoError(Errno.ENOENT, "Workspace was removed");
+    },
+  });
+  const playground = new page.Playground("");
+  method<() => void>(playground, "terminalOpened")();
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try { await playground.start(); } finally { errors.mockRestore(); }
+  return { playground, opened };
+}
+
+test("a workspace another tab removed between this tab's lookup and its open is looked up once more", async () => {
+  const { playground, opened } = await removedBeforeOpen(1);
+  expect(opened).toEqual(["catalog-bun-wasm-workspace-1", "catalog-bun-wasm-workspace-2"]);
+  expect(playground.failure).toBeUndefined();
+  expect(playground.status.kind).toBe("ok");
+});
+
+test("the second lookup is the last: a workspace removed again fails startup", async () => {
+  const { playground, opened } = await removedBeforeOpen(2);
+  expect(opened).toEqual(["catalog-bun-wasm-workspace-1", "catalog-bun-wasm-workspace-2"]);
+  expect(playground.failure).toBe("startup");
+  expect(playground.unreadable).toBe(false);
 });

@@ -1,7 +1,7 @@
 import { TypedEventTarget } from "@remix-run/component";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { createRuntime, type FilesystemWatchBatch, type FilesystemWatchHandle, type Runtime } from "waffle";
+import { Errno, createRuntime, type FilesystemWatchBatch, type FilesystemWatchHandle, type Runtime } from "waffle";
 import { FilesystemError } from "waffle/adapter/host";
 import { memoryGroupPolicy } from "../host-memory-policy";
 import { playgroundProfile, registerPlaygroundBun, templateProfile, type PlaygroundProfile } from "./program-profile";
@@ -23,7 +23,7 @@ import { OWNERSHIP_LOST_MESSAGE, RELOAD_GRACE_MS, WORKSPACE_BUSY_MESSAGE, pageMo
 import { trackUnsettledPromise, withDeadline } from "../settle";
 import type { BrowserSession, SessionState } from "bash-web/session";
 import { startFresh, unreadableWorkspace } from "../start-fresh";
-import { browserCatalog, catalogWorkspace } from "../workspace-catalog";
+import { browserCatalog, catalogWorkspace, hasErrno } from "../workspace-catalog";
 import { errorText } from "../startup";
 import { commandChunks } from "../startup-cache";
 import { entryAssetUrl } from "../entry-assets";
@@ -751,27 +751,26 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     });
   }
 
-  private async boot(): Promise<void> {
-    installCompileObserver();
-    const engineEnv = {
-      ...(this.engine === "spidermonkey" ? { BUN_WASM_SPIDERMONKEY_TIER: "interp" } : {}),
-      ...measurementEnvironment(this.params),
-    };
-    const storage = pageStorage(pageMode(this.params));
+  /**
+   * Opens the runtime over the page's workspace. Another tab can remove the workspace between this
+   * tab's catalog lookup and its open; the open then fails ENOENT, and the lookup runs once more,
+   * which creates a new workspace.
+   */
+  private async openWorkspaceRuntime(storage: ReturnType<typeof pageStorage>, bootSignal: AbortSignal): Promise<Runtime> {
+    const runtime = this.createWorkspaceRuntime(storage, await this.filesystemName(storage), bootSignal);
+    if (!await workspaceRemoved(runtime)) return runtime;
+    this.workspaceId = undefined;
+    await this.disposeRuntime(runtime);
+    const next = this.createWorkspaceRuntime(storage, await this.filesystemName(storage), bootSignal);
+    await next.filesystem.mkdirp("/tmp");
+    return next;
+  }
 
-    const bootController = new AbortController();
-    this.bootAbortController = bootController;
-    const bootSignal = bootController.signal;
-
-    if (typeof addEventListener === "function") {
-      addEventListener("pagehide", this.pagehideHandler);
-    }
-
+  /** Creates the runtime, its shared objects and programs, and publishes them on the page. */
+  private createWorkspaceRuntime(storage: ReturnType<typeof pageStorage>, name: string, bootSignal: AbortSignal): Runtime {
     let runtime: Runtime | undefined;
     let sharedObjects: ReturnType<typeof installRuntimeSharedObjects> | undefined;
     let browserPrograms: BrowserPrograms | undefined;
-    const name = await this.filesystemName(storage);
-
     try {
       runtime = createRuntime({
         filesystem: {
@@ -810,10 +809,52 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     this.runtime = runtime;
     this.sharedObjects = sharedObjects;
     this.browserPrograms = browserPrograms;
+    return runtime;
+  }
+
+  /** Disposes a runtime this page created and no longer uses, without tearing the page down. */
+  private async disposeRuntime(runtime: Runtime): Promise<void> {
+    const { sharedObjects, browserPrograms } = this;
+    this.runtime = undefined;
+    this.sharedObjects = undefined;
+    this.browserPrograms = undefined;
+    this.intentionallyDisposedRuntimes.add(runtime);
+    await this.trackUnsettled(disposeAll([
+      () => sharedObjects?.close(),
+      () => runtime.dispose(),
+      () => browserPrograms?.dispose(),
+    ], "Removed workspace runtime cleanup failed"));
+  }
+
+  private async boot(): Promise<void> {
+    installCompileObserver();
+    const engineEnv = {
+      ...(this.engine === "spidermonkey" ? { BUN_WASM_SPIDERMONKEY_TIER: "interp" } : {}),
+      ...measurementEnvironment(this.params),
+    };
+    const storage = pageStorage(pageMode(this.params));
+
+    const bootController = new AbortController();
+    this.bootAbortController = bootController;
+    const bootSignal = bootController.signal;
+
+    if (typeof addEventListener === "function") {
+      addEventListener("pagehide", this.pagehideHandler);
+    }
+
+    // The engine and shell downloads start first, so they overlap the workspace lookup and open.
+    const wasmReady = this.loadEngine().then(value => { stage("engine-ready"); return value; });
+    const sessionModule = import("bash-web/session");
+    const promptModule = this.params.get("prompt") === "off" ? Promise.resolve(undefined) : import("bash-web/prompt");
+    for (const pending of [sessionModule, promptModule]) pending.catch(() => {});
+
+    const runtime = await this.openWorkspaceRuntime(storage, bootSignal);
+    const { browserPrograms, sharedObjects } = this;
+    if (!browserPrograms) throw new Error("Playground runtime is unavailable");
     const fs = this.fs = runtime.filesystem;
 
     fs.onStateChange = (state) => {
-      if (state.status === "disposed" && !this.intentionallyDisposedRuntimes.has(runtime!)) {
+      if (state.status === "disposed" && !this.intentionallyDisposedRuntimes.has(runtime)) {
         void this.teardown();
       }
     };
@@ -839,12 +880,6 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
       this.changed();
     };
 
-    const wasmReady = this.loadEngine().then(value => { stage("engine-ready"); return value; });
-    const sessionModule = import("bash-web/session");
-    const promptModule = this.params.get("prompt") === "off" ? Promise.resolve(undefined) : import("bash-web/prompt");
-    for (const pending of [sessionModule, promptModule]) pending.catch(() => {});
-
-    await fs.mkdirp("/tmp");
     await clearEarlyStaging(fs);
     stage("filesystem-open");
     if (this.template) {
@@ -859,7 +894,7 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
     programsReady.catch(() => {});
     stage("workspace-ready");
 
-    const previews = this.previews = this.createPreviews(`pg-${this.tabId}`, () => runtime!);
+    const previews = this.previews = this.createPreviews(`pg-${this.tabId}`, () => runtime);
 
     const term = this.term = createTerminal();
     term.loadAddon(this.fit);
@@ -1215,6 +1250,20 @@ export function visibleLength(text: string): number {
 }
 
 /** Runs every cleanup, then rejects with whatever failed. */
+/**
+ * Whether the runtime's workspace was removed before it opened: its first operation fails ENOENT,
+ * which a page-side mkdirp cannot cause itself. Every other failure propagates.
+ */
+async function workspaceRemoved(runtime: Runtime): Promise<boolean> {
+  try {
+    await runtime.filesystem.mkdirp("/tmp");
+    return false;
+  } catch (error) {
+    if (hasErrno(error, Errno.ENOENT) || hasErrno(runtime.filesystem.state.error, Errno.ENOENT)) return true;
+    throw error;
+  }
+}
+
 async function disposeAll(cleanups: ReadonlyArray<() => unknown>, message: string): Promise<void> {
   const results = await Promise.allSettled(cleanups.map(async (cleanup) => { await cleanup(); }));
   const errors = results.filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => r.reason);

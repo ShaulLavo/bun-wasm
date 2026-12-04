@@ -1,8 +1,10 @@
 import { errorText } from "./startup";
-import { removeWorkspace, type WorkspaceCatalog } from "./workspace-catalog";
+import { removeWorkspace, type RemovalOutcome, type WorkspaceCatalog } from "./workspace-catalog";
 
 /** Shown when the old workspace is still open somewhere; nothing was deleted. */
 export const START_FRESH_BUSY = "This workspace is open in another tab. Close the other tabs, then press Start fresh again.";
+/** Shown when the old workspace was removed but its storage is still being deleted. */
+export const START_FRESH_PENDING = "Removal pending: the old workspace's storage is deleted once other tabs close it. Reload to open a fresh workspace.";
 
 type FilesystemState = { readonly status: string; readonly error?: unknown };
 
@@ -29,14 +31,16 @@ function codes(error: unknown): string[] {
 
 /**
  * Start fresh: disposes the failed runtime, removes its catalog workspace, then reloads into a
- * fresh one. Resolves the message to show instead when the workspace is open in another tab or
- * removal failed; nothing was removed then. A page that never resolved an id has nothing stored.
+ * fresh one. Resolves the message to show instead: the workspace is open in another tab or removal
+ * failed (nothing was removed), or the removal is pending until other connections close its
+ * storage. A page that never resolved an id has nothing stored.
  */
 export async function startFresh(dispose: () => Promise<unknown>, workspaceId: string | undefined, catalog?: WorkspaceCatalog): Promise<string | undefined> {
   try { await dispose(); } catch (error) { console.warn("Start fresh: the failed runtime did not dispose cleanly", error); }
-  let result: "deleted" | "busy";
+  let result: RemovalOutcome;
   try { result = workspaceId === undefined ? "deleted" : await removeWorkspace(workspaceId, catalog); } catch (error) { return `Start fresh failed. ${errorText(error)}`; }
   if (result === "busy") return START_FRESH_BUSY;
+  if (result === "pending") return START_FRESH_PENDING;
   location.reload();
   return undefined;
 }

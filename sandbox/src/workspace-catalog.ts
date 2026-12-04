@@ -43,7 +43,6 @@ export async function holdWorkspacePresence(template: string, signal?: AbortSign
   return release;
 }
 
-
 /** The catalog id of a template's workspace, created on first use. */
 export function templateWorkspace(template: string, catalog?: WorkspaceCatalog): Promise<string> {
   return catalogWorkspace(workspaceName(template), catalog);
@@ -101,7 +100,7 @@ function idleWorkspace(id: string, session: WorkspaceSession, catalog: Workspace
       // Removal takes the workspace's exclusive Waffle lock, which this read session holds until
       // closed. The presence lock stays held across both, so the snapshot is still current.
       await closeSession();
-      if (await removeWorkspace(id, catalog) === "busy") throw new Error("Workspace deletion is waiting for another connection to close it");
+      if (await removeWorkspace(id, catalog) !== "deleted") throw new Error("Workspace deletion is waiting for another connection to close it");
     },
   };
 }

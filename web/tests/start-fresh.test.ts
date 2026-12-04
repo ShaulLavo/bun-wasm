@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Errno, VfsErrnoError } from "waffle";
 import type { WorkspaceRemovalResult } from "waffle/workspaces";
-import { START_FRESH_BUSY, startFresh, unreadableWorkspace } from "../src/start-fresh";
+import { START_FRESH_BUSY, START_FRESH_PENDING, startFresh, unreadableWorkspace } from "../src/start-fresh";
 import { removeWorkspace, settleQueuedDeletion, type WorkspaceCatalog } from "../src/workspace-catalog";
 
 const vfsError = (code: string) => Object.assign(new Error(code), { name: "VfsError", code, vfs: "indexeddb" });
@@ -37,8 +37,8 @@ test("a removal another connection queues briefly still completes", async () => 
   expect(await removeWorkspace("id-1", catalog(async () => ({ status: "queued", settled: new Promise<void>(resolve => setTimeout(resolve, 5)) })))).toBe("deleted");
 });
 
-test("a removal another connection keeps queued reports busy without stalling", async () => {
-  expect(await removeWorkspace("id-1", catalog(async () => ({ status: "queued", settled: new Promise<void>(() => {}) })))).toBe("busy");
+test("a removal another connection keeps queued is pending, not busy, and does not stall", async () => {
+  expect(await removeWorkspace("id-1", catalog(async () => ({ status: "queued", settled: new Promise<void>(() => {}) })))).toBe("pending");
 });
 
 test("a workspace another tab holds is busy; one already gone counts as deleted; other errors pass through", async () => {
@@ -74,8 +74,10 @@ test("Start fresh still removes when disposal fails, and a page with no stored w
   expect(api.calls).toEqual(["remove id-1"]);
 });
 
-test("a workspace another tab holds, or a failed removal, keeps the page and says why", async () => {
+test("a workspace another tab holds, a pending removal, or a failed removal keeps the page and says why", async () => {
   expect(await startFreshOutcome(async () => {}, "id-1", catalog(async () => { throw new VfsErrnoError(Errno.EBUSY, "Workspace id-1 is open"); }))).toEqual({ message: START_FRESH_BUSY, reloads: 0 });
+  // Waffle already removed the entry; the page says so and does not reload into a blocked deletion.
+  expect(await startFreshOutcome(async () => {}, "id-1", catalog(async () => ({ status: "queued", settled: new Promise<void>(() => {}) })))).toEqual({ message: START_FRESH_PENDING, reloads: 0 });
   const failed = await startFreshOutcome(async () => {}, "id-1", catalog(async () => { throw new DOMException("IndexedDB lost", "UnknownError"); }));
   expect(failed.reloads).toBe(0);
   expect(failed.message).toContain("Start fresh failed.");

@@ -13,7 +13,7 @@ test("playground boot admits Bun group cores with their declared memory and stac
       throw stop;
     } }));
     // The stored workspace's catalog id; this process has no IndexedDB.
-    mock.module("./src/workspace-catalog.ts", () => ({ browserCatalog: async () => undefined, catalogWorkspace: async name => "catalog-" + name, removeWorkspace: async () => "deleted" }));
+    mock.module("./src/workspace-catalog.ts", () => ({ browserCatalog: async () => undefined, catalogWorkspace: async name => "catalog-" + name, removeWorkspace: async () => "deleted", hasErrno: () => false }));
     const { Playground } = await import("./src/playground/playground.ts");
     console.error = error => { assert.equal(error, stop); };
     for (const engine of ["quickjs", "jsc", "browser"]) {

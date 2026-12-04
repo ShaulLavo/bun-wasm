@@ -32,16 +32,19 @@ export function catalogWorkspace(name: string, catalog?: WorkspaceCatalog): Prom
 }
 
 /**
- * Deletes a catalog workspace. "busy" means a tab holds it, or the browser queued the deletion
- * behind an open connection and did not finish it in time; it completes once that closes. A
- * workspace that is already gone counts as deleted.
+ * How a removal ended. "busy": a runtime holds the workspace, and nothing changed. "pending":
+ * Waffle removed the catalog entry, and the browser finishes deleting its database once other
+ * connections close it; a workspace created afterwards gets a new id.
  */
-export async function removeWorkspace(id: string, catalog?: WorkspaceCatalog): Promise<"deleted" | "busy"> {
+export type RemovalOutcome = "deleted" | "busy" | "pending";
+
+/** Deletes a catalog workspace. A workspace that is already gone counts as deleted. */
+export async function removeWorkspace(id: string, catalog?: WorkspaceCatalog): Promise<RemovalOutcome> {
   const api = catalog ?? await browserCatalog();
   try {
     const removed = await api.remove(id);
     if (removed.status === "deleted") return "deleted";
-    return await settleQueuedDeletion(removed.settled.then(() => "deleted" as const));
+    return await settleQueuedDeletion(removed.settled.then(() => "deleted" as const)) === "busy" ? "pending" : "deleted";
   } catch (error) {
     if (hasErrno(error, Errno.EBUSY)) return "busy";
     if (hasErrno(error, Errno.ENOENT)) return "deleted";

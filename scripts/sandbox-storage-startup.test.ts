@@ -6,7 +6,7 @@ const sources = { "package.json": JSON.stringify({ scripts: { dev: "vite", build
 const formatError = () => Object.assign(new Error("Workspace uses a storage format this Waffle no longer reads"), { name: "VfsError", code: "UNSUPPORTED_FORMAT" });
 
 /** A sandbox whose filesystem failed to open with `error`; by default the stored format is unreadable. */
-async function unreadableSandbox(answer: "deleted" | "busy", error: Error = formatError()) {
+async function unreadableSandbox(answer: "deleted" | "busy" | "pending", error: Error = formatError()) {
   const page = await models(undefined, sources);
   const fs = page.runtime.filesystem;
   Object.assign(fs, { state: { status: "failed", error }, mkdirp: async () => { throw error; } });
@@ -20,7 +20,7 @@ async function unreadableSandbox(answer: "deleted" | "busy", error: Error = form
   return { page, sandbox };
 }
 
-test("a workspace that cannot be opened offers Start fresh, which deletes only it and reloads", async () => {
+test("a workspace that cannot be opened offers Start fresh, which removes only its catalog workspace and reloads", async () => {
   const { page, sandbox } = await unreadableSandbox("deleted");
   try {
     expect(sandbox.failure).toBe("storage");
@@ -31,8 +31,8 @@ test("a workspace that cannot be opened offers Start fresh, which deletes only i
     expect(html).not.toContain(">Reset template</button>");
     await sandbox.startFresh();
     const name = `catalog-${sandbox.template}`;
-    // Teardown closes the source index before the workspace is deleted.
-    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "close", `delete-unreadable ${name}`]);
+    // Teardown closes the source index before the catalog removes the workspace.
+    expect(page.storageEvents.slice(page.storageEvents.indexOf("dispose"))).toEqual(["dispose", "close", `remove-workspace ${name}`]);
     expect(page.boundary.location.reloads).toBe(1);
   } finally { await page.cleanup(); }
 });
@@ -73,6 +73,17 @@ test("Start fresh on a workspace another tab holds deletes nothing and asks to c
     sandbox.restart();
     expect(page.boundary.location.reloads).toBe(1);
     expect(page.storageEvents.filter(event => event === "runtime")).toHaveLength(1);
+  } finally { await page.cleanup(); }
+});
+
+test("Start fresh whose removal waits on another tab's connection reports it pending and does not reload", async () => {
+  const { page, sandbox } = await unreadableSandbox("pending");
+  try {
+    await sandbox.startFresh();
+    expect(page.storageEvents).toContain(`remove-workspace catalog-${sandbox.template}`);
+    expect(page.boundary.location.reloads).toBe(0);
+    expect(sandbox.status.text).toContain("Removal pending");
+    expect(sandbox.resetting).toBe(false);
   } finally { await page.cleanup(); }
 });
 

@@ -10,6 +10,7 @@ import { FilesystemError } from "waffle/adapter/host";
 import * as engineLoader from "../src/engine-loader";
 import { trackProvision } from "../src/browser-programs";
 import { profileAsset } from "../src/program-profile";
+import { hasErrno } from "../src/workspace-catalog";
 import { appendCustomSection } from "../../src/engine-kind";
 import type { Playground } from "../src/playground/playground";
 import type { Sandbox } from "../../sandbox/src/sandbox";
@@ -132,12 +133,12 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
   let runtime = { filesystem: filesystem(fixture), disposed: false, dispose: async () => {}, processes: async () => {}, registerAdapter: () => () => {}, registerHostAdapter: () => () => {}, registerProgram: () => () => {} };
   const boundary = {
     ...stateModule, ...viewModule, EditorView: View, EditorState,
-    ...engineLoader, CommandStdioError, Errno, VfsError, declareModuleMemory, pages,
+    ...engineLoader, CommandStdioError, Errno, VfsError, declareModuleMemory, pages, hasErrno,
     FitAddon: class { fit() {} }, Terminal: TerminalFixture,
     createRuntime: (options?: RuntimeOptions) => boundary.onCreateRuntime(options),
     onCreateRuntime: (_options?: RuntimeOptions) => { storageEvents.push("runtime"); return runtime = { ...runtime }; },
-    /** What Start fresh's catalog removal answers; "busy" removes nothing. */
-    deleteResult: "deleted" as "deleted" | "busy",
+    /** What Start fresh's catalog removal answers; "busy" removes nothing, "pending" removes the entry. */
+    deleteResult: "deleted" as "deleted" | "busy" | "pending",
     /** Waffle's catalog as the playground sees it: one id per name, a new one after a removal. */
     catalogIds: new Map<string, string>(),
     catalogCreates: 0,
@@ -157,7 +158,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
       storageEvents.push(`remove-workspace ${id}`);
       if (boundary.deleteResult === "busy") return "busy";
       for (const [name, held] of boundary.catalogIds) if (held === id) boundary.catalogIds.delete(name);
-      return "deleted";
+      return boundary.deleteResult;
     },
     /** The catalog the debug global exposes; page models never list it. */
     browserCatalog: async () => ({ list: async () => [] }),
@@ -252,7 +253,7 @@ export async function models(fixture = filesystemFixture(), sources: Record<stri
     waffle: ["CommandStdioError", "Errno", "VfsError", "createRuntime", "declareModuleMemory", "pages"],
     "browser-programs": ["BrowserPrograms", "ProvisionAbortedError", "ProvisionRollbackError", "trackProvision"],
     // Both the shared catalog module and the sandbox's own resolve here.
-    "workspace-catalog": ["browserCatalog", "catalogWorkspace", "holdWorkspacePresence", "templateWorkspace", "storedWorkspaceNames", "openIdleWorkspace", "removeWorkspace"],
+    "workspace-catalog": ["browserCatalog", "catalogWorkspace", "holdWorkspacePresence", "templateWorkspace", "storedWorkspaceNames", "openIdleWorkspace", "removeWorkspace", "hasErrno"],
     "workspace-storage": ["WorkspaceStorage"],
     "engine-loader": ["ENGINES", "WasmMissing", "createPmLoader", "createToolsLoader", "engineBuildHint", "engineUnavailable", "isEngine", "loadEngineProgram", "loadWasm", "mb", "registerModuleScope"],
     "preview": ["Previews"], "hosted-previews": ["HostedPreviews"], "root-previews": ["RootPreviews"], "terminal-links": ["linkLocalUrls"],

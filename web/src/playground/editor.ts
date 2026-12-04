@@ -14,7 +14,7 @@ export type EditorHost = {
   report(error: unknown): void;
   /** The file list, the open file or a dirty marker changed. */
   changed(): void;
-  /** Optional host-managed claimed & teardown-tracked file writer. */
+  /** Optional host file writer that teardown waits for. */
   saveFile?(path: string, text: string): Promise<void>;
 };
 

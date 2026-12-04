@@ -348,7 +348,20 @@ try {
   page.once("dialog", dialog => { void dialog.accept(); });
   // Reset replaces the template in place; the page does not reload.
   await page.locator("#reset").click();
-  await page.waitForFunction(() => { const sandbox = (globalThis as any).sandbox; return sandbox && !sandbox.resetting && sandbox.editor.path === "src/App.tsx"; });
+  // Done once the Reset control is enabled again and the template is back: its text and deleted
+  // file restored, the visitor's file gone (the text alone was already the template's).
+  await page.waitForFunction(async () => {
+    const sandbox = (globalThis as any).sandbox;
+    const reset = document.querySelector<HTMLButtonElement>("#reset");
+    if (!sandbox?.fs || !reset || reset.disabled || sandbox.editor?.path !== "src/App.tsx") return false;
+    const { fs } = sandbox;
+    try {
+      if (await fs.lookup("/home/user/app/custom.ts") || !await fs.lookup("/home/user/app/deleted.ts")) return false;
+      return new TextDecoder().decode(await fs.readFile("/home/user/app/src/App.tsx")) === "export default 'original template';";
+    } catch {
+      return false;
+    }
+  });
   assert.deepEqual(await page.evaluate(async () => {
     const { fs } = (globalThis as any).sandbox;
     return {
