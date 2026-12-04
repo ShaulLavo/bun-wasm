@@ -756,9 +756,9 @@ test("writes under 1,500 watches reach their listeners through a few batched wat
   const counted: WatchFileSystem = {
     get cells() { return source.cells; },
     get revoked() { return source.revoked; },
-    open: (handle, recursive) => source.open(handle, recursive),
+    open: (handle, recursive, group) => source.open(handle, recursive, group),
     read: (id) => { calls.read++; return source.read(id); },
-    ...drain ? { drain: () => { calls.drain++; return drain(); } } : {},
+    ...drain ? { drain: (group: number) => { calls.drain++; return drain(group); } } : {},
     close: (id) => source.close(id),
   };
   const table = new GuestWatchTable(counted);
