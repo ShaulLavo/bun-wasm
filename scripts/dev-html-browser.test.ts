@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chromium, firefox, type Browser, type BrowserContext, type Page } from "playwright";
 import { counterHtml, developmentPageServer } from "../web/tests/fixtures/dev-html-browser";
+import { pollPage } from "../web/tests/page-poll";
 
 type PageServer = Awaited<ReturnType<typeof developmentPageServer>>;
 const browsers: Browser[] = [];
@@ -562,17 +563,14 @@ const server = Bun.serve({hostname:"127.0.0.1",port:5173,fetch(request) {
     await writeFile(app, "/home/user/page.html", html);
     await writeFile(app, "/home/user/server.ts", entry);
     await submitActual(app, "bun --hot run server.ts");
-    const listening = await app.waitForFunction(() => {
+    const previewUrl: unknown = await pollPage(app, async () => {
       const value: unknown = Reflect.get(globalThis, "playground");
       if (!value || typeof value !== "object" || !("previews" in value)) return null;
       const previews = value.previews;
       if (!previews || typeof previews !== "object" || !("serves" in previews) || typeof previews.serves !== "function" || !("url" in previews) || typeof previews.url !== "function") return null;
       if (!previews.serves(5173)) return null;
-      const url = previews.url.bind(previews);
-      return Promise.resolve(Reflect.get(previews, "ready")).then(state => state === "ready" ? url(5173) : null);
+      return await Reflect.get(previews, "ready") === "ready" ? previews.url(5173) : null;
     }, undefined, { timeout: 60_000 });
-    const previewUrl: unknown = await listening.jsonValue();
-    await listening.dispose();
     if (typeof previewUrl !== "string") throw new Error("Missing actual listener URL");
     preview = await app.context().newPage();
     await preview.addInitScript(() => {
