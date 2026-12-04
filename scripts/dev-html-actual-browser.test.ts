@@ -43,11 +43,11 @@ async function gotoPreview(page: Page, url: string): Promise<PageResponse> {
   return document;
 }
 
-// Verified on Chromium, which the browser-guest job's Chromium leg runs; its WebKit leg skips it.
-const chromiumLeg = (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium").split(",").includes("chromium");
-test.skipIf(!chromiumLeg)("actual Waffle filesystem commit updates the same running HTML document", async () => {
-  await withGuestSite("chromium", "bun-wasm-dev-html-actual", actualWaffleDocument);
-}, 300_000);
+for (const browserName of (process.env.BUN_WASM_TEST_BROWSERS ?? "chromium,webkit").split(",")) {
+  test(`${browserName}: actual Waffle filesystem commit updates the same running HTML document`, async () => {
+    await withGuestSite(browserName, "bun-wasm-dev-html-actual", actualWaffleDocument);
+  }, 300_000);
+}
 
 async function actualWaffleDocument(browser: Browser, url: string): Promise<void> {
   let context: BrowserContext | undefined;
