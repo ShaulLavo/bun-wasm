@@ -210,8 +210,10 @@ export function livePaths(options: ts.CompilerOptions): ts.MapLike<string[]> | u
   return Object.fromEntries(Object.entries(paths).filter(([alias]) => live(alias)));
 }
 
-function resolutionOption(options: Record<string, unknown>, option: string): string {
-  return canonicalJson(option === "paths" ? livePaths(options as ts.CompilerOptions) : options[option]);
+/** Equal values, or `paths` maps that differ only in aliases TypeScript cannot resolve. */
+function sameResolutionOption(current: Record<string, unknown>, base: Record<string, unknown>, option: string): boolean {
+  if (canonicalJson(current[option]) === canonicalJson(base[option])) return true;
+  return option === "paths" && canonicalJson(livePaths(current as ts.CompilerOptions)) === canonicalJson(livePaths(base as ts.CompilerOptions));
 }
 
 function verifyEffectiveProjectFiles(projectPath: string): void {
@@ -220,7 +222,7 @@ function verifyEffectiveProjectFiles(projectPath: string): void {
   const baseOptions = baseResolved.options as Record<string, unknown>;
   const currentOptions = currentResolved.options as Record<string, unknown>;
   for (const option of resolutionOptions) {
-    if (resolutionOption(currentOptions, option) !== resolutionOption(baseOptions, option)) {
+    if (!sameResolutionOption(currentOptions, baseOptions, option)) {
       throw new Error(`structure project ${projectPath} changes resolution option: ${option}`);
     }
   }
