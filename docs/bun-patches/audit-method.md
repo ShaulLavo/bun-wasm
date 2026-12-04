@@ -13,7 +13,7 @@ rg -n -i --max-columns 240 'copyright|license|ported|port of|adapted|copied|deri
 
 Retained libc and rquickjs-sys files were compared byte-for-byte with the matching published crates in Cargo's registry. The `vendor/bun` working tree must be clean after applying every patch in `patches/bun/` (`scripts/sync-bun.sh --check` verifies this). There are no additional unexported Bun source modifications in the audited checkout.
 
-SQLite is supplied by the unmodified `libsqlite3-sys` crate. `.cargo/config.toml` sets its documented compile flags to match Bun where possible and disable unsupported WASI facilities; it does not rewrite the amalgamation. No additional third-party source rewrites were found in crate build scripts. Test fixture npm packages are source inputs for compatibility tests, not runtime forks.
+SQLite is supplied by the unmodified `libsqlite3-sys` crate. `.cargo/config.toml` sets its documented compile flags to match Bun where possible and disable unsupported WASI facilities; it does not rewrite the amalgamation. It also forces frame pointers on native x86_64 and aarch64 builds, as upstream Bun's build does, because the vendored crates read return addresses through them; `bun_core`'s build script ([0040](0040-frame-pointer-requirement.md)) stops a native build that lost them. No additional third-party source rewrites were found in crate build scripts. Test fixture npm packages are source inputs for compatibility tests, not runtime forks.
 
 
 [Ledger scope and pinned revisions](scope.md).

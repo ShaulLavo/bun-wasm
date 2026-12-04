@@ -13,3 +13,10 @@
 #   SQLITE_OMIT_LOAD_EXTENSION      no dlopen in WASI (SQLite's __wasi__ check also sets it)
 #   SQLITE_OMIT_WAL                 WAL needs shared memory (mmap) that WASI lacks
 LIBSQLITE3_FLAGS = "-USQLITE_DEFAULT_FOREIGN_KEYS -USQLITE_USE_URI -USQLITE_ENABLE_STAT4 -USQLITE_SOUNDEX -USQLITE_ENABLE_MEMORY_MANAGEMENT -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_TEMP_STORE=3 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL"
+
+# Upstream Bun builds with frame pointers (vendor/bun/scripts/build/rust.ts), and the vendored
+# crates read return addresses through them without a check (`bun_core::return_address`, called
+# when the resolver closes a cached file). Without them that register holds anything, and the read
+# faults at random. Wasm has no frame-pointer register; `bun_core` reads nothing there.
+[target.'cfg(all(not(target_family = "wasm"), any(target_arch = "x86_64", target_arch = "aarch64")))']
+rustflags = ["-Cforce-frame-pointers=yes"]
