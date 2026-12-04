@@ -541,32 +541,36 @@ function runOxlint(): { diagnostics: Diagnostic[]; files: string[] } {
 // Playwright's waitForFunction does not await its predicate. An async predicate returns a
 // Promise, which is truthy, so the wait ends after one evaluation whatever the Promise resolves
 // to. A predicate that must await polls from Node instead, with pollPage in web/tests/page-poll.ts.
+const WAIT_PROGRAM_OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+  lib: ["lib.esnext.d.ts", "lib.dom.d.ts"], types: [], allowJs: true, allowImportingTsExtensions: true,
+  jsx: ts.JsxEmit.Preserve, noEmit: true, skipLibCheck: true,
+};
+
 function asyncWaitPredicateFailures(files: readonly string[]): string[] {
-  const fileCache = new Map<string, CachedFile>();
-  return files.flatMap(filename => {
-    const sourceFile = loadCachedFile(fileCache, filename).sourceFile;
-    return sourceFile ? asyncWaitPredicates(sourceFile) : [];
+  const candidates = files.filter(file => readFileSync(file, "utf8").includes("waitForFunction"));
+  if (candidates.length === 0) return [];
+  const program = ts.createProgram(candidates, WAIT_PROGRAM_OPTIONS);
+  const checker = program.getTypeChecker();
+  return candidates.flatMap(file => {
+    const sourceFile = program.getSourceFile(file);
+    return sourceFile ? asyncWaitPredicates(sourceFile, checker) : [];
   });
 }
 
-/** The waitForFunction calls in `sourceFile` whose predicate is async, inline or named in the file. */
-function asyncWaitPredicates(sourceFile: ts.SourceFile): string[] {
-  const asyncNames = new Set<string>();
-  const predicates: ts.Expression[] = [];
+/** The waitForFunction calls in `sourceFile` whose predicate can return a Promise. */
+function asyncWaitPredicates(sourceFile: ts.SourceFile, checker: ts.TypeChecker): string[] {
+  const failures: string[] = [];
   const visit = (node: ts.Node): void => {
-    const name = asyncFunctionName(node);
-    if (name) asyncNames.add(name);
     const predicate = waitPredicate(node);
-    if (predicate) predicates.push(predicate);
+    if (predicate && returnsPromise(predicate, checker)) {
+      const { line, character } = sourceFile.getLineAndCharacterOfPosition(predicate.getStart(sourceFile));
+      failures.push(`${relative(process.cwd(), resolve(sourceFile.fileName))}:${line + 1}:${character + 1}: waitForFunction does not await an async predicate; poll with pollPage from web/tests/page-poll.ts`);
+    }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return predicates
-    .filter(predicate => isAsyncFunction(predicate) || (ts.isIdentifier(predicate) && asyncNames.has(predicate.text)))
-    .map(predicate => {
-      const { line, character } = sourceFile.getLineAndCharacterOfPosition(predicate.getStart(sourceFile));
-      return `${sourceFile.fileName}:${line + 1}:${character + 1}: waitForFunction does not await an async predicate; poll with pollPage from web/tests/page-poll.ts`;
-    });
+  return failures;
 }
 
 function waitPredicate(node: ts.Node): ts.Expression | undefined {
@@ -583,16 +587,20 @@ function withoutWrappers(node: ts.Expression): ts.Expression {
   return inner;
 }
 
-function isAsyncFunction(node: ts.Node): boolean {
-  if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node) && !ts.isFunctionDeclaration(node)) return false;
-  return ts.getModifiers(node)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
+/**
+ * Whether the predicate can return a Promise: source text that starts with `async`, or a function
+ * whose bound declaration, wherever it is, has a call signature returning a thenable.
+ */
+function returnsPromise(predicate: ts.Expression, checker: ts.TypeChecker): boolean {
+  if (ts.isStringLiteralLike(predicate)) return /^\s*async\b/.test(predicate.text);
+  if (ts.isTemplateExpression(predicate)) return /^\s*async\b/.test(predicate.head.text);
+  const signatures = checker.getTypeAtLocation(predicate).getCallSignatures();
+  return signatures.some(signature => isThenable(checker.getReturnTypeOfSignature(signature), checker));
 }
 
-/** The name an async function is declared under: `async function name` or `const name = async`. */
-function asyncFunctionName(node: ts.Node): string | undefined {
-  if (ts.isFunctionDeclaration(node)) return isAsyncFunction(node) ? node.name?.text : undefined;
-  if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name) || !node.initializer) return undefined;
-  return isAsyncFunction(withoutWrappers(node.initializer)) ? node.name.text : undefined;
+function isThenable(type: ts.Type, checker: ts.TypeChecker): boolean {
+  const members = type.isUnion() ? type.types : [type];
+  return members.some(member => checker.getPropertyOfType(member, "then") !== undefined);
 }
 
 function parseFileFingerprints(filename: string, hashes: unknown, label: string): string[] {

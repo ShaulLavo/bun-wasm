@@ -1,43 +1,38 @@
 import type { Page } from "playwright";
+import { until } from "../../scripts/goals-matrix/playground.ts";
 
-type PollOptions = { readonly timeout: number; readonly interval?: number };
+/** Playwright's message when a navigation replaced the document an evaluation ran in. */
+const CONTEXT_REPLACED = /Execution context was destroyed|Cannot find context with specified id/;
 
 /**
  * Evaluates `predicate` in the page until it returns a truthy value, and returns that value.
  *
  * Use it for a predicate that must await something in the page. Playwright's `waitForFunction`
  * does not await the predicate's result: the returned Promise is truthy, so an async predicate
- * ends the wait after one evaluation whatever it resolves to. `evaluate` awaits it. A predicate
- * that throws fails the poll at once.
+ * ends the wait after one evaluation whatever it resolves to. `evaluate` awaits it.
+ *
+ * The deadline and polling are `until`'s: nothing is dispatched or accepted after the deadline,
+ * and the timeout error carries the last value. A navigation that replaces the page's document
+ * counts as one falsy result, so polling goes on in the new document. A closed page or a
+ * predicate that throws ends the poll at once.
  */
 export async function pollPage<R, Arg>(
   page: Pick<Page, "evaluate">,
   predicate: (arg: Arg) => R | Promise<R>,
   arg: Arg,
-  { timeout, interval = 100 }: PollOptions,
+  { timeout }: { readonly timeout: number },
 ): Promise<R> {
-  const deadline = Date.now() + timeout;
-  for (;;) {
-    // `arg` is a plain serializable value, which Playwright passes to the predicate unchanged;
-    // its types unwrap element handles, which no caller passes here.
-    const value = await beforeDeadline(page.evaluate(predicate as (arg: unknown) => R | Promise<R>, arg), deadline, timeout);
-    if (value) return value;
-    if (Date.now() >= deadline) throw new Error(`pollPage: the predicate stayed falsy for ${timeout} ms`);
-    await new Promise(resolve => setTimeout(resolve, interval));
-  }
+  return until(() => evaluateOnce(page, predicate, arg), (value): value is R => Boolean(value), timeout);
 }
 
-/** `evaluation`, or a timeout error if it is still pending at `deadline`. */
-async function beforeDeadline<T>(evaluation: Promise<T>, deadline: number, timeout: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  // An evaluation abandoned at the deadline may still reject later, when the page closes.
-  evaluation.catch(() => {});
-  const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`pollPage: an evaluation was still pending after ${timeout} ms`)), Math.max(0, deadline - Date.now()));
-  });
+/** One evaluation, or `undefined` when a navigation replaced the document it ran in. */
+async function evaluateOnce<R, Arg>(page: Pick<Page, "evaluate">, predicate: (arg: Arg) => R | Promise<R>, arg: Arg): Promise<R | undefined> {
   try {
-    return await Promise.race([evaluation, expired]);
-  } finally {
-    clearTimeout(timer);
+    // `arg` is a plain serializable value, which Playwright passes to the predicate unchanged;
+    // its types unwrap element handles, which no caller passes here.
+    return await page.evaluate(predicate as (arg: unknown) => R | Promise<R>, arg);
+  } catch (error) {
+    if (error instanceof Error && CONTEXT_REPLACED.test(error.message)) return undefined;
+    throw error;
   }
 }

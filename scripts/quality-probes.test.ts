@@ -49,20 +49,25 @@ function rejectsGate(gate: string, diagnostic: string, args: string[] = []): str
 test("lint rejects an unused authored variable", () => {
   withProbe("scripts/quality-lint-probe.ts", "const unusedQualityProbe = 17;\n", () => rejectsGate("lint", "unusedQualityProbe"));
 });
-test("lint rejects an async waitForFunction predicate, inline or named", () => {
+test("lint rejects a waitForFunction predicate that can return a Promise, by its resolved binding", () => {
   const source = [
     "declare const page: { waitForFunction(predicate: unknown): Promise<unknown> };",
     "const settled = async () => true;",
+    "const ready = () => Promise.resolve(false);",
     "export const inline = () => page.waitForFunction(async () => true);",
     "export const named = () => page.waitForFunction(settled);",
+    "export const promised = () => page.waitForFunction(ready);",
+    "export const template = (pattern: RegExp) => page.waitForFunction(`async () => ${pattern.toString()}.test(\"\")`);",
+    "export const literal = () => page.waitForFunction(\"async () => false\");",
     "export const plain = () => page.waitForFunction(() => true);",
+    "export function scoped() { const later = async () => true; return later; }",
+    "export function shadowed() { const later = () => true; return page.waitForFunction(later); }",
     "",
   ].join("\n");
   withProbe("scripts/quality-wait-probe.ts", source, () => {
     const output = rejectsGate("lint", "waitForFunction does not await an async predicate");
-    expect(output).toContain("scripts/quality-wait-probe.ts:3:");
-    expect(output).toContain("scripts/quality-wait-probe.ts:4:");
-    expect(output).not.toContain("scripts/quality-wait-probe.ts:5:");
+    for (const line of [4, 5, 6, 7, 8]) expect(output).toContain(`scripts/quality-wait-probe.ts:${line}:`);
+    for (const line of [9, 11]) expect(output).not.toContain(`scripts/quality-wait-probe.ts:${line}:`);
   });
 });
 test("lint rejects accidental ambient browser name capture", () => {

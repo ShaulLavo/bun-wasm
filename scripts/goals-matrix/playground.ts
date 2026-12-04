@@ -17,6 +17,8 @@ declare global { var __goalsPreview: PreviewState | undefined; var __goalsComman
 function expression<A, R>(operation: (input: A) => R, input: A): string { return `(${operation.toString()})(${JSON.stringify(input)})`; }
 /** An observation that was never accepted before its deadline, as distinct from one that failed. */
 export class ObservationTimeout extends Error {}
+export function until<T, A extends T>(operation: () => Promise<T>, accept: (value: T) => value is A, timeoutMs: number): Promise<A>;
+export function until<T>(operation: () => Promise<T>, accept: (value: T) => boolean, timeoutMs: number): Promise<T>;
 export async function until<T>(operation: () => Promise<T>, accept: (value: T) => boolean, timeoutMs: number): Promise<T> {
   const end = Date.now() + timeoutMs;
   let last: { value: T } | undefined;
