@@ -17,6 +17,7 @@
     "web/src/settle.ts",
     "web/src/browser-programs.ts",
     "web/src/start-fresh.ts",
+    "web/src/workspace-catalog.ts",
     "web/src/preview.ts",
     "web/src/hosted-previews.ts",
     "web/src/preview-owner-client.ts",
