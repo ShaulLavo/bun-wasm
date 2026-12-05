@@ -79,7 +79,7 @@
     for (let depth = 0; depth < 40; depth++) {
       if (!native.exists(file)) return file;
       if ((native.stat(file, true).mode & 0o170000) !== 0o120000) return file;
-      file = path.resolve(path.dirname(file), native.readlink(file));
+      file = path.resolve(path.dirname(file), native.utf8Decode(native.readlink(file)));
     }
     throw Object.assign(new Error("Too many symbolic links in package binary"), { code: "ELOOP" });
   }

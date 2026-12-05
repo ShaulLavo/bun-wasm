@@ -25,19 +25,30 @@
 
   // Paths may be strings, Buffers or file: URLs. Relative paths resolve
   // against process.cwd() (WASI has no kernel cwd of its own).
+  // The bytes of a path given as bytes: a Uint8Array, or, as Bun's PathLike also takes, a DataView
+  // or an ArrayBuffer. Any other form is not bytes.
+  function pathBytes(path) {
+    if (path instanceof Uint8Array) return path;
+    if (path instanceof DataView) return new Uint8Array(path.buffer, path.byteOffset, path.byteLength);
+    if (path instanceof ArrayBuffer) return new Uint8Array(path);
+    return null;
+  }
+
+  function nulInPath(name, path) {
+    return Object.assign(new TypeError(`The argument '${name}' must be a string, Uint8Array, or URL without null bytes. Received ${JSON.stringify(path)}`), { code: "ERR_INVALID_ARG_VALUE" });
+  }
+
   function toPath(path, name = "path") {
     let p;
-    if (typeof path === "string") p = path;
+    const bytes = pathBytes(path);
+    if (bytes !== null) p = native.utf8Decode(bytes);
+    else if (typeof path === "string") p = path;
     else if (path instanceof String) p = String.prototype.valueOf.call(path);
-    else if (path instanceof Uint8Array) p = native.utf8Decode(path);
-    // Bun's PathLike also takes a DataView or an ArrayBuffer of path bytes.
-    else if (path instanceof DataView) p = native.utf8Decode(new Uint8Array(path.buffer, path.byteOffset, path.byteLength));
-    else if (path instanceof ArrayBuffer) p = native.utf8Decode(new Uint8Array(path));
     else if (path instanceof URL) {
       if (path.protocol !== "file:") throw Object.assign(new TypeError("The URL must be of scheme file"), { code: "ERR_INVALID_URL_SCHEME" });
       p = decodeURIComponent(path.pathname);
     } else throw invalidArg(name, "of type string or an instance of Buffer or URL", path);
-    if (p.includes("\0")) throw Object.assign(new TypeError(`The argument '${name}' must be a string, Uint8Array, or URL without null bytes. Received ${JSON.stringify(p)}`), { code: "ERR_INVALID_ARG_VALUE" });
+    if (p.includes("\0")) throw nulInPath(name, p);
     return p;
   }
 
@@ -75,11 +86,11 @@
     throw Object.assign(new TypeError(`encoding '${String(encoding)}' is an invalid encoding`), { code: "ERR_INVALID_ARG_VALUE" });
   }
 
-  // A returned path in the caller's encoding: a Buffer of its UTF-8 bytes, or those bytes re-encoded.
-  function encodedPath(path, encoding) {
-    if (encoding === null || encoding === "utf8" || encoding === "utf-8") return path;
-    const bytes = Buffer.from(path);
-    return encoding === "buffer" ? bytes : bytes.toString(encoding);
+  // A returned path's bytes in the caller's encoding: a Buffer of them unchanged for "buffer", and
+  // decoded otherwise, UTF-8 by default, as Node does.
+  function encodedPath(bytes, encoding) {
+    const path = asBuffer(bytes);
+    return encoding === "buffer" ? path : path.toString(encoding ?? "utf8");
   }
 
   function toBytes(data, encoding) {
@@ -89,6 +100,15 @@
     if (ArrayBuffer.isView(data)) return internal.toUint8(data);
     if (data instanceof ArrayBuffer) return new Uint8Array(data);
     throw invalidArg("data", "of type string or an instance of Buffer, TypedArray, or DataView", data);
+  }
+
+  // A target given as bytes (a Buffer, Uint8Array, DataView or ArrayBuffer) is stored as those
+  // bytes, which need not be UTF-8, and must not hold a NUL. Every other form is a path string.
+  function linkTarget(target) {
+    const bytes = pathBytes(target);
+    if (bytes === null) return toPath(target, "target");
+    if (bytes.includes(0)) throw nulInPath("target", native.utf8Decode(bytes));
+    return bytes;
   }
 
   function asBuffer(bytes) {
@@ -877,11 +897,15 @@
       const length = truncateLength(len);
       withPath(path, (abs) => native.truncate(abs, length));
     },
+    // A link target is bytes. The "buffer" encoding returns them unchanged; any other encoding
+    // decodes them, UTF-8 by default, as Node does. Bun checks the path, then the encoding, then
+    // looks the link up.
     readlinkSync: (path, options) => {
+      const given = toPath(path);
       const encoding = encodingOf(options);
-      return encodedPath(withPath(path, (abs) => native.readlink(abs)), encoding);
+      return encodedPath(withPath(given, (abs) => native.readlink(abs)), encoding);
     },
-    symlinkSync: (target, path) => withPath(path, (abs) => native.symlink(toPath(target, "target"), abs)),
+    symlinkSync: (target, path) => withPath(path, (abs) => native.symlink(linkTarget(target), abs)),
     linkSync: (from, to) => withPath(from, (abs) => native.link(abs, absolute(toPath(to, "newPath")))),
     chmodSync: (path, mode) => {
       const parsed = parseFileMode(mode, "mode");

@@ -18,7 +18,11 @@ trailing `/` follows a final link. uvwasi then receives the deepest preopen hold
 a relative path with no link for the kernel to follow. The rewritten path is written briefly into
 guest memory, NUL-terminated (Node reads a followed path up to a NUL, see the upstream bug list),
 and the bytes are restored after the call; the guest is one agent blocked in the call.
-`path_symlink` stores the target as written with `fs.symlinkSync` under the resolved parent.
+`path_symlink` stores the target as written with `fs.symlinkSync` under the resolved parent. The
+target is passed as its bytes, which need not be UTF-8, and uvwasi's `path_readlink` returns
+them unchanged. The walk keeps guest paths, mount paths and link targets as byte strings (one
+char per byte) and hands Node `Buffer` paths, so a raw `0xff` and a literal U+FFFD name
+different files throughout.
 
 uvwasi's `path_open` never passes `O_NOFOLLOW` to the kernel, so an open that doesn't follow its
 final component checks it here: a final link answers ELOOP, and `O_CREAT|O_EXCL` (which never
@@ -33,7 +37,8 @@ ENOENT (or resolves from whatever now sits at the old name) where Linux would fo
 directory, never reaching outside the preopens. Node has no `openat2(RESOLVE_BENEATH)`: a link
 swapped in by another process between this walk and uvwasi's call is the one gap left.
 `web/tests/node-links.test.ts` checks absolute, climbing, host-made, renamed-directory, no-follow,
-exclusive-creation and nested-preopen cases.
+exclusive-creation, nested-preopen, non-UTF-8 target and raw-byte-versus-U+FFFD cases, and
+`web/tests/node-runtime-fs.test.ts` checks the same for `runtime_fs.path_realpath`.
 
 ## Classification
 

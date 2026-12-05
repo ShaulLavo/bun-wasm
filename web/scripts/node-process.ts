@@ -1,4 +1,5 @@
 import { readOutcome } from "waffle/adapter/host";
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, fdatasyncSync, fstatSync, fsyncSync, ftruncateSync, futimesSync, openSync, readSync, writeSync } from "node:fs";
 import { threadId } from "node:worker_threads";
@@ -114,7 +115,8 @@ export interface NodeFileToken {
   writable: boolean;
   resizable?: boolean;
   append: boolean;
-  host?: string;
+  /** The host path's bytes; a plain Uint8Array once the token crosses a worker. */
+  host?: Uint8Array;
   dev?: bigint;
   ino?: bigint;
 }
@@ -297,9 +299,10 @@ function closeQuietly(fd: number): void {
   try { closeSync(fd); } catch {}
 }
 
-function openVerifiedPath(path: string, openFlags: number, dev: bigint, ino: bigint): number | { errno: number } {
+function openVerifiedPath(path: string | Uint8Array, openFlags: number, dev: bigint, ino: bigint): number | { errno: number } {
   let reopened: number;
-  try { reopened = openSync(path, openFlags | (constants.O_NOFOLLOW ?? 0)); }
+  const target = typeof path === "string" ? path : Buffer.from(path.buffer, path.byteOffset, path.byteLength);
+  try { reopened = openSync(target, openFlags | (constants.O_NOFOLLOW ?? 0)); }
   catch (error) { return { errno: nodeFsErrno(error) }; }
   try {
     const stat = fstatSync(reopened, { bigint: true });
@@ -330,7 +333,7 @@ function reopenFallbackPath(token: NodeFileToken, openFlags: number): number | {
     staleResult = direct;
   }
   const livePath = darwinLiveFdPath(token.osFd);
-  if (livePath === undefined || livePath === token.host) return staleResult;
+  if (livePath === undefined || (token.host !== undefined && Buffer.compare(token.host, Buffer.from(livePath)) === 0)) return staleResult;
   return openVerifiedPath(livePath, openFlags, live.dev, live.ino);
 }
 
@@ -652,7 +655,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
   const descriptors = new DescriptorTable();
   const createTrackedNativeFile = (
     osFd: number,
-    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
+    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: Uint8Array; dev?: bigint; ino?: bigint },
   ): OpenDescription => {
     const slot = claimPendingFdSlot(pendingFds, osFd);
     const state = new SharedArrayBuffer(32);
@@ -1290,18 +1293,21 @@ function installSharedFileWasi(
   }
 }
 
+/** A guest path as node-links takes it: a byte string, one char per byte, so it need not be UTF-8. */
+function pathBytes(bytes: Uint8Array): string {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
+}
+
 /** `runtime_fs.path_permissions_get` (Waffle docs/host-abi.md, "Inode permission query") over Node WASI. */
 function permissionsImport(memory: () => WebAssembly.Memory, descriptors: DescriptorTable, permissions: NodePermissions | undefined) {
   const EBADF = 8, EFAULT = 21, EINVAL = 28, ENOTDIR = 54, ENOTSUP = 58, ENOTCAPABLE = 76;
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   return (fd: number, pathPtr: number, pathLen: number, flags: number, outPtr: number): number => {
     if (!permissions) return ENOTSUP;
     if (((flags >>> 0) & ~1) !== 0) return ENOTSUP;
     const ptr = pathPtr >>> 0, len = pathLen >>> 0, out = outPtr >>> 0;
     const size = memory().buffer.byteLength;
     if (ptr + len > size || out + 16 > size) return EFAULT;
-    let path: string;
-    try { path = decoder.decode(new Uint8Array(memory().buffer, ptr, len)); } catch { return EINVAL; }
+    const path = pathBytes(new Uint8Array(memory().buffer, ptr, len));
     if (!path || path.includes("\0")) return EINVAL;
     const entry = descriptors.get(fd >>> 0);
     if (!entry) return EBADF;
@@ -1329,7 +1335,6 @@ function pathOpenCooperativeImport(
   adoptFile: (guestFd: number) => void,
 ) {
   const EBADF = 8, EEXIST = 20, EFAULT = 21, EINVAL = 28, ENOENT = 44, ENOTDIR = 54, ENOTSUP = 58, ENOTCAPABLE = 76;
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   return (
     fd: number,
     dirflags: number,
@@ -1359,8 +1364,7 @@ function pathOpenCooperativeImport(
     const ptr = pathPtr >>> 0, len = pathLen >>> 0, out = outPtr >>> 0;
     const bytes = new Uint8Array(memory().buffer);
     if (ptr + len > bytes.length || out + 8 > bytes.length) return EFAULT;
-    let path: string;
-    try { path = decoder.decode(bytes.subarray(ptr, ptr + len)); } catch { return EINVAL; }
+    const path = pathBytes(bytes.subarray(ptr, ptr + len));
     if (path.includes("\0")) return EINVAL;
     if (!links) return ENOTSUP;
     if (dir !== descriptors.rootPreopen()) return ENOTCAPABLE;
@@ -1411,7 +1415,7 @@ function reopenNativeFileDescriptor(
   base: bigint,
   createTrackedNativeFile: (
     osFd: number,
-    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
+    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: Uint8Array; dev?: bigint; ino?: bigint },
   ) => OpenDescription,
 ): { fd: number } | { errno: number } {
   if ((oflags & O_DIRECTORY) !== 0) return { errno: 54 };
@@ -1444,7 +1448,7 @@ function reopenAliasImport(
   descriptors: DescriptorTable,
   createTrackedNativeFile: (
     osFd: number,
-    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: string; dev?: bigint; ino?: bigint },
+    meta: { readable: boolean; writable: boolean; resizable?: boolean; append: boolean; fdflags: number; host?: Uint8Array; dev?: bigint; ino?: bigint },
   ) => OpenDescription,
 ) {
   const EACCES = 2, EBADF = 8, EFAULT = 21, EINVAL = 28, EISDIR = 31, ENOTDIR = 54, ENOTCAPABLE = 76;
@@ -1482,17 +1486,15 @@ function reopenAliasImport(
 }
 
 /** `runtime_fs.path_realpath` (Waffle docs/host-abi.md, "Canonical path query") over Node WASI
- * descriptors: the pathname's exact UTF-8 bytes, disjoint outputs, ENOBUFS with the needed length. */
+ * descriptors: the pathname's exact bytes, disjoint outputs, ENOBUFS with the needed length. */
 function realpathImport(memory: () => WebAssembly.Memory, descriptors: DescriptorTable, realpath: NodeRealpath | undefined) {
   const EBADF = 8, EFAULT = 21, EINVAL = 28, ENOBUFS = 42, ENOTDIR = 54, ENOTSUP = 58, ENOTCAPABLE = 76;
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   return (fd: number, pathPtr: number, pathLen: number, bufPtr: number, bufLen: number, usedPtr: number): number => {
     const ptr = pathPtr >>> 0, len = pathLen >>> 0, buf = bufPtr >>> 0, capacity = bufLen >>> 0, used = usedPtr >>> 0;
     const size = memory().buffer.byteLength;
     if (ptr + len > size || buf + capacity > size || used + 4 > size) return EFAULT;
     if (capacity > 0 && buf < used + 4 && used < buf + capacity) return EINVAL;
-    let path: string;
-    try { path = decoder.decode(new Uint8Array(memory().buffer, ptr, len)); } catch { return EINVAL; }
+    const path = pathBytes(new Uint8Array(memory().buffer, ptr, len));
     if (path.includes("\0")) return EINVAL;
     const entry = descriptors.get(fd >>> 0);
     if (!entry) return EBADF;
@@ -1503,7 +1505,7 @@ function realpathImport(memory: () => WebAssembly.Memory, descriptors: Descripto
     if (!realpath) return ENOTSUP;
     const real = realpath(nodeFd, path);
     if (typeof real === "number") return real;
-    const bytes = new TextEncoder().encode(real);
+    const bytes = Buffer.from(real, "latin1");
     new DataView(memory().buffer).setUint32(used, bytes.length, true);
     if (bytes.length > capacity) return ENOBUFS;
     new Uint8Array(memory().buffer, buf, bytes.length).set(bytes);

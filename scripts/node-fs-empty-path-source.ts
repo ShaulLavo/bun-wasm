@@ -21,11 +21,11 @@ async function checkSource(): Promise<void> {
     readFile: fs.readFileSync,
     readdir: fs.readdirSync,
     open: fs.openSync,
-    readlink: fs.readlinkSync,
+    readlink: (file: string) => fs.readlinkSync(file, { encoding: "buffer" }),
     mkdir: (file: string, recursive: boolean) => fs.mkdirSync(file, { recursive }),
     rm: (file: string, recursive: boolean, force: boolean) => fs.rmSync(file, { recursive, force }),
     rmdir: (file: string) => fs.rmdirSync(file),
-    realpath: fs.realpathSync,
+    realpath: (file: string) => fs.realpathSync.native(file, { encoding: "buffer" }),
     randomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
   };
   const factory = runInNewContext(source, { Uint8Array, ArrayBuffer, URL, Date, FinalizationRegistry });

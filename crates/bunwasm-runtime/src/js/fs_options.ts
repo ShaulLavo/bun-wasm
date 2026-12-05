@@ -5,7 +5,8 @@
     mkdir(path: string, recursive: boolean, mode?: number, umask?: number): unknown;
     chmod(path: string, mode: number): void;
     copyFile(from: string, to: string, mode: number): void;
-    readlink(path: string): string;
+    readlink(path: string): Uint8Array;
+    utf8Decode(bytes: Uint8Array): string;
     symlink(target: string, path: string): void;
     unlink(path: string): void;
   }, absolute: (path: string) => string, inspect: (value: unknown) => string = String) {
@@ -87,9 +88,10 @@
       }
     }
     // A relative link target resolved against the source link's directory, as Bun writes it,
-    // or kept as written with `verbatimSymlinks`.
+    // or kept as written with `verbatimSymlinks`. Like Bun and Node, cp decodes the target as
+    // UTF-8 first, so a target that is not UTF-8 is copied with U+FFFD in place of its bad bytes.
     function linkTarget(src: string, verbatim: boolean): string {
-      const target = native.readlink(src);
+      const target = native.utf8Decode(native.readlink(src));
       if (verbatim || target.startsWith("/")) return target;
       const parts: string[] = [];
       for (const part of `${src.replace(/\/[^/]*$/, "")}/${target}`.split("/")) {

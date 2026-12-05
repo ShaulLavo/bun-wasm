@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -110,8 +111,11 @@ try {
   new Uint8Array(guestFs.memory.buffer).set(name, 256);
   assert.deepEqual([realpath(3, 256, name.length, 512, 64, 128), realpath(99, 256, name.length, 512, 64, 128),
     realpath(3, PAGE - 2, 8, 512, 64, 128), realpath(3, 256, name.length, 512, 64, 512)], [ENOTSUP, EBADF, EFAULT, EINVAL]);
+  // The pathname is bytes, which need not be UTF-8; only a NUL is malformed.
   new Uint8Array(guestFs.memory.buffer).set([0xff], 256);
-  assert.equal(realpath(3, 256, 1, 512, 64, 128), EINVAL);
+  assert.equal(realpath(3, 256, 1, 512, 64, 128), ENOTSUP);
+  new Uint8Array(guestFs.memory.buffer).set([0x61, 0], 256);
+  assert.equal(realpath(3, 256, 2, 512, 64, 128), EINVAL);
 
   // With the guest namespace it answers in one call: links followed, the guest path back.
   mkdirSync(join(scratch, "real/dir"), { recursive: true });
@@ -135,6 +139,22 @@ try {
   symlinkSync("real/dir/file.txt/", join(scratch, "slashed"));
   assert.deepEqual([resolveReal("link/missing")[0], resolveReal("real/dir/file.txt/")[0], resolveReal("/real")[0]], [44, 54, 63]);
   assert.deepEqual([resolveReal("real/dir/file.txt/.")[0], resolveReal("slashed")[0], resolveReal("link/.")[1]], [54, 54, "/real/dir"]);
+  // Names and link targets are bytes: raw 0xff and literal U+FFFD name different files, a link
+  // to one resolves to its exact bytes, and a dangling one is ENOENT, as Linux answers.
+  const rawName = Buffer.concat([Buffer.from("raw"), Buffer.of(0xff), Buffer.from(".cjs")]);
+  writeFileSync(Buffer.concat([Buffer.from(scratch + "/"), rawName]), "raw");
+  writeFileSync(join(scratch, "raw\uFFFD.cjs"), "replacement");
+  symlinkSync(rawName, join(scratch, "rawlink"));
+  symlinkSync(Buffer.of(0xff), join(scratch, "gone"));
+  const resolveBytes = (path: Uint8Array) => {
+    new Uint8Array(namedMemory.buffer).set(path, 256);
+    const errno = (named.imports.runtime_fs!.path_realpath as (...args: number[]) => number)(3, 256, path.length, 512, 64, 128);
+    const used = new DataView(namedMemory.buffer).getUint32(128, true);
+    return errno || Buffer.from(namedMemory.buffer, 512, used).toString("hex");
+  };
+  const hex = (path: Uint8Array) => Buffer.from(path).toString("hex");
+  assert.deepEqual([resolveBytes(Buffer.from("rawlink")), resolveBytes(rawName), resolveBytes(Buffer.from("raw\uFFFD.cjs")), resolveBytes(Buffer.from("gone"))],
+    [hex(Buffer.concat([Buffer.from("/"), rawName])), hex(Buffer.concat([Buffer.from("/"), rawName])), hex(Buffer.from("/raw\uFFFD.cjs")), 44]);
 
   // path_probe (Waffle docs/host-abi.md): checks a NUL-terminated candidate list in order.
   const probe = (paths: string[], kind: number, fd = 3) => {

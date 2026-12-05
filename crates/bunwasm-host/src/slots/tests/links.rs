@@ -363,3 +363,114 @@ fn adopted_regular_file_matches_path_filestat_dev_ino_and_allows_readonly_futime
         assert_eq!(f.call(PREVIEW1, "fd_close", ro_fd), 0);
     }
 }
+
+/// `runtime_fs.path_realpath` from descriptor `fd`: the canonical guest path, or the errno.
+fn realpath(f: &mut Fixture, fd: i32, path: &str) -> Result<String, i32> {
+    let (path, length) = put(f, 1024, path);
+    match f.call(
+        "runtime_fs",
+        "path_realpath",
+        (fd, path, length, 2048, 256, 128),
+    ) {
+        0 => Ok(String::from_utf8(f.bytes(2048, f.word(128) as usize)).unwrap()),
+        errno => Err(errno),
+    }
+}
+
+#[test]
+fn realpath_from_a_directory_opened_through_a_link_answers_from_its_target() {
+    let (_scratch, root) = scratch("realpath-alias");
+    fs::create_dir(root.join("tmp/d/sub")).unwrap();
+    // Relative, so the host's own realpath resolves it the same way.
+    std::os::unix::fs::symlink("tmp/d", root.join("alias")).unwrap();
+    // What Linux answers for the same directories, as guest paths.
+    let linux = |path: &str| {
+        let real = fs::canonicalize(root.join(path)).unwrap();
+        let below = real.strip_prefix(fs::canonicalize(&root).unwrap()).unwrap();
+        format!("/{}", below.to_str().unwrap())
+    };
+    for mut f in fixtures(&root) {
+        let alias = open(&mut f, 3, true, "alias", 2).unwrap();
+        let sub = open(&mut f, 3, true, "alias/sub", 2).unwrap();
+        let cases = [
+            (alias, ".", linux("alias")),
+            (alias, "a.txt", linux("alias/a.txt")),
+            (alias, "sub", linux("alias/sub")),
+            (sub, ".", linux("alias/sub")),
+            (sub, "..", linux("alias/sub/..")),
+            (sub, "../a.txt", linux("alias/sub/../a.txt")),
+        ];
+        for (fd, path, expected) in cases {
+            assert_eq!(realpath(&mut f, fd, path), Ok(expected), "{fd} {path}");
+        }
+        assert_eq!(realpath(&mut f, alias, "missing"), Err(NOENT));
+    }
+}
+
+#[test]
+fn realpath_from_a_directory_answers_from_it_after_the_link_it_was_opened_by_is_replaced() {
+    let (_scratch, root) = scratch("realpath-replaced-alias");
+    for dir in ["tmp/d/sub/child", "tmp/o/sub/child"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    // Linux keeps the directories the descriptors hold, whatever `alias` names afterwards.
+    let linux = |path: &str| {
+        let real = fs::canonicalize(root.join(path)).unwrap();
+        let below = real.strip_prefix(fs::canonicalize(&root).unwrap()).unwrap();
+        format!("/{}", below.to_str().unwrap())
+    };
+    let held = [linux("tmp/d"), linux("tmp/d/sub"), linux("tmp/d/sub/child")];
+    for mut f in fixtures(&root) {
+        let _ = fs::remove_file(root.join("alias"));
+        std::os::unix::fs::symlink("tmp/d", root.join("alias")).unwrap();
+        let alias = open(&mut f, 3, true, "alias", 2).unwrap();
+        let sub = open(&mut f, 3, true, "alias/sub", 2).unwrap();
+        fs::remove_file(root.join("alias")).unwrap();
+        std::os::unix::fs::symlink("tmp/o", root.join("alias")).unwrap();
+        let cases = [
+            (alias, ".", &held[0]),
+            (alias, "sub/child", &held[2]),
+            (sub, ".", &held[1]),
+            (sub, "child", &held[2]),
+            (sub, "..", &held[0]),
+        ];
+        for (fd, path, expected) in cases {
+            assert_eq!(
+                realpath(&mut f, fd, path).as_ref(),
+                Ok(expected),
+                "{fd} {path}"
+            );
+        }
+        // A new open follows the replacement.
+        let replaced = open(&mut f, 3, true, "alias/sub", 2).unwrap();
+        assert_eq!(
+            realpath(&mut f, replaced, "child"),
+            Ok(linux("tmp/o/sub/child"))
+        );
+    }
+}
+
+#[test]
+fn realpath_from_a_removed_directory_is_enoent() {
+    let (_scratch, root) = scratch("realpath-removed");
+    for (index, mut f) in fixtures(&root).into_iter().enumerate() {
+        // Linux gives a removed directory no path, and a new one in its place is another
+        // directory, which the descriptor does not hold.
+        let removed = format!("removed-{index}");
+        let replaced = format!("replaced-{index}");
+        fs::create_dir(root.join(&removed)).unwrap();
+        fs::create_dir(root.join(&replaced)).unwrap();
+        let gone = open(&mut f, 3, true, &removed, 2).unwrap();
+        let swapped = open(&mut f, 3, true, &replaced, 2).unwrap();
+        assert_eq!(realpath(&mut f, gone, "."), Ok(format!("/{removed}")));
+        assert_eq!(path_call(&mut f, "path_remove_directory", 3, &removed), 0);
+        assert_eq!(path_call(&mut f, "path_remove_directory", 3, &replaced), 0);
+        fs::create_dir(root.join(&replaced)).unwrap();
+        for (fd, path) in [(gone, "."), (gone, "x"), (swapped, "."), (swapped, "..")] {
+            assert_eq!(realpath(&mut f, fd, path), Err(NOENT), "{fd} {path}");
+        }
+        // The directory now at that name answers for a new descriptor.
+        let fresh = open(&mut f, 3, true, &replaced, 2).unwrap();
+        assert_eq!(realpath(&mut f, fresh, "."), Ok(format!("/{replaced}")));
+    }
+}

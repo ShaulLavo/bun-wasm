@@ -237,6 +237,27 @@ show_files() {
   done <"$dir/show"
 }
 
+# Files a guest cannot name itself (bytes that are not UTF-8) are made on the host first: each
+# line of the fixture's `seed` is a hex-encoded relative path, created as an empty file along with
+# its parent directories.
+seed_files() {
+  local dir="$1" hex name i
+  [[ -f "$dir/seed" ]] || return 0
+  while IFS= read -r hex; do
+    [[ -z "$hex" ]] && continue
+    if [[ ! "$hex" =~ ^([0-9a-f]{2})+$ ]]; then
+      echo "error: $dir/seed: not a hex-encoded path: $hex" >&2
+      return 1
+    fi
+    # printf -v and parameter expansion keep every byte; command substitution drops trailing newlines.
+    name=""
+    for ((i = 0; i < ${#hex}; i += 2)); do name+="\\x${hex:i:2}"; done
+    printf -v name "$name"
+    name="$dir/$name"
+    mkdir -p "${name%/*}" && : >"$name" || return 1
+  done <"$dir/seed"
+}
+
 entry_of() {
   local dir="$1" f
   for f in index.js index.mjs index.cjs index.ts index.tsx index.jsx; do
@@ -369,6 +390,7 @@ for name in "${names[@]}"; do
   src="$root/tests/fixtures/$name"
   work="$scratch/$name"
   rm -rf "$work" && cp -r "$src" "$work"
+  seed_files "$work" || exit 1
   entry="$(entry_of "$work")"
   args=()
   [[ -f "$work/args" ]] && mapfile -t args <"$work/args"

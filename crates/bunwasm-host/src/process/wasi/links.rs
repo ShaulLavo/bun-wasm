@@ -170,6 +170,19 @@ struct ProbeScope<'a> {
 }
 
 impl<'a> ProbeScope<'a> {
+    /// A scope for a start that is not UTF-8 grants only the live preopens: no string path can
+    /// lie beneath it.
+    fn from_bytes(roots: &Roots, start: &[u8], live: &'a [bool]) -> Self {
+        match std::str::from_utf8(start) {
+            Ok(start) => Self::new(roots, start, live),
+            Err(_) => Self {
+                live,
+                start: String::new(),
+                start_mount: None,
+            },
+        }
+    }
+
     fn new(roots: &Roots, start: &str, live: &'a [bool]) -> Self {
         let start = normalize(start);
         let start_mount = roots.mount(&start).map(|(index, _)| index);
@@ -253,10 +266,6 @@ impl Roots {
             .map(|(_, index, rest)| (index, rest))
     }
 
-    pub(super) fn kind(&mut self, path: &str) -> Kind {
-        self.kind_in(path, None)
-    }
-
     fn kind_in(&mut self, path: &str, scope: Option<&ProbeScope<'_>>) -> Kind {
         // A nested preopen makes its ancestors directories in the guest namespace.
         let ancestor = self.mounts.iter().enumerate().any(|(index, (_, guest))| {
@@ -302,20 +311,7 @@ impl Roots {
     /// namespace. Every component but the last must be a directory after following links; the
     /// last is followed when `follow` is set or the path ends in `/`.
     pub fn resolve(&mut self, start: &str, path: &str, follow: bool) -> Result<Resolved, i32> {
-        self.walk(start, path, follow, false)
-    }
-
-    /// [`Self::resolve`]; with `directories`, a path or link target ending in `/` or `/.` (or
-    /// being `.`) makes the component before it a directory, as realpath(3) requires: a file
-    /// there is ENOTDIR. A [`DIRECTORY`] mark stands for that requirement while walking.
-    fn walk(
-        &mut self,
-        start: &str,
-        path: &str,
-        follow: bool,
-        directories: bool,
-    ) -> Result<Resolved, i32> {
-        self.walk_in(start, path, follow, directories, None, false)
+        self.walk_in(start, path, follow, false, None, false)
     }
 
     fn check_scope(&self, current: &str, scope: Option<&ProbeScope<'_>>) -> Result<(), i32> {
@@ -330,6 +326,10 @@ impl Roots {
         Ok(())
     }
 
+    /// [`Self::resolve`] within `scope`; with `directories`, a path or link target ending in `/`
+    /// or `/.` (or being `.`) makes the component before it a directory, as realpath(3)
+    /// requires: a file there is ENOTDIR. A [`DIRECTORY`] mark stands for that requirement while
+    /// walking.
     fn walk_in(
         &mut self,
         start: &str,
@@ -503,25 +503,106 @@ impl Roots {
         })
     }
 
-    /// `realpath(3)` of `path` from the directory at guest path `start`: the absolute guest
-    /// path with every link followed, which must exist (`runtime_fs.path_realpath`).
-    pub fn realpath(&mut self, start: &str, path: &str) -> Result<String, i32> {
-        if path.starts_with('/') {
+    /// `realpath(3)` of `path` from the directory descriptor `held`: the absolute guest path
+    /// with every link followed, which must exist (`runtime_fs.path_realpath`). Pathnames, link
+    /// targets and the result are exact bytes, which need not be UTF-8.
+    pub(super) fn realpath(
+        &mut self,
+        held: &super::Held,
+        path: &[u8],
+        virtual_root: Option<usize>,
+    ) -> Result<Vec<u8>, i32> {
+        if path.starts_with(b"/") {
             return Err(PERM);
         }
-        if !matches!(self.kind(&normalize(start)), Kind::Directory) {
-            return Err(NOTDIR);
+        // The walk starts at the canonical path the descriptor recorded when it was opened, so a
+        // link it was opened through no longer matters. That path must still name the directory
+        // the descriptor holds: a removed or replaced one has no path, as on Linux.
+        if held.id.is_some() && self.identity(&held.path, virtual_root) != held.id {
+            return Err(NOENT);
         }
-        let resolved = self.walk(start, path, true, true)?;
-        match self.kind(&resolved.guest) {
-            Kind::Missing => Err(NOENT),
-            Kind::Failed(errno) => Err(errno),
-            _ => Ok(resolved.guest),
+        let live = vec![true; self.mounts.len()];
+        let walk = ByteWalk {
+            follow: true,
+            directories: true,
+        };
+        Ok(self
+            .resolve_bytes_in(&held.path, path, walk, &live, virtual_root)?
+            .guest)
+    }
+
+    /// A descriptor opened at the canonical guest path `path`, with the `(dev, ino)` it names now.
+    pub(super) fn hold(&mut self, path: Vec<u8>, virtual_root: Option<usize>) -> super::Held {
+        let id = self.identity(&path, virtual_root);
+        super::Held { path, id }
+    }
+
+    /// The `(dev, ino)` of the entry at the canonical guest path `path`, without following it.
+    fn identity(&mut self, path: &[u8], virtual_root: Option<usize>) -> Option<(u64, u64)> {
+        let live = vec![true; self.mounts.len()];
+        let walk = ByteWalk {
+            follow: false,
+            directories: false,
+        };
+        let resolved = self
+            .resolve_bytes_in(b"/", path, walk, &live, virtual_root)
+            .ok()?;
+        let dir = self.dir(resolved.root)?;
+        let metadata = if resolved.relative == b"." {
+            dir.dir_metadata()
+        } else {
+            dir.symlink_metadata(Path::new(OsStr::from_bytes(&resolved.relative)))
+        };
+        metadata.ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+
+    /// The canonical guest path of `path` walked from the canonical directory `start`, following
+    /// a final link when `follow` is set: what a descriptor opened by that path holds.
+    pub fn canonical(
+        &mut self,
+        start: &[u8],
+        path: &[u8],
+        follow: bool,
+        virtual_root: Option<usize>,
+    ) -> Result<Vec<u8>, i32> {
+        let live = vec![true; self.mounts.len()];
+        let walk = ByteWalk {
+            follow,
+            directories: false,
+        };
+        Ok(self
+            .resolve_bytes_in(start, path, walk, &live, virtual_root)?
+            .guest)
+    }
+
+    /// The canonical guest path of the entry `path` names from `start`: its parent resolved, then
+    /// its last component as written, so the entry itself need not exist (a renamed source).
+    pub fn entry(
+        &mut self,
+        start: &[u8],
+        path: &[u8],
+        virtual_root: Option<usize>,
+    ) -> Option<Vec<u8>> {
+        let trimmed = &path[..path.len() - path.iter().rev().take_while(|&&b| b == b'/').count()];
+        let (parent, name) = match trimmed.iter().rposition(|&b| b == b'/') {
+            Some(0) => (&b"/"[..], &trimmed[1..]),
+            Some(at) => (&trimmed[..at], &trimmed[at + 1..]),
+            None => (&b"."[..], trimmed),
+        };
+        if name.is_empty() || name == b"." || name == b".." {
+            return None;
         }
+        let parent = [parent, b"/."].concat();
+        let mut entry = self.canonical(start, &parent, true, virtual_root).ok()?;
+        if entry != b"/" {
+            entry.push(b'/');
+        }
+        entry.extend_from_slice(name);
+        Some(entry)
     }
 }
 
-/// A walk mark: never a component, since [`parts`] drops every `.`.
+/// A walk mark: never a component, since [`parts`] and [`push_byte_parts`] drop every `.`.
 const DIRECTORY: &str = ".";
 
 /// Whether `path` must name a directory: it ends in `/` or `/.`, or is `.`.
@@ -533,23 +614,6 @@ fn parts(path: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
     path.split('/')
         .filter(|part| !part.is_empty() && *part != ".")
         .map(str::to_owned)
-}
-
-/// The guest path of `path` opened from the directory at guest path `base`, unresolved: links
-/// and `..` in it are resolved again when a retried call starts from it.
-pub(super) fn join(base: &str, path: &str) -> String {
-    if path.starts_with('/') {
-        return path.to_owned();
-    }
-    let mut joined = base.trim_end_matches('/').to_owned();
-    for part in parts(path) {
-        joined.push('/');
-        joined.push_str(&part);
-    }
-    if joined.is_empty() {
-        joined.push('/');
-    }
-    joined
 }
 
 /// A native filesystem failure in WASI's positive errno domain.
@@ -599,12 +663,20 @@ pub(super) fn read_path(
     ptr: i32,
     len: i32,
 ) -> Result<Result<String, i32>> {
+    Ok(read_raw(caller, ptr, len)?.and_then(|bytes| String::from_utf8(bytes).map_err(|_| ILSEQ)))
+}
+
+/// The guest bytes at `ptr`/`len`, which need not be UTF-8, as a link target's need not be.
+pub(super) fn read_raw(
+    caller: &mut Caller<'_, Host>,
+    ptr: i32,
+    len: i32,
+) -> Result<Result<Vec<u8>, i32>> {
     let memory = memory(caller)?;
     let Some(range) = span(memory.len(&*caller), ptr, len as u32 as usize) else {
         return Ok(Err(FAULT));
     };
-    let bytes = memory.read(&*caller, range).unwrap_or_default();
-    Ok(String::from_utf8(bytes).map_err(|_| ILSEQ))
+    Ok(Ok(memory.read(&*caller, range).unwrap_or_default()))
 }
 
 /// Resolve the path argument at `ptr`/`len`, read from the guest, starting at descriptor `fd`.
@@ -615,8 +687,12 @@ fn resolve_arg(
     (ptr, len): (i32, i32),
     follow: bool,
 ) -> Result<Result<Resolved, i32>> {
-    let Some(start) = namespace.paths.get(&fd).cloned() else {
+    let Some(held) = namespace.paths.get(&fd).cloned() else {
         return Ok(Err(PERM));
+    };
+    // Wasmtime takes string paths, so a retry cannot start from a directory whose name is not.
+    let Ok(start) = String::from_utf8(held.path) else {
+        return Ok(Err(ILSEQ));
     };
     let path = match read_path(caller, ptr, len)? {
         Ok(path) => path,
@@ -701,15 +777,20 @@ fn record_rename(
     namespace: &mut Namespace,
     caller: &mut Caller<'_, Host>,
     args: &[Val],
-    mut guests: Vec<String>,
+    guests: Vec<String>,
 ) -> Result<()> {
-    if guests.len() != 2 {
-        guests.clear();
+    // Recorded paths are canonical, so the renamed entries are too: a retry's resolved paths, or
+    // each entry's parent resolved from its descriptor.
+    let mut entries: Vec<Vec<u8>> = guests.into_iter().map(String::into_bytes).collect();
+    if entries.len() != 2 {
+        entries.clear();
+        let virtual_index = namespace.virtual_root.map(|v| (v - 3) as usize);
         for arg in RENAME_PATHS {
             let Some(base) = namespace.paths.get(&args[arg.fd].unwrap_i32()).cloned() else {
                 return Ok(());
             };
-            let Ok(path) = read_path(
+            let base = base.path;
+            let Ok(path) = read_raw(
                 caller,
                 args[arg.ptr].unwrap_i32(),
                 args[arg.len].unwrap_i32(),
@@ -717,17 +798,19 @@ fn record_rename(
             else {
                 return Ok(());
             };
-            guests.push(join(&base, &path));
+            let Some(entry) = namespace.roots.entry(&base, &path, virtual_index) else {
+                return Ok(());
+            };
+            entries.push(entry);
         }
     }
-    let (from, to) = (normalize(&guests[0]), normalize(&guests[1]));
-    for path in namespace.paths.values_mut() {
-        let current = normalize(path);
-        let Some(rest) = current.strip_prefix(&from) else {
+    let (from, to) = (&entries[0], &entries[1]);
+    for held in namespace.paths.values_mut() {
+        let Some(rest) = held.path.strip_prefix(from.as_slice()) else {
             continue;
         };
-        if rest.is_empty() || rest.starts_with('/') {
-            *path = format!("{to}{rest}");
+        if rest.is_empty() || rest.starts_with(b"/") {
+            held.path = [to.as_slice(), rest].concat();
         }
     }
     Ok(())
@@ -1011,6 +1094,9 @@ fn install_probe(
             let Some(start) = start.filter(|_| state.files.contains_key(&fd)) else {
                 return Ok(BADF);
             };
+            let Ok(start) = String::from_utf8(start.path) else {
+                return Ok(ILSEQ);
+            };
             let live: Vec<bool> = (0..state.roots.len())
                 .map(|index| state.root_fd(index).is_some())
                 .collect();
@@ -1067,17 +1153,18 @@ fn install_realpath(
             }
             let mut state = state.lock().unwrap();
             state.initialize(&mut caller)?;
-            // The pathname is its exact bytes: malformed UTF-8 or a NUL is EINVAL, as in Waffle.
-            let path = match read_path(&mut caller, path, length)? {
-                Ok(path) if !path.contains('\0') => path,
-                Ok(_) | Err(ILSEQ) => return Ok(INVAL),
+            // The pathname is its exact bytes, which need not be UTF-8: a NUL is EINVAL, as in Waffle.
+            let path = match read_raw(&mut caller, path, length)? {
+                Ok(path) if !path.contains(&0) => path,
+                Ok(_) => return Ok(INVAL),
                 Err(errno) => return Ok(errno),
             };
-            let start = state.paths.get(&fd).cloned();
-            let Some(start) = start.filter(|_| state.files.contains_key(&fd)) else {
+            let held = state.paths.get(&fd).cloned();
+            let Some(held) = held.filter(|_| state.files.contains_key(&fd)) else {
                 return Ok(BADF);
             };
-            let real = match state.roots.realpath(&start, &path) {
+            let virtual_index = state.virtual_root.map(|v| (v - 3) as usize);
+            let real = match state.roots.realpath(&held, &path, virtual_index) {
                 Ok(real) => real,
                 Err(errno) => return Ok(errno),
             };
@@ -1087,7 +1174,7 @@ fn install_realpath(
                 return Ok(NOBUFS);
             }
             memory
-                .write(&mut caller, buffer.start, real.as_bytes())
+                .write(&mut caller, buffer.start, &real)
                 .ok_or_else(|| anyhow::anyhow!("validated realpath buffer"))?;
             Ok(0)
         },
@@ -1698,18 +1785,19 @@ impl Roots {
         })
     }
 
-    /// Raw-byte scoped path resolution for `runtime_fs.path_permissions_get`.
+    /// Raw-byte scoped path resolution for `runtime_fs.path_permissions_get` and
+    /// `runtime_fs.path_realpath`.
     fn resolve_bytes_in(
         &mut self,
-        start: &str,
+        start: &[u8],
         path: &[u8],
-        follow: bool,
+        walk: ByteWalk,
         live_roots: &[bool],
         virtual_root: Option<usize>,
-    ) -> Result<(usize, Vec<u8>, bool), i32> {
-        let scope = ProbeScope::new(self, start, live_roots);
+    ) -> Result<ResolvedBytes, i32> {
+        let scope = ProbeScope::from_bytes(self, start, live_roots);
         let mut pending = VecDeque::new();
-        let start_bytes = start.as_bytes();
+        let start_bytes = start;
         let start_segments: Vec<Vec<u8>> = if path.starts_with(b"/") {
             Vec::new()
         } else {
@@ -1722,10 +1810,17 @@ impl Roots {
         let mut prefix = start_segments;
         push_byte_parts(&mut pending, path);
         let trailing_dir = path_ends_with_dir(path);
-        let follow_last = follow || trailing_dir;
+        if walk.directories && trailing_dir {
+            pending.push_back(DIRECTORY.as_bytes().to_vec());
+        }
+        let follow_last = walk.follow || trailing_dir;
         let mut links_followed = 0usize;
 
         while let Some(part) = pending.pop_front() {
+            // The component before a mark is no longer last, so it must be a directory.
+            if part == DIRECTORY.as_bytes() {
+                continue;
+            }
             if part == b".." {
                 prefix.pop();
                 let current = join_guest_bytes(&prefix, None);
@@ -1751,6 +1846,9 @@ impl Roots {
                     }
                     if target.starts_with(b"/") {
                         prefix.clear();
+                    }
+                    if walk.directories && path_ends_with_dir(&target) {
+                        pending.push_front(DIRECTORY.as_bytes().to_vec());
                     }
                     push_byte_parts(&mut pending, &target);
                 }
@@ -1780,8 +1878,33 @@ impl Roots {
         } else {
             rest.to_vec()
         };
-        Ok((root, relative, is_dir))
+        Ok(ResolvedBytes {
+            root,
+            relative,
+            guest: guest_bytes,
+            is_dir,
+        })
     }
+}
+
+/// How [`Roots::resolve_bytes_in`] treats the last component and trailing slashes.
+#[derive(Clone, Copy)]
+struct ByteWalk {
+    /// Follow a link in the last component, as a trailing `/` also does.
+    follow: bool,
+    /// A path or link target ending in `/` or `/.` (or being `.`) makes the component before it
+    /// a directory, as realpath(3) requires; a [`DIRECTORY`] mark stands for it while walking.
+    directories: bool,
+}
+
+/// A path [`Roots::resolve_bytes_in`] resolved.
+struct ResolvedBytes {
+    root: usize,
+    /// The path beneath mount `root`, `.` for the mount itself.
+    relative: Vec<u8>,
+    /// The absolute guest path.
+    guest: Vec<u8>,
+    is_dir: bool,
 }
 
 /// Query Unix mode and effective caller access bits within a preopen directory.
@@ -1860,20 +1983,26 @@ fn install_permissions(
             if state.dir_base_rights(fd) & RIGHT_PATH_FILESTAT_GET == 0 {
                 return Ok(NOTCAPABLE);
             }
-            let Some(start) = state.paths.get(&fd).cloned() else {
+            let Some(start) = state.paths.get(&fd).map(|held| held.path.clone()) else {
                 return Ok(BADF);
             };
             let live: Vec<bool> = (0..state.roots.len())
                 .map(|index| state.root_fd(index).is_some())
                 .collect();
             let virtual_index = state.virtual_root.map(|v| (v - 3) as usize);
-            let (root, relative, is_dir) = match state.roots.resolve_bytes_in(
-                &start,
-                &path_bytes,
+            let walk = ByteWalk {
                 follow,
-                &live,
-                virtual_index,
-            ) {
+                directories: false,
+            };
+            let ResolvedBytes {
+                root,
+                relative,
+                is_dir,
+                ..
+            } = match state
+                .roots
+                .resolve_bytes_in(&start, &path_bytes, walk, &live, virtual_index)
+            {
                 Ok(resolved) => resolved,
                 Err(errno) => return Ok(errno),
             };
@@ -1938,10 +2067,11 @@ fn install_readlink(
             }
             let args = [actual, path, length, buf, capacity, out].map(Val::I32);
             let result = call_values(&delegate, &mut caller, &args)?;
-            if result != PERM && !(result != 0 && state.is_virtual_root(fd)) {
+            if result != PERM && result != ILSEQ && !(result != 0 && state.is_virtual_root(fd)) {
                 return Ok(result);
             }
-            // cap-std reads no absolute target: read it here, as written.
+            // cap-std reads no absolute target, and wasmtime returns ILSEQ for a target that is
+            // not UTF-8: read it here, as the bytes written.
             let memory = memory(&mut caller)?;
             let size = memory.len(&caller);
             let (Some(buffer), Some(output)) = (
@@ -2004,15 +2134,17 @@ fn install_symlink(
             }
             let args = [target, target_length, actual, path, length].map(Val::I32);
             let result = call_values(&delegate, &mut caller, &args)?;
-            if result != PERM && !(result != 0 && state.is_virtual_root(fd)) {
+            if result != PERM && result != ILSEQ && !(result != 0 && state.is_virtual_root(fd)) {
                 return Ok(result);
             }
-            // cap-std creates no absolute target: store it as written, under the link's
-            // parent resolved in the guest namespace.
-            let target = match read_path(&mut caller, target, target_length)? {
+            // cap-std creates no absolute target, and wasmtime refuses a target that is not
+            // UTF-8 with ILSEQ: store its bytes as written, under the link's parent resolved in
+            // the guest namespace.
+            let target = match read_raw(&mut caller, target, target_length)? {
                 Ok(target) => target,
                 Err(errno) => return Ok(errno),
             };
+            let target = OsStr::from_bytes(&target);
             let resolved = match resolve_arg(&mut state, &mut caller, fd, (path, length), false)? {
                 Ok(resolved) => resolved,
                 Err(errno) => return Ok(errno),
@@ -2023,7 +2155,7 @@ fn install_symlink(
             let Some(dir) = state.roots.dir(resolved.root) else {
                 return Ok(PERM);
             };
-            Ok(match dir.symlink_contents(&target, &resolved.relative) {
+            Ok(match dir.symlink_contents(target, &resolved.relative) {
                 Ok(()) => 0,
                 Err(error) => wasi_errno(&error),
             })
@@ -2198,7 +2330,14 @@ mod tests {
     fn realpath_follows_every_link_in_the_guest_namespace() {
         let mounts = Mounts::new();
         let mut roots = mounts.roots();
-        let real = |roots: &mut Roots, start: &str, path: &str| roots.realpath(start, path);
+        // A descriptor opened by `start` records the directory it holds, then answers from there.
+        let real = |roots: &mut Roots, start: &str, path: &str| {
+            let start = roots.canonical(b"/", start.as_bytes(), true, None)?;
+            let held = roots.hold(start, None);
+            roots
+                .realpath(&held, path.as_bytes(), None)
+                .map(|real| String::from_utf8(real).unwrap())
+        };
         let cases = [
             (
                 "/",
@@ -2225,10 +2364,52 @@ mod tests {
             ("/", "home/user/self", Err(LOOP)),
             ("/", "/real", Err(PERM)),
             ("/real/dir/file.txt", "x", Err(NOTDIR)),
+            // A descriptor opened through a link holds the directory the link names.
+            ("/home/user/abs", ".", Ok("/real/dir")),
+            ("/home/user/abs", "file.txt", Ok("/real/dir/file.txt")),
+            ("/home/user/node_modules/pkg", "..", Ok("/real")),
+            ("/home/user/dangling", ".", Err(NOENT)),
         ];
         for (start, path, expected) in cases {
             let expected = expected.map(str::to_owned);
             assert_eq!(real(&mut roots, start, path), expected, "{start} {path}");
+        }
+    }
+
+    #[test]
+    fn realpath_keeps_link_targets_and_names_as_bytes() {
+        let mounts = Mounts::new();
+        let raw = |bytes: &[u8]| std::ffi::OsString::from_vec(bytes.to_vec());
+        let user = mounts.0.join("root/home/user");
+        std::fs::write(user.join(raw(b"raw\xff.cjs")), "raw").unwrap();
+        std::fs::write(user.join("raw\u{FFFD}.cjs"), "replacement").unwrap();
+        std::fs::create_dir(user.join(raw(b"dir\x80"))).unwrap();
+        std::os::unix::fs::symlink(raw(b"raw\xff.cjs"), user.join("live")).unwrap();
+        std::os::unix::fs::symlink(raw(b"\xff"), user.join("gone")).unwrap();
+        std::os::unix::fs::symlink(raw(b"dir\x80/"), user.join("into")).unwrap();
+        std::os::unix::fs::symlink(raw(b"raw\xff.cjs/"), user.join("file-slash")).unwrap();
+        let mut roots = mounts.roots();
+        type Case<'a> = (&'a [u8], Result<&'a [u8], i32>);
+        let cases: [Case<'_>; 7] = [
+            (b"live", Ok(b"/home/user/raw\xff.cjs")),
+            (b"raw\xff.cjs", Ok(b"/home/user/raw\xff.cjs")),
+            (
+                "raw\u{FFFD}.cjs".as_bytes(),
+                Ok("/home/user/raw\u{FFFD}.cjs".as_bytes()),
+            ),
+            (b"gone", Err(NOENT)),
+            (b"into/../into", Ok(b"/home/user/dir\x80")),
+            (b"dir\x80/..", Ok(b"/home/user")),
+            (b"file-slash", Err(NOTDIR)),
+        ];
+        let user = roots.hold(b"/home/user".to_vec(), None);
+        for (path, expected) in cases {
+            assert_eq!(
+                roots.realpath(&user, path, None),
+                expected.map(<[u8]>::to_vec),
+                "{}",
+                path.escape_ascii()
+            );
         }
     }
 }

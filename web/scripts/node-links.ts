@@ -7,14 +7,17 @@
 // stops there, and at most 40 links are followed. uvwasi then receives the deepest preopen
 // holding the result and a relative path with no link left for the kernel to follow. Links are
 // stored as the guest wrote them. Node has no `openat2(RESOLVE_BENEATH)`, so a link swapped in
-// by another process between this walk and uvwasi's call is the one gap left.
+// by another process between this walk and uvwasi's call is the one gap left. Paths here are
+// byte strings, one char per byte, so a name or link target need not be UTF-8; `bytesOf` turns
+// one into the Buffer each host call takes.
 // docs/bun-patches/node-wasi-guest-symlinks.md describes the contract.
+import { Buffer } from "node:buffer";
 import { accessSync, constants, lstatSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
 
 type Preview1 = Record<string, (...args: never[]) => number>;
 type Call = (...args: unknown[]) => number;
 
-const ACCES = 2, BADF = 8, EXIST = 20, FAULT = 21, ILSEQ = 25, INVAL = 28, LOOP = 32, NAMETOOLONG = 37, NOENT = 44, NOTDIR = 54, PERM = 63, NOTCAPABLE = 76;
+const ACCES = 2, BADF = 8, EXIST = 20, FAULT = 21, INVAL = 28, LOOP = 32, NAMETOOLONG = 37, NOENT = 44, NOTDIR = 54, PERM = 63, NOTCAPABLE = 76;
 const O_CREAT = 1, O_DIRECTORY = 2, O_EXCL = 4;
 const FD_READ = 1n << 1n, FD_WRITE = 1n << 6n, FD_FILESTAT_GET = 1n << 21n, FD_FILESTAT_SET_SIZE = 1n << 22n, FD_APPEND = 1;
 const UVWASI_INHERITING_RIGHTS = (1n << 28n) - 1n;
@@ -50,12 +53,20 @@ const OPS: Record<string, Op> = {
   path_unlink_file: { paths: [one(0, 1, 2)] },
 };
 
+/** `guest` and `host` are byte strings. */
 interface Mount { guest: string; host: string; fd: number }
 interface Resolved { mount: Mount; relative: string; guest: string }
 type Kind = { kind: "missing" | "directory" | "other" } | { kind: "link"; target: string };
 
-const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const encoder = new TextEncoder();
+/** A byte-string path as the bytes a host call takes. */
+function bytesOf(path: string): Buffer {
+  return Buffer.from(path, "latin1");
+}
+
+/** Bytes as a byte string: one char per byte. */
+function byteString(bytes: Uint8Array): string {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
+}
 
 /** A walk mark: never a component, since `parts` drops every `.`. */
 const DIRECTORY = ".";
@@ -86,7 +97,7 @@ class GuestNamespace {
 
   constructor(preopens: Record<string, string>) {
     this.mounts = Object.entries(preopens).map(([guest, host], index) => ({
-      guest: guest.replace(/(.)\/+$/, "$1"), host: realpathSync.native(host), fd: 3 + index,
+      guest: byteString(Buffer.from(guest.replace(/(.)\/+$/, "$1"))), host: byteString(realpathSync.native(host, "buffer")), fd: 3 + index,
     })).filter(mount => mount.guest.startsWith("/"));
   }
 
@@ -114,11 +125,11 @@ class GuestNamespace {
       return { kind: "directory" };
     const host = this.host(path);
     if (host === undefined) return { kind: "missing" };
-    const stat = (() => { try { return lstatSync(host, { throwIfNoEntry: false }); } catch { return undefined; } })();
+    const stat = (() => { try { return lstatSync(bytesOf(host), { throwIfNoEntry: false }); } catch { return undefined; } })();
     if (!stat) return { kind: "missing" };
     if (stat.isDirectory()) return { kind: "directory" };
     if (!stat.isSymbolicLink()) return { kind: "other" };
-    try { return { kind: "link", target: readlinkSync(host, "utf8") }; } catch { return { kind: "missing" }; }
+    try { return { kind: "link", target: byteString(readlinkSync(bytesOf(host), "buffer")) }; } catch { return { kind: "missing" }; }
   }
 
   /** Resolve `path` from guest directory `start` as Linux would inside the guest namespace. With
@@ -170,11 +181,11 @@ class GuestNamespace {
     const parent = guest.slice(0, guest.lastIndexOf("/")) || "/";
     const host = this.host(parent);
     if (host === undefined) return false;
-    try { if (realpathSync.native(host) !== host) return false; } catch { return false; }
+    try { if (byteString(realpathSync.native(bytesOf(host), "buffer")) !== host) return false; } catch { return false; }
     if (!follow && !path.endsWith("/")) return true;
     const final = this.host(guest);
     if (final === undefined) return false;
-    try { return !lstatSync(final, { throwIfNoEntry: false })?.isSymbolicLink(); } catch { return false; }
+    try { return !lstatSync(bytesOf(final), { throwIfNoEntry: false })?.isSymbolicLink(); } catch { return false; }
   }
 
   /** uvwasi's path_open never passes O_NOFOLLOW to the kernel, so a final link it isn't to follow
@@ -182,7 +193,7 @@ class GuestNamespace {
   refuseFinal(guest: string, exclusive: boolean): number {
     const host = this.host(guest);
     if (host === undefined) return 0;
-    const stat = (() => { try { return lstatSync(host, { throwIfNoEntry: false }); } catch { return undefined; } })();
+    const stat = (() => { try { return lstatSync(bytesOf(host), { throwIfNoEntry: false }); } catch { return undefined; } })();
     if (!stat) return 0;
     if (exclusive) return EXIST;
     return stat.isSymbolicLink() ? LOOP : 0;
@@ -194,17 +205,22 @@ class Memory {
   private readonly memory: () => WebAssembly.Memory;
   constructor(memory: () => WebAssembly.Memory) { this.memory = memory; }
   bytes() { return new Uint8Array(this.memory().buffer); }
+  /** A guest path as a byte string. */
   string(ptr: number, len: number): string | number {
-    const bytes = this.bytes();
-    if (ptr < 0 || len < 0 || ptr + len > bytes.length) return FAULT;
-    try { return decoder.decode(bytes.subarray(ptr, ptr + len)); } catch { return ILSEQ; }
+    if (!this.inside(ptr, len)) return FAULT;
+    return byteString(this.bytes().subarray(ptr, ptr + len));
+  }
+  /** A copy of guest bytes that need not be UTF-8, as a link target's need not be. */
+  raw(ptr: number, len: number): Uint8Array | number {
+    if (!this.inside(ptr, len)) return FAULT;
+    return this.bytes().slice(ptr, ptr + len);
   }
   inside(ptr: number, len: number) { return ptr >= 0 && len >= 0 && ptr + len <= this.bytes().length; }
   /** Run `call` with `texts` written at the end of guest memory, restoring those bytes after.
    * The guest is one agent blocked in this call, so it never observes the region. */
   borrow(texts: readonly string[], outputs: readonly (readonly [number, number])[], call: (ptrs: number[]) => number): number {
     // Node's WASI reads a followed path up to a NUL, past its length: terminate each one.
-    const encoded = texts.map(text => encoder.encode(text + "\0"));
+    const encoded = texts.map(text => bytesOf(text + "\0"));
     const total = encoded.reduce((sum, bytes) => sum + bytes.length, 0);
     if (encoded.some(bytes => bytes.length > PATH_LIMIT)) return NAMETOOLONG;
     const memory = this.bytes();
@@ -232,15 +248,18 @@ class Memory {
 }
 
 /** realpath(3) in the guest namespace from a Node WASI descriptor (Waffle's
- * `runtime_fs.path_realpath`, docs/host-abi.md): the absolute guest path, or a WASI errno. */
+ * `runtime_fs.path_realpath`, docs/host-abi.md): the absolute guest path, or a WASI errno.
+ * Both paths are byte strings, one char per byte. */
 export type NodeRealpath = (fd: number, path: string) => string | number;
 
 /** Inode permission query in the guest namespace from a Node WASI descriptor (Waffle's
- * `runtime_fs.path_permissions_get`, docs/host-abi.md): `[mode, modeSupported, access, accessSupported]` or a WASI errno. */
+ * `runtime_fs.path_permissions_get`, docs/host-abi.md): `[mode, modeSupported, access, accessSupported]` or a WASI errno.
+ * `path` is a byte string. */
 export type NodePermissions = (fd: number, path: string, follow?: boolean) => readonly [number, number, number, number] | number;
 
 export interface NodeOpenedFile {
-  host: string;
+  /** The host path's bytes. */
+  host: Buffer;
   dev: bigint;
   ino: bigint;
   readable: boolean;
@@ -264,6 +283,7 @@ export interface NodeLinks {
   realpath: NodeRealpath;
   permissions: NodePermissions;
   preopenPath(fd: number): string | undefined;
+  /** `path` is a byte string, one char per byte. */
   resolveCooperative(path: string, follow: boolean, expectedAlias: number | null): CooperativeResolution | number;
   openResolved(
     resolved: Resolved,
@@ -283,7 +303,7 @@ export function installNodeLinks(wasi: Preview1, memory: () => WebAssembly.Memor
   const namespace = new GuestNamespace(preopens);
   const guest = new Memory(memory);
   const paths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
-  const preopenPaths = new Map(namespace.mounts.map(mount => [mount.fd, mount.guest]));
+  const preopenPaths = new Map(namespace.mounts.map(mount => [mount.fd, bytesOf(mount.guest).toString()]));
   const files = new Map<number, NodeOpenedFile>();
   const original = wasi as unknown as Record<string, Call>;
   const rawOpen = original.path_open;
@@ -351,7 +371,7 @@ function realpath(namespace: GuestNamespace, paths: Map<number, string>, fd: num
 }
 
 function canAccess(host: string, flag: number): boolean {
-  try { accessSync(host, flag); return true; } catch { return false; }
+  try { accessSync(bytesOf(host), flag); return true; } catch { return false; }
 }
 
 function permissions(
@@ -368,7 +388,7 @@ function permissions(
   if (typeof resolved === "number") return resolved;
   const host = resolved.relative === "." ? resolved.mount.host : `${resolved.mount.host}/${resolved.relative}`;
   let stat;
-  try { stat = lstatSync(host); } catch (error) { return errnoOf(error); }
+  try { stat = lstatSync(bytesOf(host)); } catch (error) { return errnoOf(error); }
   if (stat.isSymbolicLink()) return [stat.mode & 0o7777, 0o7777, 0, 0] as const;
   const isDir = stat.isDirectory();
   const readBit = canAccess(host, constants.R_OK) ? 4 : 0;
@@ -415,7 +435,7 @@ function resolvedCall(namespace: GuestNamespace, guest: Memory, paths: Map<numbe
     op.paths.forEach((arg, slot) => {
       if (!texts[slot]) return;
       next[arg.ptr] = ptrs[index++];
-      next[arg.len] = encoder.encode(texts[slot]).length;
+      next[arg.len] = texts[slot].length;
     });
     return call(...next);
   });
@@ -455,7 +475,7 @@ function recordOpenedFile(
   if (!readable && !writable && !resizable) return;
   const fdflags = Number(args[7]) & 0b11111;
   const append = writable && (fdflags & FD_APPEND) !== 0;
-  files.set(fd, { host, dev: identity.dev, ino: identity.ino, readable, writable, resizable, append, fdflags });
+  files.set(fd, { host: bytesOf(host), dev: identity.dev, ino: identity.ino, readable, writable, resizable, append, fdflags });
 }
 
 function recordOpen(
@@ -496,16 +516,17 @@ function recordRename(
     paths.set(fd, moved);
     const file = files.get(fd);
     const host = file ? namespace.host(moved) : undefined;
-    if (file && host !== undefined) files.set(fd, { ...file, host });
+    if (file && host !== undefined) files.set(fd, { ...file, host: bytesOf(host) });
   }
   return 0;
 }
 
 /** path_symlink: uvwasi stores no absolute target, so every link is written here, as given,
- * under its parent resolved in the guest namespace. */
+ * under its parent resolved in the guest namespace. The target is stored as its bytes, which
+ * need not be UTF-8; uvwasi's path_readlink returns them unchanged. */
 function createLink(namespace: GuestNamespace, guest: Memory, paths: Map<number, string>, call: Call, args: unknown[]): number {
   const [targetPtr, targetLen, fd, ptr, len] = args as number[];
-  const target = guest.string(targetPtr!, targetLen!);
+  const target = guest.raw(targetPtr!, targetLen!);
   const path = guest.string(ptr!, len!);
   if (typeof target === "number") return target;
   if (typeof path === "number") return path;
@@ -514,7 +535,7 @@ function createLink(namespace: GuestNamespace, guest: Memory, paths: Map<number,
   const resolved = namespace.resolve(start, path, false);
   if (typeof resolved === "number") return resolved;
   const host = resolved.relative === "." ? resolved.mount.host : `${resolved.mount.host}/${resolved.relative}`;
-  try { symlinkSync(target, host); return 0; } catch (error) { return errnoOf(error); }
+  try { symlinkSync(Buffer.from(target.buffer, target.byteOffset, target.byteLength), bytesOf(host)); return 0; } catch (error) { return errnoOf(error); }
 }
 
 interface CooperativeParents {
@@ -554,7 +575,7 @@ function dirInoKey(namespace: GuestNamespace, guestPath: string): string | undef
   const host = namespace.host(guestPath);
   if (host === undefined) return undefined;
   try {
-    const stat = lstatSync(host, { bigint: true, throwIfNoEntry: false });
+    const stat = lstatSync(bytesOf(host), { bigint: true, throwIfNoEntry: false });
     return stat?.isDirectory() ? `${stat.dev}:${stat.ino}` : undefined;
   } catch {
     return undefined;
@@ -566,7 +587,7 @@ function canSearchGuestDir(namespace: GuestNamespace, guestPath: string): number
   const host = namespace.host(guestPath);
   if (host === undefined) return 0;
   let stat;
-  try { stat = lstatSync(host, { throwIfNoEntry: false }); } catch (error) { return errnoOf(error); }
+  try { stat = lstatSync(bytesOf(host), { throwIfNoEntry: false }); } catch (error) { return errnoOf(error); }
   if (!stat) return 0;
   if (!stat.isDirectory()) return NOTDIR;
   return canAccess(host, constants.X_OK) ? 0 : ACCES;
@@ -752,7 +773,7 @@ function resolveCooperativePath(
 function hostFileIdentity(host: string | undefined): { dev: bigint; ino: bigint; filetype: number } | undefined {
   if (host === undefined) return undefined;
   let stat;
-  try { stat = lstatSync(host, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; }
+  try { stat = lstatSync(bytesOf(host), { bigint: true, throwIfNoEntry: false }); } catch { return undefined; }
   if (!stat) return undefined;
   let filetype = 0;
   if (stat.isDirectory()) filetype = 3;
@@ -774,7 +795,7 @@ function recordCooperativeFile(
   const resizable = (rightsBase & FD_FILESTAT_SET_SIZE) !== 0n;
   const maskedFlags = fdflags & 0b11111;
   files.set(nodeFd, {
-    host,
+    host: bytesOf(host),
     dev: identity.dev,
     ino: identity.ino,
     readable,
@@ -833,7 +854,7 @@ function openResolvedInode(
     if ((oflags & O_DIRECTORY) !== 0) return INVAL;
   }
   const relPath = trailingSlash && resolved.relative !== "." ? `${resolved.relative}/` : resolved.relative;
-  const relLen = encoder.encode(relPath).length;
+  const relLen = relPath.length;
   const effectiveDirflags = follow ? (dirflags | 1) : (dirflags & ~1);
   const host = namespace.host(resolved.guest);
   const result = guest.scratch<OpenedNodeDescriptor | number>(4, [], outAt => {

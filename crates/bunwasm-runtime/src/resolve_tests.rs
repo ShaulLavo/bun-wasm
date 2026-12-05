@@ -1394,3 +1394,17 @@ fn concurrent_resolver_init_and_lookups_are_synchronized() {
         handle.join().unwrap();
     }
 }
+
+#[test]
+fn a_module_behind_a_link_to_a_name_that_is_not_utf8_resolves_to_nothing_else() {
+    use std::os::unix::ffi::OsStrExt;
+    let fixture = Fixture::new();
+    let raw = std::ffi::OsStr::from_bytes(b"raw\xff.cjs");
+    fs::write(fixture.0.join(raw), "module.exports = 'raw';\n").unwrap();
+    // Decoding the raw name gives this one, a different file.
+    fixture.write("raw\u{FFFD}.cjs", "module.exports = 'replacement';\n");
+    std::os::unix::fs::symlink(raw, fixture.0.join("live.cjs")).unwrap();
+    // Its canonical path has no module-path spelling, so it is not found.
+    fixture.rejects("./live.cjs", "index.js");
+    fixture.resolves("./raw\u{FFFD}.cjs", "index.js", "raw\u{FFFD}.cjs");
+}

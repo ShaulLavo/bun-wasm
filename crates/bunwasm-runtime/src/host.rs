@@ -941,11 +941,12 @@ fn probe_list(paths: &[String]) -> Option<(i32, Vec<u8>)> {
     Some((shared?, list))
 }
 
-/// `realpath(3)`: `path` (absolute, or from the working directory) with every link followed.
+/// `realpath(3)`: `path` (absolute, or from the working directory) with every link followed, as
+/// its exact bytes, which need not be UTF-8.
 /// Preview 1 has no such call, and libc's realpath costs one `path_readlink` round trip per
 /// component, so this asks the host once (`runtime_fs.path_realpath`, docs/host-abi.md).
 #[cfg(target_arch = "wasm32")]
-pub fn realpath(path: &str) -> std::io::Result<String> {
+pub fn realpath(path: &str) -> std::io::Result<Vec<u8>> {
     use std::ffi::{CStr, CString, c_char};
     unsafe extern "C" {
         fn __wasilibc_find_abspath(
@@ -971,17 +972,23 @@ pub fn realpath(path: &str) -> std::io::Result<String> {
     // SAFETY: libc returned NUL-terminated strings that outlive this call.
     let (prefix, relative) = unsafe { (CStr::from_ptr(prefix), CStr::from_ptr(relative)) };
     let real = realpath_from(fd, relative.to_bytes())?;
-    if real.starts_with('/') {
+    if real.starts_with(b"/") {
         return Ok(real);
     }
     // A preopen outside the guest's root namespace answers below itself.
     // The answer is canonical below the preopen: no `.` or `..` left to fold.
-    let base = format!("/{}", prefix.to_string_lossy().trim_end_matches('/'));
-    Ok(match real.as_str() {
-        "." => base,
-        _ if base == "/" => format!("/{real}"),
-        _ => format!("{base}/{real}"),
-    })
+    let mut prefix = prefix.to_bytes();
+    while let Some(rest) = prefix.strip_suffix(b"/") {
+        prefix = rest;
+    }
+    let mut base = [b"/", prefix].concat();
+    if real != b"." {
+        if base != b"/" {
+            base.push(b'/');
+        }
+        base.extend_from_slice(&real);
+    }
+    Ok(base)
 }
 
 /// `path_realpath`'s "buffer too short" answer, with the needed length at `used`.
@@ -994,7 +1001,7 @@ const REALPATH_ATTEMPTS: usize = 4;
 /// One `path_realpath` into a buffer that grows to the length the host reports, at most
 /// [`REALPATH_ATTEMPTS`] times.
 #[cfg(target_arch = "wasm32")]
-fn realpath_from(fd: i32, relative: &[u8]) -> std::io::Result<String> {
+fn realpath_from(fd: i32, relative: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut buf = vec![0u8; 1024];
     for _ in 0..REALPATH_ATTEMPTS {
         let mut used = 0u32;
@@ -1015,16 +1022,15 @@ fn realpath_from(fd: i32, relative: &[u8]) -> std::io::Result<String> {
             return Err(std::io::Error::from_raw_os_error(errno));
         }
         buf.truncate(used);
-        return Ok(String::from_utf8(buf)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
+        return Ok(buf);
     }
     Err(std::io::Error::from_raw_os_error(REALPATH_NOBUFS))
 }
 
 /// Host builds (unit tests) use the platform's realpath.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn realpath(path: &str) -> std::io::Result<String> {
-    std::fs::canonicalize(path).map(|real| real.to_string_lossy().into_owned())
+pub fn realpath(path: &str) -> std::io::Result<Vec<u8>> {
+    std::fs::canonicalize(path).map(|real| real.into_os_string().into_encoded_bytes())
 }
 
 /// `runtime_proc.signal(sig, mode)` (docs/host-abi.md, "Signal dispositions"). A selected default

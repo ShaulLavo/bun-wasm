@@ -13,7 +13,9 @@ test("Node WASI symlinks resolve in the guest namespace and never leave the preo
     // Absolute targets are stored as written and followed from guest `/`.
     create: 0, stored: "/tmp/d/a.txt", readlink: "/tmp/d/a.txt", lstat: [SYMLINK, 12], stat: [REGULAR, 6], fileSize: 6,
     dirlink: 0, through: [REGULAR, 6], trailing: DIRECTORY, readThrough: "/tmp/d/a.txt", mkdir: 0, made: true, rmdir: 0,
-    dotDot: [REGULAR, 6], close: 0,
+    dotDot: [REGULAR, 6], close: 0, bytes: [0, "6c6f7374ff", "6c6f7374ff"],
+    // The raw-0xff file holds 3 bytes and the U+FFFD one 11.
+    raw: [3, 3, 3, 11],
     // Guest-made and host-made links, and `..`, stop at guest `/`.
     climbing: [0, 0, 0, 0, 0],
     confined: Array.from({ length: 10 }, () => [NOENT, -NOENT]),

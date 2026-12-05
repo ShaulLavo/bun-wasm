@@ -576,14 +576,22 @@ import follows every link and answers with the absolute guest path, or, for a pr
 guest's root namespace, a path the guest joins below that preopen. A result longer than
 `buf_len` returns `ENOBUFS` (42) with the needed length at `used_ptr`, and the guest retries with
 a buffer that size, up to four times. Errors are positive WASI errnos, which the runtime reports
-as Node's `realpath` errors: `ENOENT` (44), `ENOTDIR` (54, including a file followed by `/` or
-`/.`, directly or through a link target), `ELOOP` (32), `EACCES` (2), `EPERM` (63) for an absolute
-pathname, and `EINVAL` (28) for malformed UTF-8, a NUL, or overlapping result and length spans.
+as Node's `realpath` errors: `ENOENT` (44, including a dangling link), `ENOTDIR` (54, including a
+file followed by `/` or `/.`, directly or through a link target), `ELOOP` (32), `EACCES` (2),
+`EPERM` (63) for an absolute pathname, and `EINVAL` (28) for a NUL or overlapping result and
+length spans.
+
+The pathname, every link target and the result are exact bytes, which need not be UTF-8. The
+`realpath` native returns the result's bytes, and the fs layer decodes them only for a string
+encoding (UTF-8 by default), so the `"buffer"` encoding keeps a raw `0xff` distinct from a literal
+U+FFFD. A module whose canonical path is not UTF-8 is not found, since a module path is a string
+and decoding the bytes would name a different file. Bun decodes them and loads that file.
 
 Browser hosts get the import from Waffle. The native launcher implements it in
-`crates/bunwasm-host/src/process/wasi/links.rs` with the same guest-namespace walk that it
-uses to retry path calls Wasmtime refuses: an absolute link target restarts at guest `/`, and
-`..` stops there.
+`crates/bunwasm-host/src/process/wasi/links.rs` with the byte walk it uses for
+`runtime_fs.path_permissions_get`: an absolute link target restarts at guest `/`, and `..` stops
+there. The Node host resolves it in `web/scripts/node-links.ts`, which keeps guest paths and link
+targets as bytes throughout its walk.
 
 ## Filesystem watch descriptor natives
 

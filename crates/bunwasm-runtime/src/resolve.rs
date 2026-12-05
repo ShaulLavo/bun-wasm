@@ -620,7 +620,7 @@ impl Resolver {
     ) -> Result<Resolved, String> {
         let resolved = self.resolve_in_raw(spec, from, from_dir, kind)?;
         Ok(match resolved {
-            Resolved::File(path) => Resolved::File(host::realpath(&path).unwrap_or(path)),
+            Resolved::File(path) => Resolved::File(real_module_path(&path).unwrap_or(path)),
             Resolved::Builtin(name) => Resolved::Builtin(name),
         })
     }
@@ -654,7 +654,7 @@ impl Resolver {
 
         // If `from_dir` passes through a symlink, retry from its canonical directory so
         // sibling isolated-store dependencies resolve from the real package root.
-        if let Ok(real_dir) = host::realpath(from_dir)
+        if let Some(real_dir) = real_module_path(from_dir)
             && real_dir != from_dir
             && let Some(resolved) =
                 self.resolve_upstream(&real_dir, &target_spec, import_kind, kind)
@@ -699,8 +699,10 @@ impl Resolver {
         self.translate_result(result, kind)
     }
 
+    /// A resolved path that is not UTF-8 resolves nothing: a module path is a string, and
+    /// decoding the bytes would name a different file, as `U+FFFD` stands for any invalid byte.
     fn translate_result(&self, result: bun_resolver::ResolvedPath, kind: Kind) -> Option<Resolved> {
-        let text = String::from_utf8_lossy(&result.path).into_owned();
+        let text = String::from_utf8(result.path).ok()?;
         if result.is_external {
             return self.resolve_plugin_or_builtin(&text, kind);
         }
@@ -730,6 +732,12 @@ impl Resolver {
 enum MockTarget {
     File(String),
     Name(String),
+}
+
+/// The canonical spelling of module path `path`, every link followed, or `None` when it has no
+/// module-path spelling (it is not UTF-8) and the caller keeps the path it found.
+fn real_module_path(path: &str) -> Option<String> {
+    String::from_utf8(host::realpath(path).ok()?).ok()
 }
 
 /// The directory a specifier is relative to: `from` itself when it ends in `/` (the entry
