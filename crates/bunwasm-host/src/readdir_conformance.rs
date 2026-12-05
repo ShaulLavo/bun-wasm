@@ -206,14 +206,18 @@ fn an_empty_buffer_issues_no_cookie<S: ReaddirSubject>(root: &Path, open: &dyn F
 }
 
 /// A read at cookie 0 starts a new traversal even when `.` and `..` fill its page, so an entry
-/// created since the last traversal is listed when the guest resumes at cookie 2.
+/// created during an unfinished traversal is listed when the guest rewinds and resumes at
+/// cookie 2.
 fn a_rewind_of_only_the_dots_still_starts_a_new_listing<S: ReaddirSubject>(
     root: &Path,
     open: &dyn Fn(&Path) -> S,
 ) {
     create(root, &["a".to_string(), "c".to_string()]);
     let mut subject = open(root);
-    assert_eq!(rest(&mut subject, 0, 4096, 4), [".", "..", "a", "c"]);
+    // A traversal left unfinished: `.` (25 bytes), `..` (26), `a` (25), then only the header of `c`.
+    let first = page(&mut subject, 0, 25 + 26 + 25 + DIRENT_HEADER);
+    assert_eq!(first.names, [".", "..", "a"]);
+    assert!(!first.end);
     create(root, &["b".to_string()]);
     let dots = page(&mut subject, 0, 25 + 26);
     assert_eq!((dots.names, dots.next), (vec![".".into(), "..".into()], 2));
