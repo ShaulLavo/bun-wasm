@@ -1828,17 +1828,34 @@ fn readdir_scratch(label: &str, names: &[String]) -> (std::path::PathBuf, Scratc
     (root.clone(), Scratch(root))
 }
 
-/// A cookie that continues the previous page continues the same host directory stream.
-/// Wasmtime 39 listed the directory again for every page, so unlinking an entry already
-/// returned shifted the rest and the next page skipped one that was never removed.
+/// Reads pages of `len` bytes from `cookie` to the end of the listing. A listing of `limit`
+/// entries takes fewer pages than that, so a page cookie that stops advancing fails the test
+/// instead of looping.
+fn readdir_rest(f: &mut Fixture, cookie: u64, len: i32, limit: usize) -> Vec<String> {
+    let (mut seen, mut cookie) = (Vec::new(), cookie);
+    for _ in 0..limit {
+        let (page, next, end) = readdir_page(f, cookie, len);
+        seen.extend(page);
+        if end {
+            return seen;
+        }
+        assert_ne!(next, cookie, "a full page left the cookie at {cookie}");
+        cookie = next;
+    }
+    panic!("no end of the listing after {limit} pages: {seen:?}");
+}
+
+/// Entries unlinked between pages, whether already returned or not, neither shift nor repeat
+/// the rest, and one unlinked before it was returned is not returned later. Wasmtime 39 listed
+/// the directory again for every page and skipped entries by count.
 #[test]
 fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
-    // More than one 64-entry host batch, so pages also come from the open host stream.
     let names: Vec<String> = (0..100).map(|index| format!("entry-{index:03}")).collect();
     let (root, _scratch) = readdir_scratch("pages", &names);
     let mut f = Fixture::at(&root);
     // Room for five 32-byte entries, so the listing takes several pages.
-    let (mut seen, mut cookie, mut done) = readdir_page(&mut f, 0, 160);
+    let (mut seen, cookie, done) = readdir_page(&mut f, 0, 160);
+    assert!(!done);
     let returned = names
         .iter()
         .find(|name| seen.contains(name))
@@ -1851,25 +1868,50 @@ fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
         .clone();
     std::fs::remove_file(root.join(&returned)).unwrap();
     std::fs::remove_file(root.join(&pending)).unwrap();
-    while !done {
-        let (page, next, end) = readdir_page(&mut f, cookie, 160);
-        assert!(
-            end || next > cookie,
-            "a full page left the cookie at {cookie}"
-        );
-        seen.extend(page);
-        (cookie, done) = (next, end);
-    }
-    for name in names
-        .iter()
-        .filter(|name| **name != returned && **name != pending)
-    {
+    seen.extend(readdir_rest(&mut f, cookie, 160, names.len()));
+    assert!(!seen.contains(&pending), "{pending} returned after its unlink: {seen:?}");
+    for name in names.iter().filter(|name| **name != pending) {
         let count = seen.iter().filter(|seen| *seen == name).count();
-        assert_eq!(
-            count, 1,
-            "{name} after unlinking {returned} and {pending}: {seen:?}"
-        );
+        assert_eq!(count, 1, "{name} after unlinking {returned} and {pending}: {seen:?}");
     }
+}
+
+/// A cookie names the entry it follows, so resuming after an entry that is gone, or after
+/// an earlier one went, continues at the next surviving name. Wasmtime 39 skipped the cookie's
+/// count of entries in a new listing, which here lost `b-long-name`.
+#[test]
+fn fd_readdir_resumes_after_a_cookie_whose_entry_was_unlinked() {
+    let names = ["a", "b-long-name", "c", "d"].map(String::from);
+    for unlinked in [&["a"][..], &["a", "c"][..]] {
+        let (root, _scratch) = readdir_scratch("cookie", &names);
+        let mut f = Fixture::at(&root);
+        // `.` (25 bytes), `..` (26), `a` (25), then only the header of `b-long-name`.
+        let (first, cookie, done) = readdir_page(&mut f, 0, 25 + 26 + 25 + 24 + 2);
+        assert!(!done);
+        assert_eq!(first, [".", "..", "a"]);
+        for name in unlinked {
+            std::fs::remove_file(root.join(name)).unwrap();
+        }
+        let rest = readdir_rest(&mut f, cookie, 4096, names.len());
+        let expected: Vec<&str> = ["b-long-name", "c", "d"]
+            .into_iter()
+            .filter(|name| !unlinked.contains(name))
+            .collect();
+        assert_eq!(rest, expected, "after unlinking {unlinked:?}");
+    }
+}
+
+/// A cookie this descriptor never issued is refused rather than read as a position.
+#[test]
+fn fd_readdir_refuses_a_cookie_it_never_issued() {
+    let (root, _scratch) = readdir_scratch("unknown", &["a".to_string()]);
+    let mut f = Fixture::at(&root);
+    let result = f.call(
+        "wasi_snapshot_preview1",
+        "fd_readdir",
+        (3, 8192, 4096, 99i64, 128),
+    );
+    assert_eq!(result, 28, "EINVAL");
 }
 
 /// Unlinks `path` when wasmtime-wasi traces the stat of the listed entry named `victim`, which
@@ -1943,37 +1985,6 @@ fn fd_readdir_leaves_out_an_entry_unlinked_before_its_stat() {
     assert!(done);
     listed.sort();
     assert_eq!(listed, [".", "..", "entry-000", "entry-001"]);
-}
-
-/// Host descriptors open on `root`: the preopen, plus a directory stream while one is held.
-fn host_descriptors_on(root: &std::path::Path) -> usize {
-    std::fs::read_dir("/proc/self/fd")
-        .unwrap()
-        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
-        .filter(|target| target == root)
-        .count()
-}
-
-/// A traversal holds one host directory stream between pages and lets it go at the end, so
-/// a handle keeps no listing once it has been read to the end.
-#[test]
-fn fd_readdir_lets_the_host_stream_go_at_the_end() {
-    // More than one 64-entry host batch, so pages also come from the open host stream.
-    let names: Vec<String> = (0..100).map(|index| format!("entry-{index:03}")).collect();
-    let (root, _scratch) = readdir_scratch("eof", &names);
-    let root = root.canonicalize().unwrap();
-    let mut f = Fixture::at(&root);
-    let idle = host_descriptors_on(&root);
-    let (_, mut cookie, mut done) = readdir_page(&mut f, 0, 160);
-    assert!(!done);
-    assert!(
-        host_descriptors_on(&root) > idle,
-        "no host stream held between pages"
-    );
-    while !done {
-        (_, cookie, done) = readdir_page(&mut f, cookie, 160);
-    }
-    assert_eq!(host_descriptors_on(&root), idle);
 }
 
 #[test]

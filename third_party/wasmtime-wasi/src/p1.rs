@@ -77,8 +77,8 @@ use crate::p2::bindings::{
 use crate::p2::{FsError, IsATTY};
 use crate::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
 use anyhow::{Context, bail};
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque, btree_map};
-use std::mem::{self, size_of, size_of_val};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map};
+use std::mem::{self, size_of};
 use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -245,24 +245,38 @@ impl BlockingMode {
     }
 }
 
-/// bun-wasm: an `fd_readdir` traversal. A call whose cookie is `next` continues the host
-/// stream, so sequential reads never lose or repeat an entry that stays in the directory;
-/// any other cookie starts a new stream and skips forward to it, as upstream does on every
-/// call. Only `pending` and one host stream are held, never the whole listing.
-#[derive(Debug)]
-struct DirStream {
-    /// The cookie of `pending`'s first entry.
-    next: u64,
-    /// Entries read from the host but not yet returned whole: `.` and `..` first.
-    pending: VecDeque<(types::Dirent, String)>,
-    /// The cookie the next entry read from the host gets.
-    numbered: u64,
-    /// `None` once the host stream has ended.
-    host: Option<cap_std::fs::ReadDir>,
+/// bun-wasm: the `fd_readdir` cookies of one directory descriptor, issued as Waffle's browser
+/// `fd_readdir` issues them. A cookie past `..` names the entry it follows, and a call continues
+/// after that name in name order, so unlinking or adding any entry between calls, the cookie's
+/// own included, neither skips nor repeats an entry that stays in the directory. Upstream
+/// numbers entries by position in a fresh listing on every call instead. Cookies stay valid
+/// while the descriptor is open.
+#[derive(Debug, Default)]
+struct DirCursor {
+    /// The entry name each issued cookie continues after.
+    names: HashMap<u64, String>,
+    /// The cookie issued for each entry name.
+    cookies: HashMap<String, u64>,
+    /// The name-sorted listing a traversal pages through. It holds names and types only, so
+    /// each entry is statted when it is returned. Read again at cookie 0 or when absent, and
+    /// dropped once a call reaches its end.
+    listing: Option<Vec<(types::Filetype, String)>>,
 }
 
-/// bun-wasm: host entries read per blocking call, which bounds `DirStream::pending`.
-const DIR_STREAM_BATCH: usize = 64;
+impl DirCursor {
+    /// The first cookie past `.` (1) and `..` (2).
+    const FIRST: u64 = 3;
+
+    fn cookie_for(&mut self, name: &str) -> u64 {
+        if let Some(cookie) = self.cookies.get(name) {
+            return *cookie;
+        }
+        let cookie = Self::FIRST + self.names.len() as u64;
+        self.names.insert(cookie, name.into());
+        self.cookies.insert(name.into(), cookie);
+        cookie
+    }
+}
 
 #[derive(Debug)]
 enum Descriptor {
@@ -284,8 +298,8 @@ enum Descriptor {
         /// The path this directory was preopened as.
         /// `None` means this directory was opened using `open-at`.
         preopen_path: Option<String>,
-        /// bun-wasm: the `fd_readdir` traversal in progress, dropped at its end.
-        stream: Option<Box<DirStream>>,
+        /// bun-wasm: this descriptor's `fd_readdir` cookies, created by its first call.
+        cursor: Option<Box<DirCursor>>,
     },
     /// A fd of type [`crate::filesystem::Descriptor::File`]
     File(File),
@@ -376,7 +390,7 @@ impl Descriptors {
             descriptors.push(Descriptor::Directory {
                 fd: dir.0,
                 preopen_path: Some(dir.1),
-                stream: None,
+                cursor: None,
             })?;
         }
         Ok(descriptors)
@@ -663,123 +677,95 @@ impl WasiP1Ctx {
         }
     }
 
-    /// bun-wasm: keeps `stream` for the next call unless it has ended.
-    fn save_dir_stream(
+    /// bun-wasm: takes `fd`'s cookies out of its descriptor for one `fd_readdir` call.
+    fn take_dir_cursor(
         &mut self,
         fd: types::Fd,
-        stream: Box<DirStream>,
-    ) -> Result<(), types::Error> {
-        if stream.host.is_none() && stream.pending.is_empty() {
-            return Ok(());
-        }
-        let mut t = self.transact()?;
-        if let Some(Descriptor::Directory { stream: saved, .. }) =
-            t.descriptors.used.get_mut(&fd.into())
-        {
-            *saved = Some(stream);
-        }
-        Ok(())
-    }
-
-    /// bun-wasm: takes the traversal `cookie` continues, or starts one at `cookie`.
-    async fn dir_stream(
-        &mut self,
-        fd: types::Fd,
-        cookie: types::Dircookie,
-    ) -> Result<(Resource<filesystem::Descriptor>, Box<DirStream>), types::Error> {
+    ) -> Result<(Resource<filesystem::Descriptor>, Box<DirCursor>), types::Error> {
         let mut t = self.transact()?;
         let Some(Descriptor::Directory {
-            fd: dir, stream, ..
+            fd: dir, cursor, ..
         }) = t.descriptors.used.get_mut(&fd.into())
         else {
             return Err(types::Errno::Badf.into());
         };
-        let saved = stream.take().filter(|stream| stream.next == cookie);
-        let dir = dir.borrowed();
-        drop(t);
-        if let Some(stream) = saved {
-            return Ok((dir, stream));
-        }
-        let mut stream = self.open_dir_stream(dir.borrowed()).await?;
-        while stream.next < cookie && self.peek_entry(dir.borrowed(), &mut stream).await? {
-            let (entry, _) = stream.pending.pop_front().expect("peeked entry");
-            stream.next = entry.d_next;
-        }
-        Ok((dir, stream))
+        Ok((dir.borrowed(), cursor.take().unwrap_or_default()))
     }
 
-    async fn open_dir_stream(
+    fn restore_dir_cursor(
+        &mut self,
+        fd: types::Fd,
+        cursor: Box<DirCursor>,
+    ) -> Result<(), types::Error> {
+        let mut t = self.transact()?;
+        if let Some(Descriptor::Directory { cursor: saved, .. }) =
+            t.descriptors.used.get_mut(&fd.into())
+        {
+            *saved = Some(cursor);
+        }
+        Ok(())
+    }
+
+    /// bun-wasm: fills `page` with the entries after `cookie`. Each entry is statted as it is
+    /// written, so one unlinked since the listing was read is left out.
+    async fn write_dir_page(
+        &mut self,
+        memory: &mut GuestMemory<'_>,
+        dir: Resource<filesystem::Descriptor>,
+        cursor: &mut DirCursor,
+        page: &mut DirPage,
+        cookie: types::Dircookie,
+    ) -> Result<(), types::Error> {
+        if cookie < 2 {
+            let hash = self.filesystem().metadata_hash(dir.borrowed()).await?;
+            // NOTE: incorrect for `..`, but legacy implementation returns `fd` inode here
+            let dots = [(1, "."), (2, "..")];
+            for (d_next, name) in &dots[cookie as usize..] {
+                let entry = dirent(*d_next, hash.lower, types::Filetype::Directory, name)?;
+                if !page.write(memory, &entry, name.as_bytes())? {
+                    return Ok(());
+                }
+            }
+        }
+        let after = if cookie < DirCursor::FIRST {
+            None
+        } else {
+            let name = cursor.names.get(&cookie).ok_or(types::Errno::Inval)?;
+            Some(name.clone())
+        };
+        let listing = match cursor.listing.take() {
+            Some(listing) if cookie != 0 => listing,
+            _ => self.read_dir_listing(dir.borrowed()).await?,
+        };
+        let start = after.map_or(0, |after| {
+            listing.partition_point(|(_, name)| *name <= after)
+        });
+        for index in start..listing.len() {
+            let (d_type, name) = &listing[index];
+            let Some(hash) = self.listed_entry_hash(dir.borrowed(), name).await? else {
+                continue;
+            };
+            let entry = dirent(cursor.cookie_for(name), hash.lower, *d_type, name)?;
+            if !page.write(memory, &entry, name.as_bytes())? {
+                cursor.listing = Some(listing);
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// bun-wasm: `fd`'s entries other than `.` and `..`, sorted by name.
+    async fn read_dir_listing(
         &mut self,
         fd: Resource<filesystem::Descriptor>,
-    ) -> Result<Box<DirStream>, types::Error> {
+    ) -> Result<Vec<(types::Filetype, String)>, types::Error> {
         let d = self.table.get(&fd)?.dir()?;
         if !d.perms.contains(crate::DirPerms::READ) {
             return Err(crate::filesystem::ErrorCode::NotPermitted.into());
         }
-        let host = d
-            .run_blocking(|d| d.entries())
-            .await
-            .map_err(crate::filesystem::ErrorCode::from)?;
-        let hash = self.filesystem().metadata_hash(fd).await?;
-        let dot = |d_next: u64, name: &str| {
-            let dirent = types::Dirent {
-                d_next: d_next.to_le(),
-                // NOTE: incorrect for `..`, but legacy implementation returns `fd` inode here
-                d_ino: hash.lower.to_le(),
-                d_type: types::Filetype::Directory,
-                d_namlen: (name.len() as u32).to_le(),
-            };
-            (dirent, name.into())
-        };
-        Ok(Box::new(DirStream {
-            next: 0,
-            pending: VecDeque::from([dot(1, "."), dot(2, "..")]),
-            numbered: 2,
-            host: Some(host),
-        }))
-    }
-
-    /// bun-wasm: whether `stream` has a pending entry, reading the next batch from the host
-    /// when it has none.
-    async fn peek_entry(
-        &mut self,
-        fd: Resource<filesystem::Descriptor>,
-        stream: &mut DirStream,
-    ) -> Result<bool, types::Error> {
-        while stream.pending.is_empty() {
-            let Some(host) = stream.host.take() else {
-                return Ok(false);
-            };
-            let d = self.table.get(&fd)?.dir()?;
-            let (host, batch) = d.run_blocking(move |_| read_host_entries(host)).await?;
-            stream.host = host;
-            for (type_, name) in batch {
-                self.push_listed_entry(fd.borrowed(), stream, type_, name)
-                    .await?;
-            }
-        }
-        Ok(true)
-    }
-
-    async fn push_listed_entry(
-        &mut self,
-        fd: Resource<filesystem::Descriptor>,
-        stream: &mut DirStream,
-        d_type: types::Filetype,
-        name: String,
-    ) -> Result<(), types::Error> {
-        let Some(hash) = self.listed_entry_hash(fd, &name).await? else {
-            return Ok(());
-        };
-        stream.numbered += 1;
-        let dirent = types::Dirent {
-            d_next: stream.numbered.to_le(),
-            d_ino: hash.lower.to_le(),
-            d_type, // endian-invariant
-            d_namlen: u32::try_from(name.len())?.to_le(),
-        };
-        stream.pending.push_back((dirent, name));
-        Ok(())
+        let mut listing = d.run_blocking(read_host_listing).await?;
+        listing.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        Ok(listing)
     }
 
     /// bun-wasm: `None` for an entry unlinked after the listing, which is left out, as POSIX
@@ -805,16 +791,13 @@ impl WasiP1Ctx {
     }
 }
 
-/// bun-wasm: up to `DIR_STREAM_BATCH` entries of `host`, and `host` unless it ended. An entry
-/// unlinked before cap-std's fallback stat for its type is left out.
-fn read_host_entries(
-    mut host: cap_std::fs::ReadDir,
-) -> Result<(Option<cap_std::fs::ReadDir>, Vec<(types::Filetype, String)>), types::Error> {
-    let mut batch = Vec::new();
-    while batch.len() < DIR_STREAM_BATCH {
-        let Some(entry) = host.next() else {
-            return Ok((None, batch));
-        };
+/// bun-wasm: the names and types in `dir`. An entry unlinked before cap-std's fallback stat for
+/// its type is left out.
+fn read_host_listing(
+    dir: &cap_std::fs::Dir,
+) -> Result<Vec<(types::Filetype, String)>, types::Error> {
+    let mut listing = Vec::new();
+    for entry in dir.entries().map_err(crate::filesystem::ErrorCode::from)? {
         let entry = entry.map_err(crate::filesystem::ErrorCode::from)?;
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
@@ -828,10 +811,56 @@ fn read_host_entries(
             .file_name()
             .into_string()
             .map_err(|_| types::Errno::Ilseq)?;
-        batch.push((type_, name));
+        listing.push((type_, name));
     }
-    Ok((Some(host), batch))
+    Ok(listing)
 }
+
+fn dirent(
+    d_next: u64,
+    d_ino: u64,
+    d_type: types::Filetype,
+    name: &str,
+) -> Result<types::Dirent, types::Error> {
+    let d_namlen = u32::try_from(name.len()).map_err(|_| types::Errno::Overflow)?;
+    Ok(types::Dirent {
+        d_next: d_next.to_le(),
+        d_ino: d_ino.to_le(),
+        d_type, // endian-invariant
+        d_namlen: d_namlen.to_le(),
+    })
+}
+
+/// bun-wasm: the part of an `fd_readdir` buffer still to fill.
+struct DirPage {
+    buf: GuestPtr<u8>,
+    cap: types::Size,
+}
+
+impl DirPage {
+    /// Writes one entry, cut short where the buffer ends; `false` once the buffer is full. The
+    /// guest asks for a cut entry again with the cookie of the last whole one.
+    fn write(
+        &mut self,
+        memory: &mut GuestMemory<'_>,
+        entry: &types::Dirent,
+        path: &[u8],
+    ) -> Result<bool, types::Error> {
+        let entry_len = self.cap.min(DIRENT_SIZE);
+        let bytes = entry as *const types::Dirent as *const u8;
+        let bytes = unsafe { slice::from_raw_parts(bytes, entry_len as _) };
+        self.cap -= entry_len;
+        self.buf = write_bytes(memory, self.buf, bytes)?;
+        // `path` cannot be longer than `usize`, only truncate if `cap` fits in `usize`
+        let path_len = usize::try_from(self.cap).map_or(path.len(), |cap| path.len().min(cap));
+        self.cap -= path_len as types::Size;
+        self.buf = write_bytes(memory, self.buf, &path[..path_len])?;
+        Ok(self.cap > 0)
+    }
+}
+
+// assume that `types::Dirent` size always fits in `u32`
+const DIRENT_SIZE: u32 = size_of::<types::Dirent>() as _;
 
 #[derive(Copy, Clone)]
 enum FdWrite {
@@ -2117,44 +2146,24 @@ impl wasi_snapshot_preview1::WasiSnapshotPreview1 for WasiP1Ctx {
         buf_len: types::Size,
         cookie: types::Dircookie,
     ) -> Result<types::Size, types::Error> {
-        let (dir, mut stream) = self.dir_stream(fd, cookie).await?;
-
-        // assume that `types::Dirent` size always fits in `u32`
-        const DIRENT_SIZE: u32 = size_of::<types::Dirent>() as _;
         assert_eq!(
             types::Dirent::guest_size(),
             DIRENT_SIZE,
             "Dirent guest repr and host repr should match"
         );
-        let mut buf = buf;
-        let mut cap = buf_len;
-        while cap > 0 && self.peek_entry(dir.borrowed(), &mut stream).await? {
-            let (entry, path) = stream.pending.front().expect("peeked entry");
-            let path = path.as_bytes();
-            assert_eq!(
-                1,
-                size_of_val(&entry.d_type),
-                "Dirent member d_type should be endian-invariant"
-            );
-            let entry_len = cap.min(DIRENT_SIZE);
-            let bytes = entry as *const types::Dirent as *const u8;
-            let bytes = unsafe { slice::from_raw_parts(bytes, entry_len as _) };
-            cap = cap.checked_sub(entry_len).unwrap();
-            buf = write_bytes(memory, buf, bytes)?;
-            // `path` cannot be longer than `usize`, only truncate if `cap` fits in `usize`
-            let path_len = usize::try_from(cap).map_or(path.len(), |cap| path.len().min(cap));
-            cap = cap.checked_sub(path_len as _).unwrap();
-            buf = write_bytes(memory, buf, &path[..path_len])?;
-            // bun-wasm: an entry cut short stays pending; the guest asks for it again with
-            // the cookie of the last whole entry, which is `stream.next`.
-            if entry_len < DIRENT_SIZE || path_len < path.len() {
-                break;
-            }
-            stream.next = u64::from_le(entry.d_next);
-            stream.pending.pop_front();
-        }
-        self.save_dir_stream(fd, stream)?;
-        Ok(buf_len.checked_sub(cap).unwrap())
+        assert_eq!(
+            1,
+            size_of::<types::Filetype>(),
+            "Dirent member d_type should be endian-invariant"
+        );
+        let (dir, mut cursor) = self.take_dir_cursor(fd)?;
+        let mut page = DirPage { buf, cap: buf_len };
+        let written = self
+            .write_dir_page(memory, dir, &mut cursor, &mut page, cookie)
+            .await;
+        self.restore_dir_cursor(fd, cursor)?;
+        written?;
+        Ok(buf_len - page.cap)
     }
 
     #[instrument(skip(self, memory))]
@@ -2322,7 +2331,7 @@ impl wasi_snapshot_preview1::WasiSnapshotPreview1 for WasiP1Ctx {
             crate::filesystem::Descriptor::Dir(_) => Descriptor::Directory {
                 fd,
                 preopen_path: None,
-                stream: None,
+                cursor: None,
             },
             crate::filesystem::Descriptor::File(_) => Descriptor::File(File {
                 fd,

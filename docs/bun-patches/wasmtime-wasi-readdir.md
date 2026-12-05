@@ -15,32 +15,42 @@ that was never removed is skipped or returned twice. `bun install` lists the
 project directory while lockfile temp files are created and renamed there, and
 reported a bare `error: ENOENT`.
 
-Each directory descriptor now keeps the traversal in progress: an open host
-directory stream, at most one batch of 64 entries read from it but not yet
-returned, and the cookie of the next entry. A call with that cookie continues the
-stream, so reading a directory page by page never loses or repeats an entry that
-stays in it; the kernel's directory position copes with concurrent unlinks. Any
-other cookie, including 0, opens a new stream and skips forward to it, which is
-upstream's behavior on every call, so `seekdir` back to an earlier cookie, or a
-second traversal on the same descriptor, behaves as upstream does. The stream is
-dropped when it reaches the end or the descriptor closes, so a descriptor holds
-no listing after a full read. An entry whose inode stat, or cap-std's fallback
-stat for its type, reports not found is left out. Other errors still fail the
-call.
+Cookies now work the way Waffle's browser `fd_readdir` issues them. Past `.` (1)
+and `..` (2), each directory descriptor issues one cookie per entry name, on that
+entry's first return, and a cookie names the entry it follows. A call reads the
+listing sorted by name and continues after the cookie's name, which still works
+when that entry, or any earlier one, was unlinked, so a traversal never loses or
+repeats an entry that stays in the directory. A cookie the descriptor never
+issued is refused with `EINVAL`. Cookies stay valid while the descriptor is open.
 
-Wasmtime 51 and upstream `main` take Unix entry types from the directory entries
-already, but still fail the call when the inode stat reports not found and still
-list the directory again for every page, so updating Wasmtime does not remove
-the patch.
+Entries are statted for their inode only as they are written into the guest's
+buffer, and one whose stat, or cap-std's fallback stat for its type, reports not
+found is left out. Other errors still fail the call. The descriptor caches the
+sorted names and types between calls of one traversal, never stats. It reads
+them again at cookie 0, or when it has no cached listing, and drops the cache
+once a call reaches the end. Entries created after the listing was read can be
+missing from that traversal, which POSIX allows.
 
-`crates/bunwasm-host/src/slots/tests.rs` reads a directory in small pages while
-it unlinks an entry already returned and one not yet returned, unlinks an entry
-between the listing and its inode stat through a `tracing` subscriber scoped to
-that call (the patch traces each stat), and checks that the host stream is
-closed once a listing larger than one batch has been read.
+Wasmtime 51 and upstream `main` (`26f6ca575e955db17e8fe574fad5ac5be5fcb326`)
+still stat every entry with `?` and still skip entries by count, so updating
+Wasmtime does not remove the patch. A ready-to-file upstream report is kept with
+the owner's upstream bug list.
+
+`crates/bunwasm-host/src/slots/tests.rs` covers four cases:
+
+- reading in small pages while one returned and one unreturned entry are
+  unlinked: the unreturned one is never returned, and every other entry is
+  returned once;
+- resuming after an entry cut short, with the cookie's own entry unlinked, and
+  then with an earlier entry unlinked as well;
+- refusing a cookie the descriptor never issued;
+- unlinking an entry between the listing and its inode stat, through a `tracing`
+  subscriber scoped to the call (the patch traces each stat).
+
+Paging stops with a failure if a full page does not move the cookie.
 
 ## Classification
 
 | Patch or source | Class | Change |
 | --- | --- | --- |
-| [`third_party/wasmtime-wasi/src/p1.rs`, `fd_readdir`](#wasmtime-wasi-readdir-of-a-changing-directory) | Upstream bug | Entries unlinked during the listing are left out instead of failing the call with `ENOENT`, and a cookie that continues the previous page continues one host directory stream. |
+| [`third_party/wasmtime-wasi/src/p1.rs`, `fd_readdir`](#wasmtime-wasi-readdir-of-a-changing-directory) | Upstream bug | Entries unlinked during the listing are left out instead of failing the call with `ENOENT`, and cookies name the entry they follow, so paging survives unlinks. |
