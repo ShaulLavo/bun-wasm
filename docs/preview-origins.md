@@ -75,8 +75,10 @@ Browsers strip `Set-Cookie` from service-worker responses and hide `Cookie` from
 the IDE manages each preview origin's cookie jar. It adds `Cookie` to requests and WebSocket
 upgrades, and removes `Set-Cookie` before responses cross to the preview origin. `HttpOnly` cookies,
 which page scripts cannot read, never leave the IDE. `document.cookie` and `cookieStore` read a
-script-visible mirror, and script writes apply before later requests leave. Because the browser's
-cookie store stays empty for preview origins, third-party cookie rules do not affect previews.
+script-visible mirror, and script writes apply before later requests leave. Cookies that
+pass through the shim or a forwarded `Set-Cookie` land in this jar, not the browser's store, so
+third-party cookie rules do not affect them. A cookie the browser sets natively, outside the shim,
+is a separate browser cookie and follows the same-site rules below.
 Persistent workspaces save jars in the IDE origin's `localStorage`; memory workspaces keep them only
 in memory.
 

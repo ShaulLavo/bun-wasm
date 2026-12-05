@@ -48,7 +48,8 @@ function siteFiles(): string[] {
 async function siteFile(file: string): Promise<void> {
   const want = await Bun.file(join(dist, file)).text();
   await settle(file, async () => {
-    const response = await fetch(`${origin}/${file.replace(/index\.html$/, "")}`, { signal: AbortSignal.timeout(fetchTimeoutMs) });
+    // A redirect is a failure: the gate must prove this origin itself serves the build.
+    const response = await fetch(`${origin}/${file.replace(/index\.html$/, "")}`, { redirect: "manual", signal: AbortSignal.timeout(fetchTimeoutMs) });
     const got = response.ok ? await response.text() : "";
     return got === want ? undefined : `still stale (HTTP ${response.status})`;
   });
