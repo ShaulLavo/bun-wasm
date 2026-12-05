@@ -13,7 +13,7 @@ import { wakeWorkerProcess } from "waffle/adapter/worker";
 import type { PipePublicationRegistryHandle } from "waffle/adapter/host";
 import type { SpawnRequest } from "waffle/adapter/host";
 import { claimOutcome, markStarted } from "waffle/adapter/host";
-import { ExecutableFormatError, startFailure } from "waffle/adapter/host";
+import { ExecutableFormatError, ProcessErrno, ProcessError, startFailure, type ProcessExit } from "waffle/adapter/host";
 import { installCliFetch } from "./node-install-net.ts";
 import { nodeModule, NodeProcessBroker, validateNodeCwd } from "./node-spawn.ts";
 import { createNodeSignalController } from "./node-signals.ts";
@@ -151,6 +151,20 @@ async function main() {
   }
 }
 
+/**
+ * `signals.finish` has already published this process's outcome, so its parent may reap and
+ * collect the incarnation before the client reports it. A collected process has nobody left to
+ * notify; only this worker's own cleanup remains.
+ */
+function reportOutcome(client: ReturnType<typeof createNodeProcess>["client"], selected: ProcessExit): void {
+  try {
+    if (selected.kind === "signaled") client.defaultSignal(client.pid, selected.code);
+    else client.exit(selected.code);
+  } catch (error) {
+    if (!(error instanceof ProcessError) || (error.errno !== ProcessErrno.SRCH && error.errno !== ProcessErrno.CHILD)) throw error;
+  }
+}
+
 async function run(data: GuestData) {
   const config = data.settings;
   const request = data.request;
@@ -168,8 +182,7 @@ async function run(data: GuestData) {
     linked?.dispose();
     cliFetch?.dispose();
     if (processHost) {
-      if (selected.kind === "signaled") processHost.client.defaultSignal(processHost.client.pid, selected.code);
-      else processHost.client.exit(selected.code);
+      reportOutcome(processHost.client, selected);
       processHost.dispose();
     }
     return nodeProcess.exit(selected.kind === "start-failed" ? selected.error === "ENOENT" ? 127 : 126 : selected.status) as never;
