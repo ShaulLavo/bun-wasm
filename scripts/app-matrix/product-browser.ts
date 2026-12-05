@@ -71,6 +71,14 @@ async function probePreview<Probe extends PreviewProbePage<Probe>>(probe: Probe,
   throw new Error(`Preview HTTP ${response.status()}: ${body.body}`);
 }
 
+/** The preview never became HTTP-ready before the supplied deadline. */
+export class PreviewDeadlineError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PreviewDeadlineError";
+  }
+}
+
 async function pollPreviewReady<Probe extends PreviewProbePage<Probe>>(probe: Probe, url: string, deadline: number): Promise<void> {
   let last503: string | undefined;
   while (Date.now() < deadline) {
@@ -80,7 +88,7 @@ async function pollPreviewReady<Probe extends PreviewProbePage<Probe>>(probe: Pr
     if (outcome.kind === "deadline" || Date.now() >= deadline) break;
     await new Promise(resolve => setTimeout(resolve, Math.min(100, deadline - Date.now())));
   }
-  throw new Error(`Preview was not HTTP-ready before the deadline: ${last503 === undefined ? "no complete response" : `last HTTP 503: ${last503 || "empty body"}`}`);
+  throw new PreviewDeadlineError(`Preview was not HTTP-ready before the deadline: ${last503 === undefined ? "no complete response" : `last HTTP 503: ${last503 || "empty body"}`}`);
 }
 
 async function settlePreviewNavigation(session: ScriptControlSession, signal: AbortSignal): Promise<void> {
