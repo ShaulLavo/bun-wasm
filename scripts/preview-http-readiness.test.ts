@@ -90,6 +90,8 @@ function controlledClock() {
     },
     clearTimeout(handle) { pending.delete(handle as number); },
   };
+  /** Time that passes outside the probe's timers, such as a navigation's round trip. */
+  const advance = (delay: number) => { now += delay; };
   /** The next timer the probe sets, or a rejection if readiness ends first. */
   const next = (run: Promise<unknown>): Promise<ClockTimer> => {
     const timer = registered.shift();
@@ -97,7 +99,7 @@ function controlledClock() {
     const set = new Promise<ClockTimer>(resolve => waiting.push(resolve));
     return Promise.race([set, run.then(outcome => { throw new Error(`Readiness ended before setting another timer: ${String(outcome)}`); })]);
   };
-  return { clock, next };
+  return { clock, next, advance };
 }
 
 /** Fires each timer the probe sets until readiness ends: time passes only as fast as the probe waits. */
@@ -109,14 +111,16 @@ async function runOut(clock: ReturnType<typeof controlledClock>, run: Promise<Er
   }
 }
 
-/** A real page that records the timeout of each readiness navigation. */
-function recordingProbe(page: Page) {
+/** A real page that records the timeout of each readiness navigation, then runs `navigated`. */
+function recordingProbe(page: Page, navigated = () => {}) {
   const navigations: number[] = [];
   const probe = {
     context: () => ({ newCDPSession: () => page.context().newCDPSession(page) }),
-    goto: (url: string, options: { timeout: number; waitUntil: "commit" }) => {
+    goto: async (url: string, options: { timeout: number; waitUntil: "commit" }) => {
       navigations.push(options.timeout);
-      return page.goto(url, options);
+      const response = await page.goto(url, options);
+      navigated();
+      return response;
     },
   };
   return { probe, navigations };
@@ -170,6 +174,8 @@ test("a non-503 HTTP failure is reported without a retry", async () => {
   });
 });
 
+const commitBudget = 10_000;
+
 async function closeDeadlineProbe(owner: Browser, origin: string): Promise<void> {
   const context = await owner.newContext();
   try {
@@ -178,11 +184,13 @@ async function closeDeadlineProbe(owner: Browser, origin: string): Promise<void>
     await context.newPage();
     const probe = await context.newPage();
     await probe.goto(origin, { waitUntil: "commit" });
+    let commits = 0;
+    probe.on("framenavigated", frame => { if (frame === probe.mainFrame()) commits++; });
+    // The readiness navigation gets real time to commit. The probe's next timer then moves the clock
+    // to the deadline, so the deadline arrives right after the reload commits.
     const time = controlledClock();
-    const { probe: recorded, navigations } = recordingProbe(probe);
-    expectDeadline(await runOut(time, readinessFailure(recorded, origin, time.clock.now() + 5, time.clock)), "not HTTP-ready before the deadline");
-    // The deadline crosses a real readiness navigation, not only the earlier commit.
-    expect(navigations.length).toBeGreaterThan(0);
+    expectDeadline(await runOut(time, readinessFailure(probe, origin, time.clock.now() + commitBudget, time.clock)), "not HTTP-ready before the deadline");
+    expect(commits).toBeGreaterThan(0);
     expect(await boundedCleanup("probe-close", () => probe.close(), cleanupLimit)).toBeNull();
     expect(context.pages()).toHaveLength(2);
     expect(await terminal.locator("body").textContent()).toBe("terminal remains usable");
@@ -190,14 +198,14 @@ async function closeDeadlineProbe(owner: Browser, origin: string): Promise<void>
 }
 
 const deadlineIterations = 32;
-// Each iteration may spend a cleanup limit settling the probe and another closing it. The cap sits
-// above their sum and only catches a hang.
+// Each iteration may spend the commit budget on its navigation, a cleanup limit settling the probe
+// and another closing it. The cap sits above their sum and only catches a hang.
 test("a readiness deadline crossing a reload commit leaves the probe closable with other pages open", async () => {
   const owner = testBrowser();
   await withServer(async () => { await Bun.sleep(0); return html("still starting", 503); }, async origin => {
     for (let iteration = 0; iteration < deadlineIterations; iteration++) await closeDeadlineProbe(owner, origin);
   });
-}, deadlineIterations * 2 * cleanupLimit + 120_000);
+}, deadlineIterations * (commitBudget + 2 * cleanupLimit) + 120_000);
 
 test("stalled response headers stop at the shared deadline", async () => {
   await withServer(() => new Promise<Response>(() => {}), async (origin, context) => {
@@ -220,8 +228,9 @@ test("a stalled 503 body stops at the shared deadline and keeps the last complet
     const body = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode("<!doctype html>partial")); } });
     return new Response(body, { status: 503, headers: { "content-type": "text/html" } });
   }, async (origin, context) => {
-    const { probe, navigations } = recordingProbe(await context.newPage());
     const time = controlledClock();
+    // Each navigation takes a known 250 ms on the test's clock, which the body read must not get back.
+    const { probe, navigations } = recordingProbe(await context.newPage(), () => time.advance(250));
     // A far deadline: Chromium gets ample real time per navigation, and only the test moves the clock.
     const run = readinessFailure(probe, `${origin}/`, time.clock.now() + 60_000, time.clock);
     const firstRead = await time.next(run);
@@ -230,8 +239,8 @@ test("a stalled 503 body stops at the shared deadline and keeps the last complet
     const secondRead = await time.next(run);
     secondRead.fire();
     expectDeadline(await run, "last HTTP 503: <!doctype html>Loading: prior 503");
-    expect(navigations).toEqual([60_000, 59_900]);
-    expect({ firstRead: firstRead.delay, completed: firstRead.cleared, retry: retry.delay, secondRead: secondRead.delay }).toEqual({ firstRead: 60_000, completed: true, retry: 100, secondRead: 59_900 });
+    expect(navigations).toEqual([60_000, 59_650]);
+    expect({ firstRead: firstRead.delay, completed: firstRead.cleared, retry: retry.delay, secondRead: secondRead.delay }).toEqual({ firstRead: 59_750, completed: true, retry: 100, secondRead: 59_400 });
   });
 });
 
