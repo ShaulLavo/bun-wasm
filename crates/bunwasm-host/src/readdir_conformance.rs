@@ -22,7 +22,7 @@ type Case<S> = fn(&Path, &dyn Fn(&Path) -> S);
 /// Runs every case. `open` opens a new description on a directory; `label` keeps the scratch
 /// directories of different implementations apart.
 pub(crate) fn run<S: ReaddirSubject>(label: &str, open: impl Fn(&Path) -> S) {
-    let cases: [(&str, Case<S>); 7] = [
+    let cases: [(&str, Case<S>); 8] = [
         ("fresh", fresh_listing_is_the_same_in_any_page_size),
         (
             "unlinked-pages",
@@ -39,6 +39,10 @@ pub(crate) fn run<S: ReaddirSubject>(label: &str, open: impl Fn(&Path) -> S) {
             a_rewind_of_only_the_dots_still_starts_a_new_listing,
         ),
         ("replaced", an_entry_replaced_between_pages_has_its_new_type),
+        (
+            "unreadable",
+            an_unreadable_directory_answers_alike_at_every_buffer_size,
+        ),
     ];
     for (case, check) in cases {
         let scratch = Scratch::new(&format!("{label}-{case}"));
@@ -247,6 +251,46 @@ fn an_entry_replaced_between_pages_has_its_new_type<S: ReaddirSubject>(
         (rest.names, rest.types),
         (vec!["b".to_string()], vec![DIRECTORY])
     );
+}
+
+/// A directory whose permissions are removed after it was opened answers a read at cookie 0 the
+/// same way at every buffer size: the same error, or the start of the same page. A buffer that
+/// only `.` (25 bytes) and `..` (26) fill must not succeed where a longer one fails.
+fn an_unreadable_directory_answers_alike_at_every_buffer_size<S: ReaddirSubject>(
+    root: &Path,
+    open: &dyn Fn(&Path) -> S,
+) {
+    create(root, &["a".to_string()]);
+    let mut subject = open(root);
+    let _locked = Locked::new(root);
+    let full = subject.readdir(0, 4096);
+    for len in [0, 1, 25, 25 + 26, 25 + 26 + 1] {
+        let expected = full
+            .clone()
+            .map(|bytes| bytes[..len.min(bytes.len())].to_vec());
+        assert_eq!(subject.readdir(0, len), expected, "a {len}-byte buffer");
+    }
+}
+
+/// Removes every permission from a directory, and restores them when dropped.
+struct Locked<'a>(&'a Path);
+
+impl<'a> Locked<'a> {
+    fn new(dir: &'a Path) -> Self {
+        set_mode(dir, 0o000);
+        Self(dir)
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        set_mode(self.0, 0o755);
+    }
+}
+
+fn set_mode(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// A scratch directory, removed when dropped.

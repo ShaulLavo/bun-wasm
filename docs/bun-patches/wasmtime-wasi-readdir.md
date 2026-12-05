@@ -26,6 +26,10 @@ A call with an empty buffer returns before issuing any cookie, so a cookie that
 was never returned to the guest never becomes valid. Cookies stay valid while
 the descriptor is open.
 
+A call reads the directory before it writes anything, `.` and `..` included, so
+a directory that cannot be read fails with the same error at every buffer size,
+an empty one and one that only `.` and `..` fill too.
+
 Entries are statted only as they are written into the guest's buffer, without
 following symlinks, and their type and inode both come from that one stat, so an
 entry replaced by one of another type is described as it is now. One whose stat
@@ -53,8 +57,7 @@ one case would fail. The upstream report records the difference.
 
 Wasmtime 51 and upstream `main` (`26f6ca575e955db17e8fe574fad5ac5be5fcb326`)
 still stat every entry with `?` and still skip entries by count, so updating
-Wasmtime does not remove the patch. A ready-to-file upstream report is kept with
-the owner's upstream bug list.
+Wasmtime does not remove the patch. It is not reported upstream yet.
 
 The cases live in `crates/bunwasm-host/src/readdir_conformance.rs`, which
 promoted process descriptors run as well; `crates/bunwasm-host/src/slots/tests.rs`
@@ -72,7 +75,10 @@ runs them through this adapter:
 - a read at cookie 0 whose page holds only `.` and `..`, after an entry was
   created, followed by a resume at cookie 2 that lists the new entry;
 - an unreturned file replaced by a directory between pages, which is returned
-  as a directory.
+  as a directory;
+- a directory whose permissions are removed after it was opened, read at
+  cookie 0 with buffers of 0, 1, 25, 51, 52 and 4096 bytes: every size gets the
+  same error, or every size succeeds with the start of the same page.
 
 `slots/tests.rs` also unlinks an entry between the listing and its inode stat,
 through a `tracing` subscriber scoped to the call (the patch traces each stat).

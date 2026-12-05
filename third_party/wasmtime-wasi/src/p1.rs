@@ -729,17 +729,20 @@ impl WasiP1Ctx {
             let name = cursor.names.get(&cookie).ok_or(types::Errno::Inval)?;
             Some(name.clone())
         };
+        // The directory is read before anything is written, so a page that `.` and `..` fill
+        // fails like a longer one when the directory cannot be read.
+        let listing = match cursor.listing.take() {
+            Some(listing) => listing,
+            None => self.read_dir_listing(dir.borrowed()).await?,
+        };
         if page.cap == 0
             || !self
                 .write_dots(memory, dir.borrowed(), page, cookie)
                 .await?
         {
+            cursor.listing = Some(listing);
             return Ok(());
         }
-        let listing = match cursor.listing.take() {
-            Some(listing) => listing,
-            None => self.read_dir_listing(dir.borrowed()).await?,
-        };
         let start = after.map_or(0, |after| listing.partition_point(|name| *name <= after));
         for name in &listing[start..] {
             let Some((d_type, hash)) = self.listed_entry_stat(dir.borrowed(), name).await? else {
