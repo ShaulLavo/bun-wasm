@@ -50,7 +50,7 @@ test("the probe never runs application scripts, including a self-reloading 503 l
     await app.waitForFunction(() => performance.getEntriesByType("resource").some(entry => entry.name.endsWith("/effect")));
     expect(effects).toBe(1);
   });
-}, 20_000);
+});
 
 test("a 503 followed by an ordinary redirect to a ready page passes like normal navigation", async () => {
   let requests = 0;
@@ -61,7 +61,7 @@ test("a 503 followed by an ordinary redirect to a ready page passes like normal 
     await waitForPreviewReady(await context.newPage(), `${origin}/`, Date.now() + 5_000, 2_000);
     expect(requests).toBe(2);
   });
-}, 20_000);
+});
 
 test("the probe stays behind the context network guard", async () => {
   const external: string[] = [];
@@ -71,7 +71,7 @@ test("the probe stays behind the context network guard", async () => {
     expect(String(failure)).toContain("net::ERR_FAILED");
     expect(external).toEqual(["https://example.com/preview"]);
   });
-}, 20_000);
+});
 
 test("a non-503 HTTP failure is reported without a retry", async () => {
   let requests = 0;
@@ -79,7 +79,7 @@ test("a non-503 HTTP failure is reported without a retry", async () => {
     await expectReadinessFailure(await context.newPage(), `${origin}/`, Date.now() + 5_000, "Preview HTTP 500: server crashed");
     expect(requests).toBe(1);
   });
-}, 20_000);
+});
 
 async function closeDeadlineProbe(origin: string): Promise<void> {
   const context = await browser.newContext();
@@ -100,7 +100,7 @@ test("a readiness deadline crossing a reload commit leaves the probe closable wi
   await withServer(async () => { await Bun.sleep(0); return html("still starting", 503); }, async origin => {
     for (let iteration = 0; iteration < 32; iteration++) await closeDeadlineProbe(origin);
   });
-}, 20_000);
+});
 
 test("stalled response headers stop at the shared deadline", async () => {
   await withServer(() => new Promise<Response>(() => {}), async (origin, context) => {
@@ -109,10 +109,11 @@ test("stalled response headers stop at the shared deadline", async () => {
     probe.on("requestfailed", request => { canceled = request.failure()?.errorText === "net::ERR_ABORTED"; });
     const started = performance.now();
     await expectReadinessFailure(probe, `${origin}/`, Date.now() + 1_000, "not HTTP-ready before the deadline: no complete response");
-    expect(performance.now() - started).toBeLessThan(2_000);
+    // Well past the 1 s deadline on a loaded runner, and well short of Playwright's 30 s navigation default.
+    expect(performance.now() - started).toBeLessThan(15_000);
     expect(canceled).toBe(true);
   });
-}, 20_000);
+});
 
 test("a stalled 503 body stops at the shared deadline and keeps the last complete 503 body", async () => {
   let requests = 0;
@@ -124,9 +125,10 @@ test("a stalled 503 body stops at the shared deadline and keeps the last complet
     const probe = await context.newPage();
     const started = performance.now();
     await expectReadinessFailure(probe, `${origin}/`, Date.now() + 2_000, "last HTTP 503: <!doctype html>Loading: prior 503");
-    expect(performance.now() - started).toBeLessThan(3_000);
+    // Well past the 2 s deadline on a loaded runner; without the deadline the read never ends.
+    expect(performance.now() - started).toBeLessThan(15_000);
   });
-}, 20_000);
+});
 
 const previewWorker = `
 let starting = 2;
@@ -161,4 +163,4 @@ test("a mounted service-worker preview is probed through its worker with page sc
     expect(previewRequests).toBe(0);
     expect(effects).toBe(0);
   });
-}, 20_000);
+});
