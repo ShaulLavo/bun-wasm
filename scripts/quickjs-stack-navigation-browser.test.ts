@@ -54,12 +54,14 @@ async function heldResource(engine: BrowserType, consumer: Consumer, readyAfterM
   try {
     const page = await browser.newPage();
     await page.route("http://stack.test/**", route => serveFixture(route, held, true, readyAfterMs));
-    const requested = page.waitForRequest("http://stack.test/held.png");
     // The image stays held through every assertion and is released only in teardown, so a slow but
     // correct browser still sees an interactive document. A readiness that waits for load fails here,
-    // inside the test's limit, and the case still reaches its teardown.
-    await within(consumer.open(page, "http://stack.test/"), readyAfterMs + 8_000, "readiness with a held resource");
-    await requested;
+    // inside the test's limit, and the case still reaches its teardown. Both waits share the cap, so
+    // the image request's wait also settles when the browser closes.
+    await within(Promise.all([
+      consumer.open(page, "http://stack.test/"),
+      page.waitForRequest("http://stack.test/held.png"),
+    ]), readyAfterMs + 8_000, "readiness with a held resource");
     expect(page.url()).toBe(`http://stack.test/?engine=${consumer.name}&prompt=off`);
     expect(await page.textContent("#status")).toBe("ready");
     expect(await page.evaluate(() => document.readyState)).toBe("interactive");
@@ -70,8 +72,15 @@ async function heldResource(engine: BrowserType, consumer: Consumer, readyAfterM
   }
 }
 
-/** Test seams: replace the fixture route's removal, and see the browser the case launched. */
-type FailureProbe = { removeFixture?: (page: Page, handler: RouteHandler) => Promise<void>; launched?: (browser: Browser) => void };
+/** Test seams: replace the fixture route's removal, and see the browser and page the case opened. */
+type FailureProbe = {
+  removeFixture?: (page: Page, handler: RouteHandler) => Promise<void>;
+  launched?: (browser: Browser) => void;
+  page?: (page: Page) => void;
+};
+
+/** Every browser call of a failure case shares this cap, under the tests' 30 s limit. */
+const FAILURE_CASE_MS = 22_000;
 
 async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: "timeout" | "connection" | "sink" | "publication", probe: FailureProbe = {}): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-stack-navigation-"));
@@ -86,12 +95,11 @@ async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: 
   });
   let release = () => {};
   const held = new Promise<void>(resolve => { release = resolve; });
-  let browser;
+  let browser: Browser | undefined;
   let navigations = 0;
-  try {
-    browser = await engine.launch();
-    probe.launched?.(browser);
-    const page = await browser.newPage();
+  const run = async (launched: Browser) => {
+    const page = await launched.newPage();
+    probe.page?.(page);
     const target = `${server.url}?engine=${consumer.name}&prompt=off`;
     const timeout = new errors.TimeoutError("fixture navigation timeout");
     const realGoto = page.goto.bind(page);
@@ -154,6 +162,14 @@ async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: 
     await realGoto(target, { waitUntil: "commit", timeout: 10_000 });
     expect(documents).toBe(2);
     expect(routes?.handled()).toBe(handledBefore);
+  };
+  try {
+    browser = await engine.launch();
+    probe.launched?.(browser);
+    // Playwright waits for route acknowledgements without a timeout, and WebKit's pass-through route is
+    // removed inside open(), before the case's own caps. One cap over all of the case's browser work
+    // means any call that never settles fails the case here, and the browser is still closed below.
+    await within(run(browser), FAILURE_CASE_MS, "the navigation failure case");
   } finally {
     release();
     const stopped = await Promise.allSettled([browser?.close(), server.stop(true)]);
@@ -170,17 +186,17 @@ async function settleWithin(pending: Iterable<Promise<void>>, ms: number, what: 
 }
 
 /**
- * `operation`'s result, or a failure after `ms`. The operation is marked handled, so one that rejects after
+ * Waits for `operation`, failing after `ms`. The operation is marked handled, so one that rejects after
  * the case gave up on it, when its browser closes, does not surface in a later test.
  */
-async function within<T>(operation: Promise<T>, ms: number, what: string): Promise<T> {
+async function within(operation: Promise<unknown>, ms: number, what: string): Promise<void> {
   operation.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`${what} did not settle within ${ms} ms`)), ms);
   });
   try {
-    return await Promise.race([operation, expired]);
+    await Promise.race([operation, expired]);
   } finally {
     clearTimeout(timer);
   }
@@ -299,6 +315,18 @@ test("a fixture route removal that is never acknowledged fails inside the case a
     launched: launched => { browser = launched; },
   });
   await expect(removal).rejects.toThrow("removing the fixture route did not settle within 5000 ms");
+  expect(browser?.isConnected()).toBe(false);
+}, 30_000);
+
+// WebKit removes its pass-through navigation route inside open(). With that acknowledgement withheld,
+// open() never returned and the case reached Bun's 30 s limit with its browser running.
+test("a WebKit navigation route removal that is never acknowledged fails inside the case and closes its browser", async () => {
+  let browser: Browser | undefined;
+  const removal = navigationFailure(webkit, consumers[0]!, "publication", {
+    page: page => { page.unroute = () => new Promise<void>(() => {}); },
+    launched: launched => { browser = launched; },
+  });
+  await expect(removal).rejects.toThrow(`the navigation failure case did not settle within ${FAILURE_CASE_MS} ms`);
   expect(browser?.isConnected()).toBe(false);
 }, 30_000);
 
