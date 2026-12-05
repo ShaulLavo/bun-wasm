@@ -54,16 +54,32 @@ async function released(probe: () => Promise<boolean>): Promise<boolean> {
   return false;
 }
 
-/** Polls /readyz until it answers, or returns false once `gone` says the server has exited. */
-async function waitReady(port: number, readyMs: number, gone: () => boolean): Promise<boolean> {
+/**
+ * Polls /readyz until it answers, or returns false once `exit` aborts because the server exited. The
+ * abort cancels a request still in flight and the delay before the next one, and an answer that
+ * arrives after the exit does not count.
+ */
+async function waitReady(port: number, readyMs: number, exit: AbortSignal): Promise<boolean> {
   const end = Date.now() + readyMs;
-  while (Date.now() < end) {
-    if (gone()) return false;
-    const body = await fetch(`http://127.0.0.1:${port}/readyz`).then(response => response.ok ? response.json() : undefined, () => undefined);
+  while (Date.now() < end && !exit.aborted) {
+    const body = await fetch(`http://127.0.0.1:${port}/readyz`, { signal: exit })
+      .then(response => response.ok ? response.json() : undefined, () => undefined)
+      .catch(() => undefined);
+    if (exit.aborted) return false;
     if (body && Reflect.get(body, "webtransport") !== false) return true;
-    await Bun.sleep(250);
+    await pause(250, exit);
   }
+  if (exit.aborted) return false;
   throw new Error(`server on 127.0.0.1:${port} not ready within ${readyMs} ms`);
+}
+
+/** Waits `ms`, or less if `signal` aborts first. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
 }
 
 export function startServer(options: ServerOptions, owner: { add(close: () => Promise<void>): void }): SupervisedServer {
@@ -99,10 +115,11 @@ export function startServer(options: ServerOptions, owner: { add(close: () => Pr
   });
   early.catch(() => {});
   // The poll stops with the server: it would otherwise run for the whole readiness window, calling
-  // whatever global fetch a later test in this process has installed. An exit is reported by `early`.
-  let gone = false;
-  void exited.then(() => { gone = true; });
-  const polled = waitReady(options.tcpPort, options.readyMs ?? 60_000, () => gone).then(up => up ? undefined : early);
+  // whatever global fetch a later test in this process has installed. The exit aborts a request in
+  // flight, and from then on only `early` can settle readiness, with the exit and its output.
+  const exit = new AbortController();
+  void exited.then(() => exit.abort());
+  const polled = waitReady(options.tcpPort, options.readyMs ?? 60_000, exit.signal).then(up => up ? undefined : early);
   const ready = Promise.race([early, polled]).then(() => undefined);
   ready.catch(() => {});
   return { ready: () => ready, log, shutdown: () => record };

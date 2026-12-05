@@ -9,7 +9,7 @@ const origin = "https://tools-cache.test";
 const build = new Bun.CryptoHasher("sha256").update(wasm).digest("hex");
 
 /** An empty module with one custom section named `name`. */
-function marked(name: string): Uint8Array {
+function marked(name: string): Uint8Array<ArrayBuffer> {
   const bytes = Array.from(new TextEncoder().encode(name));
   return Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 0, bytes.length + 1, bytes.length].concat(bytes));
 }

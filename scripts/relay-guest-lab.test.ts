@@ -281,6 +281,29 @@ describe("relay server supervision", () => {
     }
   });
 
+  test("a readiness answer that arrives after the server exited does not make it ready", async () => {
+    // The child exits at once but leaves its stdout open, so the exit report waits for the pipe. Meanwhile
+    // a /readyz request sent before the exit is answered "ready" 250 ms later; it must not win.
+    let aborted: Promise<boolean> | undefined;
+    const readyz = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(request) {
+        aborted ??= new Promise(resolve => request.signal.addEventListener("abort", () => resolve(true), { once: true }));
+        await Bun.sleep(250);
+        return Response.json({ webtransport: true });
+      },
+    });
+    try {
+      const owner = new Owner();
+      const server = startServer({ argv: ["/bin/sh", "-c", "sleep 0.8 & exit 23"], env: process.env, tcpPort: Number(readyz.url.port), udpPort: await freeUdpPort(), secrets: new RunSecrets(), graceMs: 1000 }, owner);
+      await expect(server.ready()).rejects.toThrow("server exited with code 23 before it was ready");
+      expect(await Promise.race([aborted, Bun.sleep(1000).then(() => false)])).toBe(true);
+      expect(await owner.close()).toEqual([]);
+    } finally {
+      await readyz.stop(true);
+    }
+  });
+
   test("a server killed after its grace is cleaned up but fails qualification", async () => {
     const { server, verdict } = await serve("ignore");
     expect(server.shutdown()).toMatchObject({ exitedWithinGrace: false, signal: "SIGKILL", tcpReleased: true, udpReleased: true });
