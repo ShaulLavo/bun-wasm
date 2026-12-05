@@ -182,7 +182,7 @@ fn wasi_dirent_type(d_type: u8) -> u8 {
     }
 }
 
-fn read_dir_entries(file: &std::fs::File) -> Result<Vec<(u64, u8, Vec<u8>)>, i32> {
+fn read_dir_entries(file: &std::fs::File) -> Result<Vec<DirEntry>, i32> {
     // SAFETY: `file` holds a live directory descriptor; `F_DUPFD_CLOEXEC` creates an owned dup.
     let dup = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if dup < 0 {
@@ -372,23 +372,55 @@ struct SharedDir {
 /// valid while the description is open.
 #[derive(Default)]
 struct DirCursor {
-    names: HashMap<u64, Vec<u8>>,
-    cookies: HashMap<Vec<u8>, u64>,
+    /// The name each issued cookie continues after, at `cookie - FIRST`.
+    names: Vec<Arc<[u8]>>,
+    /// The cookie issued for each name. Keys share their allocation with `names`.
+    cookies: HashMap<Arc<[u8]>, u64>,
 }
 
 impl DirCursor {
     /// The first cookie past `.` and `..`.
     const FIRST: u64 = 3;
 
+    /// The name a read at `cookie` continues after: `None` at or before `..`, and EINVAL for a
+    /// cookie this description never issued.
+    fn resume_after(&self, cookie: u64) -> Result<Option<Arc<[u8]>>, i32> {
+        if cookie < Self::FIRST {
+            return Ok(None);
+        }
+        let index = usize::try_from(cookie - Self::FIRST).map_err(|_| INVAL)?;
+        self.names.get(index).cloned().map(Some).ok_or(INVAL)
+    }
+
     fn cookie_for(&mut self, name: &[u8]) -> u64 {
         if let Some(cookie) = self.cookies.get(name) {
             return *cookie;
         }
         let cookie = Self::FIRST + self.names.len() as u64;
-        self.names.insert(cookie, name.to_vec());
-        self.cookies.insert(name.to_vec(), cookie);
+        let name: Arc<[u8]> = Arc::from(name);
+        self.names.push(Arc::clone(&name));
+        self.cookies.insert(name, cookie);
         cookie
     }
+}
+
+/// A listed entry: inode, WASI d_type and name.
+type DirEntry = (u64, u8, Vec<u8>);
+
+/// The entries a page of `len` bytes can reach after `after`, in name order. Every entry takes at
+/// least a 24-byte header and a one-byte name, so a page writes at most `len / 25 + 1` of them,
+/// the last perhaps cut short. Only that many are selected and sorted, not the whole directory.
+fn page_entries(mut entries: Vec<DirEntry>, after: Option<&[u8]>, len: usize) -> Vec<DirEntry> {
+    entries.retain(|(_, _, name)| {
+        name != b"." && name != b".." && after.is_none_or(|after| name.as_slice() > after)
+    });
+    let reach = len / 25 + 1;
+    if entries.len() > reach {
+        entries.select_nth_unstable_by(reach, |a, b| a.2.cmp(&b.2));
+        entries.truncate(reach);
+    }
+    entries.sort_unstable_by(|a, b| a.2.cmp(&b.2));
+    entries
 }
 
 /// The part of a readdir buffer still to fill. An entry that does not fit is cut short, and
@@ -913,14 +945,14 @@ impl Endpoint {
         if self.rights.lock().unwrap().base & RIGHT_READDIR == 0 {
             return Err(NOTCAPABLE);
         }
-        let mut entries = read_dir_entries(&open.file.lock().unwrap())?;
-        entries.sort_unstable_by(|a, b| a.2.cmp(&b.2));
+        // The cookie is checked before the directory is read, and a call that can write nothing
+        // returns before issuing one.
         let mut cursor = open.cursor.lock().unwrap();
-        let after = if cookie < DirCursor::FIRST {
-            None
-        } else {
-            Some(cursor.names.get(&cookie).ok_or(INVAL)?.clone())
-        };
+        let after = cursor.resume_after(cookie)?;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let entries = read_dir_entries(&open.file.lock().unwrap())?;
         let mut writer = DirentWriter { buf, offset: 0 };
         for (d_next, dot) in [(1, &b"."[..]), (2, &b".."[..])] {
             let Some((ino, d_type, _)) = entries.iter().find(|entry| entry.2 == dot) else {
@@ -930,11 +962,8 @@ impl Endpoint {
                 return Ok(writer.offset);
             }
         }
-        let start = after.map_or(0, |after| entries.partition_point(|entry| entry.2 <= after));
-        for (ino, d_type, name) in &entries[start..] {
-            if name == b"." || name == b".." {
-                continue;
-            }
+        let len = writer.buf.len() - writer.offset;
+        for (ino, d_type, name) in &page_entries(entries, after.as_deref(), len) {
             if !writer.write(cursor.cookie_for(name), *ino, *d_type, name) {
                 break;
             }
@@ -1362,56 +1391,102 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// The whole entries of one readdir page, and the cookie after the last of them.
-    fn readdir_page(dir: &Endpoint, cookie: u64, len: usize) -> (Vec<String>, u64) {
-        let mut buf = vec![0u8; len];
-        let used = dir.readdir(&mut buf, cookie).unwrap();
-        let (mut names, mut next, mut at) = (Vec::new(), cookie, 0);
-        while at + 24 <= used {
-            let d_next = u64::from_le_bytes(buf[at..at + 8].try_into().unwrap());
-            let end =
-                at + 24 + u32::from_le_bytes(buf[at + 16..at + 20].try_into().unwrap()) as usize;
-            if end > used {
-                break;
-            }
-            names.push(String::from_utf8(buf[at + 24..end].to_vec()).unwrap());
-            (next, at) = (d_next, end);
+    struct Promoted(Arc<Endpoint>);
+
+    impl crate::readdir_conformance::ReaddirSubject for Promoted {
+        fn readdir(&mut self, cookie: u64, len: usize) -> Result<Vec<u8>, i32> {
+            let mut buf = vec![0u8; len];
+            // Descriptors report errors as negative errnos; the cases expect WASI's positive ones.
+            let used = self.0.readdir(&mut buf, cookie).map_err(|errno| -errno)?;
+            buf.truncate(used);
+            Ok(buf)
         }
-        (names, next)
     }
 
-    /// A cookie names the entry it follows, so resuming after an entry that is gone, or after
-    /// an earlier one went, continues at the next surviving name. Positional cookies skipped
-    /// `b-long-name` here.
     #[test]
-    fn readdir_resumes_after_a_cookie_whose_entry_was_unlinked() {
-        for unlinked in [&["a"][..], &["a", "c"][..]] {
-            let root = std::env::temp_dir().join(format!(
-                "bun-wasm-promoted-readdir-{}-{}",
-                std::process::id(),
-                unlinked.len()
-            ));
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).unwrap();
-            for name in ["a", "b-long-name", "c", "d"] {
-                std::fs::write(root.join(name), b"").unwrap();
-            }
-            let dir = Endpoint::dir(std::fs::File::open(&root).unwrap(), RIGHT_READDIR, 0);
-            // `.` (25 bytes), `..` (26), `a` (25), then only the header of `b-long-name`.
-            let (first, cookie) = readdir_page(&dir, 0, 25 + 26 + 25 + 24 + 2);
-            assert_eq!(first, [".", "..", "a"]);
-            for name in unlinked {
-                std::fs::remove_file(root.join(name)).unwrap();
-            }
-            let (rest, _) = readdir_page(&dir, cookie, 4096);
-            let expected: Vec<&str> = ["b-long-name", "c", "d"]
-                .into_iter()
-                .filter(|name| !unlinked.contains(name))
-                .collect();
-            assert_eq!(rest, expected, "after unlinking {unlinked:?}");
-            assert_eq!(dir.readdir(&mut [0u8; 64], 99), Err(INVAL));
-            std::fs::remove_dir_all(&root).unwrap();
+    fn readdir_conformance() {
+        crate::readdir_conformance::run("promoted", |root| {
+            Promoted(Endpoint::dir(
+                std::fs::File::open(root).unwrap(),
+                RIGHT_READDIR,
+                0,
+            ))
+        });
+    }
+
+    /// A long-lived description keeps every name it issued a cookie for, so each is held once,
+    /// shared by the cookie index and the name lookup.
+    #[test]
+    fn readdir_cookies_hold_one_copy_of_each_name() {
+        let mut cursor = DirCursor::default();
+        let cookie = cursor.cookie_for(b"inbox-0001");
+        assert_eq!(cursor.cookie_for(b"inbox-0001"), cookie);
+        let name = cursor.resume_after(cookie).unwrap().unwrap();
+        let (key, _) = cursor.cookies.get_key_value(&b"inbox-0001"[..]).unwrap();
+        assert!(Arc::ptr_eq(&name, key));
+        assert_eq!(
+            Arc::strong_count(&name),
+            3,
+            "the index, the lookup and this test"
+        );
+        assert_eq!(cursor.resume_after(cookie + 1), Err(INVAL));
+    }
+
+    /// One whole traversal of 12,000 entries in 4 KiB pages, per round: thread CPU and wall time.
+    /// `cargo test -p bunwasm-host --release readdir_page_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn readdir_page_cost() {
+        let root =
+            std::env::temp_dir().join(format!("bun-wasm-readdir-bench-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for index in 0..12_000 {
+            std::fs::write(
+                root.join(format!("file-{:05}", index * 7_919 % 12_000)),
+                b"",
+            )
+            .unwrap();
         }
+        let thread_cpu = || {
+            let mut now = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: `now` is a valid timespec for the duration of the call.
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+            now.tv_sec as f64 * 1e3 + now.tv_nsec as f64 / 1e6
+        };
+        let rounds: usize = std::env::var("BENCH_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5);
+        for _ in 0..rounds {
+            let dir = Endpoint::dir(std::fs::File::open(&root).unwrap(), RIGHT_READDIR, 0);
+            let (mut cookie, mut entries, mut buf) = (0u64, 0usize, vec![0u8; 4096]);
+            let (wall, cpu) = (std::time::Instant::now(), thread_cpu());
+            loop {
+                let used = dir.readdir(&mut buf, cookie).unwrap();
+                let mut at = 0;
+                while at + 24 <= used {
+                    let end = at
+                        + 24
+                        + u32::from_le_bytes(buf[at + 16..at + 20].try_into().unwrap()) as usize;
+                    if end > used {
+                        break;
+                    }
+                    cookie = u64::from_le_bytes(buf[at..at + 8].try_into().unwrap());
+                    (entries, at) = (entries + 1, end);
+                }
+                if used < buf.len() {
+                    break;
+                }
+            }
+            let (cpu, wall) = (thread_cpu() - cpu, wall.elapsed().as_secs_f64() * 1e3);
+            assert_eq!(entries, 12_002);
+            println!("readdir_page_cost cpu_ms={cpu:.2} wall_ms={wall:.2}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
