@@ -9,7 +9,7 @@ function request(target: string, referrer = "", method = "GET"): Request {
 function navigation(target = url, referrer = ""): Request {
   return Object.defineProperty(request(target, referrer), "mode", { value: "navigate" });
 }
-function fixture(extra: { transientRetryMs?: number; retryDelaysMs?: readonly number[]; deliveredTtlMs?: number } = {}) {
+function fixture(extra: { transientRetryMs?: number; retryDelaysMs?: readonly number[] } = {}) {
   const requests: Request[] = [];
   const response = Promise.withResolvers<Response>();
   const responses = [response];
@@ -40,26 +40,28 @@ async function until(accept: () => boolean | Promise<boolean>): Promise<void> {
   while (!await accept()) await Bun.sleep(0);
 }
 async function ready(router: ReturnType<typeof previewNavigations>, loading: string): Promise<void> {
-  await until(async () => (await (await status(router, loading)).json()).ready === true);
+  await until(async () => (await (await status(router, loading)).json()).state === "ready");
 }
 
 test("loading navigation hands back the original status, headers and stream without another guest request", async () => {
   const { router, requests, response, begin } = fixture();
   const loading = begin();
-  expect(await (await status(router, loading)).json()).toEqual({ ready: false });
+  expect(await (await status(router, loading)).json()).toEqual({ state: "waiting" });
   const body = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode("guest body")); controller.close(); } });
   const original = new Response(body, { status: 451, statusText: "Unavailable For Legal Reasons", headers: { "x-guest": "preserved", "content-security-policy": "default-src 'none'", "content-type": "text/plain" } });
   response.resolve(original);
   await ready(router, loading);
-  expect(await (await status(router, loading)).json()).toEqual({ ready: true });
+  expect(await (await status(router, loading)).json()).toEqual({ state: "ready" });
   const delivered = await router.fetch(navigation(url, loading), "loading-client");
-  expect(delivered).toBe(original);
   expect(delivered?.status).toBe(451);
+  expect(delivered?.statusText).toBe("Unavailable For Legal Reasons");
   expect(delivered?.headers.get("x-guest")).toBe("preserved");
   expect(delivered?.headers.get("content-security-policy")).toBe("default-src 'none'");
   expect(await delivered?.text()).toBe("guest body");
   expect(requests).toHaveLength(1);
   expect(requests[0]?.url).toBe(url);
+  expect(await (await status(router, loading)).json()).toEqual({ state: "committed" });
+  await router.fetch(request(loading + "/cancel/1", loading, "POST"), loading);
   expect((await status(router, loading)).status).toBe(410);
 });
 
@@ -69,14 +71,14 @@ test("same-URL navigations have separate loading identities and reject foreign s
   const second = begin();
   expect(first).not.toBe(second);
   expect((await router.fetch(request(first + "/status", second), "other"))?.status).toBe(403);
-  expect(await (await status(router, first)).json()).toEqual({ ready: false });
+  expect(await (await status(router, first)).json()).toEqual({ state: "waiting" });
   response.resolve(new Response("done"));
   await response.promise;
   expect((await router.fetch(navigation(url, first), "first"))?.status).toBe(200);
-  expect(await (await status(router, second)).json()).toEqual({ ready: false });
+  expect(await (await status(router, second)).json()).toEqual({ state: "waiting" });
   responses[1]!.resolve(new Response("second response"));
   await ready(router, second);
-  expect(await (await status(router, second)).json()).toEqual({ ready: true });
+  expect(await (await status(router, second)).json()).toEqual({ state: "ready" });
   await router.fetch(request(second + "/cancel/1", second, "POST"), second);
 });
 
@@ -107,7 +109,7 @@ test("a failed guest request remains a failure when the loading page returns to 
   const failure = new TypeError("Original guest request failure");
   response.reject(failure);
   await response.promise.catch(() => {});
-  expect(await (await status(router, loading)).json()).toEqual({ ready: true });
+  expect(await (await status(router, loading)).json()).toEqual({ state: "ready" });
   await expect(router.fetch(navigation(url, loading), "loader")).rejects.toBe(failure);
   expect((await status(router, loading)).status).toBe(410);
 });
@@ -127,7 +129,7 @@ test("a replaced loading document cannot cancel its replacement's request", asyn
   const loading = begin();
   await router.fetch(navigation(loading), "", loading);
   await router.fetch(request(loading + "/cancel/1", loading, "POST"), loading);
-  expect(await (await status(router, loading)).json()).toEqual({ ready: false });
+  expect(await (await status(router, loading)).json()).toEqual({ state: "waiting" });
   response.resolve(new Response("Reloaded preview"));
   await response.promise;
   expect(await (await router.fetch(navigation(url, loading), "replacement-document"))?.text()).toBe("Reloaded preview");
@@ -158,49 +160,149 @@ test("simultaneous consumers cannot both own the saved response body", async () 
   expect(await results.find(result => result?.status === 200)?.text()).toBe("one owner");
 });
 
-async function loadingInput(router: ReturnType<typeof previewNavigations>, loading: string): Promise<unknown> {
-  const page = await router.fetch(navigation(loading), "", loading);
-  const match = /\}\)\((\{.*\})\);<\/script>/.exec(await page?.text() ?? "");
-  if (!match?.[1]) throw new Error("Missing loading document input");
-  return JSON.parse(match[1]);
+/** Runs the loading document's served script against the router, with timers run on demand. */
+async function loadingDocument(target: { router: ReturnType<typeof previewNavigations> }, loading: string) {
+  const page = await target.router.fetch(navigation(loading), "", loading);
+  const script = /<script>(.*)<\/script>/s.exec(await page?.text() ?? "")?.[1];
+  if (!script) throw new Error("Missing loading document script");
+  const replaced: string[] = [];
+  const timers: (() => void)[] = [];
+  let text = "Waiting for the development server…";
+  const status = { replaceChildren: (...parts: ({ textContent: string } | string)[]) => { text = parts.map(part => typeof part === "string" ? part : part.textContent).join(""); } };
+  const scope = {
+    location: { hash: "", replace(next: string) { replaced.push(next); } },
+    document: { querySelector: () => status, createElement: () => ({ href: "", textContent: "" }) },
+    addEventListener() {},
+    setTimeout(callback: () => void) { timers.push(callback); },
+    async fetch(resource: string, init?: RequestInit) { return await target.router.fetch(request(resource, loading, init?.method), loading) ?? new Response(null, { status: 404 }); },
+  };
+  new Function(...Object.keys(scope), script)(...Object.values(scope));
+  return {
+    replaced,
+    text: () => text,
+    /** Lets the pending poll finish, then runs the next one. False once the document stopped polling. */
+    async poll(): Promise<boolean> {
+      for (let wait = 0; wait < 50 && timers.length === 0; wait++) await Bun.sleep(2);
+      const next = timers.shift();
+      if (!next) return false;
+      next();
+      return true;
+    },
+  };
+}
+function failingBody(): Response {
+  return new Response(new ReadableStream({ pull(controller) { controller.error(new TypeError("Final hop lost")); } }), { headers: { "content-type": "text/html" } });
 }
 
-test("a delivered navigation that did not replace its loading document starts one recovering navigation", async () => {
-  const { router, requests, response, responses, clients, begin } = fixture();
+test("a final hop that loses its body before the first byte asks the guest once more, then shows the failure", async () => {
+  const { router, requests, response, responses, begin } = fixture();
   const loading = begin();
-  expect(await loadingInput(router, loading)).toMatchObject({ url, retry: true });
-  response.resolve(new Response("lost on the final hop"));
-  await ready(router, loading);
-  expect((await router.fetch(navigation(url, loading), "loading-client"))?.status).toBe(200);
-  expect((await status(router, loading)).status).toBe(410);
-  // WebKit keeps the loading document when the final hop fails before it commits, and the
-  // loading document asks for the preview again.
-  const retry = await router.fetch(navigation(url, loading), "loading-client");
-  expect(retry?.status).toBe(307);
-  const recovering = retry?.headers.get("location") ?? "";
-  expect(recovering).not.toBe(loading);
-  clients.set(recovering, { url: recovering });
-  expect(await loadingInput(router, recovering)).toMatchObject({ url, retry: false });
-  expect(requests).toHaveLength(1);
-  await status(router, recovering);
+  const page = await loadingDocument({ router }, loading);
+  response.resolve(failingBody());
+  await until(async () => { await page.poll(); return page.replaced.length === 1; });
+  expect(page.replaced).toEqual([url]);
+  const first = await router.fetch(navigation(url, loading), "");
+  await expect(first!.text()).rejects.toThrow("Final hop lost");
+  await until(async () => { await page.poll(); return requests.length === 2; });
+  responses[1]!.resolve(failingBody());
+  await until(async () => { await page.poll(); return page.replaced.length === 2; });
+  const second = await router.fetch(navigation(url, loading), "");
+  await expect(second!.text()).rejects.toThrow("Final hop lost");
+  while (await page.poll());
+  expect(page.text()).toBe("The preview request failed. Try again");
+  expect(page.replaced).toEqual([url, url]);
   expect(requests).toHaveLength(2);
-  responses[1]!.resolve(new Response("recovered"));
-  await ready(router, recovering);
-  expect(await (await router.fetch(navigation(url, recovering), "recovering-client"))?.text()).toBe("recovered");
-  // The first navigation is gone once the retry replaced it.
-  expect((await router.fetch(navigation(url, loading), "loading-client"))?.headers.get("location")).not.toBe(recovering);
+  // Its Try again link starts a new preview request.
+  const again = await router.fetch(navigation(url, loading), "");
+  expect(again?.status).toBe(307);
+  expect(again?.headers.get("location")).not.toBe(loading);
 });
 
-test("a delivered navigation is forgotten after its expiry", async () => {
-  const { router, response, clients, begin } = fixture({ deliveredTtlMs: 5 });
+test("a loading document whose request is gone after it navigated says so and never navigates again", async () => {
+  const { router, response, begin } = fixture();
   const loading = begin();
-  response.resolve(new Response("delivered"));
+  const target = { router };
+  const page = await loadingDocument(target, loading);
+  response.resolve(new Response("guest"));
+  await until(async () => { await page.poll(); return page.replaced.length === 1; });
+  // The worker lost its state, for example after a restart.
+  target.router = fixture().router;
+  while (await page.poll());
+  expect(page.text()).toBe("The preview request failed. Try again");
+  expect(page.replaced).toEqual([url]);
+});
+
+test("a delivered response whose first byte reached the page is never requested again, even when its body fails later", async () => {
+  const { router, requests, response, begin } = fixture();
+  const loading = begin();
+  const page = await loadingDocument({ router }, loading);
+  let fail: (error: Error) => void = () => {};
+  response.resolve(new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode("first byte"));
+    fail = error => controller.error(error);
+  } }), { headers: { "content-disposition": "attachment" } }));
+  await until(async () => { await page.poll(); return page.replaced.length === 1; });
+  const reader = (await router.fetch(navigation(url, loading), ""))!.body!.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe("first byte");
+  fail(new TypeError("Later failure"));
+  await expect(reader.read()).rejects.toThrow("Later failure");
+  while (await page.poll());
+  expect(page.text()).toBe("Waiting for the development server…");
+  expect(page.replaced).toEqual([url]);
+  expect(requests).toHaveLength(1);
+});
+
+test("a delivered response whose first byte is slow keeps its navigation", async () => {
+  const { router, requests, response, begin } = fixture();
+  const loading = begin();
+  const page = await loadingDocument({ router }, loading);
+  const body = Promise.withResolvers<void>();
+  response.resolve(new Response(new ReadableStream({ async pull(controller) {
+    await body.promise;
+    controller.enqueue(new TextEncoder().encode("late"));
+    controller.close();
+  } })));
+  await until(async () => { await page.poll(); return page.replaced.length === 1; });
+  const delivered = await router.fetch(navigation(url, loading), "");
+  const text = delivered!.text();
+  for (let poll = 0; poll < 100; poll++) await page.poll();
+  expect(await (await status(router, loading)).json()).toEqual({ state: "delivered" });
+  body.resolve();
+  expect(await text).toBe("late");
+  expect(page.replaced).toEqual([url]);
+  expect(requests).toHaveLength(1);
+});
+
+test("a body cancelled before its first byte is a lost final hop", async () => {
+  const { router, requests, response, begin } = fixture();
+  const loading = begin();
+  response.resolve(new Response(new ReadableStream({ pull() {} })));
   await ready(router, loading);
-  await router.fetch(navigation(url, loading), "loading-client");
-  await Bun.sleep(20);
-  const fresh = (await router.fetch(navigation(url, loading), "loading-client"))?.headers.get("location") ?? "";
-  clients.set(fresh, { url: fresh });
-  expect(await loadingInput(router, fresh)).toMatchObject({ url, retry: true });
+  await (await router.fetch(navigation(url, loading), ""))!.body!.cancel();
+  expect(await (await status(router, loading)).json()).toEqual({ state: "waiting" });
+  expect(requests).toHaveLength(2);
+});
+
+test("a delivered navigation belongs to its first consumer", async () => {
+  const { router, requests, response, begin } = fixture();
+  const loading = begin();
+  response.resolve(new Response("owned"));
+  await ready(router, loading);
+  const first = await router.fetch(navigation(url, loading), "");
+  expect((await router.fetch(navigation(url, loading), ""))?.status).toBe(403);
+  expect(await (await status(router, loading)).json()).toEqual({ state: "delivered" });
+  expect(await first?.text()).toBe("owned");
+  expect(requests).toHaveLength(1);
+});
+
+test("loading documents that never report back are dropped oldest first", async () => {
+  const { router, begin } = fixture();
+  const oldest = begin();
+  const kept = Array.from({ length: 63 }, () => begin());
+  expect((await status(router, oldest)).status).toBe(200);
+  begin();
+  expect((await status(router, oldest)).status).toBe(410);
+  expect((await status(router, kept[0]!)).status).toBe(200);
 });
 
 function transient502(onCancel?: () => void): Response {
@@ -217,7 +319,7 @@ test("transient preview-SW 502 retries across a probe-to-listen gap and cancels 
   let cancelled = 0;
   responses[0]!.resolve(transient502(() => { cancelled++; }));
   await until(() => requests.length === 2);
-  expect(await (await status(router, loading)).json()).toEqual({ ready: false });
+  expect(await (await status(router, loading)).json()).toEqual({ state: "waiting" });
   responses[1]!.resolve(transient502(() => { cancelled++; }));
   await until(() => requests.length === 3);
   responses[2]!.resolve(new Response("<h1>Live Vite</h1>", { status: 200, headers: { "content-type": "text/html" } }));

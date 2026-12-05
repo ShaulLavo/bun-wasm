@@ -109,6 +109,29 @@ try {
     }
     await page.locator("iframe").evaluate(element => element.remove());
     console.log(JSON.stringify({ browser: type.name(), finalHop: type === webkit ? "recovered" : "committed", guestRequests: await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").count("/final-hop")), waitMs: Date.now() - recovered }));
+
+    // A response whose first byte comes late, and an attachment the browser downloads, each reached
+    // the page: neither is requested again, however long the loading document stays.
+    const delivered = [{ path: "/slow-byte", disposition: "" }, { path: "/attachment", disposition: "attachment" }];
+    for (const { path } of delivered) {
+      const preview = await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").url(path), path);
+      await page.evaluate(({ preview, id }) => { const iframe = document.createElement("iframe"); iframe.id = id; iframe.src = preview; document.body.append(iframe); }, { preview, id: path.slice(1) });
+      await page.frameLocator(`#${path.slice(1)}`).locator('[role="status"]').waitFor();
+    }
+    for (const { path, disposition } of delivered) await page.evaluate(({ path, disposition }) => Reflect.get(globalThis, "navigationFixture").head(path, disposition), { path, disposition });
+    // Longer than any stall a loading document could mistake for a lost response.
+    await page.waitForTimeout(12000);
+    for (const { path } of delivered) {
+      assert.equal(await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").count(path), path), 1, `${path} was requested again`);
+      await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").finish(path, "Late guest"), path);
+    }
+    await page.frameLocator("#slow-byte").locator("h1").waitFor({ timeout: 30000 });
+    assert.equal(await page.frameLocator("#slow-byte").locator("h1").innerText(), "Late guest");
+    for (const { path } of delivered) {
+      assert.equal(await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").count(path), path), 1, `${path} was requested again`);
+      await page.locator(`#${path.slice(1)}`).evaluate(element => element.remove());
+    }
+    console.log(JSON.stringify({ browser: type.name(), slowFirstByte: "one request", attachment: "one request" }));
     const abandoned = await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").url("/abandoned"));
     await page.evaluate(preview => { const iframe = document.createElement("iframe"); iframe.src = preview; document.body.append(iframe); }, abandoned);
     await page.frameLocator("iframe").locator('[role="status"]').waitFor();

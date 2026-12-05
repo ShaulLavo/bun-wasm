@@ -25,6 +25,18 @@ Reflect.set(globalThis, "navigationFixture", {
     sink.data(new TextEncoder().encode(`<!doctype html><body><h1>${body}</h1></body>`));
     sink.end();
   },
+  /** Answers the latest request with only its head; `finish` sends the body. */
+  head(target: string, disposition: string) {
+    const sink = requests.get(target)?.at(-1);
+    if (!sink) throw new Error("Missing original guest request");
+    sink.head({ status: 200, statusText: "Guest status", headers: disposition ? [["content-type", "text/html"], ["content-disposition", disposition]] : [["content-type", "text/html"]] });
+  },
+  finish(target: string, body: string) {
+    const sink = requests.get(target)?.at(-1);
+    if (!sink) throw new Error("Missing original guest request");
+    sink.data(new TextEncoder().encode(`<!doctype html><body><h1>${body}</h1></body>`));
+    sink.end();
+  },
   /** Answers the latest request with a head, then fails its body before any byte arrives. */
   fail(target: string) {
     const sink = requests.get(target)?.at(-1);

@@ -22,8 +22,17 @@ Fragment identifiers survive the temporary redirect. Reloading the loading page
 retains its request, while cancellation from its replaced document is ignored.
 
 The final navigation receives that original response, including its status,
-headers and streaming body. It does not issue a second guest request, send an
-invented success head, buffer the whole body, or impose a compile deadline.
+headers and streaming body. It does not send an invented success head, buffer
+the whole body, or impose a compile deadline. The worker passes the body through
+and notes whether its first byte reached the page. Once it has, the response is
+never requested again, whether the page shows it, downloads it or renders it
+late. WebKit keeps the loading document when a navigation fails before its first
+byte, so the loading document keeps polling after it navigates. If the body
+errors or is cancelled before its first byte, the status returns to waiting and
+the guest is requested once more. A second such loss, or a status request the
+worker no longer recognizes, shows the failure with a link to the preview. The
+loading document never starts a request on its own. The worker keeps at most 64
+loading navigations and drops the oldest first.
 Closing the loading page cancels its pending response body. Subresources,
 non-GET navigations and root-origin previews retain their existing transport.
 Browser checks use the typed `navigatePreview` helper to await the final response,

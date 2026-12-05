@@ -6,14 +6,20 @@ interface NavigationOptions {
   transientRetryMs?: number;
   /** Backoff steps (ms) between transient retries. */
   retryDelaysMs?: readonly number[];
-  /** How long a loading document waits for its guest document to replace it before it recovers. */
-  stallMs?: number;
-  /** How long a delivered navigation stays known, so a request from its loading document is a retry. */
-  deliveredTtlMs?: number;
 }
 
-type Reply = { kind: "waiting"; request: Request; clientId: string } | { kind: "pending" } | { kind: "ready"; response: Response } | { kind: "failed"; error: unknown } | { kind: "delivered" };
-interface Navigation { url: string; loadingURL: string; clientId: string; document: number; attempt: number; reply: Reply; controller: AbortController; abortWait?: () => void }
+/**
+ * `delivered`: the saved response went to the loading document's navigation. `committed`: its first
+ * byte reached the page. `lost`: its body ended before any byte reached the page, a second time.
+ */
+type Reply = { kind: "waiting" } | { kind: "pending" } | { kind: "ready"; response: Response } | { kind: "failed"; error: unknown } | { kind: "delivered" } | { kind: "committed" } | { kind: "lost" };
+interface Navigation { url: string; loadingURL: string; clientId: string; document: number; request: Request; requester: string; deliveries: number; reply: Reply; controller: AbortController; abortWait?: () => void }
+type LoadingState = "waiting" | "ready" | "delivered" | "committed" | "lost";
+
+/** Loading documents whose navigation never told the worker it ended are dropped, oldest first. */
+const maxNavigations = 64;
+/** A final hop that loses its body before the first byte is requested once more. */
+const maxDeliveries = 2;
 
 /** A loading document keeps a slow guest request outside WebKit's fetch-head watchdog. */
 export function previewNavigations(options: NavigationOptions) {
@@ -38,6 +44,8 @@ export function previewNavigations(options: NavigationOptions) {
 
   function cancel(id: string, navigation: Navigation): void {
     pending.delete(id);
+    // A delivered body belongs to the guest document's navigation now.
+    if (navigation.reply.kind === "delivered" || navigation.reply.kind === "committed") return;
     navigation.controller.abort();
     navigation.abortWait?.();
     navigation.abortWait = undefined;
@@ -59,7 +67,7 @@ export function previewNavigations(options: NavigationOptions) {
   function waiting(navigation: Navigation, clientId: string): Response {
     if (!clientId) return new Response("Cannot bind the preview loading document.", { status: 400, headers });
     navigation.clientId = clientId;
-    const input = JSON.stringify({ url: navigation.url, status: `${navigation.loadingURL}/status`, cancel: `${navigation.loadingURL}/cancel/${++navigation.document}`, stallMs: options.stallMs ?? 10_000, retry: navigation.attempt === 0 }).replaceAll("<", "\\u003c");
+    const input = JSON.stringify({ url: navigation.url, status: `${navigation.loadingURL}/status`, cancel: `${navigation.loadingURL}/cancel/${++navigation.document}` }).replaceAll("<", "\\u003c");
     const script = `(${waitForPreview.toString()})(${input});`;
     return new Response(`<!doctype html><meta charset="utf-8"><title>Loading preview</title><body><p role="status" data-preview-loading="Waiting for the development server…">Waiting for the development server…</p><script>${script}</script></body>`, {
       headers: { ...headers, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'" },
@@ -84,7 +92,7 @@ export function previewNavigations(options: NavigationOptions) {
 
   function start(id: string, navigation: Navigation): void {
     if (navigation.reply.kind !== "waiting") return;
-    const { request, clientId } = navigation.reply;
+    const { request, requester: clientId } = navigation;
     navigation.reply = { kind: "pending" };
     const budget = options.transientRetryMs ?? 0;
     const delays = options.retryDelaysMs ?? [50, 100, 150, 200, 250];
@@ -130,12 +138,12 @@ export function previewNavigations(options: NavigationOptions) {
     const id = token(url.href);
     if (!id) return;
     const navigation = pending.get(id);
-    if (!navigation || navigation.reply.kind === "delivered") return new Response("Preview request is no longer available.", { status: 410, headers });
+    if (!navigation) return new Response("Preview request is no longer available.", { status: 410, headers });
     if (url.href === navigation.loadingURL && request.mode === "navigate") return waiting(navigation, resultingClientId);
     if (request.referrer !== navigation.loadingURL || clientId !== navigation.clientId) return new Response(null, { status: 403, headers });
     if (url.href === `${navigation.loadingURL}/status` && request.method === "GET") {
       start(id, navigation);
-      return Response.json({ ready: navigation.reply.kind === "ready" || navigation.reply.kind === "failed" }, { headers });
+      return Response.json({ state: loadingState(navigation.reply) }, { headers });
     }
     if (url.href.startsWith(`${navigation.loadingURL}/cancel/`) && request.method === "POST") {
       if (url.href === `${navigation.loadingURL}/cancel/${navigation.document}`) cancel(id, navigation);
@@ -144,30 +152,41 @@ export function previewNavigations(options: NavigationOptions) {
     return new Response(null, { status: 404, headers });
   }
 
-  function begin(request: Request, clientId: string, url: string, attempt = 0): Response {
+  function begin(request: Request, clientId: string, url: string): Response {
+    const oldest = pending.entries().next();
+    if (pending.size >= maxNavigations && !oldest.done) cancel(...oldest.value);
     const id = crypto.randomUUID();
-    const navigation: Navigation = { url, loadingURL: new URL(id, loading).href, clientId: "", document: 0, attempt, reply: { kind: "waiting", request, clientId }, controller: new AbortController() };
+    const navigation: Navigation = { url, loadingURL: new URL(id, loading).href, clientId: "", document: 0, request, requester: clientId, deliveries: 0, reply: { kind: "waiting" }, controller: new AbortController() };
     pending.set(id, navigation);
     return redirect(navigation.loadingURL);
+  }
+
+  function committed(id: string, navigation: Navigation): void {
+    if (pending.get(id) === navigation && navigation.reply.kind === "delivered") navigation.reply = { kind: "committed" };
+  }
+
+  /** WebKit keeps the loading document when a navigation fails before its first byte; it then sees
+   * `waiting` and navigates again once the guest answers anew. */
+  function lost(id: string, navigation: Navigation): void {
+    if (pending.get(id) !== navigation || navigation.reply.kind !== "delivered") return;
+    navigation.reply = navigation.deliveries < maxDeliveries ? { kind: "waiting" } : { kind: "lost" };
   }
 
   async function deliver(id: string, navigation: Navigation): Promise<Response> {
     const live = await hasLoadingClient(navigation);
     if (pending.get(id) !== navigation) return new Response(null, { status: 403, headers });
     if (!live) { cancel(id, navigation); return new Response(null, { status: 403, headers }); }
-    if (navigation.reply.kind === "pending" || navigation.reply.kind === "waiting") return redirect(navigation.loadingURL);
-    if (navigation.reply.kind === "delivered") return new Response(null, { status: 403, headers });
-    if (navigation.reply.kind === "failed") {
+    const { reply } = navigation;
+    if (reply.kind === "pending" || reply.kind === "waiting") return redirect(navigation.loadingURL);
+    if (reply.kind === "failed") {
       pending.delete(id);
-      throw navigation.reply.error;
+      throw reply.error;
     }
-    // The navigation can still fail before the guest document commits; WebKit then keeps the
-    // loading document. Keep the entry for a while, so the loading document's next request for
-    // the same URL is recognized as a retry.
-    const { response } = navigation.reply;
+    // Only one consumer owns the saved body.
+    if (reply.kind !== "ready") return new Response(null, { status: 403, headers });
     navigation.reply = { kind: "delivered" };
-    setTimeout(() => { if (pending.get(id) === navigation) pending.delete(id); }, options.deliveredTtlMs ?? 30_000);
-    return response;
+    navigation.deliveries++;
+    return watchFirstByte(reply.response, () => committed(id, navigation), () => lost(id, navigation));
   }
 
   return {
@@ -180,15 +199,54 @@ export function previewNavigations(options: NavigationOptions) {
       const id = token(request.referrer);
       const navigation = id ? pending.get(id) : undefined;
       if (!id || !navigation || navigation.url !== url.href) return begin(request, clientId, url.href);
-      if (navigation.reply.kind !== "delivered") return deliver(id, navigation);
-      pending.delete(id);
-      return begin(request, clientId, url.href, navigation.attempt + 1);
+      if (navigation.reply.kind !== "committed" && navigation.reply.kind !== "lost") return deliver(id, navigation);
+      // A finished loading document's own link starts a new preview request.
+      cancel(id, navigation);
+      return begin(request, clientId, url.href);
     },
   };
 }
 
+function loadingState(reply: Reply): LoadingState {
+  if (reply.kind === "waiting" || reply.kind === "pending") return "waiting";
+  if (reply.kind === "failed") return "ready";
+  return reply.kind;
+}
+
+/** Passes a delivered body through and reports whether its first byte reached the page. */
+function watchFirstByte(response: Response, committed: () => void, lost: () => void): Response {
+  const source = response.body;
+  if (!source) {
+    committed();
+    return response;
+  }
+  const reader = source.getReader();
+  let started = false;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let chunk: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        if (!started) lost();
+        controller.error(error);
+        return;
+      }
+      if (!started) committed();
+      started = true;
+      if (chunk.done) controller.close();
+      else controller.enqueue(chunk.value);
+    },
+    cancel(reason) {
+      if (!started) lost();
+      return reader.cancel(reason);
+    },
+  }, { highWaterMark: 0 });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
 /** Serialized into the temporary same-origin loading document. */
-function waitForPreview(input: { url: string; status: string; cancel: string; stallMs: number; retry: boolean }): void {
+function waitForPreview(input: { url: string; status: string; cancel: string }): void {
   let navigating = false;
   let stopped = false;
   let controller = new AbortController();
@@ -206,35 +264,37 @@ function waitForPreview(input: { url: string; status: string; cancel: string; st
   addEventListener("pagehide", () => {
     stopped = true;
     controller.abort();
-    if (!navigating) void fetch(input.cancel, { method: "POST", keepalive: true }).catch(() => {});
+    void fetch(input.cancel, { method: "POST", keepalive: true }).catch(() => {});
   }, { once: true });
+  async function state(): Promise<unknown> {
+    controller = new AbortController();
+    const response = await fetch(input.status, { cache: "no-store", signal: controller.signal });
+    if (!response.ok) throw new Error("The preview request is no longer available.");
+    const value: unknown = await response.json();
+    return value && typeof value === "object" && "state" in value ? value.state : undefined;
+  }
   async function poll(): Promise<void> {
     if (stopped) return;
-    controller = new AbortController();
+    let current: unknown;
     try {
-      const response = await fetch(input.status, { cache: "no-store", signal: controller.signal });
-      if (stopped) return;
-      if (!response.ok) throw new Error("The preview request is no longer available.");
-      const state: unknown = await response.json();
-      if (stopped) return;
-      if (state && typeof state === "object" && "ready" in state && state.ready === true) {
-        navigating = true;
-        controller.abort();
-        location.replace(target.href);
-        // A navigation that fails before the guest document commits leaves this document in place
-        // (WebKit). Request the preview once more, then say so instead of waiting forever.
-        setTimeout(() => {
-          if (stopped) return;
-          if (input.retry) location.replace(target.href);
-          else failed();
-        }, input.stallMs);
-        return;
-      }
-      setTimeout(() => { void poll(); }, 250);
+      current = await state();
     } catch {
-      if (stopped || controller.signal.aborted) return;
-      failed();
+      if (!stopped) failed();
+      return;
     }
+    if (stopped || current === "committed") return;
+    if (current === "lost") {
+      failed();
+      return;
+    }
+    if (current === "waiting") navigating = false;
+    // Keep watching after navigating: WebKit keeps this document when nothing of the guest's
+    // response reached it, and the worker then asks the guest again.
+    if (current === "ready" && !navigating) {
+      navigating = true;
+      location.replace(target.href);
+    }
+    setTimeout(() => { void poll(); }, 250);
   }
   void poll();
 }
