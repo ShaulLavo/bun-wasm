@@ -732,7 +732,7 @@ function steppingClock(): ReadinessClock {
       });
       return handle;
     },
-    clearTimeout(handle) { live.delete(handle as number); },
+    clearTimeout(handle) { if (typeof handle === "number") live.delete(handle); },
   };
 }
 

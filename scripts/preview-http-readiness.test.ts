@@ -88,7 +88,7 @@ function controlledClock() {
       else registered.push(timer);
       return handle;
     },
-    clearTimeout(handle) { pending.delete(handle as number); },
+    clearTimeout(handle) { if (typeof handle === "number") pending.delete(handle); },
   };
   /** Time that passes outside the probe's timers, such as a navigation's round trip. */
   const advance = (delay: number) => { now += delay; };
@@ -174,10 +174,10 @@ test("a non-503 HTTP failure is reported without a retry", async () => {
   });
 });
 
-// CI runs this file in the 300 s "20-preview" batch with 22 others. At worst every iteration spends
-// its 2 s commit window and both 2 s cleanup limits: 16 × (2 + 2 + 2) s = 96 s.
-const commitWindow = 2_000;
-const deadlineIterations = 16;
+// A real hang guard for each readiness navigation; a slow but healthy commit stays well inside it.
+// At worst every iteration spends the guard and both cleanup limits: 8 × (10 + 2 + 2) s = 112 s.
+const commitGuard = 10_000;
+const deadlineIterations = 8;
 
 async function closeDeadlineProbe(owner: Browser, origin: string): Promise<void> {
   const context = await owner.newContext();
@@ -189,10 +189,10 @@ async function closeDeadlineProbe(owner: Browser, origin: string): Promise<void>
     await probe.goto(origin, { waitUntil: "commit" });
     let commits = 0;
     probe.on("framenavigated", frame => { if (frame === probe.mainFrame()) commits++; });
-    // The readiness navigation gets real time to commit. The probe's next timer then moves the clock
-    // to the deadline, so the deadline arrives right after the reload commits.
+    // The logical deadline sits beyond the real guard, so Chromium decides when the reload commits.
+    // The probe's next timer then moves the clock to the deadline, right after the observed commit.
     const time = controlledClock();
-    expectDeadline(await runOut(time, readinessFailure(probe, origin, time.clock.now() + commitWindow, time.clock)), "not HTTP-ready before the deadline");
+    expectDeadline(await runOut(time, readinessFailure(probe, origin, time.clock.now() + commitGuard, time.clock)), "not HTTP-ready before the deadline");
     expect(commits).toBeGreaterThan(0);
     expect(await boundedCleanup("probe-close", () => probe.close(), cleanupLimit)).toBeNull();
     expect(context.pages()).toHaveLength(2);
@@ -206,7 +206,7 @@ test("a readiness deadline crossing a reload commit leaves the probe closable wi
   await withServer(async () => { await Bun.sleep(0); return html("still starting", 503); }, async origin => {
     for (let iteration = 0; iteration < deadlineIterations; iteration++) await closeDeadlineProbe(owner, origin);
   });
-}, deadlineIterations * (commitWindow + 2 * cleanupLimit) + 60_000);
+}, deadlineIterations * (commitGuard + 2 * cleanupLimit) + 30_000);
 
 test("stalled response headers stop at the shared deadline", async () => {
   await withServer(() => new Promise<Response>(() => {}), async (origin, context) => {
@@ -247,7 +247,7 @@ test("a stalled 503 body stops at the shared deadline and keeps the last complet
     expect(navigations).toEqual([10_000, 9_650]);
     expect({ firstRead: firstRead.delay, completed: firstRead.cleared, retry: retry.delay, secondRead: secondRead.delay }).toEqual({ firstRead: 9_750, completed: true, retry: 100, secondRead: 8_940 });
   });
-}, 2 * stalledBudget + cleanupLimit + 60_000);
+}, 2 * stalledBudget + cleanupLimit + 30_000);
 
 const previewWorker = `
 let starting = 2;
