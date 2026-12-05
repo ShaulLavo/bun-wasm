@@ -3,16 +3,16 @@ import { previewOriginAssets } from "../preview-origin-build";
 import { handlePreviewOriginRequest, IDE_ORIGINS_PLACEHOLDER, type PreviewOriginHostConfig } from "../src/preview-origin/host";
 import { OWN_PAGE_ATTRIBUTE, RELAY_INSPECT_QUERY, RELAY_PATH, SW_PATH } from "../src/preview-origin/protocol";
 
-const HOST = `${"a".repeat(52)}-5173-pv.shaulavo.dev`;
+const HOST = `${"a".repeat(52)}-5173-pv.waffleos.dev`;
 const config: PreviewOriginHostConfig = {
-  domain: "shaulavo.dev",
-  ideOrigins: ["https://bun.shaulavo.dev", "https://ide.example.dev"],
+  domain: "waffleos.dev",
+  ideOrigins: ["https://bun.waffleos.dev", "https://ide.example.dev"],
   asset: name => `asset:${name}${name === "relay.html" ? ` origins=${IDE_ORIGINS_PLACEHOLDER};` : ""}`,
 };
 const get = (url: string, headers: Record<string, string> = {}, method = "GET") => handlePreviewOriginRequest(new Request(url, { method, headers }), config);
 
 test("any other host is not this handler's to answer", () => {
-  for (const url of ["https://bun.shaulavo.dev/", "https://shaulavo.dev/__bunwasm-preview/sw.js", "https://www-pv.shaulavo.dev/", `https://${HOST}.evil.dev/`]) expect(get(url)).toBeNull();
+  for (const url of ["https://bun.waffleos.dev/", "https://waffleos.dev/__bunwasm-preview/sw.js", "https://www-pv.waffleos.dev/", `https://${HOST}.evil.dev/`]) expect(get(url)).toBeNull();
 });
 
 test("the worker script is served for the whole origin with the allowed IDE origins in front", async () => {
@@ -22,21 +22,21 @@ test("the worker script is served for the whole origin with the allowed IDE orig
   expect(response.headers.get("service-worker-allowed")).toBe("/");
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(response.headers.get("cross-origin-embedder-policy")).toBe("require-corp");
-  expect(await response.text()).toBe('self.__bunwasmPreviewIdeOrigins=["https://bun.shaulavo.dev","https://ide.example.dev"];\nasset:sw.js');
+  expect(await response.text()).toBe('self.__bunwasmPreviewIdeOrigins=["https://bun.waffleos.dev","https://ide.example.dev"];\nasset:sw.js');
 });
 
 test("the relay page names the IDE origins and only they may frame it", async () => {
   const response = await get(`https://${HOST}${RELAY_PATH}`)!;
-  expect(response.headers.get("content-security-policy")).toBe("frame-ancestors https://bun.shaulavo.dev https://ide.example.dev");
+  expect(response.headers.get("content-security-policy")).toBe("frame-ancestors https://bun.waffleos.dev https://ide.example.dev");
   expect(response.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
   expect(response.headers.get("cache-control")).toBe("no-store, no-transform");
-  expect(await response.text()).toBe('asset:relay.html origins=["https://bun.shaulavo.dev","https://ide.example.dev"];');
+  expect(await response.text()).toBe('asset:relay.html origins=["https://bun.waffleos.dev","https://ide.example.dev"];');
 });
 
 test("a framed navigation boots the worker, a top-level one is told to use the IDE, and nothing else is answered", async () => {
   const framed = await get(`https://${HOST}/dashboard?x=1`, { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" })!;
   expect(await framed.text()).toBe("asset:bootstrap.html");
-  expect(framed.headers.get("content-security-policy")).toStartWith("frame-ancestors https://bun.shaulavo.dev");
+  expect(framed.headers.get("content-security-policy")).toStartWith("frame-ancestors https://bun.waffleos.dev");
   expect(framed.status).toBe(200);
   // Pages stay as built: a CDN must not inject scripts such as an analytics beacon.
   expect(framed.headers.get("cache-control")).toBe("no-store, no-transform");

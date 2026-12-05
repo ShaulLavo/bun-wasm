@@ -6,10 +6,17 @@ import { projectTemplates } from "../web/src/playground/project-templates";
 import { handlePreviewOriginRequest, type PreviewOriginAsset } from "../web/src/preview-origin/host";
 import { RELAY_PATH, SW_PATH } from "../web/src/preview-origin/protocol";
 
-export const origin = "https://bun.shaulavo.dev";
 const dist = join(import.meta.dir, "dist");
 const previewDist = join(dist, "__preview-origin");
-const previewWorker = Bun.JSONC.parse(await Bun.file(join(import.meta.dir, "wrangler.preview.jsonc")).text()) as { vars: { PREVIEW_DOMAIN: string } };
+const readConfig = async <T>(name: string) => Bun.JSONC.parse(await Bun.file(join(import.meta.dir, name)).text()) as T;
+const siteWorker = await readConfig<{ routes: { pattern: string; custom_domain?: boolean }[] }>("wrangler.jsonc");
+const previewWorker = await readConfig<{ vars: { PREVIEW_DOMAIN: string; IDE_ORIGINS: string } }>("wrangler.preview.jsonc");
+const siteDomain = siteWorker.routes.find(route => route.custom_domain)?.pattern;
+if (!siteDomain) throw new Error("site/wrangler.jsonc has no custom domain route");
+// Checked against the same IDE_ORIGINS the preview Worker parses, so the gate tests the deployed config.
+export const origin = `https://${siteDomain}`;
+const ideOrigins = previewWorker.vars.IDE_ORIGINS.split(",").map(value => value.trim()).filter(Boolean);
+if (!ideOrigins.includes(origin)) throw new Error(`wrangler.preview.jsonc IDE_ORIGINS does not include ${origin}, so previews would refuse its frames`);
 // Any name with the preview shape reaches the preview Worker; this one is never a real workspace's.
 export const previewHost = `${"a".repeat(52)}-5173-pv.${previewWorker.vars.PREVIEW_DOMAIN}`;
 const waitMs = 120_000;
@@ -41,13 +48,14 @@ function siteFiles(): string[] {
 async function siteFile(file: string): Promise<void> {
   const want = await Bun.file(join(dist, file)).text();
   await settle(file, async () => {
-    const response = await fetch(`${origin}/${file.replace(/index\.html$/, "")}`, { signal: AbortSignal.timeout(fetchTimeoutMs) });
+    // A redirect is a failure: the gate must prove this origin itself serves the build.
+    const response = await fetch(`${origin}/${file.replace(/index\.html$/, "")}`, { redirect: "manual", signal: AbortSignal.timeout(fetchTimeoutMs) });
     const got = response.ok ? await response.text() : "";
     return got === want ? undefined : `still stale (HTTP ${response.status})`;
   });
 }
 
-/** Waits until https://bun.shaulavo.dev serves this build's files at their plain URLs. */
+/** Waits until the site origin serves this build's files at their plain URLs. */
 export async function waitForSite(): Promise<number> {
   const files = siteFiles();
   // Bounded batches finish quickly without flooding the edge.
@@ -75,10 +83,10 @@ async function describe(response: Response): Promise<string> {
 
 /**
  * Waits until a preview host answers each request exactly as the preview Worker built here would,
- * for bun.shaulavo.dev: the service worker, the relay, the framed bootstrap and the top-level refusal.
+ * for the configured IDE origins: the service worker, the relay, the framed bootstrap and the top-level refusal.
  */
 export async function waitForPreviewHost(): Promise<void> {
-  const config = { domain: previewWorker.vars.PREVIEW_DOMAIN, ideOrigins: [origin], asset: (name: PreviewOriginAsset) => Bun.file(join(previewDist, name)).text() };
+  const config = { domain: previewWorker.vars.PREVIEW_DOMAIN, ideOrigins, asset: (name: PreviewOriginAsset) => Bun.file(join(previewDist, name)).text() };
   for (const request of previewRequests) {
     const url = `https://${previewHost}${request.path}`;
     const expected = await handlePreviewOriginRequest(new Request(url, { headers: request.headers }), config);

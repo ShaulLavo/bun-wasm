@@ -1,6 +1,6 @@
 // `bun run deploy`, after `bun build.ts`: uploads both Workers as new versions, moves the preview
 // Worker's traffic to its new version and proves its public hosts answer as this build would, then
-// moves the site Worker's traffic and proves bun.shaulavo.dev serves this build. The site only
+// moves the site Worker's traffic and proves its custom domain serves this build. The site only
 // switches once the preview hosts its pages point at are verified. When a step fails, both Workers
 // go back to the versions that were live before this run.
 //

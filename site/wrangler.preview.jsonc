@@ -1,5 +1,5 @@
 {
-  // The preview hosts for bun.shaulavo.dev: <id>-<port>-pv.waffleos.dev (docs/preview-origins.md).
+  // The preview hosts for bun.waffleos.dev: <id>-<port>-pv.waffleos.dev (docs/preview-origins.md).
   // A separate Worker, so a preview host can never be answered with one of the IDE's static files:
   // every request runs the Worker first, and it serves only dist/__preview-origin.
   //
@@ -19,7 +19,7 @@
   },
   "vars": {
     "PREVIEW_DOMAIN": "waffleos.dev",
-    "IDE_ORIGINS": "https://bun.shaulavo.dev"
+    "IDE_ORIGINS": "https://bun.waffleos.dev"
   },
   // The pattern cannot match waffleos.dev itself; the Worker checks the full name shape.
   "routes": [{ "pattern": "*-pv.waffleos.dev/*", "zone_name": "waffleos.dev" }]
