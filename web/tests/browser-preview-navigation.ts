@@ -72,43 +72,71 @@ try {
       await page.locator("iframe").evaluate(element => element.remove());
       console.log(JSON.stringify({ browser: type.name(), status, headers: "preserved", url: "original", guestRequests: 1, waitMs: Date.now() - started }));
     }
-    // The final hop to the guest document fails. WebKit keeps the loading document when a
-    // navigation fails before it commits; the loading document requests the preview once more on
-    // its own, and after a second failure it offers a retry link instead of waiting forever.
-    const finalHop = await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").url("/final-hop"));
-    await page.evaluate(preview => { const iframe = document.createElement("iframe"); iframe.src = preview; document.body.append(iframe); }, finalHop);
-    await page.frameLocator("iframe").locator('[role="status"]').waitFor();
-    await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").fail("/final-hop"));
-    const recovered = Date.now();
-    const finalHopFrame = () => page.frames().find(frame => frame !== page.mainFrame());
-    if (type === webkit) {
-      const guestRequests = async (count: number) => {
-        while (await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").count("/final-hop")) < count) {
-          if (Date.now() - recovered > 60000) throw new Error(`The loading document did not request the preview again: ${await finalHopFrame()?.content().catch(String)}`);
+    const fixture = {
+      url: (path: string) => page.evaluate(path => Reflect.get(globalThis, "navigationFixture").url(path), path),
+      count: (path: string) => page.evaluate(path => Reflect.get(globalThis, "navigationFixture").count(path), path),
+      async requests(path: string, count: number) {
+        const started = Date.now();
+        while (await this.count(path) < count) {
+          if (Date.now() - started > 30000) throw new Error(`${path} was not requested ${count} times`);
           await page.waitForTimeout(100);
         }
-      };
-      // The loading document retries once on its own.
-      await guestRequests(2);
-      await page.frameLocator("iframe").locator('[role="status"]').waitFor();
-      await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").fail("/final-hop"));
-      // A second failure is shown with a link instead of another silent wait.
-      const tryAgain = page.frameLocator("iframe").getByRole("link", { name: "Try again" });
-      await tryAgain.waitFor({ timeout: 30000 });
-      assert.match(await page.frameLocator("iframe").locator('[role="status"]').innerText(), /The preview request failed/);
-      await tryAgain.click();
-      await guestRequests(3);
-      await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").answer("/final-hop", 200, "Recovered guest"));
-      await page.frameLocator("iframe").locator("h1").waitFor({ timeout: 30000 });
-      assert.equal(await page.frameLocator("iframe").locator("h1").innerText(), "Recovered guest");
-      assert.equal(finalHopFrame()?.url(), finalHop);
-    } else {
-      // Chromium commits the guest document on its response head, so a failed body leaves the
-      // frame on the guest URL rather than on the loading document.
-      await finalHopFrame()?.waitForURL(finalHop, { waitUntil: "commit", timeout: 30000 });
+      },
+      async open(path: string) {
+        const preview = await this.url(path);
+        await page.evaluate(({ preview, id }) => { const iframe = document.createElement("iframe"); iframe.id = id; iframe.src = preview; document.body.append(iframe); }, { preview, id: path.slice(1) });
+        await page.frameLocator(`#${path.slice(1)}`).locator('[role="status"]').waitFor();
+        return preview;
+      },
+      close: (path: string) => page.locator(`#${path.slice(1)}`).evaluate(element => element.remove()),
+    };
+    const failure = "The preview request failed. Try again";
+
+    // The final hop to the guest document fails before any byte, at once or after a second. WebKit
+    // keeps the loading document, which shows the failure; only its link asks the guest again.
+    const webkitFinalHop = async (path: string) => {
+      const frame = page.frameLocator(`#${path.slice(1)}`);
+      await frame.getByText(failure).waitFor({ timeout: 30000 });
+      assert.equal(await fixture.count(path), 1);
+      await frame.getByRole("link", { name: "Try again" }).click();
+      await fixture.requests(path, 2);
+      await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").answer(path, 200, "Recovered guest"), path);
+      await frame.locator("h1").waitFor({ timeout: 30000 });
+      assert.equal(await frame.locator("h1").innerText(), "Recovered guest");
+    };
+    // Chromium commits the guest document on its response head, so a failed body leaves the frame
+    // on the guest URL rather than on the loading document.
+    const chromiumFinalHop = async (path: string, preview: string) => {
+      const committed = await (await page.locator(`#${path.slice(1)}`).elementHandle())?.contentFrame();
+      assert(committed, `${path} has no frame`);
+      await committed.waitForURL(preview, { waitUntil: "commit", timeout: 30000 });
+    };
+    for (const [path, delayMs] of [["/final-hop", 0], ["/late-final-hop", 1000]] as const) {
+      const preview = await fixture.open(path);
+      await page.evaluate(({ path, delayMs }) => Reflect.get(globalThis, "navigationFixture").fail(path, delayMs), { path, delayMs });
+      await (type === webkit ? webkitFinalHop(path) : chromiumFinalHop(path, preview));
+      console.log(JSON.stringify({ browser: type.name(), path, finalHop: type === webkit ? "failure, then recovered by its link" : "committed", guestRequests: await fixture.count(path) }));
+      await fixture.close(path);
     }
-    await page.locator("iframe").evaluate(element => element.remove());
-    console.log(JSON.stringify({ browser: type.name(), finalHop: type === webkit ? "recovered" : "committed", guestRequests: await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").count("/final-hop")), waitMs: Date.now() - recovered }));
+
+    // A download cancelled before any byte is the viewer's choice, not a lost response.
+    const cancelled = new Promise<void>(resolve => page.once("download", download => { void download.cancel().then(resolve); }));
+    await fixture.open("/cancelled-download");
+    await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").head("/cancelled-download", "attachment"));
+    await cancelled;
+    await page.frameLocator("#cancelled-download").getByText(failure).waitFor({ timeout: 30000 });
+    assert.equal(await fixture.count("/cancelled-download"), 1);
+    await fixture.close("/cancelled-download");
+
+    // A redirect to the same preview URL is followed as a new navigation, which renders.
+    const redirected = await fixture.open("/redirected");
+    await page.evaluate(location => Reflect.get(globalThis, "navigationFixture").redirect("/redirected", location), redirected);
+    await fixture.requests("/redirected", 2);
+    await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").answer("/redirected", 200, "Redirected guest"));
+    await page.frameLocator("#redirected").locator("h1").waitFor({ timeout: 30000 });
+    assert.equal(await page.frameLocator("#redirected").locator("h1").innerText(), "Redirected guest");
+    await fixture.close("/redirected");
+    console.log(JSON.stringify({ browser: type.name(), cancelledDownload: "one request", redirect: "rendered" }));
 
     // A response whose first byte comes late, and an attachment the browser downloads, each reached
     // the page: neither is requested again, however long the loading document stays.
@@ -121,6 +149,9 @@ try {
     for (const { path, disposition } of delivered) await page.evaluate(({ path, disposition }) => Reflect.get(globalThis, "navigationFixture").head(path, disposition), { path, disposition });
     // Longer than any stall a loading document could mistake for a lost response.
     await page.waitForTimeout(12000);
+    // WebKit keeps the loading document until the first byte and drops its status requests meanwhile;
+    // that is not a failure.
+    if (type === webkit) assert.equal(await page.frameLocator("#slow-byte").locator('[role="status"]').innerText(), "Waiting for the development server…");
     for (const { path } of delivered) {
       assert.equal(await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").count(path), path), 1, `${path} was requested again`);
       await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").finish(path, "Late guest"), path);

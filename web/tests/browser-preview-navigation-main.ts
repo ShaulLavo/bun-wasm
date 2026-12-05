@@ -38,10 +38,19 @@ Reflect.set(globalThis, "navigationFixture", {
     sink.end();
   },
   /** Answers the latest request with a head, then fails its body before any byte arrives. */
-  fail(target: string) {
+  fail(target: string, delayMs: number) {
     const sink = requests.get(target)?.at(-1);
     if (!sink) throw new Error("Missing original guest request");
     sink.head({ status: 200, statusText: "Guest status", headers: [["content-type", "text/html"]] });
-    sink.error("Injected final-hop failure");
+    if (delayMs === 0) sink.error("Injected final-hop failure");
+    else setTimeout(() => sink.error("Injected final-hop failure"), delayMs);
+  },
+  /** Answers the latest request with a redirect, with a body, to `location`. */
+  redirect(target: string, location: string) {
+    const sink = requests.get(target)?.at(-1);
+    if (!sink) throw new Error("Missing original guest request");
+    sink.head({ status: 302, statusText: "Found", headers: [["location", location], ["content-type", "text/html"], ["cross-origin-embedder-policy", "require-corp"]] });
+    sink.data(new TextEncoder().encode("<!doctype html><p>Moved</p>"));
+    sink.end();
   },
 });

@@ -22,17 +22,19 @@ Fragment identifiers survive the temporary redirect. Reloading the loading page
 retains its request, while cancellation from its replaced document is ignored.
 
 The final navigation receives that original response, including its status,
-headers and streaming body. It does not send an invented success head, buffer
-the whole body, or impose a compile deadline. The worker passes the body through
-and notes whether its first byte reached the page. Once it has, the response is
-never requested again, whether the page shows it, downloads it or renders it
-late. WebKit keeps the loading document when a navigation fails before its first
-byte, so the loading document keeps polling after it navigates. If the body
-errors or is cancelled before its first byte, the status returns to waiting and
-the guest is requested once more. A second such loss, or a status request the
-worker no longer recognizes, shows the failure with a link to the preview. The
-loading document never starts a request on its own. The worker keeps at most 64
-loading navigations and drops the oldest first.
+headers and streaming body. It does not issue a second guest request, send an
+invented success head, buffer the whole body, or impose a compile deadline. Only
+the first consumer gets the response; another navigation from the same loading
+document is refused. A redirect is followed as a new navigation.
+The worker passes the body through and notes whether any byte of it reached the
+page. WebKit keeps the loading document when a navigation fails before its first
+byte, so the loading document keeps polling after it navigates. WebKit drops
+those status requests while the navigation is provisional, so a dropped request
+never ends the wait. If the body fails or is cancelled before any byte, or the
+worker no longer knows the request, the loading document shows the failure with
+a link that starts a new request. It never requests the guest on its own: a
+cancelled download and a lost response look the same to the worker. The worker
+drops settled navigations, oldest first, beyond 64.
 Closing the loading page cancels its pending response body. Subresources,
 non-GET navigations and root-origin previews retain their existing transport.
 Browser checks use the typed `navigatePreview` helper to await the final response,
