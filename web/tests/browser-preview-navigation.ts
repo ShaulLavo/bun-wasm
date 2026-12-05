@@ -139,30 +139,38 @@ try {
     console.log(JSON.stringify({ browser: type.name(), cancelledDownload: "one request", redirect: "rendered" }));
 
     // A response whose first byte comes late, and an attachment the browser downloads, each reached
-    // the page: neither is requested again, however long the loading document stays.
+    // the page: neither is requested again, however long the loading document stays. Meanwhile a
+    // response fails right after its first chunk; whatever the worker saw, a WebKit loading document
+    // still here after the stall bound offers to try again, while the download's does not.
     const delivered = [{ path: "/slow-byte", disposition: "" }, { path: "/attachment", disposition: "attachment" }];
-    for (const { path } of delivered) {
-      const preview = await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").url(path), path);
-      await page.evaluate(({ preview, id }) => { const iframe = document.createElement("iframe"); iframe.id = id; iframe.src = preview; document.body.append(iframe); }, { preview, id: path.slice(1) });
-      await page.frameLocator(`#${path.slice(1)}`).locator('[role="status"]').waitFor();
-    }
+    for (const { path } of delivered.concat({ path: "/partial-hop", disposition: "" })) await fixture.open(path);
+    const partial = await fixture.url("/partial-hop");
     for (const { path, disposition } of delivered) await page.evaluate(({ path, disposition }) => Reflect.get(globalThis, "navigationFixture").head(path, disposition), { path, disposition });
+    await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").partial("/partial-hop"));
+    const injected = Date.now();
     // Longer than any stall a loading document could mistake for a lost response.
     await page.waitForTimeout(12000);
     // WebKit keeps the loading document until the first byte and drops its status requests meanwhile;
     // that is not a failure.
     if (type === webkit) assert.equal(await page.frameLocator("#slow-byte").locator('[role="status"]').innerText(), "Waiting for the development server…");
     for (const { path } of delivered) {
-      assert.equal(await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").count(path), path), 1, `${path} was requested again`);
+      assert.equal(await fixture.count(path), 1, `${path} was requested again`);
       await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").finish(path, "Late guest"), path);
     }
     await page.frameLocator("#slow-byte").locator("h1").waitFor({ timeout: 30000 });
     assert.equal(await page.frameLocator("#slow-byte").locator("h1").innerText(), "Late guest");
-    for (const { path } of delivered) {
-      assert.equal(await page.evaluate(path => Reflect.get(globalThis, "navigationFixture").count(path), path), 1, `${path} was requested again`);
-      await page.locator(`#${path.slice(1)}`).evaluate(element => element.remove());
+    if (type === webkit) {
+      await page.frameLocator("#partial-hop").getByText(failure).waitFor({ timeout: 60000 });
+      // Past the 30-second stall bound, the download's loading document still waits quietly.
+      assert.equal(await page.frameLocator("#attachment").locator('[role="status"]').innerText(), "Waiting for the development server…");
+    } else {
+      await (await (await page.locator("#partial-hop").elementHandle())?.contentFrame())?.waitForURL(partial, { waitUntil: "commit", timeout: 30000 });
     }
-    console.log(JSON.stringify({ browser: type.name(), slowFirstByte: "one request", attachment: "one request" }));
+    for (const { path } of delivered.concat({ path: "/partial-hop", disposition: "" })) {
+      assert.equal(await fixture.count(path), 1, `${path} was requested again`);
+      await fixture.close(path);
+    }
+    console.log(JSON.stringify({ browser: type.name(), slowFirstByte: "one request", attachment: "one request", partialHop: type === webkit ? `offered to try again after ${Date.now() - injected} ms` : "committed" }));
     const abandoned = await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").url("/abandoned"));
     await page.evaluate(preview => { const iframe = document.createElement("iframe"); iframe.src = preview; document.body.append(iframe); }, abandoned);
     await page.frameLocator("iframe").locator('[role="status"]').waitFor();

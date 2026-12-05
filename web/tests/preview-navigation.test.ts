@@ -167,6 +167,7 @@ async function loadingDocument(target: { router: ReturnType<typeof previewNaviga
   if (!script) throw new Error("Missing loading document script");
   const replaced: string[] = [];
   const timers: (() => void)[] = [];
+  const stalls: (() => void)[] = [];
   let text = "Waiting for the development server…";
   let link: { href: string; rel: string; textContent: string } | undefined;
   let dropped = 0;
@@ -175,7 +176,8 @@ async function loadingDocument(target: { router: ReturnType<typeof previewNaviga
     location: { hash: "", replace(next: string) { replaced.push(next); } },
     document: { querySelector: () => status, createElement: () => (link = { href: "", rel: "", textContent: "" }) },
     addEventListener() {},
-    setTimeout(callback: () => void) { timers.push(callback); },
+    // Polls wait at most a second; the stall bound is far longer and runs only on `stall()`.
+    setTimeout(callback: () => void, delay: number) { (delay > 1000 ? stalls : timers).push(callback); },
     async fetch(resource: string, init?: RequestInit) {
       // A status request the browser drops rejects without reaching the worker.
       if (dropped > 0 && resource.endsWith("/status")) {
@@ -188,6 +190,9 @@ async function loadingDocument(target: { router: ReturnType<typeof previewNaviga
   new Function(...Object.keys(scope), script)(...Object.values(scope));
   return {
     replaced,
+    location: scope.location,
+    /** Runs the stall bound, as if the document were still here that long after it navigated. */
+    stall() { for (const callback of stalls.splice(0)) callback(); },
     text: () => text,
     link: () => link,
     drop(count: number) { dropped = count; },
@@ -308,12 +313,17 @@ test("an empty chunk is not a byte that reached the page", async () => {
   const { router, response, begin } = fixture();
   const loading = begin();
   const page = await loadingDocument({ router }, loading);
+  let fail: (error: Error) => void = () => {};
   response.resolve(new Response(new ReadableStream({ start(controller) {
     controller.enqueue(new Uint8Array(0));
-    controller.error(new TypeError("Lost after an empty chunk"));
+    fail = error => controller.error(error);
   } })));
   await navigated(page);
-  await expect((await router.fetch(navigation(url, loading), ""))!.text()).rejects.toThrow("Lost after an empty chunk");
+  const reader = (await router.fetch(navigation(url, loading), ""))!.body!.getReader();
+  expect((await reader.read()).value?.byteLength).toBe(0);
+  expect(await (await status(router, loading)).json()).toEqual({ state: "delivered" });
+  fail(new TypeError("Lost after an empty chunk"));
+  await expect(reader.read()).rejects.toThrow("Lost after an empty chunk");
   await page.settle();
   expect(page.text()).toBe(failureText);
 });
@@ -382,18 +392,65 @@ test("a delivered navigation belongs to its first consumer, before and after its
   expect(requests).toHaveLength(1);
 });
 
-test("only settled navigations are dropped, oldest first", async () => {
+test("the cap counts every navigation, drops only one whose loading document read its final state, and otherwise answers plainly", async () => {
   const { router, response, begin } = fixture();
-  const settled = begin();
+  const read = begin();
+  const unread = begin();
   response.resolve(new Response("done"));
-  await ready(router, settled);
-  await (await router.fetch(navigation(url, settled), ""))?.text();
-  const live = Array.from({ length: 63 }, () => begin());
+  await ready(router, read);
+  await (await router.fetch(navigation(url, read), ""))?.text();
+  expect(await (await status(router, read)).json()).toEqual({ state: "committed" });
+  const live = Array.from({ length: 62 }, () => begin());
+  // The 65th navigation takes the place of the one whose loading document read its final state.
   begin();
-  expect((await status(router, settled)).status).toBe(410);
-  // With nothing settled left, waiting navigations all keep their entries.
-  begin();
-  for (const loading of live) expect((await status(router, loading)).status).toBe(200);
+  expect((await status(router, read)).status).toBe(410);
+  // Nothing else may go: the next navigation gets no loading document.
+  expect(router.fetch(navigation(url), "owner")).toBeUndefined();
+  for (const loading of live.concat(unread)) expect((await status(router, loading)).status).toBe(200);
+});
+
+test("a fragment changed while the loading document waits is the one it navigates to", async () => {
+  const { router, response, begin } = fixture();
+  const loading = begin();
+  const page = await loadingDocument({ router }, loading);
+  page.location.hash = "#changed";
+  response.resolve(new Response("guest"));
+  await navigated(page);
+  expect(page.replaced).toEqual([url + "#changed"]);
+});
+
+test("a loading document still here long after it navigated offers to try again, whatever the worker saw", async () => {
+  for (const body of ["read", "unread"] as const) {
+    const { router, requests, response, begin } = fixture();
+    const loading = begin();
+    const page = await loadingDocument({ router }, loading);
+    response.resolve(new Response("guest"));
+    await navigated(page);
+    const delivered = await router.fetch(navigation(url, loading), "");
+    // The worker passed a byte on, but the page never got it; or the browser never read the body.
+    if (body === "read") {
+      await delivered!.text();
+      await page.settle();
+    }
+    // An unread body stays delivered, and the document keeps asking.
+    for (let poll = 0; poll < 10; poll++) await page.poll();
+    expect(page.text()).toBe("Waiting for the development server…");
+    page.stall();
+    expect(page.text()).toBe(failureText);
+    expect(requests).toHaveLength(1);
+  }
+});
+
+test("a download leaves its loading document in place without offering to try again", async () => {
+  const { router, response, begin } = fixture();
+  const loading = begin();
+  const page = await loadingDocument({ router }, loading);
+  response.resolve(new Response("file", { headers: { "content-disposition": "Attachment; filename=report.txt" } }));
+  await navigated(page);
+  expect(await (await router.fetch(navigation(url, loading), ""))?.text()).toBe("file");
+  await page.settle();
+  page.stall();
+  expect(page.text()).toBe("Waiting for the development server…");
 });
 
 function transient502(onCancel?: () => void): Response {

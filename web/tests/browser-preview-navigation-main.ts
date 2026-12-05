@@ -45,6 +45,14 @@ Reflect.set(globalThis, "navigationFixture", {
     if (delayMs === 0) sink.error("Injected final-hop failure");
     else setTimeout(() => sink.error("Injected final-hop failure"), delayMs);
   },
+  /** Answers the latest request with a head and one chunk, then fails the body at once. */
+  partial(target: string) {
+    const sink = requests.get(target)?.at(-1);
+    if (!sink) throw new Error("Missing original guest request");
+    sink.head({ status: 200, statusText: "Guest status", headers: [["content-type", "text/html"]] });
+    sink.data(new TextEncoder().encode("<!doctype html><body><h1>Partial guest"));
+    sink.error("Injected failure after the first chunk");
+  },
   /** Answers the latest request with a redirect, with a body, to `location`. */
   redirect(target: string, location: string) {
     const sink = requests.get(target)?.at(-1);

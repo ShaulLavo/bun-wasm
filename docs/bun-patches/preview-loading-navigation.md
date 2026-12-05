@@ -26,15 +26,22 @@ headers and streaming body. It does not issue a second guest request, send an
 invented success head, buffer the whole body, or impose a compile deadline. Only
 the first consumer gets the response; another navigation from the same loading
 document is refused. A redirect is followed as a new navigation.
-The worker passes the body through and notes whether any byte of it reached the
-page. WebKit keeps the loading document when a navigation fails before its first
-byte, so the loading document keeps polling after it navigates. WebKit drops
+The worker passes the body through and notes whether any byte of it left the
+worker. WebKit keeps the loading document when a navigation fails before its
+first byte, so the loading document keeps polling after it navigates. WebKit drops
 those status requests while the navigation is provisional, so a dropped request
 never ends the wait. If the body fails or is cancelled before any byte, or the
 worker no longer knows the request, the loading document shows the failure with
-a link that starts a new request. It never requests the guest on its own: a
-cancelled download and a lost response look the same to the worker. The worker
-drops settled navigations, oldest first, beyond 64.
+a link that starts a new request. A byte leaving the worker does not prove it
+reached the page, so a loading document still present 30 seconds after it
+navigated offers the same link. The guest document replaces it the moment its
+navigation commits, and the link only offers a request, so a slow first byte
+still renders. A `Content-Disposition: attachment` response is a download, which
+leaves the loading document in place for good, so it never offers the link.
+The loading document never requests the guest on its own: a cancelled download
+and a lost response look the same to the worker. The worker keeps at most 64
+navigations. Beyond that it drops the oldest one whose loading document has read
+its final state, or answers the new navigation without a loading document.
 Closing the loading page cancels its pending response body. Subresources,
 non-GET navigations and root-origin previews retain their existing transport.
 Browser checks use the typed `navigatePreview` helper to await the final response,
