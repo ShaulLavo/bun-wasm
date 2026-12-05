@@ -29,9 +29,13 @@ async function packageRoot(entry: string): Promise<string> {
   return directory;
 }
 
-async function physicalRuntime(name: string, scope = import.meta.dir, runtimeName = "waffle"): Promise<string> {
+async function physicalRuntime(name: string, scope: string, runtimeName: string): Promise<string> {
   const root = await packageRoot(Bun.resolveSync(name, scope));
-  return realpath(Bun.resolveSync(`${runtimeName}/package.json`, join(root, "package.json")));
+  return installedPackage(runtimeName, join(root, "package.json"));
+}
+
+function installedPackage(name: string, scope: string): Promise<string> {
+  return realpath(Bun.resolveSync(`${name}/package.json`, scope));
 }
 
 async function consumerRoot(runtime: Runtime) {
@@ -188,7 +192,13 @@ test("closing during installation removes its markers and refuses a late ready r
 
 test("base families, Bash, Bun and relay resolve one physical Waffle package", async () => {
   const expected = waffleRuntimePin;
-  const physical = await physicalRuntime("waffle");
+  // The web package's own alias, resolved from here: the runtime package cannot resolve its own alias, and
+  // walking up from it only finds one when the Bun cache happens to sit inside the checkout.
+  const physical = await installedPackage("waffle", import.meta.dir);
+  // The web package's scoped dependency is the same copy. The root install may hold another copy of the release:
+  // CI installs the root and web without a shared store. The web build sends every Waffle import, including
+  // those from the root's src/, to the web app's copy (scripts/browser-build.test.ts), so only web's copies load together.
+  expect(await installedPackage(waffleRuntimeName, import.meta.dir)).toBe(physical);
   const baseEntry = Bun.resolveSync("@waffle-os/base", import.meta.dir);
   const baseRoot = await packageRoot(baseEntry);
   await assertPackageRuntime("@waffle-os/base", import.meta.dir, physical, expected);

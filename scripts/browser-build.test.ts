@@ -45,6 +45,30 @@ test("browser build uses consumer exports through a dotted Git cache, not siblin
   } finally { await rm(scratch, { recursive: true, force: true }); }
 });
 
+test("Waffle imports from shared sources outside the app resolve to the app's runtime copy", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "bun-wasm-runtime-owner-"));
+  try {
+    // The repository root and the web app each install their own copy of the release, as CI does.
+    for (const owner of ["root", "app"]) {
+      const runtime = join(scratch, owner === "root" ? "node_modules/waffle" : "web/node_modules/waffle");
+      await mkdir(runtime, { recursive: true });
+      await writeFile(join(runtime, "package.json"), JSON.stringify({ name: "waffle", type: "module", exports: { "./core": "./core.ts" } }));
+      await writeFile(join(runtime, "core.ts"), `export const token = Symbol("${owner}-runtime");`);
+    }
+    await mkdir(join(scratch, "src"));
+    await writeFile(join(scratch, "src/shared.ts"), 'export { token as shared } from "waffle/core";');
+    const entry = join(scratch, "web/main.ts");
+    await writeFile(entry, 'import { token } from "waffle/core"; import { shared } from "../src/shared.ts"; globalThis.owner = token.description; globalThis.sameToken = token === shared;');
+    const config = browserBuildConfig([entry], join(scratch, "output"), { splitting: false });
+    const result = await Bun.build({ ...config, format: "iife" });
+    expect(result.success).toBe(true);
+    const context = { owner: "", sameToken: false };
+    runInNewContext(await result.outputs[0]!.text(), context);
+    const copies = Object.keys(result.metafile!.inputs).filter(path => path.endsWith("/core.ts")).length;
+    expect({ owner: context.owner, sameToken: context.sameToken, copies }).toEqual({ owner: "app-runtime", sameToken: true, copies: 1 });
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+
 for (const directFirst of [false, true]) test(`consumer runtime keeps file and package imports in one module identity, direct first: ${directFirst}`, async () => {
   const scratch = await mkdtemp(join(tmpdir(), "bun-wasm-runtime-identity-"));
   try {
