@@ -1,7 +1,7 @@
 //! Process descriptors share open descriptions across dup and spawn. WASI's
 //! stdio adapters hold weak references, so closing the last descriptor publishes
 //! EOF immediately rather than waiting for the instance's WasiCtx to be dropped.
-use std::collections::HashMap;
+use std::collections::{BinaryHeap, HashMap};
 use std::fs::FileTimes;
 use std::io::{self, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
@@ -182,7 +182,14 @@ fn wasi_dirent_type(d_type: u8) -> u8 {
     }
 }
 
-fn read_dir_entries(file: &std::fs::File) -> Result<Vec<DirEntry>, i32> {
+/// Reads the directory once for one page: `.` and `..`, and the `reach` entries after `after` in
+/// name order. Names are compared where `readdir` returned them and copied only when they enter
+/// the page, so a read never copies a name the page cannot reach.
+fn read_dir_page<'a>(
+    file: &std::fs::File,
+    after: Option<&'a [u8]>,
+    reach: usize,
+) -> Result<DirPage<'a>, i32> {
     // SAFETY: `file` holds a live directory descriptor; `F_DUPFD_CLOEXEC` creates an owned dup.
     let dup = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if dup < 0 {
@@ -200,24 +207,23 @@ fn read_dir_entries(file: &std::fs::File) -> Result<Vec<DirEntry>, i32> {
     }
     // SAFETY: `dirp` is a valid open `DIR*`.
     unsafe { libc::rewinddir(dirp) };
-    let mut entries = Vec::new();
+    let mut page = DirPage::new(after, reach);
     loop {
         // SAFETY: `dirp` is exclusively owned by this call.
         let ent = unsafe { libc::readdir(dirp) };
         if ent.is_null() {
             break;
         }
-        // SAFETY: `ent` is non-null and `d_name` is a NUL-terminated C string.
-        let name = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) }
-            .to_bytes()
-            .to_vec();
+        // SAFETY: `ent` is non-null and `d_name` is a NUL-terminated C string that stays valid
+        // until the next `readdir` on `dirp`; `offer` copies what it keeps.
+        let name = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
         // SAFETY: `ent` is non-null.
         let (ino, d_type) = unsafe { ((*ent).d_ino, wasi_dirent_type((*ent).d_type)) };
-        entries.push((ino, d_type, name));
+        page.offer(name, ino, d_type);
     }
     // SAFETY: `dirp` is valid and closed once here.
     unsafe { libc::closedir(dirp) };
-    Ok(entries)
+    Ok(page)
 }
 
 #[cfg(target_os = "linux")]
@@ -404,23 +410,55 @@ impl DirCursor {
     }
 }
 
-/// A listed entry: inode, WASI d_type and name.
-type DirEntry = (u64, u8, Vec<u8>);
+/// A listed entry: name, inode and WASI d_type. Names are unique, so entries order by name.
+type DirEntry = (Vec<u8>, u64, u8);
 
-/// The entries a page of `len` bytes can reach after `after`, in name order. Every entry takes at
-/// least a 24-byte header and a one-byte name, so a page writes at most `len / 25 + 1` of them,
-/// the last perhaps cut short. Only that many are selected and sorted, not the whole directory.
-fn page_entries(mut entries: Vec<DirEntry>, after: Option<&[u8]>, len: usize) -> Vec<DirEntry> {
-    entries.retain(|(_, _, name)| {
-        name != b"." && name != b".." && after.is_none_or(|after| name.as_slice() > after)
-    });
-    let reach = len / 25 + 1;
-    if entries.len() > reach {
-        entries.select_nth_unstable_by(reach, |a, b| a.2.cmp(&b.2));
-        entries.truncate(reach);
+/// The entries a page can reach. Every entry takes at least a 24-byte header and a one-byte name,
+/// so a page of `len` bytes writes at most `len / 25 + 1` of them, the last perhaps cut short.
+fn page_reach(len: usize) -> usize {
+    len / 25 + 1
+}
+
+/// One page of a directory, gathered while it is read.
+struct DirPage<'a> {
+    after: Option<&'a [u8]>,
+    reach: usize,
+    /// The inode and type of `.` and `..`, when the directory listed them.
+    dots: [Option<(u64, u8)>; 2],
+    /// The `reach` smallest names after `after` seen so far, largest on top.
+    entries: BinaryHeap<DirEntry>,
+}
+
+impl<'a> DirPage<'a> {
+    fn new(after: Option<&'a [u8]>, reach: usize) -> Self {
+        Self {
+            after,
+            reach,
+            dots: [None; 2],
+            entries: BinaryHeap::with_capacity(reach),
+        }
     }
-    entries.sort_unstable_by(|a, b| a.2.cmp(&b.2));
-    entries
+
+    fn offer(&mut self, name: &[u8], ino: u64, d_type: u8) {
+        if let Some(dot) = [&b"."[..], b".."].iter().position(|dot| *dot == name) {
+            self.dots[dot] = Some((ino, d_type));
+            return;
+        }
+        if self.after.is_some_and(|after| name <= after) {
+            return;
+        }
+        if self.entries.len() >= self.reach {
+            if self
+                .entries
+                .peek()
+                .is_some_and(|top| name >= top.0.as_slice())
+            {
+                return;
+            }
+            self.entries.pop();
+        }
+        self.entries.push((name.to_vec(), ino, d_type));
+    }
 }
 
 /// The part of a readdir buffer still to fill. An entry that does not fit is cut short, and
@@ -945,25 +983,26 @@ impl Endpoint {
         if self.rights.lock().unwrap().base & RIGHT_READDIR == 0 {
             return Err(NOTCAPABLE);
         }
-        // The cookie is checked before the directory is read, and a call that can write nothing
-        // returns before issuing one.
+        // The cookie is checked before the directory is read, and the directory is read before
+        // anything is written, so every buffer size gets the same error. A call that can write
+        // nothing returns before issuing a cookie.
         let mut cursor = open.cursor.lock().unwrap();
         let after = cursor.resume_after(cookie)?;
+        let reach = page_reach(buf.len());
+        let page = read_dir_page(&open.file.lock().unwrap(), after.as_deref(), reach)?;
         if buf.is_empty() {
             return Ok(0);
         }
-        let entries = read_dir_entries(&open.file.lock().unwrap())?;
         let mut writer = DirentWriter { buf, offset: 0 };
-        for (d_next, dot) in [(1, &b"."[..]), (2, &b".."[..])] {
-            let Some((ino, d_type, _)) = entries.iter().find(|entry| entry.2 == dot) else {
+        for (d_next, dot, found) in [(1, &b"."[..], page.dots[0]), (2, b"..", page.dots[1])] {
+            let Some((ino, d_type)) = found else {
                 continue;
             };
-            if cookie < d_next && !writer.write(d_next, *ino, *d_type, dot) {
+            if cookie < d_next && !writer.write(d_next, ino, d_type, dot) {
                 return Ok(writer.offset);
             }
         }
-        let len = writer.buf.len() - writer.offset;
-        for (ino, d_type, name) in &page_entries(entries, after.as_deref(), len) {
+        for (name, ino, d_type) in &page.entries.into_sorted_vec() {
             if !writer.write(cursor.cookie_for(name), *ino, *d_type, name) {
                 break;
             }
