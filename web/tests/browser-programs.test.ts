@@ -31,7 +31,11 @@ async function packageRoot(entry: string): Promise<string> {
 
 async function physicalRuntime(name: string, scope: string, runtimeName: string): Promise<string> {
   const root = await packageRoot(Bun.resolveSync(name, scope));
-  return realpath(Bun.resolveSync(`${runtimeName}/package.json`, join(root, "package.json")));
+  return installedPackage(runtimeName, join(root, "package.json"));
+}
+
+function installedPackage(name: string, scope: string): Promise<string> {
+  return realpath(Bun.resolveSync(`${name}/package.json`, scope));
 }
 
 async function consumerRoot(runtime: Runtime) {
@@ -190,7 +194,10 @@ test("base families, Bash, Bun and relay resolve one physical Waffle package", a
   const expected = waffleRuntimePin;
   // The web package's own alias, resolved from here: the runtime package cannot resolve its own alias, and
   // walking up from it only finds one when the Bun cache happens to sit inside the checkout.
-  const physical = await realpath(Bun.resolveSync("waffle/package.json", import.meta.dir));
+  const physical = await installedPackage("waffle", import.meta.dir);
+  // The root install and the web package's scoped dependency share that one copy.
+  expect(await installedPackage("waffle", join(import.meta.dir, "../../src"))).toBe(physical);
+  expect(await installedPackage(waffleRuntimeName, import.meta.dir)).toBe(physical);
   const baseEntry = Bun.resolveSync("@waffle-os/base", import.meta.dir);
   const baseRoot = await packageRoot(baseEntry);
   await assertPackageRuntime("@waffle-os/base", import.meta.dir, physical, expected);
