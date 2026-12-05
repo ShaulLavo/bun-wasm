@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { chromium, type Browser, type BrowserContext, type Page, type Response as PageResponse } from "playwright";
-import { PreviewDeadlineError, waitForPreviewReady } from "./app-matrix/product-browser";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { PreviewDeadlineError, waitForPreviewReady, type ReadinessClock } from "./app-matrix/product-browser";
 import { browserRegistryRoute } from "./app-matrix/registry-request";
 import { boundedCleanup, HarnessCleanupError } from "./app-matrix/cleanup";
 
@@ -16,8 +16,10 @@ setDefaultTimeout(120_000);
 let browser: Browser | undefined;
 beforeEach(async () => { browser = await chromium.launch({ headless: true }); });
 afterEach(async () => {
-  await browser?.close();
+  // Take the reference first: a late close must never clear the next test's browser.
+  const owned = browser;
   browser = undefined;
+  await owned?.close();
 });
 
 function testBrowser(): Browser {
@@ -43,63 +45,81 @@ async function withContext(owner: Browser, run: (context: BrowserContext) => Pro
 }
 
 /** The probe's own failure. A cleanup failure quotes its cause, so a message check alone would accept it. */
-async function readinessFailure(probe: Parameters<typeof waitForPreviewReady>[0], url: string, deadline: number): Promise<Error> {
-  const failure = await waitForPreviewReady(probe, url, deadline, cleanupLimit).then(() => new Error("The preview became ready"), (error: unknown) => error);
+async function readinessFailure(probe: Parameters<typeof waitForPreviewReady>[0], url: string, deadline: number, clock?: ReadinessClock): Promise<Error> {
+  const failure = await waitForPreviewReady(probe, url, deadline, cleanupLimit, clock).then(() => new Error("The preview became ready"), (error: unknown) => error);
   expect(failure).not.toBeInstanceOf(HarnessCleanupError);
   expect(failure).toBeInstanceOf(Error);
   return failure as Error;
 }
 
-async function expectDeadline(probe: Parameters<typeof waitForPreviewReady>[0], url: string, deadline: number, message: string): Promise<void> {
-  const failure = await readinessFailure(probe, url, deadline);
+function expectDeadline(failure: Error, message: string): void {
   expect(failure).toBeInstanceOf(PreviewDeadlineError);
   expect(failure.message).toContain(message);
 }
 
-type Limit = { step: "navigation" | "body"; limit: number; earliest: number; latest: number };
+type ClockTimer = { delay: number; readonly cleared: boolean; fire(): void };
 
 /**
- * Wraps a real page and records each limit the probe derives from its deadline: the navigation
- * timeout, and the delay of the timer that bounds a body read. Each is bracketed by clock
- * readings taken before and after the probe computed it, so the check needs no time budget.
+ * A readiness clock that moves only when the test fires one of its timers, so the probe's limits
+ * are exact and scheduler delay never decides which path a test covers. Real navigations still
+ * get the derived timeout from Chromium.
  */
-function recordingProbe(page: Page) {
-  const limits: Limit[] = [];
-  let last = Date.now();
-  const settled = <T>(promise: Promise<T>) => promise.finally(() => { last = Date.now(); });
-  const response = (real: PageResponse) => ({
-    ok: () => real.ok(),
-    status: () => real.status(),
-    headers: () => real.headers(),
-    text: () => {
-      const text = settled(real.text());
-      // The probe arms its deadline timer right after asking for the body.
-      recordNextTimer(delay => limits.push({ step: "body", limit: delay, earliest: last, latest: Date.now() }));
-      return text;
+function controlledClock() {
+  let now = 0;
+  let handles = 0;
+  const pending = new Map<number, { at: number; callback: () => void }>();
+  const registered: ClockTimer[] = [];
+  const waiting: ((timer: ClockTimer) => void)[] = [];
+  const fire = (handle: number) => {
+    const timer = pending.get(handle);
+    if (!timer) return;
+    pending.delete(handle);
+    now = Math.max(now, timer.at);
+    timer.callback();
+  };
+  const clock: ReadinessClock = {
+    now: () => now,
+    setTimeout(callback, delay) {
+      const handle = ++handles;
+      pending.set(handle, { at: now + delay, callback });
+      const timer = { delay, get cleared() { return !pending.has(handle); }, fire: () => fire(handle) };
+      const waiter = waiting.shift();
+      if (waiter) waiter(timer);
+      else registered.push(timer);
+      return handle;
     },
-  });
+    clearTimeout(handle) { pending.delete(handle as number); },
+  };
+  /** The next timer the probe sets, or a rejection if readiness ends first. */
+  const next = (run: Promise<unknown>): Promise<ClockTimer> => {
+    const timer = registered.shift();
+    if (timer) return Promise.resolve(timer);
+    const set = new Promise<ClockTimer>(resolve => waiting.push(resolve));
+    return Promise.race([set, run.then(outcome => { throw new Error(`Readiness ended before setting another timer: ${String(outcome)}`); })]);
+  };
+  return { clock, next };
+}
+
+/** Fires each timer the probe sets until readiness ends: time passes only as fast as the probe waits. */
+async function runOut(clock: ReturnType<typeof controlledClock>, run: Promise<Error>): Promise<Error> {
+  for (;;) {
+    const timer = await clock.next(run).catch(() => undefined);
+    if (!timer) return run;
+    timer.fire();
+  }
+}
+
+/** A real page that records the timeout of each readiness navigation. */
+function recordingProbe(page: Page) {
+  const navigations: number[] = [];
   const probe = {
     context: () => ({ newCDPSession: () => page.context().newCDPSession(page) }),
-    goto: async (url: string, options: { timeout: number; waitUntil: "commit" }) => {
-      limits.push({ step: "navigation", limit: options.timeout, earliest: last, latest: Date.now() });
-      const real = await settled(page.goto(url, options));
-      return real && response(real);
+    goto: (url: string, options: { timeout: number; waitUntil: "commit" }) => {
+      navigations.push(options.timeout);
+      return page.goto(url, options);
     },
   };
-  return { probe, limits };
-}
-
-const realSetTimeout = globalThis.setTimeout;
-function recordNextTimer(record: (delay: number) => void): void {
-  globalThis.setTimeout = ((handler: Parameters<typeof setTimeout>[0], delay?: number, ...rest: unknown[]) => {
-    globalThis.setTimeout = realSetTimeout;
-    record(delay ?? 0);
-    return realSetTimeout(handler, delay, ...rest);
-  }) as typeof setTimeout;
-}
-
-function fromDeadline(limits: readonly Limit[], deadline: number) {
-  return limits.map(({ step, limit, earliest, latest }) => ({ step, fromDeadline: deadline - latest <= limit && limit <= deadline - earliest }));
+  return { probe, navigations };
 }
 
 test("the probe never runs application scripts, including a self-reloading 503 loading page", async () => {
@@ -158,7 +178,11 @@ async function closeDeadlineProbe(owner: Browser, origin: string): Promise<void>
     await context.newPage();
     const probe = await context.newPage();
     await probe.goto(origin, { waitUntil: "commit" });
-    await expectDeadline(probe, origin, Date.now() + 5, "not HTTP-ready before the deadline");
+    const time = controlledClock();
+    const { probe: recorded, navigations } = recordingProbe(probe);
+    expectDeadline(await runOut(time, readinessFailure(recorded, origin, time.clock.now() + 5, time.clock)), "not HTTP-ready before the deadline");
+    // The deadline crosses a real readiness navigation, not only the earlier commit.
+    expect(navigations.length).toBeGreaterThan(0);
     expect(await boundedCleanup("probe-close", () => probe.close(), cleanupLimit)).toBeNull();
     expect(context.pages()).toHaveLength(2);
     expect(await terminal.locator("body").textContent()).toBe("terminal remains usable");
@@ -180,10 +204,11 @@ test("stalled response headers stop at the shared deadline", async () => {
     const page = await context.newPage();
     let canceled = false;
     page.on("requestfailed", request => { canceled = request.failure()?.errorText === "net::ERR_ABORTED"; });
-    const { probe, limits } = recordingProbe(page);
-    const deadline = Date.now() + 1_000;
-    await expectDeadline(probe, `${origin}/`, deadline, "not HTTP-ready before the deadline: no complete response");
-    expect(fromDeadline(limits, deadline)).toEqual([{ step: "navigation", fromDeadline: true }]);
+    const { probe, navigations } = recordingProbe(page);
+    const { clock } = controlledClock();
+    // Chromium enforces the navigation's timeout in real time; the controlled clock makes it exact.
+    expectDeadline(await readinessFailure(probe, `${origin}/`, clock.now() + 1_000, clock), "not HTTP-ready before the deadline: no complete response");
+    expect(navigations).toEqual([1_000]);
     expect(canceled).toBe(true);
   });
 });
@@ -195,10 +220,18 @@ test("a stalled 503 body stops at the shared deadline and keeps the last complet
     const body = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode("<!doctype html>partial")); } });
     return new Response(body, { status: 503, headers: { "content-type": "text/html" } });
   }, async (origin, context) => {
-    const { probe, limits } = recordingProbe(await context.newPage());
-    const deadline = Date.now() + 2_000;
-    await expectDeadline(probe, `${origin}/`, deadline, "last HTTP 503: <!doctype html>Loading: prior 503");
-    expect(fromDeadline(limits, deadline)).toEqual((["navigation", "body", "navigation", "body"] as const).map(step => ({ step, fromDeadline: true })));
+    const { probe, navigations } = recordingProbe(await context.newPage());
+    const time = controlledClock();
+    // A far deadline: Chromium gets ample real time per navigation, and only the test moves the clock.
+    const run = readinessFailure(probe, `${origin}/`, time.clock.now() + 60_000, time.clock);
+    const firstRead = await time.next(run);
+    const retry = await time.next(run);
+    retry.fire();
+    const secondRead = await time.next(run);
+    secondRead.fire();
+    expectDeadline(await run, "last HTTP 503: <!doctype html>Loading: prior 503");
+    expect(navigations).toEqual([60_000, 59_900]);
+    expect({ firstRead: firstRead.delay, completed: firstRead.cleared, retry: retry.delay, secondRead: secondRead.delay }).toEqual({ firstRead: 60_000, completed: true, retry: 100, secondRead: 59_900 });
   });
 });
 

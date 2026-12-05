@@ -34,38 +34,51 @@ export interface PreviewProbePage<Self> {
   goto(url: string, options: { timeout: number; waitUntil: "commit" }): Promise<Response | null>;
 }
 
+/** The time source the readiness probe measures its deadline with. Tests pass a controlled one. */
+export interface ReadinessClock {
+  now(): number;
+  setTimeout(callback: () => void, delay: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+const systemClock: ReadinessClock = {
+  now: () => Date.now(),
+  setTimeout: (callback, delay) => setTimeout(callback, delay),
+  clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
 type PreviewBodyResult = { kind: "body"; body: string } | { kind: "deadline" };
 type PreviewProbeOutcome = { kind: "ready" } | { kind: "starting"; body: string } | { kind: "deadline" };
 
-async function readPreviewResponseBody(response: Response, deadline: number): Promise<PreviewBodyResult> {
-  const remaining = deadline - Date.now();
+async function readPreviewResponseBody(response: Response, deadline: number, clock: ReadinessClock): Promise<PreviewBodyResult> {
+  const remaining = deadline - clock.now();
   if (remaining <= 0) return { kind: "deadline" };
   const deadlineToken = {};
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: unknown;
   try {
     const body = await Promise.race([
       response.text(),
-      new Promise<string>((_, reject) => { timer = setTimeout(() => reject(deadlineToken), remaining); }),
+      new Promise<string>((_, reject) => { timer = clock.setTimeout(() => reject(deadlineToken), remaining); }),
     ]);
     return { kind: "body", body };
   } catch (error) {
     if (error === deadlineToken) return { kind: "deadline" };
     throw error;
   } finally {
-    if (timer) clearTimeout(timer);
+    if (timer !== undefined) clock.clearTimeout(timer);
   }
 }
 
-async function probePreview<Probe extends PreviewProbePage<Probe>>(probe: Probe, url: string, deadline: number): Promise<PreviewProbeOutcome> {
+async function probePreview<Probe extends PreviewProbePage<Probe>>(probe: Probe, url: string, deadline: number, clock: ReadinessClock): Promise<PreviewProbeOutcome> {
   let response: Response | null;
-  try { response = await probe.goto(url, { timeout: Math.max(1, deadline - Date.now()), waitUntil: "commit" }); }
+  try { response = await probe.goto(url, { timeout: Math.max(1, deadline - clock.now()), waitUntil: "commit" }); }
   catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") return { kind: "deadline" };
     throw error;
   }
   if (!response) throw new Error(`No response for preview ${url}`);
   if (response.ok()) return { kind: "ready" };
-  const body = await readPreviewResponseBody(response, deadline);
+  const body = await readPreviewResponseBody(response, deadline, clock);
   if (body.kind === "deadline") return body;
   if (response.status() === 503) return { kind: "starting", body: body.body };
   throw new Error(`Preview HTTP ${response.status()}: ${body.body}`);
@@ -79,14 +92,14 @@ export class PreviewDeadlineError extends Error {
   }
 }
 
-async function pollPreviewReady<Probe extends PreviewProbePage<Probe>>(probe: Probe, url: string, deadline: number): Promise<void> {
+async function pollPreviewReady<Probe extends PreviewProbePage<Probe>>(probe: Probe, url: string, deadline: number, clock: ReadinessClock): Promise<void> {
   let last503: string | undefined;
-  while (Date.now() < deadline) {
-    const outcome = await probePreview(probe, url, deadline);
+  while (clock.now() < deadline) {
+    const outcome = await probePreview(probe, url, deadline, clock);
     if (outcome.kind === "ready") return;
     if (outcome.kind === "starting") last503 = outcome.body;
-    if (outcome.kind === "deadline" || Date.now() >= deadline) break;
-    await new Promise(resolve => setTimeout(resolve, Math.min(100, deadline - Date.now())));
+    if (outcome.kind === "deadline" || clock.now() >= deadline) break;
+    await new Promise<void>(resolve => clock.setTimeout(resolve, Math.min(100, deadline - clock.now())));
   }
   throw new PreviewDeadlineError(`Preview was not HTTP-ready before the deadline: ${last503 === undefined ? "no complete response" : `last HTTP 503: ${last503 || "empty body"}`}`);
 }
@@ -106,11 +119,11 @@ async function settlePreviewNavigation(session: ScriptControlSession, signal: Ab
  * Navigates a script-disabled probe until the preview stops answering HTTP 503, then settles
  * its navigation before the caller closes it. The probe never runs application scripts.
  */
-export async function waitForPreviewReady<Probe extends PreviewProbePage<Probe>>(probe: Probe, url: string, deadline: number, cleanupTimeout: number): Promise<void> {
+export async function waitForPreviewReady<Probe extends PreviewProbePage<Probe>>(probe: Probe, url: string, deadline: number, cleanupTimeout: number, clock = systemClock): Promise<void> {
   const session = await probe.context().newCDPSession(probe);
   await session.send("Emulation.setScriptExecutionDisabled", { value: true });
   let pollingFailure: { error: unknown } | undefined;
-  try { await pollPreviewReady(probe, url, deadline); }
+  try { await pollPreviewReady(probe, url, deadline, clock); }
   catch (error) { pollingFailure = { error }; }
   const controller = new AbortController();
   const failed = await boundedCleanup("probe-navigation-settlement", () => settlePreviewNavigation(session, controller.signal), cleanupTimeout);
@@ -176,11 +189,15 @@ function installPreviewTrafficObserver() {
     return "data" in event ? textPayload(event.data) : null;
   }
 
+  function report(target: EventTarget, event: Event): void {
+    const payload = frameworkPayload(target, event);
+    if (payload === null) return;
+    void globalThis.__bunWasmProductTrafficReport?.({ payload, editing }).catch(() => {});
+  }
+
   const wrappedDispatch = function (this: EventTarget, event: Event): boolean {
-    try {
-      const payload = frameworkPayload(this, event);
-      if (payload !== null) void globalThis.__bunWasmProductTrafficReport?.({ payload, editing }).catch(() => {});
-    } catch { }
+    // Observation never changes the page's own dispatch.
+    try { report(this, event); } catch { }
     return Reflect.apply(originalDispatch, this, [event]);
   };
 
@@ -199,8 +216,14 @@ function closePreviewTrafficObserver(): void {
   globalThis.__bunWasmProductTraffic?.close();
 }
 
+function trafficText(input: unknown): string | null {
+  if (typeof input === "string") return input;
+  if (input instanceof Uint8Array) return new TextDecoder().decode(Uint8Array.from(input));
+  return null;
+}
+
 function frameworkTraffic(input: unknown): Omit<TrafficEvidence, "sequence"> | null {
-  const payload = typeof input === "string" ? input : input instanceof Uint8Array ? new TextDecoder().decode(Uint8Array.from(input)) : null;
+  const payload = trafficText(input);
   if (payload === null || payload.length > 262144) return null;
   const nextActions = new Set([
     "reloadPage", "serverComponentChanges", "clientChanges",
