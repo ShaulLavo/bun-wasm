@@ -1869,10 +1869,16 @@ fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
     std::fs::remove_file(root.join(&returned)).unwrap();
     std::fs::remove_file(root.join(&pending)).unwrap();
     seen.extend(readdir_rest(&mut f, cookie, 160, names.len()));
-    assert!(!seen.contains(&pending), "{pending} returned after its unlink: {seen:?}");
+    assert!(
+        !seen.contains(&pending),
+        "{pending} returned after its unlink: {seen:?}"
+    );
     for name in names.iter().filter(|name| **name != pending) {
         let count = seen.iter().filter(|seen| *seen == name).count();
-        assert_eq!(count, 1, "{name} after unlinking {returned} and {pending}: {seen:?}");
+        assert_eq!(
+            count, 1,
+            "{name} after unlinking {returned} and {pending}: {seen:?}"
+        );
     }
 }
 
