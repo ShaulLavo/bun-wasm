@@ -178,6 +178,7 @@ async function loadingDocument(target: { router: ReturnType<typeof previewNaviga
   const notes: string[] = [];
   let dropped = 0;
   let lostReplies = 0;
+  let statusRequests = 0;
   const status = { replaceChildren: (...parts: ({ textContent: string } | string)[]) => { text = parts.map(part => typeof part === "string" ? part : part.textContent).join(""); } };
   const scope = {
     location: { hash: "", replace(next: string) { replaced.push(next); } },
@@ -190,6 +191,7 @@ async function loadingDocument(target: { router: ReturnType<typeof previewNaviga
     // Polls wait at most a second; the stall bound is far longer and runs only on `stall()`.
     setTimeout(callback: () => void, delay: number) { (delay > 1000 ? stalls : timers).push(callback); },
     async fetch(resource: string, init?: RequestInit) {
+      if (resource.endsWith("/status")) statusRequests++;
       // A status request the browser drops rejects without reaching the worker.
       if (dropped > 0 && resource.endsWith("/status")) {
         dropped--;
@@ -213,6 +215,7 @@ async function loadingDocument(target: { router: ReturnType<typeof previewNaviga
     text: () => text,
     link: () => ({ href: link?.href, rel: link?.rel, textContent: link?.textContent }),
     notes,
+    statusRequests: () => statusRequests,
     drop(count: number) { dropped = count; },
     loseReplies(count: number) { lostReplies = count; },
     /** Lets the pending poll finish, then runs the next one. False once the document stopped polling. */
@@ -461,6 +464,28 @@ test("a loading document still here long after it navigated keeps waiting and of
     expect(page.link()).toEqual({ href: url, rel: "noreferrer", textContent: "Reload preview" });
     expect(requests).toHaveLength(1);
   }
+});
+
+test("a loading document that offered a reload stops asking the worker and shows only that offer", async () => {
+  const { router, response, begin } = fixture();
+  const loading = begin();
+  const page = await loadingDocument({ router }, loading);
+  let fail: (error: Error) => void = () => {};
+  // An attachment whose body stays open without a byte.
+  response.resolve(new Response(new ReadableStream({ start(controller) { fail = error => controller.error(error); } }), { headers: { "content-disposition": "attachment" } }));
+  await navigated(page);
+  const reader = (await router.fetch(navigation(url, loading), ""))!.body!.getReader();
+  const read = reader.read().catch(() => undefined);
+  for (let poll = 0; poll < 3; poll++) await page.poll();
+  page.stall();
+  const asked = page.statusRequests();
+  expect(await page.poll()).toBe(false);
+  fail(new TypeError("Body failed after the offer"));
+  await read;
+  expect(await page.poll()).toBe(false);
+  expect(page.statusRequests()).toBe(asked);
+  expect(page.text()).toBe("Waiting for the development server…");
+  expect(page.notes).toEqual(["Taking longer than expected? Reload preview"]);
 });
 
 test("a navigation dropped by the cap before its loading document got the final state only offers a reload", async () => {

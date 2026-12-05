@@ -273,7 +273,7 @@ function waitForPreview(input: { url: string; status: string; cancel: string; st
   let navigating = false;
   let stopped = false;
   let settled = false;
-  let offered = false;
+  let offer: HTMLParagraphElement | undefined;
   let unanswered = 0;
   let controller = new AbortController();
   // The fragment can change while this document waits, so read it when it is needed.
@@ -294,16 +294,17 @@ function waitForPreview(input: { url: string; status: string; cancel: string; st
   function failed(): void {
     if (stopped || settled) return;
     settled = true;
+    // One action at a time: the failure replaces any reload offer.
+    offer?.remove();
     document.querySelector('[role="status"]')?.replaceChildren("The preview request failed. ", link("Try again"));
   }
-  // Nothing proves the navigation failed: it may be slow, or a download. Keep waiting, and offer a
-  // reload that costs nothing if the guess is wrong.
+  // Nothing proves the navigation failed: it may be slow, or a download. Keep waiting, offer a reload
+  // that costs nothing if the guess is wrong, and stop asking the worker.
   function offerReload(): void {
-    if (stopped || settled || offered) return;
-    offered = true;
-    const note = document.createElement("p");
-    note.append("Taking longer than expected? ", link("Reload preview"));
-    document.body.append(note);
+    if (stopped || settled || offer) return;
+    offer = document.createElement("p");
+    offer.append("Taking longer than expected? ", link("Reload preview"));
+    document.body.append(offer);
   }
   addEventListener("pagehide", () => {
     stopped = true;
@@ -325,7 +326,7 @@ function waitForPreview(input: { url: string; status: string; cancel: string; st
     return value && typeof value === "object" && "state" in value ? value.state : undefined;
   }
   async function poll(): Promise<void> {
-    if (stopped || settled) return;
+    if (stopped || settled || offer) return;
     let current: unknown;
     try {
       current = await state();
@@ -338,7 +339,7 @@ function waitForPreview(input: { url: string; status: string; cancel: string; st
       return;
     }
     unanswered = 0;
-    if (stopped || settled || current === "committed") return;
+    if (stopped || settled || offer || current === "committed") return;
     if (current === "lost") {
       failed();
       return;

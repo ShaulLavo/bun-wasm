@@ -36,7 +36,8 @@ Nothing else proves a failure. A loading document still present 30 seconds after
 it navigated may be waiting on a slow first byte or a download, or its response
 may have been lost after leaving the worker. It keeps its waiting text and adds
 a "Reload preview" link, which costs nothing if the guess is wrong; the same
-applies when the worker no longer knows its request. The loading document never
+applies when the worker no longer knows its request. Once it offers the reload it
+stops polling, so it shows one action at a time. The loading document never
 requests the guest on its own: a cancelled download and a lost response look the
 same to the worker. The worker keeps at most 64 navigations. Beyond that it drops
 the oldest settled one, or answers the new navigation without a loading document.
