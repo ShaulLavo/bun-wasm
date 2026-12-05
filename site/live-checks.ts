@@ -9,10 +9,10 @@ import { RELAY_PATH, SW_PATH } from "../web/src/preview-origin/protocol";
 const dist = join(import.meta.dir, "dist");
 const previewDist = join(dist, "__preview-origin");
 const readConfig = async <T>(name: string) => Bun.JSONC.parse(await Bun.file(join(import.meta.dir, name)).text()) as T;
-const siteWorker = await readConfig<{ routes: { pattern: string; custom_domain?: boolean }[] }>("wrangler.jsonc");
+const siteWorker = await readConfig<{ routes: { pattern: string }[] }>("wrangler.jsonc");
 const previewWorker = await readConfig<{ vars: { PREVIEW_DOMAIN: string; IDE_ORIGINS: string } }>("wrangler.preview.jsonc");
-const siteDomain = siteWorker.routes.find(route => route.custom_domain)?.pattern;
-if (!siteDomain) throw new Error("site/wrangler.jsonc has no custom domain route");
+const siteDomain = siteWorker.routes[0]?.pattern.replace(/\/\*$/, "");
+if (!siteDomain || siteDomain.includes("*") || siteDomain.includes("/")) throw new Error("site/wrangler.jsonc has no single-host route");
 // Checked against the same IDE_ORIGINS the preview Worker parses, so the gate tests the deployed config.
 export const origin = `https://${siteDomain}`;
 const ideOrigins = previewWorker.vars.IDE_ORIGINS.split(",").map(value => value.trim()).filter(Boolean);
