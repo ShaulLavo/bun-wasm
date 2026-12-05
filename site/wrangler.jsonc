@@ -11,5 +11,7 @@
     "binding": "ASSETS",
     "run_worker_first": ["/*.wasm", "!/network.wasm", "!/*/network.wasm"]
   },
-  "routes": [{ "pattern": "bun.waffleos.dev", "custom_domain": true }]
+  // A zone route, not a Custom Domain: the Waffle site's `*.waffleos.dev/*` route answers names
+  // no app serves, and this more specific route wins over it for bun.waffleos.dev.
+  "routes": [{ "pattern": "bun.waffleos.dev/*", "zone_name": "waffleos.dev" }]
 }
