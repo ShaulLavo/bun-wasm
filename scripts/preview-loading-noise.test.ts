@@ -15,6 +15,8 @@ test("matches WebKit's cancelled loading-status poll at the root and under /sand
   expect(isCancelledLoadingStatusPoll(pageError(`Fetch API cannot load http://127.0.0.1:44729/__preview/.loading/${id}/status due to access control checks.`))).toBe(true);
   // Playwright's own split of the CI message: name "Fetch API cannot load http", message "/127.0.0.1…".
   expect(isCancelledLoadingStatusPoll({ name: "Fetch API cannot load http", message: `/127.0.0.1:36821/sandbox/__preview/.loading/${id}/status due to access control checks.` })).toBe(true);
+  // The deploy-upgrade test's page error in CI run 47215881892, at the root.
+  expect(isCancelledLoadingStatusPoll({ name: "Fetch API cannot load http", message: "/127.0.0.1:42377/__preview/.loading/fa1e1ff7-6d40-4fad-9394-06713ea610ae/status due to access control checks." })).toBe(true);
 });
 
 test("rejects an application error that only ends like the WebKit diagnostic", () => {
@@ -34,4 +36,10 @@ test("rejects an id that is not a UUID", () => {
   const hyphens = "-".repeat(36);
   expect(isCancelledLoadingStatusPoll(pageError(`Fetch API cannot load http://127.0.0.1:1/__preview/.loading/${hyphens}/status due to access control checks.`))).toBe(false);
   expect(isCancelledLoadingStatusPoll(pageError(`Fetch API cannot load http://127.0.0.1:1/__preview/.loading/${id.toUpperCase().replace("0", "g")}/status due to access control checks.`))).toBe(false);
+});
+
+test("with an origin, rejects a status poll on any other origin", () => {
+  const message = `/127.0.0.1:42377/__preview/.loading/${id}/status due to access control checks.`;
+  expect(isCancelledLoadingStatusPoll({ name: "Fetch API cannot load http", message }, "http://127.0.0.1:42377")).toBe(true);
+  expect(isCancelledLoadingStatusPoll({ name: "Fetch API cannot load http", message }, "http://127.0.0.1:42378")).toBe(false);
 });

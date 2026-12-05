@@ -7,6 +7,7 @@ import { chromium, type Browser } from "playwright";
 import { ready, terminalText, writeFile } from "./playground.mjs";
 import { runForeground, stopForeground } from "./foreground";
 import { ipcChild, ipcParent } from "./child-process-ipc-fixtures";
+import { pollPage } from "./page-poll";
 
 const before = process.argv.includes("--before");
 const port = Number(process.env.IPC_BROWSER_PORT ?? 4197);
@@ -88,7 +89,8 @@ try {
         const buffer = term.buffer.active;
         return Array.from({ length: buffer.length }, (_, index) => buffer.getLine(index)?.translateToString(true) ?? "").join("\n").includes("ipc-preview-ready");
       }, undefined, { timeout: 90_000 });
-      await page.waitForFunction(
+      await pollPage(
+        page,
         async (targetPort: number) => {
           const pg = Reflect.get(globalThis, "playground");
           return (await pg.previews.ready) === "ready" && Boolean(pg.previews.serves(targetPort));

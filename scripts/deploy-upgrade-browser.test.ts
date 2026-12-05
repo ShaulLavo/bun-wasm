@@ -7,6 +7,7 @@ import { chromium, firefox, webkit, type BrowserContext, type ConsoleMessage, ty
 import { acceptedEncodings } from "./accept-encoding";
 import { buildSite, verifySite } from "./browser-guest-site";
 import { publishVersionedEntries, rewriteEntryHtml, VERSIONED_ENTRY_FILES, VERSIONED_WORKER_FILES } from "./browser-build";
+import { isCancelledLoadingStatusPoll } from "./preview-loading-noise";
 import { run as runPlaygroundCommand } from "../web/tests/playground.mjs";
 
 // Real browser install/dev + reload across two builds; timeout only catches a hang.
@@ -157,17 +158,8 @@ function startSwappableServer(initialRoot: string) {
         requests.push({ path: url.pathname, search: url.search, status: 404 });
         return new Response("not found", { status: 404, headers: { ...baseHeaders, "cache-control": "no-store" } });
       }
-      const cacheControl = /(?:^|\/)(?:index\.html|sw\.js)$/.test(rel)
-        ? "no-store"
-        : /^\/(?:playground\/)?(?:__bunwasm\/)?(?:entry-|chunks\/.*\.js$)/.test(url.pathname)
-          ? "public, max-age=31536000, immutable"
-          : rel.endsWith(".js") || rel.endsWith(".css")
-            // Deliberately aggressive caching for unhashed URLs so any accidental reference to
-            // unhashed worker.js/main.js would reuse Build A's stale script after swap.
-            ? "public, max-age=3600"
-            : "no-cache";
       requests.push({ path: url.pathname, search: url.search, status: 200 });
-      return new Response(file, { headers: { ...baseHeaders, "cache-control": cacheControl } });
+      return new Response(file, { headers: { ...baseHeaders, "cache-control": staticCacheControl(rel, url.pathname) } });
     },
   });
   return {
@@ -176,6 +168,20 @@ function startSwappableServer(initialRoot: string) {
     swap(nextRoot: string) { activeRoot = nextRoot; },
     stop() { return server.stop(true); },
   };
+}
+
+function staticCacheControl(rel: string, pathname: string): string {
+  if (/(?:^|\/)(?:index\.html|sw\.js)$/.test(rel)) return "no-store";
+  if (/^\/(?:playground\/)?(?:__bunwasm\/)?(?:entry-|chunks\/.*\.js$)/.test(pathname)) return "public, max-age=31536000, immutable";
+  // Deliberately aggressive caching for unhashed URLs so any accidental reference to
+  // unhashed worker.js/main.js would reuse Build A's stale script after swap.
+  if (rel.endsWith(".js") || rel.endsWith(".css")) return "public, max-age=3600";
+  return "no-cache";
+}
+
+/** The site this run checks before and after: the one CI provides, or a fresh local build. */
+function preparedSite(siteDir: string, provided: boolean): ReturnType<typeof verifySite> {
+  return provided ? verifySite(siteDir) : buildSite(siteDir);
 }
 
 async function serveWasm(path: string, acceptEncoding: string | null, base: Record<string, string>): Promise<Response> {
@@ -268,7 +274,7 @@ for (const browserName of browsers) {
     let context: BrowserContext | undefined;
     let server: ReturnType<typeof startSwappableServer> | undefined;
     try {
-      const before = localSite ? undefined : provided ? verifySite(siteDir) : buildSite(siteDir);
+      const before = localSite ? undefined : preparedSite(siteDir, Boolean(provided));
       const sourceRoot = localSite ? resolve(localSite) : join(siteDir, "site");
       const buildA = join(scratch, "build-a");
       const buildB = join(scratch, "build-b");
@@ -290,7 +296,10 @@ for (const browserName of browsers) {
       const errors: string[] = [];
       const browser404s: string[] = [];
       const browserResponses: { path: string; search: string; status: number }[] = [];
-      page.on("pageerror", error => errors.push(`pageerror: ${error.message}`));
+      page.on("pageerror", error => {
+        if (browserName === "webkit" && isCancelledLoadingStatusPoll(error, new URL(server!.url).origin)) return;
+        errors.push(`pageerror: ${error.message}`);
+      });
       page.on("response", response => {
         const parsed = new URL(response.url());
         if (parsed.origin !== new URL(server!.url).origin) return;

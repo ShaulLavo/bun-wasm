@@ -16,9 +16,10 @@ const statusPath = new RegExp(`^(?:/sandbox)?/__preview/\\.loading/${uuid}/statu
 /**
  * Playwright splits a WebKit console error at its first colon into `name` and `message` and
  * drops the character after that colon (one slash of `http://`), so `name:/message` is the
- * original console text.
+ * original console text. When `origin` is given, the poll must be on that origin, so a genuine
+ * cross-origin failure against another server's status path still counts as an error.
  */
-export function isCancelledLoadingStatusPoll(error: { readonly name: string; readonly message: string }): boolean {
+export function isCancelledLoadingStatusPoll(error: { readonly name: string; readonly message: string }, origin?: string): boolean {
   const match = diagnostic.exec(`${error.name}:/${error.message}`);
   if (!match) return false;
   let url: URL;
@@ -27,5 +28,6 @@ export function isCancelledLoadingStatusPoll(error: { readonly name: string; rea
   } catch {
     return false;
   }
+  if (origin !== undefined && url.origin !== origin) return false;
   return (url.protocol === "http:" || url.protocol === "https:") && url.search === "" && url.hash === "" && statusPath.test(url.pathname);
 }

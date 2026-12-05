@@ -59,8 +59,14 @@ labels. A failed batch stops a local runner before later batches. Browser guest
 manifests also accept these labels. CI puts the selected batches in up to three
 measured shards per browser. A newly introduced batch gets its own shard until
 grouped. Each shard runs its batches in separate subprocesses with `--batch NAME`.
-The command deadline and original job budget still apply to each batch, with
-shared setup charged to each budget. A failed or timed-out batch leaves a log and
+Each batch's command deadline is twice the measured time of its checks in
+`scripts/browser-guest-seconds.ts`, and at least two minutes. Setup is not charged
+to it. A shard's job timeout is its longest group of batches plus 15 minutes for
+setup and diagnostics; the Storage shard adds the limits of its artifact downloads
+and source-cache checks. Every split `browser-guest` check needs a row in that
+table, or selection fails. Give a new check a conservative estimate, such as three
+times its local run, then replace it with the slowest time its PR's CI logs show.
+A failed or timed-out batch leaves a log and
 exit status and the shard runs the remaining batches before failing. CI retains
 diagnostic files by batch. The required Processes gates wait for every shard and
 reject failures, cancellations and unexpected skips. A producer-disabled run skips

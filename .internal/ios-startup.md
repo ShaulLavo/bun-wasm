@@ -194,7 +194,6 @@ The following checks pass on the branch:
 scripts/test-web.sh
 bun test sandbox/tests/startup-output.test.ts
 node sandbox/tests/hmr-check.mjs LOCAL_SITE_URL
-node sandbox/tests/startup-cache.mjs LOCAL_SITE_URL
 ENGINE=jsc node web/tests/browser-engine.mjs
 ```
 

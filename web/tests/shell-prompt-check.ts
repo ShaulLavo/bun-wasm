@@ -3,6 +3,8 @@ import type { Page, Route } from "playwright";
 import type { Terminal } from "@xterm/xterm";
 import type { BrowserSession } from "bash-web/session";
 import type { Runtime } from "waffle";
+import { until } from "../../scripts/goals-matrix/playground.ts";
+import { pollPage } from "./page-poll";
 import { importPromptRepository, promptRepositoryFixtures, type PromptRepositoryFixture } from "./shell-prompt-fixture";
 
 type ReadFile = Runtime["filesystem"]["readFile"];
@@ -256,13 +258,13 @@ globalThis.promptLines = ${activePrompt.toString()};`);
 }
 
 async function updatedStatus(page: Page, generation: string): Promise<void> {
-  await page.waitForFunction(async expected => {
+  await pollPage(page, async expected => {
     const capture: typeof snapshotPrompt = Reflect.get(globalThis, "promptCapture");
     const lines: typeof activePrompt = Reflect.get(globalThis, "promptLines");
     const snapshot = await capture();
     if (snapshot.generation !== expected) throw new Error("Status update escaped its prompt turn");
     return /\[[^\]]*!/.test(lines(snapshot)[0] ?? "");
-  }, generation);
+  }, generation, { timeout: 30_000 });
 }
 
 export function promptReadBudgetSetup(): string {
@@ -452,13 +454,9 @@ async function checkVersions(page: Page) {
   return { declared: {}, printed: versions, bun, node };
 }
 
+/** Polls the captured prompt until its active line matches `pattern`, and returns that line. */
 async function promptText(page: Page, pattern: RegExp): Promise<string> {
-  await page.waitForFunction(`async () => {
-    const snapshot = await (${snapshotPrompt.toString()})();
-    const lines = (${activePrompt.toString()})(snapshot);
-    return ${pattern.toString()}.test(lines[0] ?? "");
-  }`);
-  return activePrompt(await page.evaluate(snapshotPrompt))[0] ?? "";
+  return until(async () => activePrompt(await page.evaluate(snapshotPrompt))[0] ?? "", line => pattern.test(line), 30_000);
 }
 
 async function checkGitMarkers(page: Page, fixtures: readonly PromptRepositoryFixture[]) {

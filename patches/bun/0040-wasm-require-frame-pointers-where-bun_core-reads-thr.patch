@@ -1,0 +1,113 @@
+From f6f146be30c45c36b5e175e9e4d74b191d8ccb78 Mon Sep 17 00:00:00 2001
+From: Shaul Lavochkin <shaul9191@gmail.com>
+Date: Fri, 4 Dec 2026 22:12:35 +0200
+Subject: [PATCH] wasm: require frame pointers where bun_core reads through
+ them
+
+bun_core::return_address reads the saved return address at [fp + PC_OFFSET] without a
+check, which Bun's own build makes safe by forcing -Cforce-frame-pointers=yes in
+scripts/build/rust.ts (the stack walker reads through a checked memory accessor). A cargo
+build that loses that flag, for example through an empty RUSTFLAGS, still compiles, and the
+resolver's cached-file close then faults at random. bun_core's build script now compiles a
+probe through the same rustc wrappers, flags and target that build bun_core, and stops a
+native x86_64 or aarch64 build whose probe lacks "frame-pointer"="all". When the probe
+cannot compile for the target (a custom target spec, or a -Zbuild-std core it cannot see),
+the script skips the check with a cargo warning.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/bun_core/build.rs | 75 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 75 insertions(+)
+
+diff --git a/src/bun_core/build.rs b/src/bun_core/build.rs
+index 3e1947b9..fbb3204c 100644
+--- a/src/bun_core/build.rs
++++ b/src/bun_core/build.rs
+@@ -14,7 +14,10 @@
+ //! change recompiles `bun_core`. Mirrors `src/{jsc,runtime}/build.rs`.
+ 
+ use std::env;
++use std::ffi::OsString;
++use std::fs;
+ use std::path::{Path, PathBuf};
++use std::process::Command;
+ 
+ fn main() {
+     // src/bun_core → repo root is two up.
+@@ -40,4 +43,76 @@ fn main() {
+     println!("cargo:rustc-env=BUN_CODEGEN_DIR={}", codegen_dir.display());
+     println!("cargo:rerun-if-changed={}", build_options.display());
+     println!("cargo:rerun-if-env-changed=BUN_CODEGEN_DIR");
++    require_frame_pointers();
++}
++
++/// `return_address` reads the saved return address at `[fp + PC_OFFSET]` without a check, which
++/// holds only when every function keeps its frame, as Bun's own build forces
++/// (`scripts/build/rust.ts`, `-Cforce-frame-pointers=yes`). The stack walker itself reads through
++/// `debug::MemoryAccessor`, which checks. Cargo replaces configured target flags with any
++/// `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS`, even an empty one, so ask the compiler that builds
++/// this crate, through the same wrappers and with its effective flags and target, rather than
++/// parse them. A probe that cannot compile for this target (a custom target spec, or a
++/// `-Zbuild-std` core the probe cannot see) skips the check with a warning; a probe that compiles
++/// without every frame pointer stops the build.
++fn require_frame_pointers() {
++    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
++    if arch != "x86_64" && arch != "aarch64" {
++        return;
++    }
++    let target = env::var("TARGET").expect("TARGET");
++    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
++    let probe = out.join("frame_pointer_probe.rs");
++    let ir = out.join("frame_pointer_probe.ll");
++    fs::write(&probe, "#![no_std]\n#[no_mangle]\npub extern \"C\" fn frame_pointer_probe() {}\n")
++        .expect("write the frame-pointer probe");
++    let _ = fs::remove_file(&ir);
++    // Cargo runs `RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC <args>`, skipping unset or empty
++    // wrappers, and sets RUSTC_WORKSPACE_WRAPPER for a build script only when its package is a
++    // workspace member, as it wraps only those.
++    let mut command: Vec<OsString> = ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"]
++        .into_iter()
++        .filter_map(env::var_os)
++        .filter(|wrapper| !wrapper.is_empty())
++        .collect();
++    command.push(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
++    let flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
++    let output = Command::new(&command[0])
++        .args(&command[1..])
++        .args(flags.split('\x1f').filter(|flag| !flag.is_empty()))
++        .args(["--crate-type=lib", "--emit=llvm-ir", "--target", &target])
++        .arg("-o")
++        .arg(&ir)
++        .arg(&probe)
++        .output();
++    let skipped = match &output {
++        Err(error) => Some(error.to_string()),
++        Ok(output) if !output.status.success() => Some(first_error(&output.stderr)),
++        Ok(_) => None,
++    };
++    if let Some(reason) = skipped {
++        println!(
++            "cargo:warning=bun_core could not check frame pointers for {target}: the probe did not compile ({reason}). \
++             Build with -Cforce-frame-pointers=yes."
++        );
++        return;
++    }
++    let Ok(ir) = fs::read_to_string(&ir) else {
++        println!("cargo:warning=bun_core could not check frame pointers for {target}: the compiler wrote no LLVM IR.");
++        return;
++    };
++    if !ir.contains("\"frame-pointer\"=\"all\"") {
++        panic!(
++            "bun_core needs every frame pointer on {arch}: build with -Cforce-frame-pointers=yes. \
++             RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS replace the flags Cargo config sets."
++        );
++    }
++}
++
++/// The compiler's first error line, or its first line when it printed no `error`.
++fn first_error(stderr: &[u8]) -> String {
++    let text = String::from_utf8_lossy(stderr);
++    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
++    let first = lines.clone().find(|line| line.starts_with("error")).or_else(|| lines.next());
++    first.unwrap_or("no output").to_string()
+ }
