@@ -1,11 +1,18 @@
 import { expect, spyOn, test } from "bun:test";
 import { createToolsLoader } from "../web/src/engine-loader";
 
-// A custom section names these bytes, so a compile elsewhere in the process is never mistaken for them.
-const wasm = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 0, 18, 17].concat(Array.from(new TextEncoder().encode("bun-tools-fixture"))));
+// A custom section names each payload, so a compile elsewhere in the process is never mistaken for
+// either, and a compile of the substituted payload, before or without verification, is counted too.
+const wasm = marked("bun-tools-fixture");
+const substituted = marked("bun-tools-substituted");
 const origin = "https://tools-cache.test";
 const build = new Bun.CryptoHasher("sha256").update(wasm).digest("hex");
-const substituted = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 0, 2, 1, 120]);
+
+/** An empty module with one custom section named `name`. */
+function marked(name: string): Uint8Array {
+  const bytes = Array.from(new TextEncoder().encode(name));
+  return Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 0, bytes.length + 1, bytes.length].concat(bytes));
+}
 
 async function withTools(check: (fixture: {
   load: ReturnType<typeof createToolsLoader>;
@@ -23,7 +30,7 @@ async function withTools(check: (fixture: {
   const compile = spyOn(WebAssembly, "compile");
   // Test files share one process, and other files' background work can call the global fetch or
   // compile while this fixture has them replaced: only the tools bytes and the tools origin count.
-  const compilations = () => compile.mock.calls.filter(([source]) => isTools(source)).length;
+  const compilations = () => compile.mock.calls.filter(([source]) => isFixturePayload(source)).length;
   const realFetch = globalThis.fetch;
   const pending = new Set<Promise<WebAssembly.Module>>();
   const load = createToolsLoader();
@@ -78,10 +85,11 @@ function requestUrl(input: RequestInfo | URL): string {
   return String(input);
 }
 
-function isTools(source: unknown): boolean {
+/** The verified or the substituted payload: either one compiled is the tools loader's work. */
+function isFixturePayload(source: unknown): boolean {
   if (!ArrayBuffer.isView(source) && !(source instanceof ArrayBuffer)) return false;
   const bytes = ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source);
-  return bytes.length === wasm.length && bytes.every((byte, index) => byte === wasm[index]);
+  return [wasm, substituted].some(payload => bytes.length === payload.length && bytes.every((byte, index) => byte === payload[index]));
 }
 
 test("concurrent and later tools commands reuse one module before persistence finishes", () => withTools(async fixture => {
@@ -132,12 +140,30 @@ test("a new tools consumer compiles persisted verified bytes without another dow
   expect(fixture.compilations()).toBe(2);
 }));
 
-test("fetches and compiles from other work in the process are not counted as the tools loader's", () => withTools(async fixture => {
-  // Another test file's leftover readiness poll reached this fixture's fetch in CI (run 47467741668).
-  const foreign = await fetch("http://127.0.0.1:9/readyz").then(() => "answered", () => "refused");
-  expect(foreign).toBe("refused");
-  await WebAssembly.compile(Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0]));
-  await fixture.load();
-  expect(fixture.downloads()).toBe(1);
+// A loader that compiled the payload before checking its integrity would compile these substituted
+// bytes. The count must see that, or "never compiled" in the integrity test proves nothing.
+test("a compile of the substituted payload counts as the tools loader's", () => withTools(async fixture => {
+  fixture.valid(false);
+  const response = await fetch(`${origin}/bun-tools.wasm`);
+  await WebAssembly.compile(new Uint8Array(await response.arrayBuffer()));
   expect(fixture.compilations()).toBe(1);
 }));
+
+test("fetches and compiles from other work in the process are not counted as the tools loader's", async () => {
+  // Another test file's leftover readiness poll reached this fixture's fetch in CI (run 47467741668).
+  // It must reach its own server, unchanged, and not count as a tools download.
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ready from elsewhere") });
+  try {
+    await withTools(async fixture => {
+      const foreign = await fetch(`http://127.0.0.1:${server.port}/readyz`);
+      expect(await foreign.text()).toBe("ready from elsewhere");
+      expect(fixture.downloads()).toBe(0);
+      await WebAssembly.compile(Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0]));
+      await fixture.load();
+      expect(fixture.downloads()).toBe(1);
+      expect(fixture.compilations()).toBe(1);
+    });
+  } finally {
+    await server.stop(true);
+  }
+});
