@@ -399,7 +399,7 @@ test("final verification checks the selected shared program after all case clean
   });
 });
 
-const site = "https://bun.shaulavo.dev/";
+const site = "https://bun.waffleos.dev/";
 function liveArguments(root: string): string[] {
   return argumentsFor(root).filter(value => !value.startsWith("--root=") && !value.startsWith("--source-file=") && !value.startsWith("--iphone-control-url=")).concat([`--base-url=${site}`]);
 }
@@ -419,7 +419,7 @@ test("live mode refuses an observer control URL and still checks the bound comma
 test.each(["root=/prepared/site", "source-file=/prepared/source.json", "asset-source=local"])("live mode rejects the local input --%s", option => {
   expect(() => smokeOptions(liveArguments("/unused").concat([`--${option}`]))).toThrow("--base-url tests a deployed site");
 });
-test.each(["http://bun.shaulavo.dev/", "https://bun.shaulavo.dev/playground/", "https://bun.shaulavo.dev/?v=1", "https://user:pass@bun.shaulavo.dev/", "bun.shaulavo.dev"])("live mode rejects the base URL %s", url => {
+test.each(["http://bun.waffleos.dev/", "https://bun.waffleos.dev/playground/", "https://bun.waffleos.dev/?v=1", "https://user:pass@bun.waffleos.dev/", "bun.waffleos.dev"])("live mode rejects the base URL %s", url => {
   expect(() => smokeOptions(liveArguments("/unused").filter(value => !value.startsWith("--base-url=")).concat([`--base-url=${url}`]))).toThrow("--base-url");
 });
 test("local mode still requires its prepared root, recorded commit and observer", () => {

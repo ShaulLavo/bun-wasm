@@ -24,7 +24,7 @@ test("a preview frame that resolves after its phase was cancelled leaves the hos
   const transport = createPageTransport({ newPage: async () => wrapper }, host, {}, 5000, 5000, async () => {});
 
   const phase = Scope.open(5000);
-  const opening = transport.openPreview!("https://bun.shaulavo.dev/preview-frame.html?url=https%3A%2F%2Fexample.dev%2F", phase).catch(error => error);
+  const opening = transport.openPreview!("https://bun.waffleos.dev/preview-frame.html?url=https%3A%2F%2Fexample.dev%2F", phase).catch(error => error);
   await framing.promise;
   phase.close(new Error("phase cancelled"));
   expect(String(await opening)).toContain("phase cancelled");

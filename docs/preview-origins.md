@@ -128,11 +128,15 @@ site. The route needs a proxied wildcard record `*` on `waffleos.dev`. Previews 
 `shaulavo.dev` because `*.shaulavo.dev` is a DNS-only wildcard for private Mesh apps, which a Worker
 route can't take over.
 
-Previews are cross-site from `bun.shaulavo.dev`, so preview code can't set cookies on it or send it
-same-site requests. They share the `waffleos.dev` site with each other and with Waffle's site at
-`waffleos.dev`: preview code can set `Domain=waffleos.dev` cookies. Services on that domain must use
-`__Host-` cookies, which browsers lock to one exact host, and verify the exact `Origin` header on
-authenticated endpoints.
+The IDE at `bun.waffleos.dev` and its previews share one site, `waffleos.dev`, with each other and
+with Waffle's site at `waffleos.dev`. Origins still differ, so a preview can't read the IDE's
+`localStorage`, OPFS, caches or service worker. Being same-site means preview code can set
+`Domain=waffleos.dev` cookies that the browser then sends to the IDE and to every other
+`waffleos.dev` host, and its requests to those hosts count as same-site, so `SameSite=Lax` and
+`SameSite=Strict` cookies ride along. The IDE keeps no authenticated state: it has no accounts or
+sessions, and the site Worker serves static files without reading cookies. Services on that domain
+must use `__Host-` cookies, which browsers lock to one exact host, and verify the exact `Origin`
+header on authenticated endpoints.
 
 ## Dev servers and the Host header
 
