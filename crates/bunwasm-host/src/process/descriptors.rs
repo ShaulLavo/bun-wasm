@@ -361,6 +361,58 @@ struct SharedNull {
 
 struct SharedDir {
     file: Mutex<std::fs::File>,
+    /// Readdir cookies, shared by every descriptor on this open directory description.
+    cursor: Mutex<DirCursor>,
+}
+
+/// The readdir cookies of one open directory, issued as Waffle's browser `fd_readdir` issues
+/// them. Past `.` (1) and `..` (2), a cookie names the entry it follows, and a read continues
+/// after that name in name order, so unlinking or adding any entry between reads, the cookie's
+/// own included, neither skips nor repeats an entry that stays in the directory. Cookies stay
+/// valid while the description is open.
+#[derive(Default)]
+struct DirCursor {
+    names: HashMap<u64, Vec<u8>>,
+    cookies: HashMap<Vec<u8>, u64>,
+}
+
+impl DirCursor {
+    /// The first cookie past `.` and `..`.
+    const FIRST: u64 = 3;
+
+    fn cookie_for(&mut self, name: &[u8]) -> u64 {
+        if let Some(cookie) = self.cookies.get(name) {
+            return *cookie;
+        }
+        let cookie = Self::FIRST + self.names.len() as u64;
+        self.names.insert(cookie, name.to_vec());
+        self.cookies.insert(name.to_vec(), cookie);
+        cookie
+    }
+}
+
+/// The part of a readdir buffer still to fill. An entry that does not fit is cut short, and
+/// the guest asks for it again with the cookie of the last whole entry.
+struct DirentWriter<'a> {
+    buf: &'a mut [u8],
+    offset: usize,
+}
+
+impl DirentWriter<'_> {
+    /// `false` once the buffer is full.
+    fn write(&mut self, d_next: u64, ino: u64, d_type: u8, name: &[u8]) -> bool {
+        let mut header = [0u8; 24];
+        header[0..8].copy_from_slice(&d_next.to_le_bytes());
+        header[8..16].copy_from_slice(&ino.to_le_bytes());
+        header[16..20].copy_from_slice(&(name.len() as u32).to_le_bytes());
+        header[20] = d_type;
+        for bytes in [&header[..], name] {
+            let len = bytes.len().min(self.buf.len() - self.offset);
+            self.buf[self.offset..self.offset + len].copy_from_slice(&bytes[..len]);
+            self.offset += len;
+        }
+        self.offset < self.buf.len()
+    }
 }
 
 enum Stream {
@@ -478,6 +530,7 @@ impl Endpoint {
         Arc::new(Self {
             stream: Stream::Dir(Arc::new(SharedDir {
                 file: Mutex::new(file),
+                cursor: Mutex::default(),
             })),
             pipe: None,
             rights: Mutex::new(FileRights {
@@ -860,26 +913,33 @@ impl Endpoint {
         if self.rights.lock().unwrap().base & RIGHT_READDIR == 0 {
             return Err(NOTCAPABLE);
         }
-        let entries = read_dir_entries(&open.file.lock().unwrap())?;
-        let mut offset = 0usize;
-        let start = usize::try_from(cookie).unwrap_or(usize::MAX);
-        for (idx, (ino, d_type, name)) in entries.into_iter().enumerate().skip(start) {
-            let mut header = [0u8; 24];
-            header[0..8].copy_from_slice(&((idx as u64) + 1).to_le_bytes());
-            header[8..16].copy_from_slice(&ino.to_le_bytes());
-            header[16..20].copy_from_slice(&(name.len() as u32).to_le_bytes());
-            header[20] = d_type;
-            let header_len = header.len().min(buf.len().saturating_sub(offset));
-            buf[offset..offset + header_len].copy_from_slice(&header[..header_len]);
-            offset += header_len;
-            let name_len = name.len().min(buf.len().saturating_sub(offset));
-            buf[offset..offset + name_len].copy_from_slice(&name[..name_len]);
-            offset += name_len;
-            if offset == buf.len() {
+        let mut entries = read_dir_entries(&open.file.lock().unwrap())?;
+        entries.sort_unstable_by(|a, b| a.2.cmp(&b.2));
+        let mut cursor = open.cursor.lock().unwrap();
+        let after = if cookie < DirCursor::FIRST {
+            None
+        } else {
+            Some(cursor.names.get(&cookie).ok_or(INVAL)?.clone())
+        };
+        let mut writer = DirentWriter { buf, offset: 0 };
+        for (d_next, dot) in [(1, &b"."[..]), (2, &b".."[..])] {
+            let Some((ino, d_type, _)) = entries.iter().find(|entry| entry.2 == dot) else {
+                continue;
+            };
+            if cookie < d_next && !writer.write(d_next, *ino, *d_type, dot) {
+                return Ok(writer.offset);
+            }
+        }
+        let start = after.map_or(0, |after| entries.partition_point(|entry| entry.2 <= after));
+        for (ino, d_type, name) in &entries[start..] {
+            if name == b"." || name == b".." {
+                continue;
+            }
+            if !writer.write(cursor.cookie_for(name), *ino, *d_type, name) {
                 break;
             }
         }
-        Ok(offset)
+        Ok(writer.offset)
     }
 
     pub fn file_inode(&self) -> Option<u64> {
@@ -1301,6 +1361,58 @@ pub fn get(fds: &Descriptors, fd: i32) -> Result<&Arc<Endpoint>, i32> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The whole entries of one readdir page, and the cookie after the last of them.
+    fn readdir_page(dir: &Endpoint, cookie: u64, len: usize) -> (Vec<String>, u64) {
+        let mut buf = vec![0u8; len];
+        let used = dir.readdir(&mut buf, cookie).unwrap();
+        let (mut names, mut next, mut at) = (Vec::new(), cookie, 0);
+        while at + 24 <= used {
+            let d_next = u64::from_le_bytes(buf[at..at + 8].try_into().unwrap());
+            let end =
+                at + 24 + u32::from_le_bytes(buf[at + 16..at + 20].try_into().unwrap()) as usize;
+            if end > used {
+                break;
+            }
+            names.push(String::from_utf8(buf[at + 24..end].to_vec()).unwrap());
+            (next, at) = (d_next, end);
+        }
+        (names, next)
+    }
+
+    /// A cookie names the entry it follows, so resuming after an entry that is gone, or after
+    /// an earlier one went, continues at the next surviving name. Positional cookies skipped
+    /// `b-long-name` here.
+    #[test]
+    fn readdir_resumes_after_a_cookie_whose_entry_was_unlinked() {
+        for unlinked in [&["a"][..], &["a", "c"][..]] {
+            let root = std::env::temp_dir().join(format!(
+                "bun-wasm-promoted-readdir-{}-{}",
+                std::process::id(),
+                unlinked.len()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            for name in ["a", "b-long-name", "c", "d"] {
+                std::fs::write(root.join(name), b"").unwrap();
+            }
+            let dir = Endpoint::dir(std::fs::File::open(&root).unwrap(), RIGHT_READDIR, 0);
+            // `.` (25 bytes), `..` (26), `a` (25), then only the header of `b-long-name`.
+            let (first, cookie) = readdir_page(&dir, 0, 25 + 26 + 25 + 24 + 2);
+            assert_eq!(first, [".", "..", "a"]);
+            for name in unlinked {
+                std::fs::remove_file(root.join(name)).unwrap();
+            }
+            let (rest, _) = readdir_page(&dir, cookie, 4096);
+            let expected: Vec<&str> = ["b-long-name", "c", "d"]
+                .into_iter()
+                .filter(|name| !unlinked.contains(name))
+                .collect();
+            assert_eq!(rest, expected, "after unlinking {unlinked:?}");
+            assert_eq!(dir.readdir(&mut [0u8; 64], 99), Err(INVAL));
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
 
     #[test]
     fn concurrent_shared_readers_never_report_eof_while_writer_is_open() {
