@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { webBrowserShards } from "./ci-web-browser-shards.ts";
+import { checkCommand, selectCheckBatch } from "./test-checks.ts";
 
-type Task = { label: string; command: readonly string[]; env?: NodeJS.ProcessEnv };
+export type Task = { label: string; command: readonly string[]; env?: NodeJS.ProcessEnv };
 type TaskResult = { label: string; status: number; output: Buffer };
 
 const root = resolve(import.meta.dir, "..");
@@ -32,12 +33,13 @@ async function runSequence(tasks: readonly Task[]): Promise<TaskResult[]> {
   return results;
 }
 
-function batchTask(name: string, timeoutSeconds: number, temp: string): Task {
-  return {
-    label: `web-browser (${name})`,
-    command: ["bun", join(root, "scripts/run-with-timeout.mts"), String(timeoutSeconds), "bun", join(root, "scripts/test-checks.ts"), "web-browser", "--batch", name],
+/** One supervised run per file, so a slow file never spends the rest of its batch's time. */
+export function batchTasks(name: string, timeoutSeconds: number, temp: string, paths = selectCheckBatch("web-browser", name)): Task[] {
+  return paths.map(path => ({
+    label: `web-browser (${name}: ${path})`,
+    command: ["bun", join(root, "scripts/run-with-timeout.mts"), String(timeoutSeconds)].concat(checkCommand("web-browser", [path])),
     env: { EDITOR_SCRATCH_ROOT: temp },
-  };
+  }));
 }
 
 function processTasks(bundles: string, temp: string): Task[] {
@@ -67,7 +69,7 @@ async function main(): Promise<void> {
   if (!temp || !bundles) throw new Error("Missing RUNNER_TEMP/TMPDIR or BUN_WASM_PROCESS_BUNDLES");
   const shards = webBrowserShards();
   const streams: Task[][] = shards.map(shard =>
-    [shard.batch, shard.pairedBatch].filter(Boolean).map(name => batchTask(name, shard.timeoutSeconds, temp)),
+    [shard.batch, shard.pairedBatch].filter(Boolean).flatMap(name => batchTasks(name, shard.timeoutSeconds, temp)),
   );
   const smoke: Task[] = [
     { label: "web-host (--smoke)", command: ["bash", join(root, "scripts/test-web-host.sh"), "--smoke"], env: { EDITOR_SCRATCH_ROOT: temp } },
