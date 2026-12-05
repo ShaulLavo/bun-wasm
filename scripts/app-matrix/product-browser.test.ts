@@ -1,6 +1,6 @@
 import { createContext, runInContext, type Context } from "node:vm";
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { completeObservations, observeProductTraffic, productObservations, waitForPreviewReady, type ProductPage } from "./product-browser";
+import { completeObservations, observeProductTraffic, PreviewDeadlineError, productObservations, waitForPreviewReady, type ProductPage, type ReadinessClock } from "./product-browser";
 import type { ProductCheck } from "./product-types";
 import { fullstackApps } from "./product-fullstack";
 import { serverCommand } from "./browser.mjs";
@@ -712,6 +712,43 @@ test("preserves a non-deadline readiness navigation error", async () => {
   const transportError = new Error("net::ERR_FAILED");
   const probe = { ...readinessProbe([]), goto: async () => { throw transportError; } };
   await expect(waitForPreviewReady(probe, "http://local/", Date.now() + 1_000, 1_000)).rejects.toBe(transportError);
+});
+
+/** A readiness clock whose timers fire on the next turn, moving time straight to their due moment. */
+function steppingClock(): ReadinessClock {
+  let now = 0;
+  let handles = 0;
+  const live = new Set<number>();
+  return {
+    now: () => now,
+    setTimeout(callback, delay) {
+      const handle = ++handles;
+      const at = now + delay;
+      live.add(handle);
+      setImmediate(() => {
+        if (!live.delete(handle)) return;
+        now = Math.max(now, at);
+        callback();
+      });
+      return handle;
+    },
+    clearTimeout(handle) { live.delete(handle as number); },
+  };
+}
+
+test("the last attempt before the deadline still navigates, with only the time left", async () => {
+  const timeouts: number[] = [];
+  const probe = {
+    ...readinessProbe([]),
+    goto: async (_url: string, options: { timeout: number; waitUntil: "commit" }) => {
+      timeouts.push(options.timeout);
+      return readinessResponse({ status: 503, body: "starting" });
+    },
+  };
+  // 100 ms of retry pause leaves 5 ms of a 105 ms deadline: one more navigation, with a 5 ms timeout.
+  const error = await waitForPreviewReady(probe, "http://local/", 105, 1_000, steppingClock()).catch((error: unknown) => error);
+  expect(error).toBeInstanceOf(PreviewDeadlineError);
+  expect(timeouts).toEqual([105, 5]);
 });
 
 test("readiness never starts a navigation after the shared deadline", async () => {
