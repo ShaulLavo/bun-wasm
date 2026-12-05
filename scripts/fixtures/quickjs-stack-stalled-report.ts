@@ -36,8 +36,8 @@ try {
   const failure = new errors.TimeoutError("fixture navigation timeout");
   page.goto = async () => { throw failure; };
   const open = () => process.env.NAVIGATION_CONSUMER === "browser"
-    ? openPlaygroundPage(page, `${server.url}?engine=browser&prompt=off`)
-    : openQuickjsStackPage(page, String(server.url));
+    ? openPlaygroundPage(page, `${server.url}?engine=browser&prompt=off`, { reportDirectory: directory })
+    : openQuickjsStackPage(page, String(server.url), { reportDirectory: directory });
   await assert.rejects(open, error => error === failure);
   assert.equal(writes, 1);
   assert.deepEqual(counts(), before);

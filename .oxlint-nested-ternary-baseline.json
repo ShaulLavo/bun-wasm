@@ -388,9 +388,6 @@
     "scripts/mode-memory-allowlist.test.ts": [
       "a7e4429d28d780b5"
     ],
-    "scripts/navigation-server-browser.test.ts": [
-      "dafeabbf27da60b7"
-    ],
     "scripts/net-listener.test.ts": [
       "17b8fafdb8e7a28b"
     ],
