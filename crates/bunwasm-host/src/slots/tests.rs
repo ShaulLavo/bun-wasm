@@ -1828,96 +1828,25 @@ fn readdir_scratch(label: &str, names: &[String]) -> (std::path::PathBuf, Scratc
     (root.clone(), Scratch(root))
 }
 
-/// Reads pages of `len` bytes from `cookie` to the end of the listing. A listing of `limit`
-/// entries takes fewer pages than that, so a page cookie that stops advancing fails the test
-/// instead of looping.
-fn readdir_rest(f: &mut Fixture, cookie: u64, len: i32, limit: usize) -> Vec<String> {
-    let (mut seen, mut cookie) = (Vec::new(), cookie);
-    for _ in 0..limit {
-        let (page, next, end) = readdir_page(f, cookie, len);
-        seen.extend(page);
-        if end {
-            return seen;
+struct Preview1(Fixture);
+
+impl crate::readdir_conformance::ReaddirSubject for Preview1 {
+    fn readdir(&mut self, cookie: u64, len: usize) -> Result<Vec<u8>, i32> {
+        let args = (3, 8192, len as i32, cookie as i64, 128);
+        let result = self.0.call("wasi_snapshot_preview1", "fd_readdir", args);
+        if result != 0 {
+            return Err(result);
         }
-        assert_ne!(next, cookie, "a full page left the cookie at {cookie}");
-        cookie = next;
-    }
-    panic!("no end of the listing after {limit} pages: {seen:?}");
-}
-
-/// Entries unlinked between pages, whether already returned or not, neither shift nor repeat
-/// the rest, and one unlinked before it was returned is not returned later. Wasmtime 39 listed
-/// the directory again for every page and skipped entries by count.
-#[test]
-fn fd_readdir_pages_one_listing_while_entries_are_unlinked() {
-    let names: Vec<String> = (0..100).map(|index| format!("entry-{index:03}")).collect();
-    let (root, _scratch) = readdir_scratch("pages", &names);
-    let mut f = Fixture::at(&root);
-    // Room for five 32-byte entries, so the listing takes several pages.
-    let (mut seen, cookie, done) = readdir_page(&mut f, 0, 160);
-    assert!(!done);
-    let returned = names
-        .iter()
-        .find(|name| seen.contains(name))
-        .unwrap()
-        .clone();
-    let pending = names
-        .iter()
-        .find(|name| !seen.contains(name))
-        .unwrap()
-        .clone();
-    std::fs::remove_file(root.join(&returned)).unwrap();
-    std::fs::remove_file(root.join(&pending)).unwrap();
-    seen.extend(readdir_rest(&mut f, cookie, 160, names.len()));
-    assert!(
-        !seen.contains(&pending),
-        "{pending} returned after its unlink: {seen:?}"
-    );
-    for name in names.iter().filter(|name| **name != pending) {
-        let count = seen.iter().filter(|seen| *seen == name).count();
-        assert_eq!(
-            count, 1,
-            "{name} after unlinking {returned} and {pending}: {seen:?}"
-        );
+        let used = self.0.word(128) as usize;
+        Ok(self.0.bytes(8192, used))
     }
 }
 
-/// A cookie names the entry it follows, so resuming after an entry that is gone, or after
-/// an earlier one went, continues at the next surviving name. Wasmtime 39 skipped the cookie's
-/// count of entries in a new listing, which here lost `b-long-name`.
+/// The cases promoted process descriptors also pass. Wasmtime 39 listed the directory again for
+/// every page and skipped entries by count, and issued a cookie for a page it wrote nothing to.
 #[test]
-fn fd_readdir_resumes_after_a_cookie_whose_entry_was_unlinked() {
-    let names = ["a", "b-long-name", "c", "d"].map(String::from);
-    for unlinked in [&["a"][..], &["a", "c"][..]] {
-        let (root, _scratch) = readdir_scratch("cookie", &names);
-        let mut f = Fixture::at(&root);
-        // `.` (25 bytes), `..` (26), `a` (25), then only the header of `b-long-name`.
-        let (first, cookie, done) = readdir_page(&mut f, 0, 25 + 26 + 25 + 24 + 2);
-        assert!(!done);
-        assert_eq!(first, [".", "..", "a"]);
-        for name in unlinked {
-            std::fs::remove_file(root.join(name)).unwrap();
-        }
-        let rest = readdir_rest(&mut f, cookie, 4096, names.len());
-        let expected: Vec<&str> = ["b-long-name", "c", "d"]
-            .into_iter()
-            .filter(|name| !unlinked.contains(name))
-            .collect();
-        assert_eq!(rest, expected, "after unlinking {unlinked:?}");
-    }
-}
-
-/// A cookie this descriptor never issued is refused rather than read as a position.
-#[test]
-fn fd_readdir_refuses_a_cookie_it_never_issued() {
-    let (root, _scratch) = readdir_scratch("unknown", &["a".to_string()]);
-    let mut f = Fixture::at(&root);
-    let result = f.call(
-        "wasi_snapshot_preview1",
-        "fd_readdir",
-        (3, 8192, 4096, 99i64, 128),
-    );
-    assert_eq!(result, 28, "EINVAL");
+fn fd_readdir_conformance() {
+    crate::readdir_conformance::run("preview1", |root| Preview1(Fixture::at(root)));
 }
 
 /// Unlinks `path` when wasmtime-wasi traces the stat of the listed entry named `victim`, which

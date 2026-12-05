@@ -257,10 +257,10 @@ struct DirCursor {
     names: HashMap<u64, String>,
     /// The cookie issued for each entry name.
     cookies: HashMap<String, u64>,
-    /// The name-sorted listing a traversal pages through. It holds names and types only, so
-    /// each entry is statted when it is returned. Read again at cookie 0 or when absent, and
-    /// dropped once a call reaches its end.
-    listing: Option<Vec<(types::Filetype, String)>>,
+    /// The name-sorted listing a traversal pages through. It holds names only, so each entry
+    /// is statted for its type and inode when it is returned. Dropped by any call at cookie 0,
+    /// read again when absent, and dropped once a call reaches its end.
+    listing: Option<Vec<String>>,
 }
 
 impl DirCursor {
@@ -707,7 +707,8 @@ impl WasiP1Ctx {
     }
 
     /// bun-wasm: fills `page` with the entries after `cookie`. Each entry is statted as it is
-    /// written, so one unlinked since the listing was read is left out.
+    /// written, for both its type and its inode, so one unlinked since the listing was read is
+    /// left out and one replaced since then is described as it is now.
     async fn write_dir_page(
         &mut self,
         memory: &mut GuestMemory<'_>,
@@ -716,36 +717,35 @@ impl WasiP1Ctx {
         page: &mut DirPage,
         cookie: types::Dircookie,
     ) -> Result<(), types::Error> {
-        if cookie < 2 {
-            let hash = self.filesystem().metadata_hash(dir.borrowed()).await?;
-            // NOTE: incorrect for `..`, but legacy implementation returns `fd` inode here
-            let dots = [(1, "."), (2, "..")];
-            for (d_next, name) in &dots[cookie as usize..] {
-                let entry = dirent(*d_next, hash.lower, types::Filetype::Directory, name)?;
-                if !page.write(memory, &entry, name.as_bytes())? {
-                    return Ok(());
-                }
-            }
+        // A rewind starts a new traversal even when `.` and `..` fill its page.
+        if cookie == 0 {
+            cursor.listing = None;
         }
+        // The cookie is checked before the directory is read, and a call that can write nothing
+        // returns before issuing one.
         let after = if cookie < DirCursor::FIRST {
             None
         } else {
             let name = cursor.names.get(&cookie).ok_or(types::Errno::Inval)?;
             Some(name.clone())
         };
+        if page.cap == 0
+            || !self
+                .write_dots(memory, dir.borrowed(), page, cookie)
+                .await?
+        {
+            return Ok(());
+        }
         let listing = match cursor.listing.take() {
-            Some(listing) if cookie != 0 => listing,
-            _ => self.read_dir_listing(dir.borrowed()).await?,
+            Some(listing) => listing,
+            None => self.read_dir_listing(dir.borrowed()).await?,
         };
-        let start = after.map_or(0, |after| {
-            listing.partition_point(|(_, name)| *name <= after)
-        });
-        for index in start..listing.len() {
-            let (d_type, name) = &listing[index];
-            let Some(hash) = self.listed_entry_hash(dir.borrowed(), name).await? else {
+        let start = after.map_or(0, |after| listing.partition_point(|name| *name <= after));
+        for name in &listing[start..] {
+            let Some((d_type, hash)) = self.listed_entry_stat(dir.borrowed(), name).await? else {
                 continue;
             };
-            let entry = dirent(cursor.cookie_for(name), hash.lower, *d_type, name)?;
+            let entry = dirent(cursor.cookie_for(name), hash.lower, d_type, name)?;
             if !page.write(memory, &entry, name.as_bytes())? {
                 cursor.listing = Some(listing);
                 return Ok(());
@@ -754,64 +754,79 @@ impl WasiP1Ctx {
         Ok(())
     }
 
-    /// bun-wasm: `fd`'s entries other than `.` and `..`, sorted by name.
+    /// bun-wasm: writes the `.` and `..` entries after `cookie`; `false` once the page is full.
+    async fn write_dots(
+        &mut self,
+        memory: &mut GuestMemory<'_>,
+        dir: Resource<filesystem::Descriptor>,
+        page: &mut DirPage,
+        cookie: types::Dircookie,
+    ) -> Result<bool, types::Error> {
+        if cookie >= 2 {
+            return Ok(true);
+        }
+        let hash = self.filesystem().metadata_hash(dir).await?;
+        // NOTE: incorrect for `..`, but legacy implementation returns `fd` inode here
+        let dots = [(1, "."), (2, "..")];
+        for (d_next, name) in &dots[cookie as usize..] {
+            let entry = dirent(*d_next, hash.lower, types::Filetype::Directory, name)?;
+            if !page.write(memory, &entry, name.as_bytes())? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// bun-wasm: `fd`'s entry names other than `.` and `..`, sorted.
     async fn read_dir_listing(
         &mut self,
         fd: Resource<filesystem::Descriptor>,
-    ) -> Result<Vec<(types::Filetype, String)>, types::Error> {
+    ) -> Result<Vec<String>, types::Error> {
         let d = self.table.get(&fd)?.dir()?;
         if !d.perms.contains(crate::DirPerms::READ) {
             return Err(crate::filesystem::ErrorCode::NotPermitted.into());
         }
         let mut listing = d.run_blocking(read_host_listing).await?;
-        listing.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        listing.sort_unstable();
         Ok(listing)
     }
 
-    /// bun-wasm: `None` for an entry unlinked after the listing, which is left out, as POSIX
+    /// bun-wasm: the type and inode hash of a listed entry from one stat that does not follow
+    /// symlinks. `None` for an entry unlinked after the listing, which is left out, as POSIX
     /// readdir allows, instead of failing the whole call with ENOENT.
-    async fn listed_entry_hash(
+    async fn listed_entry_stat(
         &mut self,
         fd: Resource<filesystem::Descriptor>,
         name: &str,
-    ) -> Result<Option<filesystem::MetadataHashValue>, types::Error> {
+    ) -> Result<Option<(types::Filetype, crate::filesystem::MetadataHashValue)>, types::Error> {
         tracing::trace!(name, "stat listed directory entry");
-        let path_flags = filesystem::PathFlags::empty();
-        match self
-            .filesystem()
-            .metadata_hash_at(fd, path_flags, name.into())
-            .await
-        {
-            Ok(hash) => Ok(Some(hash)),
-            Err(err) if matches!(err.downcast_ref(), Some(filesystem::ErrorCode::NoEntry)) => {
-                Ok(None)
-            }
-            Err(err) => Err(err.into()),
-        }
+        let d = self.table.get(&fd)?.dir()?;
+        let path = name.to_string();
+        let meta = match d.run_blocking(move |d| d.symlink_metadata(path)).await {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(crate::filesystem::ErrorCode::from(err).into()),
+        };
+        let type_ = crate::filesystem::DescriptorType::from(meta.file_type());
+        let type_ = filesystem::DescriptorType::from(type_).try_into();
+        let type_ = type_.map_err(types::Error::trap)?;
+        Ok(Some((
+            type_,
+            crate::filesystem::MetadataHashValue::from(&meta),
+        )))
     }
 }
 
-/// bun-wasm: the names and types in `dir`. An entry unlinked before cap-std's fallback stat for
-/// its type is left out.
-fn read_host_listing(
-    dir: &cap_std::fs::Dir,
-) -> Result<Vec<(types::Filetype, String)>, types::Error> {
+/// bun-wasm: the entry names in `dir`. Types come from the stat of each entry as it is written.
+fn read_host_listing(dir: &cap_std::fs::Dir) -> Result<Vec<String>, types::Error> {
     let mut listing = Vec::new();
     for entry in dir.entries().map_err(crate::filesystem::ErrorCode::from)? {
         let entry = entry.map_err(crate::filesystem::ErrorCode::from)?;
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(crate::filesystem::ErrorCode::from(err).into()),
-        };
-        let type_ =
-            filesystem::DescriptorType::from(crate::filesystem::DescriptorType::from(file_type));
-        let type_ = type_.try_into().map_err(types::Error::trap)?;
         let name = entry
             .file_name()
             .into_string()
             .map_err(|_| types::Errno::Ilseq)?;
-        listing.push((type_, name));
+        listing.push(name);
     }
     Ok(listing)
 }
