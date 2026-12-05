@@ -580,6 +580,8 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+mod readdir_conformance;
+#[cfg(test)]
 mod startup_tests;
 
 #[cfg(test)]
