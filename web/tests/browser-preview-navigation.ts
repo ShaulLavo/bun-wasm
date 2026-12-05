@@ -40,6 +40,8 @@ try {
   for (const type of [chromium, webkit]) {
     context = await type.launchPersistentContext(join(scratch, type.name()));
     const page = await context.newPage();
+    // Page timers follow real time until a check fast-forwards them; native watchdogs do not move.
+    await page.clock.install();
     page.on("console", message => { if (message.type() === "error") console.error(type.name(), message.text()); });
     page.on("pageerror", error => console.error(type.name(), error.message));
     await navigateTestPage(page, server.url.href + "nested/app/");
@@ -91,6 +93,10 @@ try {
       close: (path: string) => page.locator(`#${path.slice(1)}`).evaluate(element => element.remove()),
     };
     const failure = "The preview request failed. Try again";
+    const offersReload = async (id: string) => {
+      await page.frameLocator(`#${id}`).getByText("Taking longer than expected?").waitFor({ timeout: 10000 });
+      assert.equal(await page.frameLocator(`#${id}`).locator('[role="status"]').innerText(), "Waiting for the development server…");
+    };
 
     // The final hop to the guest document fails before any byte, at once or after a second. WebKit
     // keeps the loading document, which shows the failure; only its link asks the guest again.
@@ -141,13 +147,15 @@ try {
     // A response whose first byte comes late, and an attachment the browser downloads, each reached
     // the page: neither is requested again, however long the loading document stays. Meanwhile a
     // response fails right after its first chunk; whatever the worker saw, a WebKit loading document
-    // still here after the stall bound offers to try again, while the download's does not.
+    // still here after the stall bound keeps waiting and offers a reload.
     const delivered = [{ path: "/slow-byte", disposition: "" }, { path: "/attachment", disposition: "attachment" }];
     for (const { path } of delivered.concat({ path: "/partial-hop", disposition: "" })) await fixture.open(path);
     const partial = await fixture.url("/partial-hop");
     for (const { path, disposition } of delivered) await page.evaluate(({ path, disposition }) => Reflect.get(globalThis, "navigationFixture").head(path, disposition), { path, disposition });
+    // The worker reports the partial response committed, though WebKit never shows it.
+    const partialFrame = await (await page.locator("#partial-hop").elementHandle())?.contentFrame();
+    const partialCommitted = type === webkit ? page.waitForResponse(async response => response.frame() === partialFrame && response.url().endsWith("/status") && (await response.text().catch(() => "")).includes('"committed"'), { timeout: 30000 }) : undefined;
     await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").partial("/partial-hop"));
-    const injected = Date.now();
     // Longer than any stall a loading document could mistake for a lost response.
     await page.waitForTimeout(12000);
     // WebKit keeps the loading document until the first byte and drops its status requests meanwhile;
@@ -160,9 +168,11 @@ try {
     await page.frameLocator("#slow-byte").locator("h1").waitFor({ timeout: 30000 });
     assert.equal(await page.frameLocator("#slow-byte").locator("h1").innerText(), "Late guest");
     if (type === webkit) {
-      await page.frameLocator("#partial-hop").getByText(failure).waitFor({ timeout: 60000 });
-      // Past the 30-second stall bound, the download's loading document still waits quietly.
-      assert.equal(await page.frameLocator("#attachment").locator('[role="status"]').innerText(), "Waiting for the development server…");
+      assert(partialFrame);
+      await partialCommitted;
+      // Past the 30-second stall bound, both loading documents keep waiting and offer a reload.
+      await page.clock.fastForward(30000);
+      await Promise.all(["partial-hop", "attachment"].map(offersReload));
     } else {
       await (await (await page.locator("#partial-hop").elementHandle())?.contentFrame())?.waitForURL(partial, { waitUntil: "commit", timeout: 30000 });
     }
@@ -170,7 +180,7 @@ try {
       assert.equal(await fixture.count(path), 1, `${path} was requested again`);
       await fixture.close(path);
     }
-    console.log(JSON.stringify({ browser: type.name(), slowFirstByte: "one request", attachment: "one request", partialHop: type === webkit ? `offered to try again after ${Date.now() - injected} ms` : "committed" }));
+    console.log(JSON.stringify({ browser: type.name(), slowFirstByte: "one request", attachment: "one request", partialHop: type === webkit ? "offered a reload after the stall bound" : "committed" }));
     const abandoned = await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").url("/abandoned"));
     await page.evaluate(preview => { const iframe = document.createElement("iframe"); iframe.src = preview; document.body.append(iframe); }, abandoned);
     await page.frameLocator("iframe").locator('[role="status"]').waitFor();

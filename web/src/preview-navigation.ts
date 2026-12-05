@@ -6,23 +6,21 @@ interface NavigationOptions {
   transientRetryMs?: number;
   /** Backoff steps (ms) between transient retries. */
   retryDelaysMs?: readonly number[];
-  /** How long a loading document may outlive its navigation before it offers to try again. */
+  /** How long a loading document may outlive its navigation before it offers to reload. */
   stallMs?: number;
 }
 
 /**
  * `delivered`: the saved response went to the loading document's navigation. `committed`: a byte of
- * its body left the worker, as a download when `download` is set. `redirected`: it was a redirect,
- * whose follow-up is a new navigation. `lost`: its body failed or was cancelled before any byte
- * left the worker.
+ * its body left the worker. `redirected`: it was a redirect, whose follow-up is a new navigation.
+ * `lost`: its body failed or was cancelled before any byte left the worker.
  */
-type Reply = { kind: "waiting" } | { kind: "pending" } | { kind: "ready"; response: Response } | { kind: "failed"; error: unknown } | { kind: "delivered"; download: boolean } | { kind: "committed"; download: boolean } | { kind: "redirected" } | { kind: "lost" };
-/** `seen`: the loading document has read a final state, so nothing needs the entry any more. */
-interface Navigation { url: string; loadingURL: string; clientId: string; document: number; request: Request; requester: string; reply: Reply; seen: boolean; controller: AbortController; abortWait?: () => void }
-type LoadingState = "waiting" | "ready" | "delivered" | "committed" | "downloaded" | "lost";
+type Reply = { kind: "waiting" } | { kind: "pending" } | { kind: "ready"; response: Response } | { kind: "failed"; error: unknown } | { kind: "delivered" } | { kind: "committed" } | { kind: "redirected" } | { kind: "lost" };
+interface Navigation { url: string; loadingURL: string; clientId: string; document: number; request: Request; requester: string; reply: Reply; controller: AbortController; abortWait?: () => void }
+type LoadingState = "waiting" | "ready" | "delivered" | "committed" | "lost";
 
-/** Navigations with a loading document, counting every state. Beyond it, the oldest one whose
- * loading document has read its final state is dropped, or the new navigation is answered plainly. */
+/** Navigations with a loading document, counting every state. Beyond it, the oldest settled one is
+ * dropped, or the new navigation is answered plainly. */
 const maxNavigations = 64;
 const redirects = new Set([301, 302, 303, 307, 308]);
 
@@ -148,9 +146,7 @@ export function previewNavigations(options: NavigationOptions) {
     if (request.referrer !== navigation.loadingURL || clientId !== navigation.clientId) return new Response(null, { status: 403, headers });
     if (url.href === `${navigation.loadingURL}/status` && request.method === "GET") {
       start(id, navigation);
-      const state = loadingState(navigation.reply);
-      if (state === "committed" || state === "downloaded" || state === "lost") navigation.seen = true;
-      return Response.json({ state }, { headers });
+      return Response.json({ state: loadingState(navigation.reply) }, { headers });
     }
     if (url.href.startsWith(`${navigation.loadingURL}/cancel/`) && request.method === "POST") {
       if (url.href === `${navigation.loadingURL}/cancel/${navigation.document}`) cancel(id, navigation);
@@ -159,12 +155,14 @@ export function previewNavigations(options: NavigationOptions) {
     return new Response(null, { status: 404, headers });
   }
 
-  /** Makes room by dropping the oldest navigation whose loading document already read its final
-   * state. False when every entry is still needed. */
+  /** Makes room by dropping the oldest settled navigation. Its loading document, if it is still
+   * there, then finds its request gone, which after navigating only offers a reload. False when
+   * every entry is still waiting or delivering. */
   function room(): boolean {
     if (pending.size < maxNavigations) return true;
     for (const [id, navigation] of pending) {
-      if (!navigation.seen) continue;
+      const state = loadingState(navigation.reply);
+      if (state !== "committed" && state !== "lost") continue;
       pending.delete(id);
       return true;
     }
@@ -175,7 +173,7 @@ export function previewNavigations(options: NavigationOptions) {
     // Without room, the navigation goes to the guest directly, as before loading documents.
     if (!room()) return;
     const id = crypto.randomUUID();
-    const navigation: Navigation = { url, loadingURL: new URL(id, loading).href, clientId: "", document: 0, request, requester: clientId, reply: { kind: "waiting" }, seen: false, controller: new AbortController() };
+    const navigation: Navigation = { url, loadingURL: new URL(id, loading).href, clientId: "", document: 0, request, requester: clientId, reply: { kind: "waiting" }, controller: new AbortController() };
     pending.set(id, navigation);
     return redirect(navigation.loadingURL);
   }
@@ -184,7 +182,7 @@ export function previewNavigations(options: NavigationOptions) {
    * loading document then shows the failure; it never requests the guest again on its own. */
   function settle(id: string, navigation: Navigation, reached: boolean): void {
     if (pending.get(id) !== navigation || navigation.reply.kind !== "delivered") return;
-    navigation.reply = reached ? { kind: "committed", download: navigation.reply.download } : { kind: "lost" };
+    navigation.reply = reached ? { kind: "committed" } : { kind: "lost" };
   }
 
   async function deliver(id: string, navigation: Navigation): Promise<Response> {
@@ -204,9 +202,7 @@ export function previewNavigations(options: NavigationOptions) {
       navigation.reply = { kind: "redirected" };
       return reply.response;
     }
-    // A download leaves the loading document in place, so it must not read as a stalled navigation.
-    const download = /^\s*attachment/i.test(reply.response.headers.get("content-disposition") ?? "");
-    navigation.reply = { kind: "delivered", download };
+    navigation.reply = { kind: "delivered" };
     return watchFirstByte(reply.response, reached => settle(id, navigation, reached));
   }
 
@@ -232,7 +228,6 @@ function loadingState(reply: Reply): LoadingState {
   if (reply.kind === "waiting" || reply.kind === "pending") return "waiting";
   if (reply.kind === "failed") return "ready";
   if (reply.kind === "redirected") return "committed";
-  if (reply.kind === "committed" && reply.download) return "downloaded";
   return reply.kind;
 }
 
@@ -278,6 +273,7 @@ function waitForPreview(input: { url: string; status: string; cancel: string; st
   let navigating = false;
   let stopped = false;
   let settled = false;
+  let offered = false;
   let unanswered = 0;
   let controller = new AbortController();
   // The fragment can change while this document waits, so read it when it is needed.
@@ -286,18 +282,28 @@ function waitForPreview(input: { url: string; status: string; cancel: string; st
     url.hash = location.hash;
     return url.href;
   }
-  // Reloading this document cannot help once its request is gone. The link sends no referrer, so
-  // the worker starts a new preview request for it.
+  // Links send no referrer, so the worker starts a new preview request for them.
+  function link(text: string): HTMLAnchorElement {
+    const anchor = document.createElement("a");
+    anchor.href = target();
+    anchor.rel = "noreferrer";
+    anchor.textContent = text;
+    return anchor;
+  }
+  // The worker saw the request fail. Reloading this document cannot help once its request is gone.
   function failed(): void {
     if (stopped || settled) return;
     settled = true;
-    const message = document.querySelector('[role="status"]');
-    if (!message) return;
-    const link = document.createElement("a");
-    link.href = target();
-    link.rel = "noreferrer";
-    link.textContent = "Try again";
-    message.replaceChildren("The preview request failed. ", link);
+    document.querySelector('[role="status"]')?.replaceChildren("The preview request failed. ", link("Try again"));
+  }
+  // Nothing proves the navigation failed: it may be slow, or a download. Keep waiting, and offer a
+  // reload that costs nothing if the guess is wrong.
+  function offerReload(): void {
+    if (stopped || settled || offered) return;
+    offered = true;
+    const note = document.createElement("p");
+    note.append("Taking longer than expected? ", link("Reload preview"));
+    document.body.append(note);
   }
   addEventListener("pagehide", () => {
     stopped = true;
@@ -307,10 +313,9 @@ function waitForPreview(input: { url: string; status: string; cancel: string; st
   function navigate(): void {
     navigating = true;
     location.replace(target());
-    // The guest document replaces this one when its navigation commits. If this document is still
-    // here long after, the navigation never reached the page, whatever the worker saw. The link
-    // only offers a new request; a navigation still under way still replaces this document.
-    setTimeout(failed, input.stallMs);
+    // The guest document replaces this one when its navigation commits, so still being here long
+    // after means it was slow, a download, or lost somewhere the worker cannot see.
+    setTimeout(offerReload, input.stallMs);
   }
   async function state(): Promise<unknown> {
     controller = new AbortController();
@@ -333,15 +338,17 @@ function waitForPreview(input: { url: string; status: string; cancel: string; st
       return;
     }
     unanswered = 0;
-    if (stopped || settled) return;
-    // A download leaves this document in place for good; that is its success.
-    if (current === "downloaded") {
-      settled = true;
+    if (stopped || settled || current === "committed") return;
+    if (current === "lost") {
+      failed();
       return;
     }
-    // The stall bound keeps watching a committed navigation.
-    if (current === "committed") return;
-    if (current === "lost" || current === "gone") {
+    // A request gone after navigating may only have been dropped by the worker's cap.
+    if (current === "gone" && navigating) {
+      offerReload();
+      return;
+    }
+    if (current === "gone") {
       failed();
       return;
     }
