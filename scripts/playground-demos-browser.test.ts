@@ -6,6 +6,7 @@ import { chromium, webkit, type Browser, type BrowserContext, type Page } from "
 import { buildSite, verifySite } from "./browser-guest-site";
 import { ready, run, session, terminalText } from "../web/tests/playground.mjs";
 import { navigateTestPage } from "../web/tests/navigate-test-page.ts";
+import { pollPage } from "../web/tests/page-poll.ts";
 import { examples } from "../web/src/examples";
 
 // Real browsers and the real Bun guest. The limits only catch a hang.
@@ -64,7 +65,7 @@ async function returningVisitor(browser: Browser, url: string): Promise<void> {
     // The visitor comes back: the same tab loads the page again over that workspace.
     await page.reload();
     expect(await ready(page)).toContain("ready");
-    await page.waitForFunction(async edited => {
+    await pollPage(page, async edited => {
       const { fs } = Reflect.get(globalThis, "playground") as unknown as PageApi;
       return new TextDecoder().decode(await fs.readFile("/home/user/math.ts")) === edited;
     }, editedMath, { timeout: HANG_MS });

@@ -504,7 +504,7 @@ function verifyNoDisallowedInlineDirectives(oxlint: string, files: readonly stri
   }
 }
 
-function runOxlint(): Diagnostic[] {
+function runOxlint(): { diagnostics: Diagnostic[]; files: string[] } {
   verifyNoRootExtraOxlintFiles();
   verifyNoNestedConfigs(oxlintConfigNames, "oxlint config");
   verifyOxlintConfig();
@@ -526,7 +526,7 @@ function runOxlint(): Diagnostic[] {
       process.stderr.write(result.stderr);
       process.exit(result.status ?? 1);
     }
-    return [];
+    return { diagnostics: [], files };
   }
   const parsed = JSON.parse(result.stdout) as { diagnostics?: Diagnostic[]; number_of_files?: number };
   if (!Array.isArray(parsed.diagnostics)) throw new Error("Unexpected oxlint JSON output");
@@ -535,7 +535,125 @@ function runOxlint(): Diagnostic[] {
       `oxlint skipped lintable file(s) (expected ${files.length}, linted ${String(parsed.number_of_files)})`,
     );
   }
-  return parsed.diagnostics;
+  return { diagnostics: parsed.diagnostics, files };
+}
+
+// Playwright's waitForFunction does not await its predicate. An async predicate returns a
+// Promise, which is truthy, so the wait ends after one evaluation whatever the Promise resolves
+// to. A predicate that must await polls from Node instead, with pollPage in web/tests/page-poll.ts.
+const WAIT_PROGRAM_OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+  lib: ["lib.esnext.d.ts", "lib.dom.d.ts"], types: [], allowJs: true, allowImportingTsExtensions: true,
+  jsx: ts.JsxEmit.Preserve, noEmit: true, skipLibCheck: true, strictBindCallApply: true,
+};
+
+function asyncWaitPredicateFailures(files: readonly string[]): string[] {
+  const candidates = files.filter(file => readFileSync(file, "utf8").includes("waitForFunction"));
+  if (candidates.length === 0) return [];
+  const program = ts.createProgram(candidates, WAIT_PROGRAM_OPTIONS);
+  const checker = program.getTypeChecker();
+  return candidates.flatMap(file => {
+    const sourceFile = program.getSourceFile(file);
+    return sourceFile ? asyncWaitPredicates(sourceFile, checker) : [];
+  });
+}
+
+/** The waitForFunction calls in `sourceFile` whose predicate can return a Promise. */
+function asyncWaitPredicates(sourceFile: ts.SourceFile, checker: ts.TypeChecker): string[] {
+  const failures: string[] = [];
+  const visit = (node: ts.Node): void => {
+    const predicate = waitPredicate(node, checker);
+    if (predicate && returnsPromise(predicate, checker)) {
+      const { line, character } = sourceFile.getLineAndCharacterOfPosition(predicate.getStart(sourceFile));
+      failures.push(`${relative(process.cwd(), resolve(sourceFile.fileName))}:${line + 1}:${character + 1}: waitForFunction does not await an async predicate; poll with pollPage from web/tests/page-poll.ts`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return failures;
+}
+
+const PLAYWRIGHT_TYPES = /[\\/]playwright-core[\\/]types[\\/]types\.d\.ts$/;
+
+/**
+ * The predicate of a call that resolves to Playwright's waitForFunction, by the callee's type, so
+ * an alias, a bound or destructured method, bracket access, `.call` and `.apply` all count.
+ */
+function waitPredicate(node: ts.Node, checker: ts.TypeChecker): ts.Expression | undefined {
+  if (!ts.isCallExpression(node)) return undefined;
+  const callee = withoutWrappers(node.expression);
+  const forwarded = forwardedCall(node, callee, checker);
+  if (forwarded) return forwarded.target && isPlaywrightWait(forwarded.target, checker) ? forwarded.predicate : undefined;
+  if (!isPlaywrightWait(callee, checker) && !isUntypedWait(callee, checker)) return undefined;
+  const predicate = node.arguments[0];
+  return predicate && withoutWrappers(predicate);
+}
+
+type Forwarded = { target?: ts.Expression; predicate?: ts.Expression };
+
+/** For `f.call(self, a)` and `f.apply(self, [a])` on a function `f`: `f` and `a`. */
+function forwardedCall(node: ts.CallExpression, callee: ts.Expression, checker: ts.TypeChecker): Forwarded | undefined {
+  const method = calledMember(callee);
+  if (!method || (method.name !== "call" && method.name !== "apply")) return undefined;
+  const declaration = checker.getResolvedSignature(node)?.declaration;
+  const owner = declaration?.parent;
+  if (!owner || !ts.isInterfaceDeclaration(owner) || !/^(CallableFunction|Function)$/.test(owner.name.text)) return undefined;
+  const target = withoutWrappers(method.object);
+  if (method.name === "call") return { target, predicate: node.arguments[1] && withoutWrappers(node.arguments[1]) };
+  const list = node.arguments[1] && withoutWrappers(node.arguments[1]);
+  const first = list && ts.isArrayLiteralExpression(list) ? list.elements[0] : undefined;
+  return { target, predicate: first && withoutWrappers(first) };
+}
+
+/** The object and member name of `a.b` or `a["b"]`. */
+function calledMember(callee: ts.Expression): { object: ts.Expression; name: string } | undefined {
+  if (ts.isPropertyAccessExpression(callee)) return { object: callee.expression, name: callee.name.text };
+  if (ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression)) {
+    return { object: callee.expression, name: callee.argumentExpression.text };
+  }
+  return undefined;
+}
+
+/**
+ * `page.waitForFunction` on an untyped receiver, as in plain JavaScript files: the checker cannot
+ * resolve it, so the name decides.
+ */
+function isUntypedWait(callee: ts.Expression, checker: ts.TypeChecker): boolean {
+  const member = calledMember(callee);
+  if (member?.name !== "waitForFunction") return false;
+  return (checker.getTypeAtLocation(member.object).flags & ts.TypeFlags.Any) !== 0;
+}
+
+/** Whether calling `callee` runs a waitForFunction that Playwright's type declarations declare. */
+function isPlaywrightWait(callee: ts.Expression, checker: ts.TypeChecker): boolean {
+  return checker.getTypeAtLocation(callee).getCallSignatures().some(signature => {
+    const declaration = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
+    if (!declaration?.name || !ts.isIdentifier(declaration.name) || declaration.name.text !== "waitForFunction") return false;
+    return PLAYWRIGHT_TYPES.test(declaration.getSourceFile().fileName);
+  });
+}
+
+/** `node` without the parentheses and type assertions around it. */
+function withoutWrappers(node: ts.Expression): ts.Expression {
+  let inner = node;
+  while (ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner) || ts.isSatisfiesExpression(inner)) inner = inner.expression;
+  return inner;
+}
+
+/**
+ * Whether the predicate can return a Promise: source text that starts with `async`, or a function
+ * whose bound declaration, wherever it is, has a call signature returning a thenable.
+ */
+function returnsPromise(predicate: ts.Expression, checker: ts.TypeChecker): boolean {
+  if (ts.isStringLiteralLike(predicate)) return /^\s*async\b/.test(predicate.text);
+  if (ts.isTemplateExpression(predicate)) return /^\s*async\b/.test(predicate.head.text);
+  const signatures = checker.getTypeAtLocation(predicate).getCallSignatures();
+  return signatures.some(signature => isThenable(checker.getReturnTypeOfSignature(signature), checker));
+}
+
+function isThenable(type: ts.Type, checker: ts.TypeChecker): boolean {
+  const members = type.isUnion() ? type.types : [type];
+  return members.some(member => checker.getPropertyOfType(member, "then") !== undefined);
 }
 
 function parseFileFingerprints(filename: string, hashes: unknown, label: string): string[] {
@@ -671,11 +789,10 @@ function collectStaleBaselineFailures(remaining: ReadonlyMap<string, ReadonlyMap
   return stale;
 }
 
-function checkDiagnostics(diagnostics: readonly Diagnostic[]): void {
+function checkDiagnostics(diagnostics: readonly Diagnostic[], failures: string[]): void {
   const baseline = loadBaseline();
   verifyBaselineMonotonic(baseline);
   const fileCache = new Map<string, CachedFile>();
-  const failures: string[] = [];
   const remaining = new Map<string, Map<string, number>>();
   for (const [file, hashes] of Object.entries(baseline.files)) {
     remaining.set(file, countMap(hashes));
@@ -703,11 +820,11 @@ function checkDiagnostics(diagnostics: readonly Diagnostic[]): void {
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
-    const diagnostics = runOxlint();
+    const { diagnostics, files } = runOxlint();
     if (args.length === 1 && args[0] === "--write-baseline") {
       writeBaseline(diagnostics);
     } else if (args.length === 0) {
-      checkDiagnostics(diagnostics);
+      checkDiagnostics(diagnostics, asyncWaitPredicateFailures(files));
     } else {
       throw new Error("Usage: quality-lint [--write-baseline]");
     }

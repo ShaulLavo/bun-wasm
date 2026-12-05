@@ -69,6 +69,13 @@ export interface RunFixtureGuestOptions {
   readonly extraDirs?: readonly string[];
 }
 
+export interface FixtureGuestOutput {
+  /** stdout and stderr interleaved in arrival order. */
+  readonly output: string;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
 /** Runs an arbitrary `bun` invocation with the shell and env utilities mounted for `target`. */
 export async function runInstallFixtureGuest(
   target: InstallFixtureTarget,
@@ -76,6 +83,16 @@ export async function runInstallFixtureGuest(
   args: string[],
   options: RunFixtureGuestOptions = {},
 ): Promise<string> {
+  return (await runInstallFixtureGuestStreams(target, directory, args, options)).output;
+}
+
+/** `runInstallFixtureGuest`, keeping stdout and stderr apart as well as interleaved. */
+export async function runInstallFixtureGuestStreams(
+  target: InstallFixtureTarget,
+  directory: string,
+  args: string[],
+  options: RunFixtureGuestOptions = {},
+): Promise<FixtureGuestOutput> {
   const mountAt = options.mountAt ?? "/";
   const expected = options.expected ?? 0;
   const launcher = process.env.BUN_WASM_LAUNCHER ?? join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/bun-wasm");
@@ -97,8 +114,10 @@ export async function runInstallFixtureGuest(
     : shellFlags.concat(guest);
   const child = spawn(program, argv, { cwd: directory, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
-  child.stdout.on("data", bytes => { output += bytes; });
-  child.stderr.on("data", bytes => { output += bytes; });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", bytes => { output += bytes; stdout += bytes; });
+  child.stderr.on("data", bytes => { output += bytes; stderr += bytes; });
   const timer = setTimeout(() => child.kill("SIGKILL"), 90_000);
   try {
     const code = await new Promise<number | null>((resolveExit, reject) => {
@@ -106,7 +125,7 @@ export async function runInstallFixtureGuest(
       child.once("close", resolveExit);
     });
     assert.equal(code, expected, `${target.engine} bun ${args.join(" ")}\n${output}`);
-    return output;
+    return { output, stdout, stderr };
   } finally {
     clearTimeout(timer);
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");

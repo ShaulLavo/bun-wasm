@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createGzip } from "node:zlib";
-import { installFixtureTargets, runInstallFixtureGuest, type InstallFixtureTarget } from "./install-fixture-command";
+import { installFixtureTargets, runInstallFixtureGuest, runInstallFixtureGuestStreams, type InstallFixtureTarget } from "./install-fixture-command";
 import { createRegistry, packageFixture, tarEntry } from "../tests/install/registry.mjs";
 
 const root = resolve(import.meta.dir, "..");
@@ -2205,6 +2205,46 @@ async function viewKeepsDevDependencyCredentialsOut(target: InstallFixtureTarget
   }
 }
 
+/** Search and open allowed, listing denied: the install finds package.json and fails only when it lists the directory. */
+const unlistableMode = 0o311;
+
+/** Whether this host denies listing an unlistable directory. A root with DAC override still lists it. */
+function hostDeniesListing(): boolean {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-listing-probe-"));
+  try {
+    chmodSync(directory, unlistableMode);
+    readdirSync(directory);
+    return false;
+  } catch {
+    return true;
+  } finally {
+    chmodSync(directory, 0o755);
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** A project directory that cannot be listed names itself, instead of a bare errno like `error: ENOENT`,
+ * and `bun outdated --silent` still prints no error, as upstream. */
+async function unlistableProjectDirectoryIsNamed(target: InstallFixtureTarget) {
+  const directory = mkdtempSync(join(tmpdir(), "bun-wasm-conformance-unlistable-"));
+  const project = join(directory, "project");
+  try {
+    mkdirSync(project);
+    writeFileSync(join(project, "package.json"), JSON.stringify({ name: "unlistable-project", dependencies: {} }));
+    chmodSync(project, unlistableMode);
+    const options = { env: { PWD: "/project" }, expected: 1 };
+    const install = await runInstallFixtureGuestStreams(target, directory, ["install"], options);
+    assert.equal(install.stderr, 'error: EACCES: could not read the project directory "/project"\n', install.output);
+    assert.doesNotMatch(install.stdout, /could not read/, install.output);
+    const silent = await runInstallFixtureGuestStreams(target, directory, ["outdated", "--silent"], options);
+    assert.equal(silent.stderr, "", silent.output);
+    assert.doesNotMatch(silent.stdout, /error|could not read/i, silent.output);
+  } finally {
+    if (existsSync(project)) chmodSync(project, 0o755);
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 // A manifest cache entry written by an earlier packument adapter generation may lack
 // releases the current adapter keeps. It must be refetched, not revalidated with a 304.
 async function olderAdapterManifestCacheIsRefetched(target: InstallFixtureTarget) {
@@ -2257,6 +2297,9 @@ async function olderAdapterManifestCacheIsRefetched(target: InstallFixtureTarget
   }
 }
 
+const listingDenied = hostDeniesListing();
+// Skipped, not passed, where the host can list it anyway: the guest would then list it too.
+if (!listingDenied) console.warn("skipping the unlistable project directory test: this host lists a mode 0311 directory (root with DAC override)");
 for (const target of installFixtureTargets()) {
   test(`workspace $pkg overrides, catalogs, and isolated linker replay (${target.engine})`, () => workspaceIsolatedOverridesAndCatalogs(target), 120_000);
   test(`.npmrc scoped auth, 302 release tarballs, file:, and npm: aliases (${target.engine})`, () => npmrcRedirectAliasesAndLocalFiles(target), 120_000);
@@ -2270,4 +2313,5 @@ for (const target of installFixtureTargets()) {
   test(`devDependency Git URLs keep registry releases resolvable (${target.engine})`, () => devDependencyGitUrlsKeepReleasesEligible(target), 120_000);
   test(`bun pm view keeps devDependency credentials out and shows Git refs (${target.engine})`, () => viewKeepsDevDependencyCredentialsOut(target), 120_000);
   test(`manifest cache entries from an older adapter generation are refetched (${target.engine})`, () => olderAdapterManifestCacheIsRefetched(target), 120_000);
+  test.skipIf(!listingDenied)(`an unlistable project directory is named in the error (${target.engine})`, () => unlistableProjectDirectoryIsNamed(target), 120_000);
 }
