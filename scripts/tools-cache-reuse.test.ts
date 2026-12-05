@@ -1,7 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { createToolsLoader } from "../web/src/engine-loader";
 
-const wasm = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0]);
+// A custom section names these bytes, so a compile elsewhere in the process is never mistaken for them.
+const wasm = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 0, 18, 17].concat(Array.from(new TextEncoder().encode("bun-tools-fixture"))));
+const origin = "https://tools-cache.test";
 const build = new Bun.CryptoHasher("sha256").update(wasm).digest("hex");
 const substituted = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 0, 2, 1, 120]);
 
@@ -19,6 +21,10 @@ async function withTools(check: (fixture: {
   const persistence = Promise.withResolvers<Error | undefined>();
   const stored = Promise.withResolvers<void>();
   const compile = spyOn(WebAssembly, "compile");
+  // Test files share one process, and other files' background work can call the global fetch or
+  // compile while this fixture has them replaced: only the tools bytes and the tools origin count.
+  const compilations = () => compile.mock.calls.filter(([source]) => isTools(source)).length;
+  const realFetch = globalThis.fetch;
   const pending = new Set<Promise<WebAssembly.Module>>();
   const load = createToolsLoader();
   const trackedLoad = () => {
@@ -41,11 +47,12 @@ async function withTools(check: (fixture: {
     },
   };
   const values = {
-    location: new URL("https://tools-cache.test/"),
+    location: new URL(`${origin}/`),
     caches: { match: async () => cached?.clone(), open: async () => cache },
     // A negotiating host: fetch has already decoded the native Content-Encoding. The invalid payload
     // is still a WebAssembly module, just not the expected build.
-    fetch: async () => {
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!requestUrl(input).startsWith(`${origin}/`)) return realFetch(input, init);
       downloads++;
       return new Response(valid ? wasm : substituted, { headers: { "content-type": "application/wasm", "content-encoding": "br" } });
     },
@@ -53,7 +60,7 @@ async function withTools(check: (fixture: {
   };
   for (const [name, value] of Object.entries(values)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
   try {
-    await check({ load: trackedLoad, downloads: () => downloads, compilations: () => compile.mock.calls.length,
+    await check({ load: trackedLoad, downloads: () => downloads, compilations,
       writes: () => writes, stored: () => stored.promise, persist: persistence.resolve, valid: value => { valid = value; } });
   } finally {
     persistence.resolve();
@@ -64,6 +71,17 @@ async function withTools(check: (fixture: {
       else Reflect.deleteProperty(globalThis, name);
     }
   }
+}
+
+function requestUrl(input: RequestInfo | URL): string {
+  if (input instanceof Request) return input.url;
+  return String(input);
+}
+
+function isTools(source: unknown): boolean {
+  if (!ArrayBuffer.isView(source) && !(source instanceof ArrayBuffer)) return false;
+  const bytes = ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source);
+  return bytes.length === wasm.length && bytes.every((byte, index) => byte === wasm[index]);
 }
 
 test("concurrent and later tools commands reuse one module before persistence finishes", () => withTools(async fixture => {
@@ -112,4 +130,14 @@ test("a new tools consumer compiles persisted verified bytes without another dow
   expect(await reload()).toBe(second);
   expect(fixture.downloads()).toBe(1);
   expect(fixture.compilations()).toBe(2);
+}));
+
+test("fetches and compiles from other work in the process are not counted as the tools loader's", () => withTools(async fixture => {
+  // Another test file's leftover readiness poll reached this fixture's fetch in CI (run 47467741668).
+  const foreign = await fetch("http://127.0.0.1:9/readyz").then(() => "answered", () => "refused");
+  expect(foreign).toBe("refused");
+  await WebAssembly.compile(Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  await fixture.load();
+  expect(fixture.downloads()).toBe(1);
+  expect(fixture.compilations()).toBe(1);
 }));

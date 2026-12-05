@@ -54,9 +54,11 @@ async function released(probe: () => Promise<boolean>): Promise<boolean> {
   return false;
 }
 
-async function waitReady(port: number, readyMs: number): Promise<true> {
+/** Polls /readyz until it answers, or returns false once `gone` says the server has exited. */
+async function waitReady(port: number, readyMs: number, gone: () => boolean): Promise<boolean> {
   const end = Date.now() + readyMs;
   while (Date.now() < end) {
+    if (gone()) return false;
     const body = await fetch(`http://127.0.0.1:${port}/readyz`).then(response => response.ok ? response.json() : undefined, () => undefined);
     if (body && Reflect.get(body, "webtransport") !== false) return true;
     await Bun.sleep(250);
@@ -96,7 +98,12 @@ export function startServer(options: ServerOptions, owner: { add(close: () => Pr
     throw new Error(`server exited with ${how} before it was ready; output tail:\n${log().slice(-DIAGNOSTIC_LIMIT)}`);
   });
   early.catch(() => {});
-  const ready = Promise.race([early, waitReady(options.tcpPort, options.readyMs ?? 60_000)]).then(() => undefined);
+  // The poll stops with the server: it would otherwise run for the whole readiness window, calling
+  // whatever global fetch a later test in this process has installed. An exit is reported by `early`.
+  let gone = false;
+  void exited.then(() => { gone = true; });
+  const polled = waitReady(options.tcpPort, options.readyMs ?? 60_000, () => gone).then(up => up ? undefined : early);
+  const ready = Promise.race([early, polled]).then(() => undefined);
   ready.catch(() => {});
   return { ready: () => ready, log, shutdown: () => record };
 }

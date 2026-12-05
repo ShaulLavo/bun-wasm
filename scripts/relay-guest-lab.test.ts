@@ -261,6 +261,26 @@ describe("relay server supervision", () => {
     }
   });
 
+  test("a server that exits before it is ready stops its /readyz poll", async () => {
+    // A poll that outlived its server kept calling the global fetch for the rest of its 60 s window,
+    // into later test files of the same process (tools-cache-reuse in CI run 47467741668).
+    const fetches = spyOn(globalThis, "fetch");
+    try {
+      const owner = new Owner();
+      const tcpPort = await freePort();
+      const server = startServer({ argv: [join(await scratch(), "missing-relay")], env: process.env, tcpPort, udpPort: await freeUdpPort(), secrets: new RunSecrets(), graceMs: 1000 }, owner);
+      await expect(server.ready()).rejects.toThrow("before it was ready");
+      const polls = () => fetches.mock.calls.filter(([input]) => String(input).includes(`:${tcpPort}/readyz`)).length;
+      const reported = polls();
+      // Four poll intervals: a live poll asks again in each of them.
+      await Bun.sleep(1000);
+      expect(polls()).toBe(reported);
+      expect(await owner.close()).toEqual([]);
+    } finally {
+      fetches.mockRestore();
+    }
+  });
+
   test("a server killed after its grace is cleaned up but fails qualification", async () => {
     const { server, verdict } = await serve("ignore");
     expect(server.shutdown()).toMatchObject({ exitedWithinGrace: false, signal: "SIGKILL", tcpReleased: true, udpReleased: true });
