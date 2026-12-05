@@ -276,11 +276,6 @@
     "scripts/ci-shared-jsc-cache.test.ts": [
       "d222a326a7525055"
     ],
-    "scripts/deploy-upgrade-browser.test.ts": [
-      "37be508c4fcc6670",
-      "a07f36a74480f923",
-      "e6d98e80f1388c4e"
-    ],
     "scripts/dns-lookup.test.ts": [
       "00e2c9f4488795fc"
     ],

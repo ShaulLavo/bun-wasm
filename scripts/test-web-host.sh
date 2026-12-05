@@ -23,7 +23,14 @@ if [[ "$phase" != --browser && "$phase" != --smoke ]]; then
     pid_sandbox_tsc=$!
     PYTHONDONTWRITEBYTECODE=1 python3 ../scripts/test-bun-suite.py ProvenanceTests &
     pid_provenance=$!
-    (cd "$root" && bun scripts/runtime-size.ts) &
+    (
+      cd "$root"
+      if [[ -n "${ARTIFACT_SIZE_OUTPUT:-}" ]]; then
+        bun scripts/runtime-size.ts --json > "$ARTIFACT_SIZE_OUTPUT"
+      else
+        bun scripts/runtime-size.ts
+      fi
+    ) &
     pid_size=$!
     status=0
     for pid in "$pid_runtime_tsc" "$pid_web_tsc" "$pid_interrupt_tsc" "$pid_sandbox_tsc" "$pid_provenance" "$pid_size"; do

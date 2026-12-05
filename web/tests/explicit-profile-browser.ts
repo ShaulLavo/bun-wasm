@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 import type { Runtime } from "waffle";
+import { pollPage } from "./page-poll";
 import { projectTemplates } from "../src/playground/project-templates";
 import { stageFixtureTree } from "../../scripts/fixture-tree";
 import { verifySite } from "../../scripts/browser-guest-site";
@@ -108,7 +109,7 @@ async function command(page: Page, text: string) {
 }
 
 async function settled(page: Page): Promise<void> {
-  await page.waitForFunction(async () => (await playground.runtime.processes()).memoryGroups().length === 0, undefined, { timeout: 30_000 });
+  await pollPage(page, async () => (await playground.runtime.processes()).memoryGroups().length === 0, undefined, { timeout: 30_000 });
   assert.deepEqual(await page.evaluate(async () => (await playground.runtime.processes()).memoryGroups()), []);
   assert.deepEqual(await page.evaluate(() => playground.sharedObjects.inspect()), { clients: 0, objects: 0, waiting: 0 });
   assert.deepEqual(await page.evaluate(() => playground.sharedObjects.inspectTransfers()), { pins: 0, attaching: 0 });
