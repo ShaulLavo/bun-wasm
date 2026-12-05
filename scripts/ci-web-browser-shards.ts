@@ -1,5 +1,6 @@
 import { namedCheckBatches } from "./test-checks";
 
+// Each file in a shard's batches runs under its own supervisor with this deadline.
 const hangTimeoutSeconds = 300;
 const pairs = [
   ["10-interface", "21-preview-navigation"],

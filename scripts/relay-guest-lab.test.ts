@@ -261,6 +261,53 @@ describe("relay server supervision", () => {
     }
   });
 
+  test("a server that exits before it is ready stops its /readyz poll", async () => {
+    // A poll that outlived its server kept calling the global fetch for the rest of its 60 s window,
+    // into later test files of the same process (tools-cache-reuse in CI run 47467741668).
+    const fetches = spyOn(globalThis, "fetch");
+    try {
+      const owner = new Owner();
+      const tcpPort = await freePort();
+      const server = startServer({ argv: [join(await scratch(), "missing-relay")], env: process.env, tcpPort, udpPort: await freeUdpPort(), secrets: new RunSecrets(), graceMs: 1000 }, owner);
+      await expect(server.ready()).rejects.toThrow("before it was ready");
+      const polls = () => fetches.mock.calls.filter(([input]) => String(input).includes(`:${tcpPort}/readyz`)).length;
+      const reported = polls();
+      // Four poll intervals: a live poll asks again in each of them.
+      await Bun.sleep(1000);
+      expect(polls()).toBe(reported);
+      expect(await owner.close()).toEqual([]);
+    } finally {
+      fetches.mockRestore();
+    }
+  });
+
+  test("a readiness answer that arrives after the server exited does not make it ready", async () => {
+    // The child exits only once a /readyz request is in the handler, and leaves its stdout open, so the
+    // exit report waits for the pipe. The request in flight is answered "ready" 250 ms later; it must
+    // not win, and exit must abort it.
+    const received = join(await scratch(), "received");
+    let aborted: Promise<boolean> | undefined;
+    const readyz = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(request) {
+        aborted ??= new Promise(resolve => request.signal.addEventListener("abort", () => resolve(true), { once: true }));
+        await writeFile(received, "");
+        await Bun.sleep(250);
+        return Response.json({ webtransport: true });
+      },
+    });
+    try {
+      const owner = new Owner();
+      const child = `until [ -e "$0" ]; do sleep 0.01; done; sleep 0.8 & exit 23`;
+      const server = startServer({ argv: ["/bin/sh", "-c", child, received], env: process.env, tcpPort: Number(readyz.url.port), udpPort: await freeUdpPort(), secrets: new RunSecrets(), graceMs: 1000 }, owner);
+      await expect(server.ready()).rejects.toThrow("server exited with code 23 before it was ready");
+      expect(await Promise.race([aborted, Bun.sleep(1000).then(() => false)])).toBe(true);
+      expect(await owner.close()).toEqual([]);
+    } finally {
+      await readyz.stop(true);
+    }
+  });
+
   test("a server killed after its grace is cleaned up but fails qualification", async () => {
     const { server, verdict } = await serve("ignore");
     expect(server.shutdown()).toMatchObject({ exitedWithinGrace: false, signal: "SIGKILL", tcpReleased: true, udpReleased: true });

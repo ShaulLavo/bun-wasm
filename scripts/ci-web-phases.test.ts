@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { automaticChecks, discoverChecks, namedCheckBatches, parseCheck, selectCheckBatch, selectChecks } from "./test-checks";
+import { automaticChecks, checkCommand, discoverChecks, namedCheckBatches, parseCheck, selectCheckBatch, selectChecks } from "./test-checks";
 import { webBrowserShards } from "./ci-web-browser-shards";
+import { batchTasks } from "./ci-web-browser-run";
 import { needsRust } from "./ci-changes";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
@@ -94,6 +96,13 @@ test("browser shards cover all four batches and the consolidated runner executes
   const execution = spawnSync("bun", [new URL("./ci-web-browser-shards.ts", import.meta.url).pathname], { encoding: "utf8" });
   expect(execution.status, execution.stderr).toBe(0);
   expect(JSON.parse(execution.stdout)).toEqual({ include: matrix });
+});
+
+test("each file in a web-browser batch runs under its own supervised deadline", () => {
+  const paths = selectCheckBatch("web-browser", "20-preview");
+  const tasks = batchTasks("20-preview", 300, "/scratch");
+  expect(tasks.map(task => task.command)).toEqual(paths.map(path => ["bun", join(import.meta.dir, "run-with-timeout.mts"), "300"].concat(checkCommand("web-browser", [path]))));
+  expect(tasks.every(task => task.env?.EDITOR_SCRATCH_ROOT === "/scratch")).toBe(true);
 });
 
 test("new, default and unpaired browser batches still get scheduled by webBrowserShards", () => {
