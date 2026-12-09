@@ -599,12 +599,16 @@ pub(super) fn read_path(
     ptr: i32,
     len: i32,
 ) -> Result<Result<String, i32>> {
+    Ok(read_raw(caller, ptr, len)?.and_then(|bytes| String::from_utf8(bytes).map_err(|_| ILSEQ)))
+}
+
+/// The guest bytes at `ptr`/`len`, which need not be UTF-8, as a link target's need not be.
+fn read_raw(caller: &mut Caller<'_, Host>, ptr: i32, len: i32) -> Result<Result<Vec<u8>, i32>> {
     let memory = memory(caller)?;
     let Some(range) = span(memory.len(&*caller), ptr, len as u32 as usize) else {
         return Ok(Err(FAULT));
     };
-    let bytes = memory.read(&*caller, range).unwrap_or_default();
-    Ok(String::from_utf8(bytes).map_err(|_| ILSEQ))
+    Ok(Ok(memory.read(&*caller, range).unwrap_or_default()))
 }
 
 /// Resolve the path argument at `ptr`/`len`, read from the guest, starting at descriptor `fd`.
@@ -1938,10 +1942,11 @@ fn install_readlink(
             }
             let args = [actual, path, length, buf, capacity, out].map(Val::I32);
             let result = call_values(&delegate, &mut caller, &args)?;
-            if result != PERM && !(result != 0 && state.is_virtual_root(fd)) {
+            if result != PERM && result != ILSEQ && !(result != 0 && state.is_virtual_root(fd)) {
                 return Ok(result);
             }
-            // cap-std reads no absolute target: read it here, as written.
+            // cap-std reads no absolute target, and wasmtime returns ILSEQ for a target that is
+            // not UTF-8: read it here, as the bytes written.
             let memory = memory(&mut caller)?;
             let size = memory.len(&caller);
             let (Some(buffer), Some(output)) = (
@@ -2004,15 +2009,17 @@ fn install_symlink(
             }
             let args = [target, target_length, actual, path, length].map(Val::I32);
             let result = call_values(&delegate, &mut caller, &args)?;
-            if result != PERM && !(result != 0 && state.is_virtual_root(fd)) {
+            if result != PERM && result != ILSEQ && !(result != 0 && state.is_virtual_root(fd)) {
                 return Ok(result);
             }
-            // cap-std creates no absolute target: store it as written, under the link's
-            // parent resolved in the guest namespace.
-            let target = match read_path(&mut caller, target, target_length)? {
+            // cap-std creates no absolute target, and wasmtime refuses a target that is not
+            // UTF-8 with ILSEQ: store its bytes as written, under the link's parent resolved in
+            // the guest namespace.
+            let target = match read_raw(&mut caller, target, target_length)? {
                 Ok(target) => target,
                 Err(errno) => return Ok(errno),
             };
+            let target = OsStr::from_bytes(&target);
             let resolved = match resolve_arg(&mut state, &mut caller, fd, (path, length), false)? {
                 Ok(resolved) => resolved,
                 Err(errno) => return Ok(errno),
@@ -2023,7 +2030,7 @@ fn install_symlink(
             let Some(dir) = state.roots.dir(resolved.root) else {
                 return Ok(PERM);
             };
-            Ok(match dir.symlink_contents(&target, &resolved.relative) {
+            Ok(match dir.symlink_contents(target, &resolved.relative) {
                 Ok(()) => 0,
                 Err(error) => wasi_errno(&error),
             })

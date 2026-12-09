@@ -1338,13 +1338,19 @@ fn install_fs(t: &mut Table, state: &Rc<State>) {
         let real = crate::host::realpath(path).map_err(|e| io_error(e, "realpath", Some(path)))?;
         Ok(real.into())
     });
+    // A link target is bytes, as the kernel stores it. The JS layer decodes it only when the
+    // caller asked for a string encoding, so a target that is not UTF-8 survives a Buffer read.
     t.add("readlink", |a| {
         let path = required_path(a.str(0)?, "readlink")?;
         let target = fs::read_link(path).map_err(|e| io_error(e, "readlink", Some(path)))?;
-        Ok(target.to_string_lossy().into_owned().into())
+        Ok(Val::Bytes(os_bytes(target.into_os_string())))
     });
     t.add("symlink", |a| {
-        let (target, path) = (a.str(0)?, required_path(a.str(1)?, "symlink")?);
+        let path = required_path(a.str(1)?, "symlink")?;
+        let target = match a.get(0) {
+            Val::Bytes(bytes) => bytes.as_slice(),
+            _ => a.str(0)?.as_bytes(),
+        };
         symlink(target, path).map_err(|e| io_error(e, "symlink", Some(path)))?;
         ok()
     });
@@ -1382,19 +1388,38 @@ fn install_fs(t: &mut Table, state: &Rc<State>) {
 
 mod file_times;
 
+/// Create a link at `path` whose target is `target`'s bytes, which need not be UTF-8.
 #[cfg(target_os = "wasi")]
-pub(crate) fn symlink(target: &str, path: &str) -> io::Result<()> {
-    std::os::wasi::fs::symlink_path(target, path)
+fn symlink(target: &[u8], path: &str) -> io::Result<()> {
+    use std::os::wasi::ffi::OsStrExt;
+    std::os::wasi::fs::symlink_path(std::ffi::OsStr::from_bytes(target), path)
 }
 
 #[cfg(unix)]
-pub(crate) fn symlink(target: &str, path: &str) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, path)
+fn symlink(target: &[u8], path: &str) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), path)
 }
 
 #[cfg(not(any(unix, target_os = "wasi")))]
-pub(crate) fn symlink(_: &str, _: &str) -> io::Result<()> {
+fn symlink(_: &[u8], _: &str) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+/// The bytes of an OS string, which on WASI and Unix are arbitrary and need not be UTF-8.
+#[cfg(target_os = "wasi")]
+fn os_bytes(value: std::ffi::OsString) -> Vec<u8> {
+    std::os::wasi::ffi::OsStringExt::into_vec(value)
+}
+
+#[cfg(unix)]
+fn os_bytes(value: std::ffi::OsString) -> Vec<u8> {
+    std::os::unix::ffi::OsStringExt::into_vec(value)
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn os_bytes(value: std::ffi::OsString) -> Vec<u8> {
+    value.to_string_lossy().into_owned().into_bytes()
 }
 
 fn writev(state: &State, args: Args<'_>) -> NativeResult {

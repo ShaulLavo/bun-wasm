@@ -34,7 +34,7 @@ function runtime(cwd: string, name: string, args: string[] = [], options: { exit
       packageScriptsHandoff: options.handoff ?? (() => -58),
       platformInfo: { version: "1.4.4", arch: "wasm32" },
       mainArg: () => name, setMainPath() {}, exists: existsSync, readFileUtf8: (file: string) => { options.reads?.push(file); return readFileSync(file, "utf8"); },
-      stat: (file: string, lstat: boolean) => lstat ? lstatSync(file) : statSync(file), readlink: readlinkSync,
+      stat: (file: string, lstat: boolean) => lstat ? lstatSync(file) : statSync(file), readlink: (file: string) => readlinkSync(file, { encoding: "buffer" }), utf8Decode: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
       readdir: (file: string) => readdirSync(file, { withFileTypes: true }).map(entry => [entry.name, entry.isDirectory() ? "dir" : entry.isSymbolicLink() ? "symlink" : "file"]),
       resolve(file: string) {
         const found = [file, file + ".ts", file + ".js"].find(candidate => existsSync(candidate) && statSync(candidate).isFile());
