@@ -16,10 +16,10 @@ The custom domain was selected after checking Cloudflare DNS, Worker custom doma
 
 The setup above is already live; normal publishing does **not** repeat it. For recreation, first inspect `cf r2 buckets list`, exact DNS records, account Worker custom domains, zone Worker routes, and `mesh serve ls`. Preserve all unrelated records, Mesh-owned names, and the private wildcard. The hostname must remain dedicated to this public artifact store.
 
-Install the site's pinned Wrangler with `bun install --cwd site --frozen-lockfile`, refresh the existing login with `cf auth whoami >/dev/null`, and create the bucket only if it is absent. This is infrastructure setup only; publishing also requires the [browser dependencies below](#commands).
+Install the site's pinned Wrangler with `bun install --cwd site --frozen-lockfile`, read the scoped Cloudflare API token from the keyring entry `service cloudflare-api-token` with `secret-tool`, and create the bucket only if it is absent. This is infrastructure setup only; publishing also requires the [browser dependencies below](#commands).
 
 ```sh
-CLOUDFLARE_API_TOKEN="$(python3 -c "import json; print(json.load(open('$HOME/.config/cloudflare/config/default.json'))['oauth_token'])")" \
+CLOUDFLARE_API_TOKEN="$(secret-tool lookup service cloudflare-api-token)" \
   bun site/node_modules/wrangler/bin/wrangler.js r2 bucket create bun-wasm-guests
 ```
 
@@ -65,13 +65,7 @@ bun install --cwd web --frozen-lockfile
 
 On other machines, set `PLAYWRIGHT_BROWSERS_PATH` to a writable data/cache directory and retain that same value when publishing. The browser install uses the web lockfile's exact Playwright version, not a newly downloaded CLI. Linux also needs Playwright's system libraries; provision them through the host's normal package workflow if browser launch reports a missing shared library. Installation alone does not create the three guest builds: build the [matching engines](browser-package.md#required-full-build-interruption-acceptance) before publishing. For a PC publication, use the shared heavy runner as described there.
 
-Refresh only the existing authenticated Cloudflare session when ready to publish:
-
-```sh
-cf auth whoami >/dev/null
-```
-
-`CLOUDFLARE_API_TOKEN` is read only from the environment and is never printed or stored. Set `CLOUDFLARE_ACCOUNT_ID` to the bucket's account ID; obtain it from the selected Cloudflare account or the authenticated CLI. Do not run a new login or create a credential as part of publishing.
+The commands below read a scoped Cloudflare API token from the keyring entry `service cloudflare-api-token` with `secret-tool` and pass it only in the command's environment. `CLOUDFLARE_API_TOKEN` is read only from the environment and is never printed or stored. Set `CLOUDFLARE_ACCOUNT_ID` to the bucket's account ID; obtain it from the selected Cloudflare account or the authenticated CLI. Do not run a new login or create a credential as part of publishing.
 
 Generate a descriptor without publishing:
 
@@ -83,8 +77,7 @@ Publish the matching browser guest (for example after updating `vendor/bun`) and
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID="your-account-id"
-cf auth whoami >/dev/null && \
-CLOUDFLARE_API_TOKEN="$(python3 -c "import json; print(json.load(open('$HOME/.config/cloudflare/config/default.json'))['oauth_token'])")" \
+CLOUDFLARE_API_TOKEN="$(secret-tool lookup service cloudflare-api-token)" \
 bun scripts/publish-guest.ts dist/bun-browser.wasm --output src/guest-asset.generated.ts
 ```
 
@@ -92,8 +85,7 @@ Publish a standalone single-module WASM artifact (such as `shell-engine.wasm` fo
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID="your-account-id"
-cf auth whoami >/dev/null && \
-CLOUDFLARE_API_TOKEN="$(python3 -c "import json; print(json.load(open('$HOME/.config/cloudflare/config/default.json'))['oauth_token'])")" \
+CLOUDFLARE_API_TOKEN="$(secret-tool lookup service cloudflare-api-token)" \
 bun scripts/publish-guest.ts /path/to/shell-engine.wasm --name shell-engine.wasm
 ```
 
