@@ -472,6 +472,31 @@ impl<'a> DirPage<'a> {
     }
 }
 
+/// The `.` and `..` of one page, and its entries in name order, each name once.
+type UniquePage = ([Option<(u64, u8)>; 2], Vec<DirEntry>);
+
+/// Reads one page of `wanted` entries with `read`, each name once. A directory changing during
+/// the scan can make `readdir` return a name twice. Both copies then take a place in the page's
+/// reach, and dropping one leaves the page short, which the guest reads as the end of the
+/// listing. So a full page that lost entries to duplicates is read again with room for them.
+/// That rare case pays for the extra read; a page without duplicates is read once.
+fn unique_page<'a>(
+    wanted: usize,
+    mut read: impl FnMut(usize) -> Result<DirPage<'a>, i32>,
+) -> Result<UniquePage, i32> {
+    let mut reach = wanted;
+    loop {
+        let page = read(reach)?;
+        let filled = page.entries.len() == reach;
+        let mut entries = page.entries.into_sorted_vec();
+        entries.dedup_by(|a, b| a.0 == b.0);
+        if !filled || entries.len() >= wanted {
+            return Ok((page.dots, entries));
+        }
+        reach += wanted - entries.len();
+    }
+}
+
 /// The part of a readdir buffer still to fill. An entry that does not fit is cut short, and
 /// the guest asks for it again with the cookie of the last whole entry.
 struct DirentWriter<'a> {
@@ -999,15 +1024,18 @@ impl Endpoint {
         // nothing returns before issuing a cookie.
         let mut cursor = open.cursor.lock().unwrap();
         let after = cursor.resume_after(cookie)?;
-        let reach = page_reach(buf.len());
-        let page = read_dir_page(&open.file.lock().unwrap(), after.as_deref(), reach)?;
+        let file = open.file.lock().unwrap();
+        let (dots, entries) = unique_page(page_reach(buf.len()), |reach| {
+            read_dir_page(&file, after.as_deref(), reach)
+        })?;
+        drop(file);
         if buf.is_empty() {
             return Ok(0);
         }
         let mut writer = DirentWriter { buf, offset: 0 };
         for (d_next, dot, found) in [
-            (DirCursor::DOT, &b"."[..], page.dots[0]),
-            (DirCursor::DOTDOT, b"..", page.dots[1]),
+            (DirCursor::DOT, &b"."[..], dots[0]),
+            (DirCursor::DOTDOT, b"..", dots[1]),
         ] {
             let Some((ino, d_type)) = found else {
                 continue;
@@ -1016,9 +1044,6 @@ impl Endpoint {
                 return Ok(writer.offset);
             }
         }
-        let mut entries = page.entries.into_sorted_vec();
-        // A directory changing during the scan can make `readdir` return a name twice.
-        entries.dedup_by(|a, b| a.0 == b.0);
         for (name, ino, d_type) in &entries {
             if !writer.write(cursor.cookie_for(name), *ino, *d_type, name) {
                 break;
@@ -1476,6 +1501,26 @@ mod tests {
     fn a_large_readdir_buffer_reserves_nothing_up_front() {
         let page = DirPage::new(None, page_reach(u32::MAX as usize));
         assert_eq!(page.entries.capacity(), 0);
+    }
+
+    /// A name read twice while the directory changes is listed once, and the entries it pushed out
+    /// of a full page are read again, so the page does not end short, which the guest would read
+    /// as the end of the listing.
+    #[test]
+    fn a_repeated_name_does_not_end_a_page_short() {
+        let mut reaches = Vec::new();
+        let (_, entries) = unique_page(2, |reach| {
+            reaches.push(reach);
+            let mut page = DirPage::new(None, reach);
+            for name in [&b"a"[..], b"a", b"c", b"b"] {
+                page.offer(name, 1, 4);
+            }
+            Ok(page)
+        })
+        .unwrap();
+        let names: Vec<_> = entries.into_iter().map(|(name, _, _)| name).collect();
+        assert_eq!(names, [b"a".to_vec(), b"b".to_vec()]);
+        assert_eq!(reaches, [2, 3]);
     }
 
     /// A long-lived description keeps every name it issued a cookie for, so each is held once,
