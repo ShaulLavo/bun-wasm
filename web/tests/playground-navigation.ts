@@ -64,7 +64,7 @@ type Diagnostic = { prefix: string; title: string; fields: Readonly<Record<strin
 type Stage = "navigation" | "runtime-publication";
 type WaitUntil = "load" | "domcontentloaded";
 
-async function reportFailure(page: Page, url: string, error: unknown, requests: ReturnType<ReturnType<typeof navigationRequests>["snapshot"]>, stage: Stage, diagnostic: Diagnostic, waitUntil: WaitUntil) {
+async function reportFailure(page: Page, url: string, error: unknown, requests: ReturnType<ReturnType<typeof navigationRequests>["snapshot"]>, stage: Stage, diagnostic: Diagnostic, waitUntil: WaitUntil, directory: string | undefined) {
   const browser = page.context().browser()?.browserType().name() ?? "disconnected";
   const pageAtFailure = { url: page.url(), closed: page.isClosed(), browserConnected: page.context().browser()?.isConnected() ?? false };
   const id = new URL(url).searchParams.get(navigationParameter);
@@ -81,13 +81,21 @@ async function reportFailure(page: Page, url: string, error: unknown, requests: 
   const report = { ...diagnostic.fields, browser, url, error: String(error), stage, waitUntil, pageAtFailure, requests, pageState, originalServerRequest, server };
   const json = JSON.stringify(report, null, 2);
   console.error(`${diagnostic.title} failed\n${json}`);
-  const directory = process.env.BUN_WASM_BROWSER_REPORT_DIR;
   if (!directory) return;
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, `${diagnostic.prefix}-${browser}-${process.pid}-${Date.now()}.json`), `${json}\n`);
 }
 
-export async function openPlaygroundPage(page: Page, target: string, options: { readyTimeout?: number; diagnostic?: Diagnostic; waitUntil?: WaitUntil } = {}): Promise<string> {
+export type PlaygroundPageOptions = {
+  readyTimeout?: number;
+  diagnostic?: Diagnostic;
+  waitUntil?: WaitUntil;
+  /** Where a failure report is written. Defaults to the job's BUN_WASM_BROWSER_REPORT_DIR, read when the call starts. */
+  reportDirectory?: string;
+};
+
+export async function openPlaygroundPage(page: Page, target: string, options: PlaygroundPageOptions = {}): Promise<string> {
+  const reportDirectory = options.reportDirectory ?? process.env.BUN_WASM_BROWSER_REPORT_DIR;
   if (process.env.BUN_WASM_NAVIGATION_LOG) {
     const correlated = new URL(target);
     correlated.searchParams.set(navigationParameter, crypto.randomUUID());
@@ -103,7 +111,7 @@ export async function openPlaygroundPage(page: Page, target: string, options: { 
     stage = "runtime-publication";
     return await ready(page, options.readyTimeout);
   } catch (error) {
-    const result = await observe(() => reportFailure(page, target, error, requests.snapshot(), stage, diagnostic, waitUntil), 15_000);
+    const result = await observe(() => reportFailure(page, target, error, requests.snapshot(), stage, diagnostic, waitUntil, reportDirectory), 15_000);
     if (result.outcome === "error") console.error(`${diagnostic.title} diagnostic failed:`, result.error);
     throw error;
   } finally { requests.stop(); }
