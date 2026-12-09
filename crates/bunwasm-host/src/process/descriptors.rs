@@ -385,6 +385,10 @@ struct DirCursor {
 }
 
 impl DirCursor {
+    /// The cookie that continues after `.`.
+    const DOT: u64 = 1;
+    /// The cookie that continues after `..`.
+    const DOTDOT: u64 = 2;
     /// The first cookie past `.` and `..`.
     const FIRST: u64 = 3;
 
@@ -413,10 +417,15 @@ impl DirCursor {
 /// A listed entry: name, inode and WASI d_type. Names are unique, so entries order by name.
 type DirEntry = (Vec<u8>, u64, u8);
 
-/// The entries a page can reach. Every entry takes at least a 24-byte header and a one-byte name,
-/// so a page of `len` bytes writes at most `len / 25 + 1` of them, the last perhaps cut short.
+/// A dirent header: d_next (u64), d_ino (u64), d_namlen (u32), d_type (u8) and padding.
+const DIRENT_HEADER: usize = 24;
+/// The smallest whole dirent: a header and a one-byte name.
+const SMALLEST_DIRENT: usize = DIRENT_HEADER + 1;
+
+/// The entries a page can reach. Every entry takes at least `SMALLEST_DIRENT` bytes, so a page of
+/// `len` bytes writes at most `len / SMALLEST_DIRENT + 1` of them, the last perhaps cut short.
 fn page_reach(len: usize) -> usize {
-    len / 25 + 1
+    len / SMALLEST_DIRENT + 1
 }
 
 /// One page of a directory, gathered while it is read.
@@ -473,7 +482,7 @@ struct DirentWriter<'a> {
 impl DirentWriter<'_> {
     /// `false` once the buffer is full.
     fn write(&mut self, d_next: u64, ino: u64, d_type: u8, name: &[u8]) -> bool {
-        let mut header = [0u8; 24];
+        let mut header = [0u8; DIRENT_HEADER];
         header[0..8].copy_from_slice(&d_next.to_le_bytes());
         header[8..16].copy_from_slice(&ino.to_le_bytes());
         header[16..20].copy_from_slice(&(name.len() as u32).to_le_bytes());
@@ -996,7 +1005,10 @@ impl Endpoint {
             return Ok(0);
         }
         let mut writer = DirentWriter { buf, offset: 0 };
-        for (d_next, dot, found) in [(1, &b"."[..], page.dots[0]), (2, b"..", page.dots[1])] {
+        for (d_next, dot, found) in [
+            (DirCursor::DOT, &b"."[..], page.dots[0]),
+            (DirCursor::DOTDOT, b"..", page.dots[1]),
+        ] {
             let Some((ino, d_type)) = found else {
                 continue;
             };
@@ -1004,7 +1016,10 @@ impl Endpoint {
                 return Ok(writer.offset);
             }
         }
-        for (name, ino, d_type) in &page.entries.into_sorted_vec() {
+        let mut entries = page.entries.into_sorted_vec();
+        // A directory changing during the scan can make `readdir` return a name twice.
+        entries.dedup_by(|a, b| a.0 == b.0);
+        for (name, ino, d_type) in &entries {
             if !writer.write(cursor.cookie_for(name), *ino, *d_type, name) {
                 break;
             }
@@ -1481,6 +1496,33 @@ mod tests {
         assert_eq!(cursor.resume_after(cookie + 1), Err(INVAL));
     }
 
+    /// Reads `dir` to its end in 4 KiB pages and counts the whole entries.
+    fn traverse(dir: &Endpoint) -> usize {
+        let (mut cookie, mut entries, mut buf) = (0u64, 0usize, vec![0u8; 4096]);
+        loop {
+            let used = dir.readdir(&mut buf, cookie).unwrap();
+            entries += count_whole_entries(&buf[..used], &mut cookie);
+            if used < buf.len() {
+                return entries;
+            }
+        }
+    }
+
+    /// The whole entries in one page; `cookie` becomes the last one's d_next.
+    fn count_whole_entries(page: &[u8], cookie: &mut u64) -> usize {
+        let (mut entries, mut at) = (0, 0);
+        while at + DIRENT_HEADER <= page.len() {
+            let namlen = u32::from_le_bytes(page[at + 16..at + 20].try_into().unwrap()) as usize;
+            let end = at + DIRENT_HEADER + namlen;
+            if end > page.len() {
+                break;
+            }
+            *cookie = u64::from_le_bytes(page[at..at + 8].try_into().unwrap());
+            (entries, at) = (entries + 1, end);
+        }
+        entries
+    }
+
     /// One whole traversal of 12,000 entries in 4 KiB pages, per round: thread CPU and wall time.
     /// `cargo test -p bunwasm-host --release readdir_page_cost -- --ignored --nocapture`.
     #[test]
@@ -1512,25 +1554,8 @@ mod tests {
             .unwrap_or(5);
         for _ in 0..rounds {
             let dir = Endpoint::dir(std::fs::File::open(&root).unwrap(), RIGHT_READDIR, 0);
-            let (mut cookie, mut entries, mut buf) = (0u64, 0usize, vec![0u8; 4096]);
             let (wall, cpu) = (std::time::Instant::now(), thread_cpu());
-            loop {
-                let used = dir.readdir(&mut buf, cookie).unwrap();
-                let mut at = 0;
-                while at + 24 <= used {
-                    let end = at
-                        + 24
-                        + u32::from_le_bytes(buf[at + 16..at + 20].try_into().unwrap()) as usize;
-                    if end > used {
-                        break;
-                    }
-                    cookie = u64::from_le_bytes(buf[at..at + 8].try_into().unwrap());
-                    (entries, at) = (entries + 1, end);
-                }
-                if used < buf.len() {
-                    break;
-                }
-            }
+            let entries = traverse(&dir);
             let (cpu, wall) = (thread_cpu() - cpu, wall.elapsed().as_secs_f64() * 1e3);
             assert_eq!(entries, 12_002);
             println!("readdir_page_cost cpu_ms={cpu:.2} wall_ms={wall:.2}");
