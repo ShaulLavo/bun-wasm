@@ -264,7 +264,13 @@ struct DirCursor {
 }
 
 impl DirCursor {
-    /// The first cookie past `.` (1) and `..` (2).
+    /// The cookie that starts a listing, and a new traversal.
+    const START: u64 = 0;
+    /// The cookie that continues after `.`.
+    const DOT: u64 = 1;
+    /// The cookie that continues after `..`.
+    const DOTDOT: u64 = 2;
+    /// The first cookie past `.` and `..`.
     const FIRST: u64 = 3;
 
     fn cookie_for(&mut self, name: &str) -> u64 {
@@ -718,7 +724,7 @@ impl WasiP1Ctx {
         cookie: types::Dircookie,
     ) -> Result<(), types::Error> {
         // A rewind starts a new traversal even when `.` and `..` fill its page.
-        if cookie == 0 {
+        if cookie == DirCursor::START {
             cursor.listing = None;
         }
         // The cookie is checked before the directory is read, and a call that can write nothing
@@ -730,7 +736,12 @@ impl WasiP1Ctx {
             Some(name.clone())
         };
         // The directory is read before anything is written, so a page that `.` and `..` fill
-        // fails like a longer one when the directory cannot be read.
+        // fails like a longer one when the directory cannot be read. A continuation of a cached
+        // listing still checks that the directory can be read now, as a fresh read would, and
+        // keeps the listing for a later call.
+        if cursor.listing.is_some() {
+            self.check_dir_readable(dir.borrowed()).await?;
+        }
         let listing = match cursor.listing.take() {
             Some(listing) => listing,
             None => self.read_dir_listing(dir.borrowed()).await?,
@@ -765,12 +776,12 @@ impl WasiP1Ctx {
         page: &mut DirPage,
         cookie: types::Dircookie,
     ) -> Result<bool, types::Error> {
-        if cookie >= 2 {
+        if cookie >= DirCursor::DOTDOT {
             return Ok(true);
         }
         let hash = self.filesystem().metadata_hash(dir).await?;
         // NOTE: incorrect for `..`, but legacy implementation returns `fd` inode here
-        let dots = [(1, "."), (2, "..")];
+        let dots = [(DirCursor::DOT, "."), (DirCursor::DOTDOT, "..")];
         for (d_next, name) in &dots[cookie as usize..] {
             let entry = dirent(*d_next, hash.lower, types::Filetype::Directory, name)?;
             if !page.write(memory, &entry, name.as_bytes())? {
@@ -785,13 +796,37 @@ impl WasiP1Ctx {
         &mut self,
         fd: Resource<filesystem::Descriptor>,
     ) -> Result<Vec<String>, types::Error> {
-        let d = self.table.get(&fd)?.dir()?;
+        let d = self.readable_dir(&fd)?;
+        let mut listing = d.run_blocking(read_host_listing).await?;
+        listing.sort_unstable();
+        // A directory changing during the scan can make the host return a name twice.
+        listing.dedup();
+        Ok(listing)
+    }
+
+    /// bun-wasm: fails as reading `fd`'s entries would, without reading them: the descriptor
+    /// must allow reading, and the host must still open the directory for reading.
+    async fn check_dir_readable(
+        &mut self,
+        fd: Resource<filesystem::Descriptor>,
+    ) -> Result<(), types::Error> {
+        let d = self.readable_dir(&fd)?;
+        d.run_blocking(|dir| dir.entries().map(drop))
+            .await
+            .map_err(crate::filesystem::ErrorCode::from)?;
+        Ok(())
+    }
+
+    /// bun-wasm: `fd`'s directory, or `NotPermitted` when the descriptor does not allow reading.
+    fn readable_dir(
+        &self,
+        fd: &Resource<filesystem::Descriptor>,
+    ) -> Result<crate::filesystem::Dir, types::Error> {
+        let d = self.table.get(fd)?.dir()?;
         if !d.perms.contains(crate::DirPerms::READ) {
             return Err(crate::filesystem::ErrorCode::NotPermitted.into());
         }
-        let mut listing = d.run_blocking(read_host_listing).await?;
-        listing.sort_unstable();
-        Ok(listing)
+        Ok(d.clone())
     }
 
     /// bun-wasm: the type and inode hash of a listed entry from one stat that does not follow

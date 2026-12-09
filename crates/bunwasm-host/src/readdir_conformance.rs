@@ -15,6 +15,8 @@ pub(crate) trait ReaddirSubject {
 const EINVAL: i32 = 28;
 /// A dirent is d_next (u64), d_ino (u64), d_namlen (u32), d_type (u8) and padding.
 const DIRENT_HEADER: usize = 24;
+/// Where a dirent header's padding starts, after d_type.
+const DIRENT_PADDING: usize = 21;
 
 /// One case: the scratch directory it owns, and how to open a description on it.
 type Case<S> = fn(&Path, &dyn Fn(&Path) -> S);
@@ -22,7 +24,7 @@ type Case<S> = fn(&Path, &dyn Fn(&Path) -> S);
 /// Runs every case. `open` opens a new description on a directory; `label` keeps the scratch
 /// directories of different implementations apart.
 pub(crate) fn run<S: ReaddirSubject>(label: &str, open: impl Fn(&Path) -> S) {
-    let cases: [(&str, Case<S>); 8] = [
+    let cases: [(&str, Case<S>); 9] = [
         ("fresh", fresh_listing_is_the_same_in_any_page_size),
         (
             "unlinked-pages",
@@ -42,6 +44,10 @@ pub(crate) fn run<S: ReaddirSubject>(label: &str, open: impl Fn(&Path) -> S) {
         (
             "unreadable",
             an_unreadable_directory_answers_alike_at_every_buffer_size,
+        ),
+        (
+            "unreadable-continuation",
+            a_continuation_after_the_directory_became_unreadable_answers_alike,
         ),
     ];
     for (case, check) in cases {
@@ -263,13 +269,51 @@ fn an_unreadable_directory_answers_alike_at_every_buffer_size<S: ReaddirSubject>
     create(root, &["a".to_string()]);
     let mut subject = open(root);
     let _locked = Locked::new(root);
-    let full = subject.readdir(0, 4096);
-    for len in [0, 1, 25, 25 + 26, 25 + 26 + 1] {
+    answers_alike(&mut subject, 0, &[0, 1, 25, 25 + 26, 25 + 26 + 1]);
+}
+
+/// The same holds for a traversal already under way when the permissions go: after a page that
+/// held only `.`, a read at cookie 1 that only `..` (26 bytes) fills must not succeed where a
+/// longer one, which reaches `a`, fails.
+fn a_continuation_after_the_directory_became_unreadable_answers_alike<S: ReaddirSubject>(
+    root: &Path,
+    open: &dyn Fn(&Path) -> S,
+) {
+    create(root, &["a".to_string()]);
+    let mut subject = open(root);
+    assert_eq!(page(&mut subject, 0, 25).names, ["."]);
+    let _locked = Locked::new(root);
+    answers_alike(&mut subject, 1, &[0, 1, 26, 26 + 1]);
+}
+
+/// Reads at `cookie` with each of `lens` bytes answer like one 4096-byte read: the same error,
+/// or the start of the same bytes, apart from each header's padding. The short reads come first,
+/// because a failed read may drop what a traversal cached and so make later reads agree.
+fn answers_alike(subject: &mut impl ReaddirSubject, cookie: u64, lens: &[usize]) {
+    let answers: Vec<_> = lens
+        .iter()
+        .map(|&len| subject.readdir(cookie, len).map(|bytes| defined(&bytes)))
+        .collect();
+    let full = subject.readdir(cookie, 4096).map(|bytes| defined(&bytes));
+    for (&len, answer) in lens.iter().zip(answers) {
         let expected = full
             .clone()
             .map(|bytes| bytes[..len.min(bytes.len())].to_vec());
-        assert_eq!(subject.readdir(0, len), expected, "a {len}-byte buffer");
+        assert_eq!(answer, expected, "a {len}-byte buffer at cookie {cookie}");
     }
+}
+
+/// `bytes` with the padding after each whole header's `d_type` zeroed: WASI defines no value
+/// for it, so two correct answers may differ there.
+fn defined(bytes: &[u8]) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    let mut at = 0;
+    while at + DIRENT_HEADER <= bytes.len() {
+        bytes[at + DIRENT_PADDING..at + DIRENT_HEADER].fill(0);
+        let namlen = u32::from_le_bytes(bytes[at + 16..at + 20].try_into().unwrap()) as usize;
+        at += DIRENT_HEADER + namlen;
+    }
+    bytes
 }
 
 /// Removes every permission from a directory, and restores them when dropped.

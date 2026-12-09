@@ -28,7 +28,10 @@ the descriptor is open.
 
 A call reads the directory before it writes anything, `.` and `..` included, so
 a directory that cannot be read fails with the same error at every buffer size,
-an empty one and one that only `.` and `..` fill too.
+an empty one and one that only `.` and `..` fill too. A call that continues a
+cached listing still opens the directory for reading first, without reading it,
+so a traversal whose directory became unreadable fails at every buffer size, as
+upstream's fresh read does, and keeps its cache for a later call.
 
 Entries are statted only as they are written into the guest's buffer, without
 following symlinks, and their type and inode both come from that one stat, so an
@@ -38,7 +41,8 @@ caches the sorted names between calls of one traversal, never types or stats. An
 call at cookie 0 drops the cache, even one whose page holds only `.` and `..`; a
 call reads the names again when it has no cache, and drops the cache once it
 reaches the end. Entries created after the listing was read can be missing from
-that traversal, which POSIX allows.
+that traversal, which POSIX allows. A name the host returns twice while the
+directory changes is listed once.
 
 A descriptor keeps the name of every entry it issued a cookie for until it is
 closed, so a long-lived handle on a directory whose entries keep changing holds
