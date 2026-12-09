@@ -16,11 +16,10 @@ The custom domain was selected after checking Cloudflare DNS, Worker custom doma
 
 The setup above is already live; normal publishing does **not** repeat it. For recreation, first inspect `cf r2 buckets list`, exact DNS records, account Worker custom domains, zone Worker routes, and `mesh serve ls`. Preserve all unrelated records, Mesh-owned names, and the private wildcard. The hostname must remain dedicated to this public artifact store.
 
-Install the site's pinned Wrangler with `bun install --cwd site --frozen-lockfile`, read the scoped Cloudflare API token from the keyring entry `service cloudflare-api-token` with `secret-tool`, and create the bucket only if it is absent. This is infrastructure setup only; publishing also requires the [browser dependencies below](#commands).
+Install the site's pinned Wrangler with `bun install --cwd site --frozen-lockfile`, define the `with_cf_token` helper from [Commands](#commands), and create the bucket only if it is absent. This is infrastructure setup only; publishing also requires the [browser dependencies below](#commands).
 
 ```sh
-CLOUDFLARE_API_TOKEN="$(secret-tool lookup service cloudflare-api-token)" \
-  bun site/node_modules/wrangler/bin/wrangler.js r2 bucket create bun-wasm-guests
+with_cf_token bun site/node_modules/wrangler/bin/wrangler.js r2 bucket create bun-wasm-guests
 ```
 
 Find the `shaulavo.dev` zone ID with `cf zones list --name shaulavo.dev`. Then attach the R2 custom domain and set this dedicated bucket's CORS policy (use `--dry-run` first):
@@ -65,7 +64,18 @@ bun install --cwd web --frozen-lockfile
 
 On other machines, set `PLAYWRIGHT_BROWSERS_PATH` to a writable data/cache directory and retain that same value when publishing. The browser install uses the web lockfile's exact Playwright version, not a newly downloaded CLI. Linux also needs Playwright's system libraries; provision them through the host's normal package workflow if browser launch reports a missing shared library. Installation alone does not create the three guest builds: build the [matching engines](browser-package.md#required-full-build-interruption-acceptance) before publishing. For a PC publication, use the shared heavy runner as described there.
 
-The commands below read a scoped Cloudflare API token from the keyring entry `service cloudflare-api-token` with `secret-tool` and pass it only in the command's environment. `CLOUDFLARE_API_TOKEN` is read only from the environment and is never printed or stored. Set `CLOUDFLARE_ACCOUNT_ID` to the bucket's account ID; obtain it from the selected Cloudflare account or the authenticated CLI. Do not run a new login or create a credential as part of publishing.
+The commands below run through this helper. It reads a scoped Cloudflare API token from the keyring entry `service cloudflare-api-token` with `secret-tool`, disables shell tracing, stops if the entry is missing or empty, and passes the token only in the command's environment:
+
+```sh
+with_cf_token() (
+  set +x
+  token="$(secret-tool lookup service cloudflare-api-token)" || exit
+  test -n "$token" || exit 1
+  CLOUDFLARE_API_TOKEN="$token" "$@"
+)
+```
+
+`CLOUDFLARE_API_TOKEN` is read only from the environment and is never printed or stored. Set `CLOUDFLARE_ACCOUNT_ID` to the bucket's account ID; obtain it from the selected Cloudflare account or the authenticated CLI. Do not run a new login or create a credential as part of publishing.
 
 Generate a descriptor without publishing:
 
@@ -77,16 +87,14 @@ Publish the matching browser guest (for example after updating `vendor/bun`) and
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID="your-account-id"
-CLOUDFLARE_API_TOKEN="$(secret-tool lookup service cloudflare-api-token)" \
-bun scripts/publish-guest.ts dist/bun-browser.wasm --output src/guest-asset.generated.ts
+with_cf_token bun scripts/publish-guest.ts dist/bun-browser.wasm --output src/guest-asset.generated.ts
 ```
 
 Publish a standalone single-module WASM artifact (such as `shell-engine.wasm` for `bash-web`) to `<sha256>/<name>.gz` with the same metadata, read-back, and CORS verification. Reserved Bun guest names, Bun guest/engine WASM signatures, and `--output` are rejected here so Bun guests always pass full-build acceptance:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID="your-account-id"
-CLOUDFLARE_API_TOKEN="$(secret-tool lookup service cloudflare-api-token)" \
-bun scripts/publish-guest.ts /path/to/shell-engine.wasm --name shell-engine.wasm
+with_cf_token bun scripts/publish-guest.ts /path/to/shell-engine.wasm --name shell-engine.wasm
 ```
 
 Publication first snapshots all three matching real engine builds from `dist/` (or `--dist`) into a private, read-only directory. The requested upload must match a snapshot artifact. The [required full-build interruption matrix](browser-package.md#required-full-build-interruption-acceptance) fetches only that snapshot in Chromium, Firefox and WebKit. Each browser records the SHA-256 and byte count of the exact buffers it compiles; all receipts must match the snapshot manifest. The upload is then prepared from those verified snapshot bytes, never by rereading the live build directory. Concurrent rebuilds cannot replace the tested guest. Missing builds, failed proofs, mismatched receipts and unsafe cleanup prevent storage access and descriptor changes.
