@@ -130,7 +130,7 @@ test('every producer setup/build step and its environment remains part of the re
   for (const [before, after] of [
     ['bash spidermonkey/build-shared-group.sh', 'CXXFLAGS=-O0 bash spidermonkey/build-shared-group.sh'],
     ['CARGO_INCREMENTAL: "0"', 'CARGO_INCREMENTAL: "1"'],
-    ['CI_NODE_VERSION: \'26.13.1\'', 'CI_NODE_VERSION: \'26.13.2\''],
+    ['CI_NODE_VERSION: \'26.14.0\'', 'CI_NODE_VERSION: \'26.14.1\''],
     ['wasi-sdk-34.0-x86_64-linux', 'wasi-sdk-35.0-x86_64-linux'],
     ['JOBS: "4"', 'JOBS: "3"'],
   ] satisfies [string, string][]) {
