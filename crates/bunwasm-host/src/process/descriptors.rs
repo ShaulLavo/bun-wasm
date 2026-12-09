@@ -435,7 +435,9 @@ impl<'a> DirPage<'a> {
             after,
             reach,
             dots: [None; 2],
-            entries: BinaryHeap::with_capacity(reach),
+            // `reach` follows the guest's buffer length, not the directory, so the heap grows only
+            // with the entries the directory really has.
+            entries: BinaryHeap::new(),
         }
     }
 
@@ -1451,6 +1453,14 @@ mod tests {
                 0,
             ))
         });
+    }
+
+    /// A page's reach comes from the guest's buffer length. A 4 GiB buffer on an empty directory
+    /// reserved room for 171 million entries before the heap grew on demand.
+    #[test]
+    fn a_large_readdir_buffer_reserves_nothing_up_front() {
+        let page = DirPage::new(None, page_reach(u32::MAX as usize));
+        assert_eq!(page.entries.capacity(), 0);
     }
 
     /// A long-lived description keeps every name it issued a cookie for, so each is held once,
