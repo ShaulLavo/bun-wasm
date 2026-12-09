@@ -9,6 +9,7 @@
 // stored as the guest wrote them. Node has no `openat2(RESOLVE_BENEATH)`, so a link swapped in
 // by another process between this walk and uvwasi's call is the one gap left.
 // docs/bun-patches/node-wasi-guest-symlinks.md describes the contract.
+import { Buffer } from "node:buffer";
 import { accessSync, constants, lstatSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
 
 type Preview1 = Record<string, (...args: never[]) => number>;
@@ -198,6 +199,11 @@ class Memory {
     const bytes = this.bytes();
     if (ptr < 0 || len < 0 || ptr + len > bytes.length) return FAULT;
     try { return decoder.decode(bytes.subarray(ptr, ptr + len)); } catch { return ILSEQ; }
+  }
+  /** A copy of guest bytes that need not be UTF-8, as a link target's need not be. */
+  raw(ptr: number, len: number): Uint8Array | number {
+    if (!this.inside(ptr, len)) return FAULT;
+    return this.bytes().slice(ptr, ptr + len);
   }
   inside(ptr: number, len: number) { return ptr >= 0 && len >= 0 && ptr + len <= this.bytes().length; }
   /** Run `call` with `texts` written at the end of guest memory, restoring those bytes after.
@@ -502,10 +508,11 @@ function recordRename(
 }
 
 /** path_symlink: uvwasi stores no absolute target, so every link is written here, as given,
- * under its parent resolved in the guest namespace. */
+ * under its parent resolved in the guest namespace. The target is stored as its bytes, which
+ * need not be UTF-8; uvwasi's path_readlink returns them unchanged. */
 function createLink(namespace: GuestNamespace, guest: Memory, paths: Map<number, string>, call: Call, args: unknown[]): number {
   const [targetPtr, targetLen, fd, ptr, len] = args as number[];
-  const target = guest.string(targetPtr!, targetLen!);
+  const target = guest.raw(targetPtr!, targetLen!);
   const path = guest.string(ptr!, len!);
   if (typeof target === "number") return target;
   if (typeof path === "number") return path;
@@ -514,7 +521,7 @@ function createLink(namespace: GuestNamespace, guest: Memory, paths: Map<number,
   const resolved = namespace.resolve(start, path, false);
   if (typeof resolved === "number") return resolved;
   const host = resolved.relative === "." ? resolved.mount.host : `${resolved.mount.host}/${resolved.relative}`;
-  try { symlinkSync(target, host); return 0; } catch (error) { return errnoOf(error); }
+  try { symlinkSync(Buffer.from(target.buffer, target.byteOffset, target.byteLength), host); return 0; } catch (error) { return errnoOf(error); }
 }
 
 interface CooperativeParents {

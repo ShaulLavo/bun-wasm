@@ -21,7 +21,7 @@ async function checkSource(): Promise<void> {
     readFile: fs.readFileSync,
     readdir: fs.readdirSync,
     open: fs.openSync,
-    readlink: fs.readlinkSync,
+    readlink: (file: string) => fs.readlinkSync(file, { encoding: "buffer" }),
     mkdir: (file: string, recursive: boolean) => fs.mkdirSync(file, { recursive }),
     rm: (file: string, recursive: boolean, force: boolean) => fs.rmSync(file, { recursive, force }),
     rmdir: (file: string) => fs.rmdirSync(file),
