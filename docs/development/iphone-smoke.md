@@ -76,13 +76,13 @@ Every phase records its actual duration. A slow successful outcome passes.
 ## Check the deployed site
 
 For a deploy check, run the same three cases on the public site itself. Safari opens
-the real `https://bun.shaulavo.dev/` pages, so the sandbox runs on its own origin
+the real `https://bun.waffleos.dev/` pages, so the sandbox runs on its own origin
 and each preview on its own preview origin (`*-pv.waffleos.dev`). Nothing is
 injected and no Mac wrapper or observer runs. Hold the Mac FIFO and open C4D2 with
 `device_open` as in local mode, then run:
 
 ```sh
-bun scripts/iphone-smoke.ts --base-url=https://bun.shaulavo.dev/ \
+bun scripts/iphone-smoke.ts --base-url=https://bun.waffleos.dev/ \
 	--output=/absolute/results/new-iphone-smoke \
 	--iphone-agent-command=/exact/device_open/path/agent-device \
 	--device-udid=C4D2FFD4-A0D2-4608-B180-35854521B830 \
@@ -100,7 +100,7 @@ result is red at the `isolation` step. A deployment that changes during the run
 makes the result red.
 
 Each case opens the sandbox with its template and engine,
-`https://bun.shaulavo.dev/?template=<id>&engine=<engine>`, in a new tab. It reads
+`https://bun.waffleos.dev/?template=<id>&engine=<engine>`, in a new tab. It reads
 every phase from Safari's accessibility tree through the bound `agent-device`
 command:
 

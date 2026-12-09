@@ -98,7 +98,8 @@ export function PreviewDock(handle: Handle<Props>) {
         <div class="preview-frame">
           {state === "waiting" ? <p class="preview-waiting" role="status"><span class="spinner" aria-hidden="true" />{copy.preview.waiting}</p> : null}
           {state === "failed" ? <p class="preview-waiting preview-failed" role="alert">{copy.preview.failed}</p> : null}
-          <iframe title={copy.preview.frameTitle} src={preview.url} mix={[observe, load]} />
+          {/* Hidden until loaded, so nothing in it, such as the loading page's links, takes focus. */}
+          <iframe title={copy.preview.frameTitle} src={preview.url} inert={state !== "loaded"} mix={[observe, load]} />
         </div>
       </section>
     );

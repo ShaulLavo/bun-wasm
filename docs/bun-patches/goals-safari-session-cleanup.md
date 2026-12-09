@@ -122,10 +122,11 @@ The transport matches the loading document by its exact reserved route,
   request is no longer available.`) or 400 (`Cannot bind the preview loading
   document.`) that a lost or unbound token commits. Its body text becomes the
   message, or the loading failure text if the body is empty.
-- Its status reads `The preview request failed. Reload to try again.`
+- Its status reads `The preview request failed. Try again`, where `Try again` links
+  to the preview. The loading document shows this when its status request fails, or
+  when the guest document still has not replaced it after one retry.
 
-Both texts are copied from `web/src/preview-navigation.ts` without changing that
-file, so prepared sites stay valid.
+Both texts are copied from `web/src/preview-navigation.ts`; change them together.
 
 After presenting its frame, the transport polls from the host document, within
 the open-preview phase admission, until the frame's same-origin location has left
