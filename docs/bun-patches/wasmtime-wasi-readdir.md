@@ -82,7 +82,11 @@ runs them through this adapter:
   as a directory;
 - a directory whose permissions are removed after it was opened, read at
   cookie 0 with buffers of 0, 1, 25, 51, 52 and 4096 bytes: every size gets the
-  same error, or every size succeeds with the start of the same page.
+  same error, or every size succeeds with the start of the same page;
+- the same for a traversal under way: after a page that held only `.`, the
+  permissions are removed, and reads at cookie 1 with buffers of 0, 1, 26 and
+  27 bytes, made before one of 4096, answer alike. Pages are compared without
+  each header's padding.
 
 `slots/tests.rs` also unlinks an entry between the listing and its inode stat,
 through a `tracing` subscriber scoped to the call (the patch traces each stat).
