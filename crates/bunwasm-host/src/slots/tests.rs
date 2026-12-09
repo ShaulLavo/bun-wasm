@@ -1791,6 +1791,137 @@ fn open_read_only(f: &mut Fixture, path: &[u8]) -> i32 {
     f.word(128)
 }
 
+/// The names of the complete entries in one `fd_readdir` page of the root preopen, the cookie
+/// that continues after them, and whether the page ended the listing.
+fn readdir_page(f: &mut Fixture, cookie: u64, len: i32) -> (Vec<String>, u64, bool) {
+    let result = f.call(
+        "wasi_snapshot_preview1",
+        "fd_readdir",
+        (3, 8192, len, cookie as i64, 128),
+    );
+    assert_eq!(result, 0, "fd_readdir at cookie {cookie}");
+    let used = f.word(128) as usize;
+    let bytes = f.bytes(8192, used);
+    let (mut names, mut next, mut at) = (Vec::new(), cookie, 0);
+    // A dirent is d_next (u64), d_ino (u64), d_namlen (u32), d_type (u8) and padding: 24 bytes.
+    while at + 24 <= bytes.len() {
+        let d_next = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let end =
+            at + 24 + u32::from_le_bytes(bytes[at + 16..at + 20].try_into().unwrap()) as usize;
+        if end > bytes.len() {
+            break;
+        }
+        names.push(String::from_utf8(bytes[at + 24..end].to_vec()).unwrap());
+        (next, at) = (d_next, end);
+    }
+    (names, next, used < len as usize)
+}
+
+fn readdir_scratch(label: &str, names: &[String]) -> (std::path::PathBuf, Scratch) {
+    let root =
+        std::env::temp_dir().join(format!("bun-wasm-readdir-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    for name in names {
+        std::fs::write(root.join(name), b"").unwrap();
+    }
+    (root.clone(), Scratch(root))
+}
+
+struct Preview1(Fixture);
+
+impl crate::readdir_conformance::ReaddirSubject for Preview1 {
+    fn readdir(&mut self, cookie: u64, len: usize) -> Result<Vec<u8>, i32> {
+        let args = (3, 8192, len as i32, cookie as i64, 128);
+        let result = self.0.call("wasi_snapshot_preview1", "fd_readdir", args);
+        if result != 0 {
+            return Err(result);
+        }
+        let used = self.0.word(128) as usize;
+        Ok(self.0.bytes(8192, used))
+    }
+}
+
+/// The cases promoted process descriptors also pass. Wasmtime 39 listed the directory again for
+/// every page and skipped entries by count, and issued a cookie for a page it wrote nothing to.
+#[test]
+fn fd_readdir_conformance() {
+    crate::readdir_conformance::run("preview1", |root| Preview1(Fixture::at(root)));
+}
+
+/// Unlinks `path` when wasmtime-wasi traces the stat of the listed entry named `victim`, which
+/// puts the unlink between the listing and the stat every time.
+struct UnlinkBeforeStat {
+    path: std::path::PathBuf,
+    unlinked: Arc<std::sync::atomic::AtomicBool>,
+}
+struct EntryName(Option<String>);
+impl tracing::field::Visit for EntryName {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "name" {
+            self.0 = Some(value.into());
+        }
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
+impl tracing::Subscriber for UnlinkBeforeStat {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::TRACE)
+    }
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event() && metadata.target() == "wasmtime_wasi::p1"
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut name = EntryName(None);
+        event.record(&mut name);
+        if name.0.as_deref() != Some("victim") {
+            return;
+        }
+        std::fs::remove_file(&self.path).unwrap();
+        self.unlinked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// An entry unlinked between the listing and its stat is left out, as POSIX readdir allows.
+/// Wasmtime 39 failed the whole call with ENOENT, which `bun install` reported as a bare
+/// `error: ENOENT` while its lockfile temp file came and went (CI run 47211922585).
+#[test]
+fn fd_readdir_leaves_out_an_entry_unlinked_before_its_stat() {
+    let names = ["entry-000", "entry-001", "victim"].map(String::from);
+    let (root, _scratch) = readdir_scratch("stat", &names);
+    let mut f = Fixture::at(&root);
+    let unlinked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let subscriber = UnlinkBeforeStat {
+        path: root.join("victim"),
+        unlinked: unlinked.clone(),
+    };
+    // With one registered dispatcher, tracing-core computes a callsite's interest from the
+    // default of whichever thread registers it, so another test thread could cache the stat's
+    // callsite as disabled. With two, it asks every registered subscriber.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let (mut listed, _, done) =
+        tracing::subscriber::with_default(subscriber, || readdir_page(&mut f, 0, 4096));
+    let unlinked = unlinked.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(unlinked, "the subscriber never saw the stat of victim");
+    assert!(done);
+    listed.sort();
+    assert_eq!(listed, [".", "..", "entry-000", "entry-001"]);
+}
+
 #[test]
 fn runtime_fs_watches_follow_an_opened_directory_and_wake_the_network_poll() {
     let root =

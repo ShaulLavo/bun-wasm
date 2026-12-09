@@ -35,3 +35,6 @@ wasmi = { path = "third_party/wasmi" }
 wasmi_core = { path = "third_party/wasmi_core" }
 
 tar = { path = "third_party/tar" }
+# fd_readdir leaves out entries unlinked between its listing and their stat
+# (docs/bun-patches/wasmtime-wasi-readdir.md).
+wasmtime-wasi = { path = "third_party/wasmtime-wasi" }
