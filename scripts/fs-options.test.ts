@@ -56,7 +56,7 @@ function fixture() {
     symlink: host.symlinkSync,
     readlink(file: string) { return host.readlinkSync(file, "buffer"); },
     unlink: host.unlinkSync,
-    utf8Decode(bytes: Uint8Array) { return Buffer.from(bytes).toString(); },
+    utf8Decode(bytes: Uint8Array) { return new TextDecoder().decode(bytes); },
   };
   const factory = runInNewContext(source, { Uint8Array, ArrayBuffer, URL, Date, FinalizationRegistry });
   const fsOptionsPath = new URL("../crates/bunwasm-runtime/src/js/fs_options.ts", import.meta.url);

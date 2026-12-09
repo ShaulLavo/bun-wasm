@@ -219,6 +219,26 @@ fn links_and_dot_dot_never_leave_the_preopens() {
 }
 
 #[test]
+fn a_link_target_that_is_not_utf8_is_stored_and_read_as_its_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_scratch, root) = scratch("bytes");
+    let target = b"lost\xff";
+    for mut f in fixtures(&root) {
+        f.write(1024, target);
+        let (path, length) = put(&mut f, 1536, "tmp/d/bytes");
+        let created = f.call(PREVIEW1, "path_symlink", (1024, 5, 3, path, length));
+        assert_eq!(created, 0);
+        let stored = fs::read_link(root.join("tmp/d/bytes")).unwrap();
+        assert_eq!(stored.as_os_str().as_bytes(), target);
+        let (path, length) = put(&mut f, 1024, "tmp/d/bytes");
+        let read = f.call(PREVIEW1, "path_readlink", (3, path, length, 2048, 256, 128));
+        assert_eq!(read, 0);
+        assert_eq!(f.bytes(2048, f.word(128) as usize), target);
+        assert_eq!(path_call(&mut f, "path_unlink_file", 3, "tmp/d/bytes"), 0);
+    }
+}
+
+#[test]
 fn absolute_link_cycles_stop_with_eloop() {
     let (_scratch, root) = scratch("loop");
     for mut f in fixtures(&root) {
