@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, errors, webkit, type Browser, type BrowserType, type Page, type Route } from "playwright";
@@ -47,25 +47,30 @@ async function serveFixture(route: Route, held: Promise<void>, published = true,
     <script>setTimeout(() => { globalThis.playground = ${published ? "{}" : "undefined"}; document.querySelector('#status').textContent = 'ready'; }, ${readyAfterMs});</script>` });
 }
 
-async function heldResource(engine: BrowserType, consumer: Consumer, readyAfterMs = 50): Promise<void> {
+/** Test seams: see the browser and page a held-resource case opened. */
+type HeldProbe = { launched?: (browser: Browser) => void; page?: (page: Page) => void };
+
+async function heldResource(engine: BrowserType, consumer: Consumer, readyAfterMs = 50, probe: HeldProbe = {}): Promise<void> {
   const browser = await engine.launch();
+  probe.launched?.(browser);
   let release = () => {};
   const held = new Promise<void>(resolve => { release = resolve; });
-  try {
+  const run = async () => {
     const page = await browser.newPage();
+    probe.page?.(page);
     await page.route("http://stack.test/**", route => serveFixture(route, held, true, readyAfterMs));
     // The image stays held through every assertion and is released only in teardown, so a slow but
-    // correct browser still sees an interactive document. A readiness that waits for load fails here,
-    // inside the test's limit, and the case still reaches its teardown. Both waits share the cap, so
-    // the image request's wait also settles when the browser closes.
-    await within(Promise.all([
-      consumer.open(page, "http://stack.test/"),
-      page.waitForRequest("http://stack.test/held.png"),
-    ]), readyAfterMs + 8_000, "readiness with a held resource");
+    // correct browser still sees an interactive document. A readiness that waits for load fails here.
+    await Promise.all([consumer.open(page, "http://stack.test/"), page.waitForRequest("http://stack.test/held.png")]);
     expect(page.url()).toBe(`http://stack.test/?engine=${consumer.name}&prompt=off`);
     expect(await page.textContent("#status")).toBe("ready");
     expect(await page.evaluate(() => document.readyState)).toBe("interactive");
     expect(await page.evaluate(() => Boolean(Reflect.get(globalThis, "playground")))).toBe(true);
+  };
+  try {
+    // One cap covers setup, readiness and every assertion, inside the test's limit, so a browser call that
+    // never settles fails the case here and the browser is still closed below.
+    await within(run(), readyAfterMs + 8_000, "the held-resource case");
   } finally {
     release();
     await browser.close();
@@ -77,13 +82,17 @@ type FailureProbe = {
   removeFixture?: (page: Page, handler: RouteHandler) => Promise<void>;
   launched?: (browser: Browser) => void;
   page?: (page: Page) => void;
+  directory?: (path: string) => void;
 };
 
 /** Every browser call of a failure case shares this cap, under the tests' 30 s limit. */
 const FAILURE_CASE_MS = 22_000;
+/** After its browser closes, a case's own work gets this long to settle before its directory is removed. */
+const UNWIND_MS = 5_000;
 
 async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: "timeout" | "connection" | "sink" | "publication", probe: FailureProbe = {}): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-stack-navigation-"));
+  probe.directory?.(directory);
   const occupied = join(directory, "occupied");
   writeFileSync(occupied, "occupied");
   // Each case owns its report destination, so a case still unwinding cannot write into or remove another's.
@@ -163,16 +172,21 @@ async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: 
     expect(documents).toBe(2);
     expect(routes?.handled()).toBe(handledBefore);
   };
+  let running: Promise<void> | undefined;
   try {
     browser = await engine.launch();
     probe.launched?.(browser);
     // Playwright waits for route acknowledgements without a timeout, and WebKit's pass-through route is
     // removed inside open(), before the case's own caps. One cap over all of the case's browser work
     // means any call that never settles fails the case here, and the browser is still closed below.
-    await within(run(browser), FAILURE_CASE_MS, "the navigation failure case");
+    running = run(browser);
+    await within(running, FAILURE_CASE_MS, "the navigation failure case");
   } finally {
     release();
     const stopped = await Promise.allSettled([browser?.close(), server.stop(true)]);
+    // A case that hit its cap may still be writing its failure report. Closing the browser rejects every
+    // Playwright call it waits on, so let it finish before the directory goes, or the late write recreates it.
+    if (running) await within(running, UNWIND_MS, "the navigation failure case after its browser closed").catch(() => {});
     rmSync(directory, { recursive: true, force: true });
     expect(stopped.filter(result => result.status === "rejected")).toEqual([]);
   }
@@ -258,7 +272,7 @@ async function isolatedDocument(engine: BrowserType, consumer: Consumer, withCon
     },
   });
   const browser = await engine.launch();
-  try {
+  const run = async () => {
     const context = await browser.newContext();
     const continued: string[] = [];
     const rejected: string[] = [];
@@ -284,6 +298,11 @@ async function isolatedDocument(engine: BrowserType, consumer: Consumer, withCon
     await page.goto(page.url());
     expect(documents).toBe(2);
     expect(routes.handled()).toBe(handled);
+  };
+  try {
+    // One cap covers setup, navigation and every assertion, so a route acknowledgement or browser call
+    // that never settles fails the case inside the test's limit and the browser is still closed below.
+    await within(run(), FAILURE_CASE_MS, "the cross-origin-isolated case");
   } finally {
     await Promise.allSettled([browser.close(), server.stop(true)]);
   }
@@ -328,6 +347,40 @@ test("a WebKit navigation route removal that is never acknowledged fails inside 
   });
   await expect(removal).rejects.toThrow(`the navigation failure case did not settle within ${FAILURE_CASE_MS} ms`);
   expect(browser?.isConnected()).toBe(false);
+}, 30_000);
+
+// Readiness was capped, but the assertions after it were not: a stalled evaluate reached Bun's limit and
+// left the browser running into the next test.
+test("a held-resource assertion that never settles fails inside the case and closes its browser", async () => {
+  let browser: Browser | undefined;
+  const stalled = heldResource(chromium, consumers[0]!, 50, {
+    launched: launched => { browser = launched; },
+    page: page => {
+      // readiness reads the status once; the case's own assertion is the second read, and it never settles.
+      const textContent = page.textContent.bind(page);
+      let reads = 0;
+      page.textContent = (...args) => ++reads > 1 ? new Promise<never>(() => {}) : textContent(...args);
+    },
+  });
+  await expect(stalled).rejects.toThrow("the held-resource case did not settle within 8050 ms");
+  expect(browser?.isConnected()).toBe(false);
+}, 20_000);
+
+// A navigation that fails only after the case's cap used to write its report into the directory the
+// case had already removed, recreating it. The case now lets its own work finish once the browser closes.
+test("a navigation that fails after the case's cap writes no report after the case removed its directory", async () => {
+  let directory = "";
+  let browser: Browser | undefined;
+  const removal = navigationFailure(chromium, consumers[0]!, "publication", {
+    directory: path => { directory = path; },
+    launched: launched => { browser = launched; },
+    // This navigation settles only after its browser has closed, and late enough that the report it
+    // leads to is written after the case's own cleanup has run.
+    page: page => { page.goto = () => new Promise<never>((_, reject) => { browser?.once("disconnected", () => setTimeout(() => reject(new Error("browser closed during navigation")), 300)); }); },
+  });
+  await expect(removal).rejects.toThrow(`the navigation failure case did not settle within ${FAILURE_CASE_MS} ms`);
+  await Bun.sleep(1_000);
+  expect(existsSync(directory)).toBe(false);
 }, 30_000);
 
 for (const consumer of consumers) test(`${consumer.name}: a diagnostic sink that never settles preserves the navigation error and removes listeners`, () => {
