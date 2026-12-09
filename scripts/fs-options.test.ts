@@ -54,7 +54,7 @@ function fixture() {
     copyFile: host.copyFileSync,
     copyDir(from: string, to: string) { host.cpSync(from, to, { recursive: true }); },
     symlink: host.symlinkSync,
-    readlink(file: string) { return host.readlinkSync(file, "utf8"); },
+    readlink(file: string) { return host.readlinkSync(file, "buffer"); },
     unlink: host.unlinkSync,
     utf8Decode(bytes: Uint8Array) { return Buffer.from(bytes).toString(); },
   };
@@ -212,6 +212,18 @@ test("async false and rejected copy filters leave destination parents absent", a
   await expect(callbackCopy(fs, from, to, { filter })).rejects.toBe(error);
   expect(() => fs.cpSync(from, to, { filter: () => { throw error; } })).toThrow(error);
   expect(host.existsSync(path.join(root, "missing"))).toBe(false);
+});
+
+test("readlink returns a target's bytes and decodes them only for a string encoding", async () => {
+  const { fs, root } = fixture();
+  const link = path.join(root, "raw-link");
+  const target = Buffer.from([0x6c, 0x6f, 0x73, 0x74, 0xff]);
+  fs.symlinkSync(target, link);
+  expect(host.readlinkSync(link, "buffer")).toEqual(target);
+  expect(fs.readlinkSync(link, "buffer")).toEqual(target);
+  expect(await fs.promises.readlink(link, { encoding: "buffer" })).toEqual(target);
+  expect(fs.readlinkSync(link)).toBe("lost\uFFFD");
+  expect(fs.readlinkSync(link, "hex")).toBe("6c6f7374ff");
 });
 
 test("file copies retain source and destination symlink behavior", async () => {

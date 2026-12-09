@@ -40,9 +40,9 @@
 
   function toPath(path, name = "path") {
     let p;
-    const bytes = pathBytes(path);
-    if (bytes !== null) p = native.utf8Decode(bytes);
-    else if (typeof path === "string") p = path;
+    const bytes = typeof path === "string" ? null : pathBytes(path);
+    if (typeof path === "string") p = path;
+    else if (bytes !== null) p = native.utf8Decode(bytes);
     else if (path instanceof String) p = String.prototype.valueOf.call(path);
     else if (path instanceof URL) {
       if (path.protocol !== "file:") throw Object.assign(new TypeError("The URL must be of scheme file"), { code: "ERR_INVALID_URL_SCHEME" });

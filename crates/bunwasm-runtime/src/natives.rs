@@ -10,7 +10,6 @@
 //! Engine-independent data-native definitions.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
@@ -1349,8 +1348,8 @@ fn install_fs(t: &mut Table, state: &Rc<State>) {
     t.add("symlink", |a| {
         let path = required_path(a.str(1)?, "symlink")?;
         let target = match a.get(0) {
-            Val::Bytes(bytes) => os_str(bytes),
-            _ => OsStr::new(a.str(0)?),
+            Val::Bytes(bytes) => bytes.as_slice(),
+            _ => a.str(0)?.as_bytes(),
         };
         symlink(target, path).map_err(|e| io_error(e, "symlink", Some(path)))?;
         ok()
@@ -1389,18 +1388,21 @@ fn install_fs(t: &mut Table, state: &Rc<State>) {
 
 mod file_times;
 
+/// Create a link at `path` whose target is `target`'s bytes, which need not be UTF-8.
 #[cfg(target_os = "wasi")]
-pub(crate) fn symlink(target: &OsStr, path: &str) -> io::Result<()> {
-    std::os::wasi::fs::symlink_path(target, path)
+fn symlink(target: &[u8], path: &str) -> io::Result<()> {
+    use std::os::wasi::ffi::OsStrExt;
+    std::os::wasi::fs::symlink_path(std::ffi::OsStr::from_bytes(target), path)
 }
 
 #[cfg(unix)]
-pub(crate) fn symlink(target: &OsStr, path: &str) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, path)
+fn symlink(target: &[u8], path: &str) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), path)
 }
 
 #[cfg(not(any(unix, target_os = "wasi")))]
-pub(crate) fn symlink(_: &OsStr, _: &str) -> io::Result<()> {
+fn symlink(_: &[u8], _: &str) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -1415,14 +1417,9 @@ fn os_bytes(value: std::ffi::OsString) -> Vec<u8> {
     std::os::unix::ffi::OsStringExt::into_vec(value)
 }
 
-#[cfg(target_os = "wasi")]
-fn os_str(bytes: &[u8]) -> &OsStr {
-    std::os::wasi::ffi::OsStrExt::from_bytes(bytes)
-}
-
-#[cfg(unix)]
-fn os_str(bytes: &[u8]) -> &OsStr {
-    std::os::unix::ffi::OsStrExt::from_bytes(bytes)
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn os_bytes(value: std::ffi::OsString) -> Vec<u8> {
+    value.to_string_lossy().into_owned().into_bytes()
 }
 
 fn writev(state: &State, args: Args<'_>) -> NativeResult {
