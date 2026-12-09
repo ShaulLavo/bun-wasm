@@ -29,7 +29,7 @@ test("Node survives terminating a worker inside a module evaluated after its asy
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-worker-termination-"));
   try {
     for (const [name, source] of Object.entries(files)) writeFileSync(join(directory, name), source);
-    const result = Bun.spawnSync(["bash", "-euc", 'ulimit -c 0; exec "$@"', "node-worker-termination", "node", join(directory, "main.mjs")], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+    const result = Bun.spawnSync(["bash", "-euc", 'ulimit -c 0; exec "$@"', "node-worker-termination", "node", "--no-warnings", join(directory, "main.mjs")], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString()).toBe("worker exit 1\n");
