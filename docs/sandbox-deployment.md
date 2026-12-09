@@ -1,7 +1,7 @@
 # Deploy the owner's sandbox
 
 The existing Cloudflare Worker `bun-wasm` serves the sandbox at
-https://bun.shaulavo.dev/ and the terminal playground at `/playground/`.
+https://bun.waffleos.dev/ and the terminal playground at `/playground/`.
 Deploy merged main whenever a framework template lands, even when that framework
 does not run successfully yet.
 
@@ -101,7 +101,7 @@ Playwright's frame access, and opens a cell's preview in the IDE's
 `/opt/google/chrome`, and give the heavy runner `--net host` so the job reaches the site.
 
 Run the same three cells on iPhone Safari (simulator C4D2) with
-`scripts/iphone-smoke.ts --base-url=https://bun.shaulavo.dev/`, as
+`scripts/iphone-smoke.ts --base-url=https://bun.waffleos.dev/`, as
 [the iPhone smoke guide](development/iphone-smoke.md#check-the-deployed-site)
 describes. It drives the real site through the bound `agent-device` command, with
 no Mac wrapper. The runner checks the FIFO ticket before every native command and
@@ -162,7 +162,7 @@ export it for a site build. Only the playground and sandbox builds on their own
 (`bun web/build.ts`, `bun sandbox/build.ts`) read it from the environment.
 
 The `bun-wasm-preview` Worker (`site/wrangler.preview.jsonc`) answers every
-`*-pv.waffleos.dev/*` request and accepts frames only from `https://bun.shaulavo.dev`.
+`*-pv.waffleos.dev/*` request and accepts frames only from `https://bun.waffleos.dev`.
 Its route depends on the proxied wildcard record `AAAA *.waffleos.dev 100::`.
 Previews don't use `shaulavo.dev` because `*.shaulavo.dev` is a DNS-only wildcard for
 private Mesh apps.

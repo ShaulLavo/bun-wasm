@@ -12,6 +12,8 @@ export const browserGuestSeconds: Readonly<Record<string, number>> = {
   "scripts/browser-module-records.test.ts": 22,
   "scripts/cjs-reread-browser.test.ts": 7,
   "scripts/deploy-upgrade-browser.test.ts": 63,
+  // Measured on #1148's CI run 47435500010: 9.5 s in WebKit, 6.6 s in Chromium.
+  "scripts/dev-html-actual-browser.test.ts": 10,
   "scripts/embed-browser.test.ts": 10,
   "scripts/engine-interruption-browser.test.ts": 310,
   "scripts/hot-run-browser.test.ts": 10,

@@ -107,7 +107,7 @@ test("plain transcript helper rejects prompt-on and implicit modes before readin
 
 const transcriptCallers = [
   "scripts/browser-import-rejections.test.ts", "scripts/bun-api-probe.ts",
-  "scripts/dev-html-browser.test.ts",
+  "scripts/dev-html-actual-browser.test.ts",
   "scripts/hot-run-browser.test.ts", "scripts/cjs-reread-browser.test.ts",
   "scripts/spidermonkey-memory-browser.test.ts", "scripts/webcrypto-browser.test.ts",
   "scripts/app-matrix/browser.mjs", "scripts/app-matrix/next-acceptance.ts", "scripts/io-resource-context.ts", "tests/esbuild/browser.mjs",

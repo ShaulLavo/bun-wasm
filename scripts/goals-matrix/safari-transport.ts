@@ -39,7 +39,7 @@ function presentFrame(input: { url: string; token: string }, present: typeof pre
 // evaluation wrapper's eval (web/src/preview-navigation.ts). It lives at exactly
 // `<app>/__preview/.loading/<UUID>`, beside previews at `<app>/__preview/<port>/...`. Its
 // terminal state replaces the `[role="status"]` text with this message.
-export const previewLoadingFailure = "The preview request failed. Reload to try again.";
+export const previewLoadingFailure = "The preview request failed. Try again";
 export function previewLoadingPattern(url: string): string | null {
   const scope = /^(.*?\/__preview\/)(?:r\/[^/]+\/)?\d{1,5}(?:\/|$)/.exec(new URL(url).pathname)?.[1];
   if (scope === undefined) return null;
