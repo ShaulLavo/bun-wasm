@@ -1,0 +1,5 @@
+{
+  "owner": "web",
+  "path": "scripts/node-worker-termination.test.ts",
+  "localRuntime": true
+}
