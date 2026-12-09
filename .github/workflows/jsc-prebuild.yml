@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  CI_NODE_VERSION: '26.13.1'
+  CI_NODE_VERSION: '26.14.0'
   GITHUB_TOKEN: ${{ github.token }}
   BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.ci-bun-cache
 

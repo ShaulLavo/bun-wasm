@@ -27,7 +27,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: 1.4.4
-          node-version: '26.13.1'
+          node-version: '26.14.0'
       - name: Report existing Web correctness observations
         env:
           GITHUB_TOKEN: ${{ github.token }}
