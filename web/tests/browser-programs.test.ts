@@ -196,8 +196,9 @@ test("base families, Bash, Bun and relay resolve one physical Waffle package", a
   // walking up from it only finds one when the Bun cache happens to sit inside the checkout.
   const physical = await installedPackage("waffle", import.meta.dir);
   // The web package's scoped dependency is the same copy. The root install may hold another copy of the release:
-  // CI installs the root and web without a shared store. The web build sends every Waffle import, including
-  // those from the root's src/, to the web app's copy (scripts/browser-build.test.ts), so only web's copies load together.
+  // CI installs the root and web without a shared store. The web build sends every bare `waffle` and
+  // `@waffle-os/runtime` import, including those from the root's src/, to the web app's copy
+  // (scripts/browser-build.test.ts). A relative path into the root's node_modules is not redirected.
   expect(await installedPackage(waffleRuntimeName, import.meta.dir)).toBe(physical);
   const baseEntry = Bun.resolveSync("@waffle-os/base", import.meta.dir);
   const baseRoot = await packageRoot(baseEntry);

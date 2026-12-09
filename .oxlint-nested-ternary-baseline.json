@@ -198,9 +198,6 @@
     "scripts/app-matrix/next-acceptance.ts": [
       "0a0d826edb2b1985"
     ],
-    "scripts/app-matrix/product-browser.ts": [
-      "b36d28a2665fa70c"
-    ],
     "scripts/app-matrix/product-report.ts": [
       "0a44181d51c9a077"
     ],

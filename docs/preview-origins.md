@@ -75,8 +75,10 @@ Browsers strip `Set-Cookie` from service-worker responses and hide `Cookie` from
 the IDE manages each preview origin's cookie jar. It adds `Cookie` to requests and WebSocket
 upgrades, and removes `Set-Cookie` before responses cross to the preview origin. `HttpOnly` cookies,
 which page scripts cannot read, never leave the IDE. `document.cookie` and `cookieStore` read a
-script-visible mirror, and script writes apply before later requests leave. Because the browser's
-cookie store stays empty for preview origins, third-party cookie rules do not affect previews.
+script-visible mirror, and script writes apply before later requests leave. Cookies that
+pass through the shim or a forwarded `Set-Cookie` land in this jar, not the browser's store, so
+third-party cookie rules do not affect them. A cookie the browser sets natively, outside the shim,
+is a separate browser cookie and follows the same-site rules below.
 Persistent workspaces save jars in the IDE origin's `localStorage`; memory workspaces keep them only
 in memory.
 
@@ -117,6 +119,10 @@ the `url` query parameter, as `showPreviewFrame` does.
 | a top-level navigation | `403`, telling you to open the preview from the IDE |
 | anything else | `503` |
 
+Every answer is `no-store`. The pages also carry `no-transform`, which stops a CDN from rewriting them:
+Cloudflare's Web Analytics, for one, would otherwise inject a beacon that reports to a path the preview
+host doesn't serve.
+
 Locally, `web/serve.ts` serves preview hosts on its own port. On Cloudflare,
 `site/preview-worker.ts` and `site/wrangler.preview.jsonc` run as a separate Worker, `bun-wasm-preview`,
 on `*-pv.waffleos.dev/*`, so preview hosts never serve IDE files. `bun run deploy` deploys it before the
@@ -124,11 +130,15 @@ site. The route needs a proxied wildcard record `*` on `waffleos.dev`. Previews 
 `shaulavo.dev` because `*.shaulavo.dev` is a DNS-only wildcard for private Mesh apps, which a Worker
 route can't take over.
 
-Previews are cross-site from `bun.shaulavo.dev`, so preview code can't set cookies on it or send it
-same-site requests. They share the `waffleos.dev` site with each other and with Waffle's site at
-`waffleos.dev`: preview code can set `Domain=waffleos.dev` cookies. Services on that domain must use
-`__Host-` cookies, which browsers lock to one exact host, and verify the exact `Origin` header on
-authenticated endpoints.
+The IDE at `bun.waffleos.dev` and its previews share one site, `waffleos.dev`, with each other and
+with Waffle's site at `waffleos.dev`. Origins still differ, so a preview can't read the IDE's
+`localStorage`, OPFS, caches or service worker. Being same-site means preview code can set
+`Domain=waffleos.dev` cookies that the browser then sends to the IDE and to every other
+`waffleos.dev` host, and its requests to those hosts count as same-site, so `SameSite=Lax` and
+`SameSite=Strict` cookies ride along. The IDE keeps no authenticated state: it has no accounts or
+sessions, and the site Worker serves static files without reading cookies. Services on that domain
+must use `__Host-` cookies, which browsers lock to one exact host, and verify the exact `Origin`
+header on authenticated endpoints.
 
 ## Dev servers and the Host header
 
