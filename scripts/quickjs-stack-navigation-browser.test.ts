@@ -85,10 +85,16 @@ type FailureProbe = {
   directory?: (path: string) => void;
 };
 
-/** Every browser call of a failure case shares this cap, under the tests' 30 s limit. */
+/** Every browser call of a failure case shares this cap. */
 const FAILURE_CASE_MS = 22_000;
 /** After its browser closes, a case's own work gets this long to settle before its directory is removed. */
 const UNWIND_MS = 5_000;
+/**
+ * Test limits only catch a hang. Each leaves room past its case's own caps for the browser to launch
+ * and close on a loaded runner, so a case that fails inside its caps still reports its own error.
+ */
+const HELD_LIMIT_MS = 20_000;
+const FAILURE_LIMIT_MS = FAILURE_CASE_MS + UNWIND_MS + 15_000;
 
 async function navigationFailure(engine: BrowserType, consumer: Consumer, mode: "timeout" | "connection" | "sink" | "publication", probe: FailureProbe = {}): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), "bun-wasm-stack-navigation-"));
@@ -271,9 +277,9 @@ async function isolatedDocument(engine: BrowserType, consumer: Consumer, withCon
       return new Response(body, { headers: { ...isolation, "content-type": "text/html" } });
     },
   });
-  const browser = await engine.launch();
-  const run = async () => {
-    const context = await browser.newContext();
+  let browser: Browser | undefined;
+  const run = async (launched: Browser) => {
+    const context = await launched.newContext();
     const continued: string[] = [];
     const rejected: string[] = [];
     if (withContextRoute) await context.route("**/*", route => route.continue().then(
@@ -302,28 +308,29 @@ async function isolatedDocument(engine: BrowserType, consumer: Consumer, withCon
   try {
     // One cap covers setup, navigation and every assertion, so a route acknowledgement or browser call
     // that never settles fails the case inside the test's limit and the browser is still closed below.
-    await within(run(), FAILURE_CASE_MS, "the cross-origin-isolated case");
+    browser = await engine.launch();
+    await within(run(browser), FAILURE_CASE_MS, "the cross-origin-isolated case");
   } finally {
-    await Promise.allSettled([browser.close(), server.stop(true)]);
+    await Promise.allSettled([browser?.close(), server.stop(true)]);
   }
 }
 
 function registerControls(engine: BrowserType, consumer: Consumer) {
   const label = `${engine.name()} ${consumer.name}`;
-  test(`${label}: readiness does not wait for an unrelated load resource`, () => heldResource(engine, consumer), 10_000);
-  test(`${label}: runtime publication failure retains document and held-resource stages`, () => navigationFailure(engine, consumer, "publication"), 30_000);
-  test(`${label}: a navigation timeout records page and independent server state without retrying`, () => navigationFailure(engine, consumer, "timeout"), 30_000);
-  test(`${label}: a cross-origin-isolated document opens without a lingering route`, () => isolatedDocument(engine, consumer), 30_000);
-  test(`${label}: a context route still continues the cross-origin-isolated document`, () => isolatedDocument(engine, consumer, true), 30_000);
-  test(`${label}: a navigation failure records browser requests`, () => navigationFailure(engine, consumer, "connection"), 30_000);
-  test(`${label}: a diagnostic write failure preserves the navigation error`, () => navigationFailure(engine, consumer, "sink"), 30_000);
+  test(`${label}: readiness does not wait for an unrelated load resource`, () => heldResource(engine, consumer), HELD_LIMIT_MS);
+  test(`${label}: runtime publication failure retains document and held-resource stages`, () => navigationFailure(engine, consumer, "publication"), FAILURE_LIMIT_MS);
+  test(`${label}: a navigation timeout records page and independent server state without retrying`, () => navigationFailure(engine, consumer, "timeout"), FAILURE_LIMIT_MS);
+  test(`${label}: a cross-origin-isolated document opens without a lingering route`, () => isolatedDocument(engine, consumer), FAILURE_LIMIT_MS);
+  test(`${label}: a context route still continues the cross-origin-isolated document`, () => isolatedDocument(engine, consumer, true), FAILURE_LIMIT_MS);
+  test(`${label}: a navigation failure records browser requests`, () => navigationFailure(engine, consumer, "connection"), FAILURE_LIMIT_MS);
+  test(`${label}: a diagnostic write failure preserves the navigation error`, () => navigationFailure(engine, consumer, "sink"), FAILURE_LIMIT_MS);
 }
 
 for (const engine of [chromium, webkit]) for (const consumer of consumers) registerControls(engine, consumer);
 
 // A slow but correct browser: readiness after 6 s. Releasing the image on a 5 s timer let load finish
 // before the assertions, so this saw readyState "complete" although readiness never waited for load.
-test("readiness slower than any release timer still sees the held resource pending", () => heldResource(chromium, consumers[0]!, 6_000), 20_000);
+test("readiness slower than any release timer still sees the held resource pending", () => heldResource(chromium, consumers[0]!, 6_000), HELD_LIMIT_MS + 6_000);
 
 // With the removal acknowledgement withheld, the case used to reach Bun's 30 s limit and leave its
 // browser running. It must fail inside its own caps and still close the browser.
@@ -335,7 +342,7 @@ test("a fixture route removal that is never acknowledged fails inside the case a
   });
   await expect(removal).rejects.toThrow("removing the fixture route did not settle within 5000 ms");
   expect(browser?.isConnected()).toBe(false);
-}, 30_000);
+}, FAILURE_LIMIT_MS);
 
 // WebKit removes its pass-through navigation route inside open(). With that acknowledgement withheld,
 // open() never returned and the case reached Bun's 30 s limit with its browser running.
@@ -347,7 +354,7 @@ test("a WebKit navigation route removal that is never acknowledged fails inside 
   });
   await expect(removal).rejects.toThrow(`the navigation failure case did not settle within ${FAILURE_CASE_MS} ms`);
   expect(browser?.isConnected()).toBe(false);
-}, 30_000);
+}, FAILURE_LIMIT_MS);
 
 // Readiness was capped, but the assertions after it were not: a stalled evaluate reached Bun's limit and
 // left the browser running into the next test.
@@ -364,7 +371,7 @@ test("a held-resource assertion that never settles fails inside the case and clo
   });
   await expect(stalled).rejects.toThrow("the held-resource case did not settle within 8050 ms");
   expect(browser?.isConnected()).toBe(false);
-}, 20_000);
+}, HELD_LIMIT_MS);
 
 // A navigation that fails only after the case's cap used to write its report into the directory the
 // case had already removed, recreating it. The case now lets its own work finish once the browser closes.
@@ -381,7 +388,7 @@ test("a navigation that fails after the case's cap writes no report after the ca
   await expect(removal).rejects.toThrow(`the navigation failure case did not settle within ${FAILURE_CASE_MS} ms`);
   await Bun.sleep(1_000);
   expect(existsSync(directory)).toBe(false);
-}, 30_000);
+}, FAILURE_LIMIT_MS);
 
 for (const consumer of consumers) test(`${consumer.name}: a diagnostic sink that never settles preserves the navigation error and removes listeners`, () => {
   const directory = mkdtempSync(join(tmpdir(), "qjs-report-"));
