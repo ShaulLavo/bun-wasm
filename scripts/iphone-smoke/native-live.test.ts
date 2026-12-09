@@ -4,7 +4,7 @@ import { object } from "../goals-matrix/evidence";
 import { tabBatch, tabMoreMenu, tabOverview, tabPage } from "../goals-matrix/iphone-tab-fixture";
 import { counter, ownerNote, previewTexts, runNativeLiveCase, sandboxCaseURL, sandboxTitle, serverText, type Node } from "./native-live";
 
-const site = "https://bun.shaulavo.dev/";
+const site = "https://bun.waffleos.dev/";
 const limits = { phaseMs: 2000, installMs: 2000, cleanupMs: 2000, pollMs: 1 };
 
 function framework(id: string): Framework {

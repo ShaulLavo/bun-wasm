@@ -107,7 +107,7 @@ test("plain transcript helper rejects prompt-on and implicit modes before readin
 
 const transcriptCallers = [
   "scripts/browser-import-rejections.test.ts", "scripts/bun-api-probe.ts",
-  "scripts/dev-html-browser.test.ts",
+  "scripts/dev-html-actual-browser.test.ts",
   "scripts/hot-run-browser.test.ts", "scripts/cjs-reread-browser.test.ts",
   "scripts/spidermonkey-memory-browser.test.ts", "scripts/webcrypto-browser.test.ts",
   "scripts/app-matrix/browser.mjs", "scripts/app-matrix/next-acceptance.ts", "scripts/io-resource-context.ts", "tests/esbuild/browser.mjs",
@@ -126,7 +126,7 @@ const nonTranscriptCallers = [
   "scripts/browser-guest-selection.ts", "scripts/browser-guest-selection.test.ts",
   // The unit-test module hook substitutes helpers without reading a real browser transcript.
   "scripts/fixtures/stack-measurement-provider.ts", "scripts/fixtures/quickjs-stack-policy.ts",
-  "sandbox/tests/startup-cache.mjs", "sandbox/tests/next-dev.ts", "scripts/app-matrix/isolation.test.mjs", "scripts/verify-engine-memory-browser.ts",
+  "sandbox/tests/next-dev.ts", "scripts/app-matrix/isolation.test.mjs", "scripts/verify-engine-memory-browser.ts",
   "web/tests/browser-child-process-ipc.ts", "web/tests/browser-editor.ts", "web/tests/browser-next-sockets.ts",
   "web/tests/browser-type.ts", "web/tests/browser-native-readable-iteration.ts", "web/tests/playground.mjs", "web/tests/shell-prompt-check.test.ts",
   "scripts/app-matrix/next-acceptance-observer-control.ts",
