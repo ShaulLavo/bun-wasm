@@ -218,7 +218,7 @@ type Identity = { path: string; sha256: string };
 type Custody = { inputs: unknown; generator: Identity[]; output: Identity; unsupported: unknown };
 function isCustody(value: unknown): value is Custody {
   if (!value || typeof value !== "object" || !("inputs" in value) || !("generator" in value) || !("output" in value) || !("unsupported" in value)) return false;
-  return Array.isArray(value.generator) && Boolean(value.output) && typeof value.output === "object";
+  return Array.isArray(value.generator) && !!value.output && typeof value.output === "object";
 }
 // Checks recorded bytes without the Unicode inputs. Regeneration replays them.
 export function checkEmojiCustody(root = ".") {

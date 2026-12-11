@@ -29,7 +29,7 @@ for (const [name, hash] of Object.entries(originals)) {
   });
 }
 
-const originalSQLite = "b16a65d13a67fecf1c3f847afcdc26bc3430762ddb75653244bf3820ebebb6e0";
+const originalSQLite = "17351b2617aea8d3ae066d19e39428fd76b870f87e471abb154a6550218c881a";
 
 function sqliteSource() {
   const output = join(scratch, "sqlite-delta.js");

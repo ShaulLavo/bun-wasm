@@ -79,6 +79,14 @@
   "overrides": [
     {
       "files": [
+        "spidermonkey/emoji-sequences.ts"
+      ],
+      "rules": {
+        "no-implicit-coercion": "off"
+      }
+    },
+    {
+      "files": [
         "src/**/*",
         "web/src/**/*"
       ],
