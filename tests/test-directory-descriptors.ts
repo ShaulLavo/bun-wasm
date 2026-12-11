@@ -8,6 +8,16 @@ import { startEngineHost } from "../web/src/engine-host.js";
 import { createNodeProcess, type NodeWasiImports } from "../web/scripts/node-process.ts";
 import { NodeProcessBroker } from "../web/scripts/node-spawn.ts";
 
+declare global {
+  var directoryCountForTest: () => number;
+  var reopenDirectoryForTest: () => void;
+}
+type DirectoryCase = readonly [engine: string, exit: string];
+type ObservedPreview1 = {
+  path_open(fd: number, flags: number, ptr: number, length: number, oflags: number, base: bigint, inheriting: bigint, fdflags: number, out: number): number;
+  fd_close(fd: number): number;
+};
+
 const nodeProcess = process;
 const root = resolve(import.meta.dirname, "..");
 const engines = new Map([["quickjs", "bun.wasm"], ["jsc", "bun-jsc.wasm"], ["browser", "bun-browser.wasm"]]);
@@ -19,8 +29,8 @@ if (!directory) {
 const checkDirectoryDescriptors = () => {
     mkdirSync(`${scratch}/retained-tree`);
     const failures: string[] = [];
-    const cases = Array.from(engines.keys()).flatMap(name => [[name, "natural"], [name, "explicit"], [name, "gc"]])
-      .concat(["reallyExit", "abort", "kill", "uncaught"].map(exit => ["browser", exit]));
+    const cases = Array.from(engines.keys()).flatMap((name): DirectoryCase[] => [[name, "natural"], [name, "explicit"], [name, "gc"]])
+      .concat(["reallyExit", "abort", "kill", "uncaught"].map((exit): DirectoryCase => ["browser", exit]));
     for (const [name, exit] of cases.filter(([name]) => !engine || name === engine)) {
       if (exit === "gc") rmSync(`${scratch}/gc-tree`, { recursive: true, force: true });
       const source = exit === "gc" ? readFileSync(`${root}/tests/fixtures/fs-opendir-gc/index.js`, "utf8") : `const fs = require('node:fs');
@@ -53,15 +63,17 @@ checkDirectoryDescriptors();
     rmSync(scratch, { recursive: true });
   }
 } else {
-  observe().then(() => nodeProcess.exit(0), error => {
+  assert(engine && mode, "usage: test-directory-descriptors.ts ENGINE MODE DIRECTORY");
+  observe(engine, mode, directory).then(() => nodeProcess.exit(0), error => {
     nodeProcess.stderr.write(`${error}\n${error.stack || ""}\n`);
     nodeProcess.exit(1);
   });
 }
 
-async function observe() {
+async function observe(engine: string, mode: string, directory: string) {
   const wasi = new WASI({ version: "preview1", args: ["bun", "run", "/index.js"], env: { PWD: "/" }, preopens: { "/": directory }, returnOnExit: true });
-  const imports = wasi.getImportObject();
+  const imports = wasi.getImportObject() as NodeWasiImports;
+  const preview1 = imports.wasi_snapshot_preview1 as unknown as ObservedPreview1;
   const live = new Set<number>();
   let opened = 0;
   const descriptors: number[] = [];
@@ -73,9 +85,9 @@ async function observe() {
     assert(value instanceof WebAssembly.Memory);
     return value.buffer;
   }
-  const originalOpen = imports.wasi_snapshot_preview1.path_open;
-  const originalClose = imports.wasi_snapshot_preview1.fd_close;
-  imports.wasi_snapshot_preview1.path_open = (fd: number, flags: number, ptr: number, length: number, oflags: number, base: bigint, inheriting: bigint, fdflags: number, out: number) => {
+  const originalOpen = preview1.path_open;
+  const originalClose = preview1.fd_close;
+  preview1.path_open = (fd: number, flags: number, ptr: number, length: number, oflags: number, base: bigint, inheriting: bigint, fdflags: number, out: number) => {
     const name = new TextDecoder().decode(new Uint8Array(memory(), ptr, length));
     const result = originalOpen(fd, flags, ptr, length, oflags, base, inheriting, fdflags, out);
     if (result === 0 && name.endsWith(target)) {
@@ -90,7 +102,7 @@ async function observe() {
     }
     return result;
   };
-  imports.wasi_snapshot_preview1.fd_close = (fd: number) => {
+  preview1.fd_close = (fd: number) => {
     const result = originalClose(fd);
     if (result === 0) live.delete(fd);
     return result;
@@ -110,7 +122,7 @@ async function observe() {
       throw new Error("guest hard exit returned");
     },
   });
-  const host = processHost.install(imports as NodeWasiImports, () => instance);
+  const host = processHost.install(imports, () => instance);
   try {
   instance = await WebAssembly.instantiate(module, imports);
     host.installSlots();

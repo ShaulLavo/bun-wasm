@@ -4,14 +4,9 @@
     "tests/async-context-runtime/**/*",
     "tests/hermes/**/*",
     "tests/jsc-embedding/**/*",
-    "tests/wasm-tables/**/*",
     "tests/linker/quickjs/ordinary-main.ts",
-    "tests/linker/quickjs/smoke.ts",
-    "tests/test-directory-descriptors.ts",
     "hermes/*.ts",
-    "spidermonkey/*.ts",
     ".internal/reproducers/**/*",
-    "web/tests/fixtures/**/*",
     "web/tests/process-bench-baseline.ts",
     "sandbox/template/**/*",
     "sandbox/template-angular/preview.ts",
@@ -22,12 +17,18 @@
     "sandbox/template-vanilla/**/*",
     "sandbox/template-vite-svelte/**/*",
     "sandbox/template-vite-vue/**/*",
-    "examples/vinext-probe/**/*"
+    "examples/vinext-probe/**/*",
+    "spidermonkey/check-smoke.ts",
+    "spidermonkey/unicode-c2-receipt.ts",
+    "tests/wasm-tables/contract.ts",
+    "tests/wasm-tables/corrections.ts",
+    "tests/wasm-tables/lifetime.ts",
+    "web/tests/fixtures/**/*.mts",
+    "web/tests/fixtures/**/*.cts"
   ],
   "exclude": [
     "**/node_modules/**",
-    "**/dist/**",
-    "tests/hermes/fixtures/next-jest-worker/**"
+    "**/dist/**"
   ],
   "compilerOptions": {
     "jsx": "react-jsx"

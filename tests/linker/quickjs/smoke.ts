@@ -46,15 +46,16 @@ function initialize(instance: WebAssembly.Instance, name: string): void {
 
 function layout(module: WebAssembly.Module) {
     const sections = WebAssembly.Module.customSections(module, "dylink.0");
-    assert.equal(sections.length, 1);
-    const bytes = new Uint8Array(sections[0]);
+    const [section] = sections;
+    assert(section && sections.length === 1);
+    const bytes = new Uint8Array(section);
     let offset = 0;
     const uleb = () => {
         let value = 0;
         let shift = 0;
         for (;;) {
             const byte = bytes[offset++];
-            assert.notEqual(byte, undefined);
+            assert(byte !== undefined);
             value += (byte & 127) * 2 ** shift;
             if (!(byte & 128)) return value;
             shift += 7;
@@ -96,6 +97,11 @@ assert(low instanceof WebAssembly.Global && high instanceof WebAssembly.Global);
 assert(Number(low.value) <= Number(stack.value) && Number(stack.value) <= Number(high.value));
 const beforeStack = stack.value;
 initialize(core, "__wasm_call_ctors");
+function gotAddress(name: string): unknown {
+    const global = got[name];
+    assert(global, `missing GOT.mem.${name}`);
+    return global.value;
+}
 let initialized = false;
 function initializeEngine(): void {
     if (initialized) return;
@@ -110,10 +116,10 @@ assert.equal(call(engine, "quickjs_ctor_value"), 42);
 initializeEngine();
 assert.equal(call(engine, "quickjs_ctor_value"), 42);
 assert.equal(call(core, "core_clock_smoke"), 1);
-assert.equal(call(core, "core_clock_address"), got._CLOCK_MONOTONIC.value);
+assert.equal(call(core, "core_clock_address"), gotAddress("_CLOCK_MONOTONIC"));
 assert.equal(call(core, "core_errno_smoke"), 47);
-assert.equal(new DataView(memory.buffer).getInt32(Number(got.errno.value), true), 47);
-assert.equal(new DataView(memory.buffer).getUint32(Number(got.stdout.value), true), call(core, "core_stdout_value"));
+assert.equal(new DataView(memory.buffer).getInt32(Number(gotAddress("errno")), true), 47);
+assert.equal(new DataView(memory.buffer).getUint32(Number(gotAddress("stdout")), true), call(core, "core_stdout_value"));
 assert(call(engine, "quickjs_interrupt_smoke", 0) >= 8);
 assert(call(engine, "quickjs_interrupt_smoke", 1) >= 8);
 assert.equal(call(engine, "quickjs_stack_guard_smoke"), 1);

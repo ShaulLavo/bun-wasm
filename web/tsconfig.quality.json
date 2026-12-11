@@ -6,6 +6,7 @@
     "build.ts",
     "serve.ts",
     "tests/**/*.ts",
+    "tests/**/*.d.mts",
     "guest-tests/**/*.ts"
   ],
   "compilerOptions": {
