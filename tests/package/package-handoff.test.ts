@@ -94,7 +94,7 @@ for (const mode of successful.concat(["moved-reduced", "closed", "closed-reused"
     if (["closed", "closed-reused", "overwritten", "closed-root-alias"].includes(mode)) expect(successor.root).toBeUndefined();
     if (successful.includes(mode)) expect(successor.root?.rights).toBeGreaterThan(0n);
     if (mode === "reserved-root") expect(successor.root?.fd).toBe(4);
-    expect(f.observations.some(value => Boolean(value) && typeof value === "object" && "type" in value && value.type === "handoff-returned")).toBe(false);
+    expect(f.observations.some(value => typeof value === "object" && value !== null && "type" in value && value.type === "handoff-returned")).toBe(false);
     expect(f.children).toHaveLength(successful.includes(mode) ? 1 : 0);
   }), 30_000);
 }
@@ -142,7 +142,7 @@ test("missing private registration fails without returning to the caller loop", 
   expect(f.successors).toHaveLength(0);
   expect(f.children).toHaveLength(0);
   expect(f.shell.output.join("")).toContain("Package continuation installation failed");
-  expect(f.observations.some(value => Boolean(value) && typeof value === "object" && "type" in value && value.type === "handoff-returned")).toBe(false);
+  expect(f.observations.some(value => typeof value === "object" && value !== null && "type" in value && value.type === "handoff-returned")).toBe(false);
 }), 30_000);
 
 test("committed startup failure never returns to the old caller", async () => using("startup-failure", async f => {
@@ -150,7 +150,7 @@ test("committed startup failure never returns to the old caller", async () => us
   expect(f.successors).toHaveLength(1);
   expect(f.children).toHaveLength(0);
   expect(f.reports).toEqual([f.startupFailure]);
-  expect(f.observations.some(value => Boolean(value) && typeof value === "object" && "type" in value && value.type === "handoff-returned")).toBe(false);
+  expect(f.observations.some(value => typeof value === "object" && value !== null && "type" in value && value.type === "handoff-returned")).toBe(false);
 }), 30_000);
 
 for (const mode of ["root", "preview1", "filesystem", "cancelled"]) {
@@ -160,7 +160,7 @@ for (const mode of ["root", "preview1", "filesystem", "cancelled"]) {
     expect(result.code).toBe(mode === "cancelled" ? 9 : 42);
     expect(f.successors).toHaveLength(0);
     expect(f.children).toHaveLength(0);
-    expect(f.observations.filter(value => Boolean(value) && typeof value === "object" && "type" in value && value.type === "precommit")).toHaveLength(mode === "cancelled" ? 0 : 1);
+    expect(f.observations.filter(value => typeof value === "object" && value !== null && "type" in value && value.type === "precommit")).toHaveLength(mode === "cancelled" ? 0 : 1);
   }), 30_000);
 }
 
@@ -265,7 +265,7 @@ for (const registration of ["playground", "broker"] as const) {
     expect(f.successors).toHaveLength(1);
     expect(f.successors[0]?.context.generation).toBe(2);
     expect(f.children.map(child => child.request.env.npm_lifecycle_event)).toEqual(["prebuild", "build", "postbuild"]);
-    expect(f.observations.some(value => Boolean(value) && typeof value === "object" && "type" in value && value.type === "handoff-returned")).toBe(false);
+    expect(f.observations.some(value => typeof value === "object" && value !== null && "type" in value && value.type === "handoff-returned")).toBe(false);
   }, false, registration), 30_000);
 }
 
