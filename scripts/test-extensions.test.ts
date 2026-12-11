@@ -44,6 +44,7 @@ for (const replacement of ["replaced timer", Symbol("timer"), 1n]) {
 
 function runtimeBlob() {
   const state: {
+    primordials: { Boolean: BooleanConstructor };
     native: { platformInfo: { version: string; arch: string }; timeOrigin(): number; utf8Encode(text: string): Uint8Array };
     require(name: string): unknown;
     web?: { Blob: typeof Blob };

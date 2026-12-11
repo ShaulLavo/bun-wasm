@@ -28,8 +28,8 @@ test("async asymmetric comparisons through the actual util and expect factories"
   // Plain reports, whatever FORCE_COLOR the harness runs under.
   const pretty = { prettyFmt: output.prettyFmt, markup: output.markup, stdout: false, stderr: false };
   const modules = { inspect: { bunInspect: Bun.inspect, formatError: (error: unknown) => String(error) + "\n" }, test_matchers: support, pretty_output: pretty };
-  const util = factory("util.ts")({ primordials: { Boolean }, ...intrinsic, require: (name: keyof typeof modules) => modules[name] });
-  const extensions = factory("test_extensions.ts")({ primordials: { Boolean }, ...intrinsic, require: (name: keyof typeof modules) => modules[name] });
+  const util = factory("util.ts")({ ...intrinsic, require: (name: keyof typeof modules) => modules[name] });
+  const extensions = factory("test_extensions.ts")({ ...intrinsic, require: (name: keyof typeof modules) => modules[name] });
   const available = { ...modules, util, test_extensions: extensions };
   const diagnostics: string[] = [];
   const { exports } = factory("bun_test.js")({

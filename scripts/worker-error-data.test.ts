@@ -21,8 +21,9 @@ const codecSource = new Bun.Transpiler({ loader: "ts" }).transformSync(`globalTh
   new URL("../crates/bunwasm-runtime/src/js/worker_codec.ts", import.meta.url), "utf8")}`);
 
 type CodecRuntime = { create(hooks: WorkerCodecHooks): WorkerCodec };
-type CodecFactory = (internal: { native: typeof native; require: (name: string) => unknown }) => CodecRuntime;
+type CodecFactory = (internal: { primordials: { Boolean: BooleanConstructor }; native: typeof native; require: (name: string) => unknown }) => CodecRuntime;
 type WorkerInternal = {
+  primordials: { Boolean: BooleanConstructor };
   native: typeof native;
   realTimers: { setImmediate(): void };
   require(name: string): unknown;
@@ -53,7 +54,7 @@ function workerErrorData() {
     structured_clone: { structuredClone },
     worker_codec: {
       create(hooks: WorkerCodecHooks) {
-        const codecRuntime = codecFactoryValue({ primordials: { Boolean }, native, require: internal.require });
+        const codecRuntime = codecFactoryValue({ primordials: internal.primordials, native, require: internal.require });
         if (!isCodecRuntime(codecRuntime)) throw new Error("Codec runtime was not created");
         implementation = codecRuntime.create(hooks);
         return implementation;
