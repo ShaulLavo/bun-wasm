@@ -12,16 +12,24 @@ import { resolve } from "node:path";
 import { importedMemory, tagProgramCore } from "../src/engine-kind.ts";
 import { verifyEngineInputs } from "../spidermonkey/prepare-engine-inputs.ts";
 import { sideSourceSha256 } from "./spidermonkey-side-inputs.ts";
-import { importDelta } from "./side-import-delta.ts";
 import { assertSideMemory } from "./src/engine-explicit-init.ts";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const digest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 const requiredSideExports: readonly string[] = ["spidermonkey_initialize_memory", "spidermonkey_apply_data_relocs", "spidermonkey_call_ctors", "spidermonkey_register", "spidermonkey_run"];
 const positiveInteger = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+const linkerProvided = new Set(["__memory_base", "__table_base", "memory", "__indirect_function_table"]);
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function importDelta(side: WebAssembly.Module, coreExports: ReadonlySet<string>): string[] {
+  const sideExports = new Set(WebAssembly.Module.exports(side).map(entry => entry.name));
+  return WebAssembly.Module.imports(side).filter(entry => entry.module === "env" || entry.module === "GOT.mem" || entry.module === "GOT.func")
+    .filter(entry => !(entry.module === "env" && linkerProvided.has(entry.name)))
+    .filter(entry => !coreExports.has(entry.name) && (entry.module === "GOT.mem" || !sideExports.has(entry.name)))
+    .map(entry => `${entry.module}.${entry.name}`).sort();
 }
 
 function run(command: readonly string[], cwd: string): string {
