@@ -29,7 +29,7 @@ for (const [name, hash] of Object.entries(originals)) {
   });
 }
 
-// Re-pinned for the statement row-shaping loop replacing rows.forEach.
+// Re-pinned for the statement loops replacing rows.forEach and the query-cache forEach.
 const originalSQLite = "35310710a348cd023a6238923542394bbc65b9a23b1f4b0d05aab65d18eca67a";
 
 function sqliteSource() {

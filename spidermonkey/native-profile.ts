@@ -197,7 +197,8 @@ export function checkUnicodeCommands(entries: readonly CompileCommand[], root: s
   assert(!units.includes("imported/special-case.cc"), "original generated support compiled");
   assert(!units.includes("imported/gen-regexp-special-case.cc"), "host generator compiled");
   assert.equal(new Set(units).size, units.length, "duplicate irregexp source recipe");
-  assert.deepEqual(units.toSorted(), requiredIrregexpUnits.toSorted(), "unexpected irregexp source recipe");
+  units.sort();
+  assert.deepEqual(units, requiredIrregexpUnits.toSorted(), "unexpected irregexp source recipe");
   return units;
 }
 export function symbolSets(text: string) {

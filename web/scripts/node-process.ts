@@ -1,10 +1,9 @@
-import { readOutcome, ProcessErrno, ProcessError, WorkerPipeHost } from "waffle/adapter/host";
+import { readOutcome, ProcessErrno, ProcessError, WorkerPipeHost, type WorkerProcessMessage, type WorkerProcessTransport, type PipePublicationRegistryHandle } from "waffle/adapter/host";
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, fdatasyncSync, fstatSync, fsyncSync, ftruncateSync, futimesSync, openSync, readSync, writeSync } from "node:fs";
 import { threadId } from "node:worker_threads";
 import { DescriptorTable, OpenDescription, type Stream, MemFS, memoryViews, ProcessABI, ProcessSignalExit, WorkerProcessClient, type WorkerDescriptorCodec } from "waffle/adapter/worker";
 import { installNodeWasiDescriptors, nodeWasiDescriptor, type NodeWasiImports } from "waffle/adapter/node";
-import { type WorkerProcessMessage, type WorkerProcessTransport, type PipePublicationRegistryHandle } from "waffle/adapter/host";
 import { HOST_CALL_FD, installHostSlotsViaImport, type SlotImpls } from "../src/net/trampoline.ts";
 import { writeStdio } from "./node-stdio.ts";
 import { createNodeSignalController } from "./node-signals.ts";

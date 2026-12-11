@@ -2811,7 +2811,8 @@
     let result = concurrentGroups === 0 && internal.realTimers?.setImmediate
       ? await new Promise((resolve) => internal.realTimers.setImmediate(() => resolve(runAttempt())))
       : await runAttempt();
-    const after = await runHooks(cleanupHooks(record, chain.toReversed().flatMap((s) => s.afterEach)), slot);
+    chain.reverse();
+    const after = await runHooks(cleanupHooks(record, chain.flatMap((s) => s.afterEach)), slot);
     if (!result.ok && !after.ok) {
       printFileHeaderIfNeeded();
       const failure = failureFromResult(test.failing ? after : result, test);
