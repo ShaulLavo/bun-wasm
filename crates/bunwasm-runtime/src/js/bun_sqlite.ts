@@ -290,7 +290,7 @@
 
     safeIntegers(updatedValue?: unknown) {
       if (updatedValue === undefined) return this.#safeIntegers;
-      this.#safeIntegers = !!updatedValue;
+      this.#safeIntegers = Boolean(updatedValue);
       return this;
     }
 
@@ -359,7 +359,7 @@
         if (options && typeof options === "object") {
           if (options.strict) this.#internalFlags |= kStrictFlag;
           if (options.safeIntegers) this.#internalFlags |= kSafeIntegersFlag;
-          readonly = !!options.readonly;
+          readonly = Boolean(options.readonly);
         }
         this.#handle = sql.deserialize(filenameGiven, readonly);
         this.filename = ":memory:";
@@ -445,7 +445,7 @@
       this.#queryCache.clear();
       controllers.delete(this);
       databaseCleanup.unregister(this);
-      sql.close(this.#handle, !!throwOnError);
+      sql.close(this.#handle, Boolean(throwOnError));
     }
 
     clearQueryCache() {

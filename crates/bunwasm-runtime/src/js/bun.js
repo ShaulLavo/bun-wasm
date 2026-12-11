@@ -528,7 +528,7 @@
     const minify = config.minify;
     if (minify === true) Object.assign(request, { minifySyntax: true, minifyWhitespace: true, minifyIdentifiers: true });
     else if (minify && typeof minify === "object") {
-      Object.assign(request, { minifySyntax: !!minify.syntax, minifyWhitespace: !!minify.whitespace, minifyIdentifiers: !!minify.identifiers });
+      Object.assign(request, { minifySyntax: Boolean(minify.syntax), minifyWhitespace: Boolean(minify.whitespace), minifyIdentifiers: Boolean(minify.identifiers) });
     }
     const sourcemap = config.sourcemap;
     if (sourcemap !== undefined && sourcemap !== false) request.sourcemap = sourcemap === true ? "linked" : String(sourcemap);

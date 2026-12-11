@@ -60,7 +60,7 @@
     if (value === null || typeof value !== "object") invalidResult(name, value);
     const pass: unknown = Reflect.get(value, "pass");
     if (pass === undefined || internal.isPromise(pass)) invalidResult(name, value);
-    return !!pass;
+    return Boolean(pass);
   }
 
   function asymmetric(name: string, value: unknown, diagnostic: (error: unknown) => void): boolean | Promise<boolean> {

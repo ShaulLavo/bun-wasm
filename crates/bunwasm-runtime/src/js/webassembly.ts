@@ -98,7 +98,7 @@
       const maximum = limit === undefined ? undefined : count(limit);
       if (maximum !== undefined && maximum > 65536) throw new RangeError('WebAssembly.Memory exceeds the 32-bit page limit');
       if (maximum !== undefined && maximum < initial) throw new RangeError('WebAssembly.Memory maximum is smaller than initial');
-      const shared = !!descriptor.shared;
+      const shared = Boolean(descriptor.shared);
       if (shared && maximum === undefined) throw new TypeError('Shared WebAssembly memories require a maximum');
       if (shared && !native.sharedMemorySupported()) throw new LinkError('Shared WebAssembly memories are not supported');
       let resource: number;
@@ -187,7 +187,7 @@
   class Global {
     constructor(descriptor: { mutable?: unknown; value: unknown }, value: unknown = undefined) {
       if (!isObject(descriptor)) throw new TypeError('WebAssembly.Global descriptor must be an object');
-      const mutable = !!descriptor.mutable;
+      const mutable = Boolean(descriptor.mutable);
       const type = globalType(descriptor.value);
       const initial = coerce(value === undefined ? (type === 'i64' ? 0n : 0) : value, type);
       rememberGlobal(this, native.createGlobal(type, mutable, initial));

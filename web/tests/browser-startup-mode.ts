@@ -28,7 +28,7 @@ const report: unknown[] = [];
 
 async function startup(page: Page, url: string, app: string): Promise<void> {
   await navigateTestPage(page, url);
-  await page.waitForFunction(app => !!(app === "web" ? window.playground : window.sandbox), app);
+  await page.waitForFunction(app => Boolean(app === "web" ? window.playground : window.sandbox), app);
 }
 
 async function checkUnsupportedMode(page: Page, root: string, app: string, selected: string): Promise<void> {
@@ -54,14 +54,14 @@ async function checkModes(app: string): Promise<void> {
     assert.equal(await page.evaluate(app => (app === "web" ? window.playground : window.sandbox)!.fs.vfs.mode, app), "memory");
     await page.evaluate(async app => { const fs = (app === "web" ? window.playground : window.sandbox)!.fs; await fs.writeFile("/mode-check", "volatile"); await fs.flush(); }, app);
     await page.reload();
-    await page.waitForFunction(app => !!(app === "web" ? window.playground : window.sandbox), app);
-    assert.equal(await page.evaluate(async app => !!await (app === "web" ? window.playground : window.sandbox)!.fs.lookup("/mode-check"), app), false);
+    await page.waitForFunction(app => Boolean(app === "web" ? window.playground : window.sandbox), app);
+    assert.equal(await page.evaluate(async app => Boolean(await (app === "web" ? window.playground : window.sandbox)!.fs.lookup("/mode-check")), app), false);
     await startup(page, base, app);
     assert.equal(await page.evaluate(app => (app === "web" ? window.playground : window.sandbox)!.fs.vfs.mode, app), "fast");
     await page.evaluate(async app => { const fs = (app === "web" ? window.playground : window.sandbox)!.fs; await fs.writeFile("/mode-check", "saved"); await fs.flush(); }, app);
     assert.ok((await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name))).includes(expectedName));
     await page.reload();
-    await page.waitForFunction(app => !!(app === "web" ? window.playground : window.sandbox), app);
+    await page.waitForFunction(app => Boolean(app === "web" ? window.playground : window.sandbox), app);
     assert.equal(await page.evaluate(async app => new TextDecoder().decode(await (app === "web" ? window.playground : window.sandbox)!.fs.readFile("/mode-check")), app), "saved");
     report.push({ app, default: "fast", memoryReload: "empty", fastReload: "saved", workspace: expectedName });
     // Remove a required browser capability in the real filesystem worker before it loads.

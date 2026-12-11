@@ -11,7 +11,7 @@ const directory = argument;
 const filename = join(directory, "config.cjs");
 const runtime = mode === "runtime" || mode === "runtime-host";
 const Module: ModuleConstructor = runtime ? productionModule(filename, mode === "runtime-host") : createRequire(import.meta.url)("node:module");
-const isBun = !runtime && !!process.versions.bun;
+const isBun = !runtime && Boolean(process.versions.bun);
 writeFileSync(join(directory, "child.cjs"), 'module.exports = { marker: "child" };');
 writeFileSync(join(directory, "data.json"), '{"answer":42}');
 mkdirSync(join(directory, "node_modules/config-dependency"), { recursive: true });

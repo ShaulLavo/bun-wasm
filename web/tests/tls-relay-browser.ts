@@ -318,7 +318,7 @@ export async function runTlsBrowser(intake: TlsIntake, services: Awaited<ReturnT
   await page.addInitScript(installGuestObserver, GUEST_OBSERVER_BINDING);
   signal.throwIfAborted();
   await page.goto(origin);
-  await page.waitForFunction(() => !!Reflect.get(globalThis, "tlsQualification"));
+  await page.waitForFunction(() => Boolean(Reflect.get(globalThis, "tlsQualification")));
   if (!await readPageObserver(page)) throw new Error("TLS guest observer was not installed before the page's scripts");
   const rows = [];
   for (const mode of qualificationCases) {

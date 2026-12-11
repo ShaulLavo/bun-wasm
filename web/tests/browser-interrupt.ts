@@ -50,7 +50,7 @@ async function safariEvaluate(script: string, params: unknown[] = []): Promise<a
 async function cleanup(): Promise<void> {
   stopping = true;
   return cleaning ??= finishInterruptCleanup(async () => {
-    const rescueAttempted = { page: !!page, safari: !!session };
+    const rescueAttempted = { page: Boolean(page), safari: Boolean(session) };
     const steps = await cleanupInterruptResources([
       // A wedged page must not block the watchdog before physical browser teardown.
       { name: "pageRescue", timeoutMs: 2000, async run() { if (page) await page.evaluate(async () => { await (globalThis as any).interruptHarness?.clean(); }); } },
@@ -153,7 +153,7 @@ try {
       page = await browser.newPage(); const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
       await navigateTestPage(page, url);
-      await page.waitForFunction(() => !!(globalThis as any).interruptHarness);
+      await page.waitForFunction(() => Boolean((globalThis as any).interruptHarness));
       const result = await page.evaluate(async options => await (globalThis as any).interruptHarness.run(options), { benchmark, repetitions });
       assert.equal(result.ok, true); assert.equal(result.rescues.length, 5); assert.equal(result.cancellations.length, repetitions * 10); assert.deepEqual(errors, []);
       const row = { browser: name, version: browser.version(), ...result }; report.results.push(row); console.log(JSON.stringify(row));

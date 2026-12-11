@@ -67,19 +67,19 @@
   }
 
   function isErrorInstance(v) {
-    if (typeof internal.isError === "function") return !!internal.isError(v);
+    if (typeof internal.isError === "function") return Boolean(internal.isError(v));
     if (nativeIsError) return nativeIsError(v);
     return objectToString.call(v) === "[object Error]";
   }
 
   function isPromise(v) {
-    if (typeof internal.isPromise === "function") return !!internal.isPromise(v);
+    if (typeof internal.isPromise === "function") return Boolean(internal.isPromise(v));
     return v instanceof Promise || objectToString.call(v) === "[object Promise]";
   }
 
   function isProxy(v) {
     try {
-      return !!internal.isProxy(v);
+      return Boolean(internal.isProxy(v));
     } catch {
       return false;
     }
@@ -87,7 +87,7 @@
 
   function isNamespace(v) {
     try {
-      return !!internal.isESMNamespace(v);
+      return Boolean(internal.isESMNamespace(v));
     } catch {
       return false;
     }
@@ -115,7 +115,7 @@
     const name = safeGet(fn, "name");
     if (typeof name !== "string" || !/^[A-Z]/.test(name) || name === "Promise") return false;
     const desc = Object.getOwnPropertyDescriptor(fn, "prototype");
-    return !!desc && typeof desc.value === "object" && desc.value !== null;
+    return Boolean(desc) && typeof desc.value === "object" && desc.value !== null;
   }
 
   function safeGet(obj, key) {
@@ -171,8 +171,8 @@
 
   // A tag result: { tag, stringLike, custom }.
   function tagOf(value, opts) {
-    const disableCustom = !!(opts && opts.disableCustom);
-    const hideGlobal = !!(opts && opts.hideGlobal);
+    const disableCustom = Boolean(opts && opts.disableCustom);
+    const hideGlobal = Boolean(opts && opts.hideGlobal);
     if (value === undefined) return { tag: "Undefined" };
     if (value === null) return { tag: "Null" };
     switch (typeof value) {
@@ -485,16 +485,16 @@
       this.depth = 0;
       this.maxDepth = options.maxDepth;
       this.outerMaxDepth = undefined;
-      this.quoteStrings = !!options.quoteStrings;
-      this.colors = !!options.colors;
+      this.quoteStrings = Boolean(options.quoteStrings);
+      this.colors = Boolean(options.colors);
       // ConsoleObject.rs ErrorDisplayLevel: "normal" (console.log), "warn" or "full" (console.error,
       // uncaught errors and `bun test`). Only colours tell normal and full apart.
       this.errorLevel = options.errorLevel || "normal";
       this.quoteKeys = false;
       this.estimatedLineLength = 0;
       this.alwaysNewlineScope = false;
-      this.singleLine = !!options.singleLine;
-      this.orderedProperties = !!options.orderedProperties;
+      this.singleLine = Boolean(options.singleLine);
+      this.orderedProperties = Boolean(options.orderedProperties);
       this.disableInspectCustom = false;
       this.formatBufferAsText = false;
       this.remaining = [];
@@ -1852,7 +1852,7 @@
     return keys.filter((key) => {
       if (typeof key === "string" && (key === "" || isIndexKey(key))) return false;
       const desc = Object.getOwnPropertyDescriptor(err, key);
-      return !!desc && desc.enumerable;
+      return Boolean(desc) && desc.enumerable;
     });
   }
 
@@ -1987,13 +1987,13 @@
     if (!isObjectLike(options)) {
       // Not an options object: the second argument is the depth, the third the colors.
       if (options !== undefined) applyDepth(result, options);
-      if (colors !== undefined && colors !== null) result.colors = !!colors;
+      if (colors !== undefined && colors !== null) result.colors = Boolean(colors);
       return result;
     }
     if (options.depth !== undefined) applyDepth(result, options.depth);
-    if (options.colors !== undefined) result.colors = !!options.colors;
-    if (options.sorted !== undefined) result.orderedProperties = !!options.sorted;
-    if (options.compact !== undefined) result.singleLine = !!options.compact;
+    if (options.colors !== undefined) result.colors = Boolean(options.colors);
+    if (options.sorted !== undefined) result.orderedProperties = Boolean(options.sorted);
+    if (options.compact !== undefined) result.singleLine = Boolean(options.compact);
     return result;
   }
 

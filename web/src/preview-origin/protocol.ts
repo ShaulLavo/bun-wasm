@@ -295,7 +295,7 @@ export const SOCKET_MISSED_PINGS = 2;
 /** A hidden page's timers may run once a minute, so the IDE end waits longer before it lets go. */
 export const SOCKET_IDE_SILENCE_MS = 150_000;
 
-function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object"; }
+function record(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === "object"; }
 function text(value: unknown): value is string { return typeof value === "string" && value.length <= MAX_TEXT; }
 function count(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
 function token(value: unknown): value is string { return typeof value === "string" && /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/.test(value); }

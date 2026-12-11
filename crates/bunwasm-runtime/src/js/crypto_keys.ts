@@ -450,7 +450,7 @@ declare namespace CryptoKeys {
     // An options object, as opposed to key material passed directly.
     function isOptions(input: CryptoKeys.KeyInput): input is CryptoKeys.KeyOptions {
       return (
-        !!input &&
+        Boolean(input) &&
         typeof input === "object" &&
         !(input instanceof KeyObject) &&
         !ArrayBuffer.isView(input) &&

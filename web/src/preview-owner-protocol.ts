@@ -21,7 +21,7 @@ export type HostFrame =
   | { type: "output"; id: string; output: PreviewHostOutput }
   | { type: "finish"; id: string };
 
-function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object"; }
+function record(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === "object"; }
 function identifier(value: unknown): value is string { return typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value); }
 function port(value: unknown): value is number { return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 65535; }
 function text(value: unknown): value is string { return typeof value === "string" && value.length <= 8192; }

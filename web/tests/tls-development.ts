@@ -105,7 +105,7 @@ async function exercise(inputs: Awaited<ReturnType<typeof developmentInputs>>, o
   await page.exposeFunction(GUEST_OBSERVER_BINDING, (row: unknown) => { observer.accept(row); });
   await page.addInitScript(installGuestObserver, GUEST_OBSERVER_BINDING);
   await page.goto(origin);
-  await page.waitForFunction(() => !!Reflect.get(globalThis, "tlsQualification"));
+  await page.waitForFunction(() => Boolean(Reflect.get(globalThis, "tlsQualification")));
   const raw = await deadline(page.evaluate(mode => Reflect.get(globalThis, "tlsQualification").runCase(mode), options.mode), signal, 90_000)
     .catch(async (error: unknown) => { throw await guestCaseFailure(observer, options.mode, error, () => page.evaluate(name => Reflect.get(globalThis, name), `${GUEST_OBSERVER_BINDING}State`), secrets); });
   return { context: assertCaseContext(raw, options.mode, "browser"), audit: await services.audit(options.mode) };

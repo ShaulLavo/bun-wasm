@@ -25,7 +25,7 @@ function signed(value: number): number[] {
   for (;;) {
     const byte = value & 0x7f;
     value >>= 7;
-    const done = (value === 0 && !(byte & 0x40)) || (value === -1 && !!(byte & 0x40));
+    const done = (value === 0 && !(byte & 0x40)) || (value === -1 && Boolean(byte & 0x40));
     bytes.push(done ? byte : byte | 0x80);
     if (done) return bytes;
   }

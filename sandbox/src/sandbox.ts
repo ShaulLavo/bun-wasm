@@ -1277,7 +1277,7 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
   private canReloadStartup(): boolean {
     const workspace = this.workspace;
     const editor = this.editorInstance;
-    return !this.started && !!workspace && workspace.fs.state.status === "failed"
+    return !this.started && workspace !== null && workspace.fs.state.status === "failed"
       && (!editor || (editor.path === "" && !editor.hasPending && editor.view.state.doc.length === 0));
   }
 

@@ -81,7 +81,7 @@ test("explicit recursive Preview1 programs retain inherited writers across ordin
     const spawn = pending.shift()!;
     leaderWorker.onmessage!({ data: spawn } as MessageEvent);
     leaderWorker.nativeStop.resolve();
-    await until(() => workers.has(descendantPid) || !!supervisor.get(descendantPid)?.result);
+    await until(() => workers.has(descendantPid) || Boolean(supervisor.get(descendantPid)?.result));
     const descendantWorker = workers.get(descendantPid);
     expect(descendantWorker).toBeDefined();
     expect(descendantWorker!.url).toBe("https://example.test/preview1-worker.js");
