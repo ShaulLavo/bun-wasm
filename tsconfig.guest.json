@@ -1,0 +1,36 @@
+{
+  "extends": "./tsconfig.scripts.json",
+  "include": [
+    "tests/async-context-runtime/**/*",
+    "tests/hermes/**/*",
+    "tests/jsc-embedding/**/*",
+    "tests/linker/quickjs/ordinary-main.ts",
+    "hermes/*.ts",
+    ".internal/reproducers/**/*",
+    "web/tests/process-bench-baseline.ts",
+    "sandbox/template/**/*",
+    "sandbox/template-angular/preview.ts",
+    "sandbox/template-astro/**/*",
+    "sandbox/template-hono/**/*",
+    "sandbox/template-nuxt/**/*",
+    "sandbox/template-sveltekit/**/*",
+    "sandbox/template-vanilla/**/*",
+    "sandbox/template-vite-svelte/**/*",
+    "sandbox/template-vite-vue/**/*",
+    "examples/vinext-probe/**/*",
+    "spidermonkey/check-smoke.ts",
+    "spidermonkey/unicode-c2-receipt.ts",
+    "tests/wasm-tables/contract.ts",
+    "tests/wasm-tables/corrections.ts",
+    "tests/wasm-tables/lifetime.ts",
+    "web/tests/fixtures/**/*.mts",
+    "web/tests/fixtures/**/*.cts"
+  ],
+  "exclude": [
+    "**/node_modules/**",
+    "**/dist/**"
+  ],
+  "compilerOptions": {
+    "jsx": "react-jsx"
+  }
+}

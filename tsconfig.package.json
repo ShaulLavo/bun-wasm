@@ -20,15 +20,9 @@
     "skipLibCheck": true
   },
   "include": [
-    "src/index.ts",
-    "src/assets.ts",
-    "src/bun-adapter.ts",
-    "src/shared-objects.ts",
-    "src/preview-origins.ts",
+    "src/**/*.ts",
     "build.ts",
     "prepare.ts",
-    "tests/package/**/*.ts",
-    "src/worker-entry.ts",
-    "src/notification-worker-entry.ts"
+    "tests/package/**/*.ts"
   ]
 }

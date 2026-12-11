@@ -1,0 +1,23 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "./tsconfig.package.json"
+    },
+    {
+      "path": "./tsconfig.scripts.json"
+    },
+    {
+      "path": "./web/tsconfig.quality.json"
+    },
+    {
+      "path": "./sandbox/tsconfig.quality.json"
+    },
+    {
+      "path": "./tsconfig.tooling.json"
+    },
+    {
+      "path": "./tsconfig.guest.json"
+    }
+  ]
+}

@@ -35,7 +35,7 @@ async function run(cwd: string, ...args: string[]) {
   const engine = process.env.INSTALL_ENGINE;
   // Native Bun gets the project as its home. The guest engines get `HOME=/` below and keep the
   // host's, where the launcher's compiled-module cache lives; a fresh one recompiles the guest.
-  const env = { ...process.env, NPM_CONFIG_REGISTRY: registry.base, BUN_INSTALL_CACHE_DIR: join(cwd, "cache") };
+  const env: Record<string, string | undefined> = { ...process.env, NPM_CONFIG_REGISTRY: registry.base, BUN_INSTALL_CACHE_DIR: join(cwd, "cache") };
   if (engine === "native") env.HOME = cwd;
   const options = ["--wasm", resolve(root, process.env.BUN_WASM || "dist/bun.wasm"), "--dir", `${cwd}::/`,
     "--env", "PWD=/", "--env", "HOME=/", "--env", `NPM_CONFIG_REGISTRY=${registry.base}`, "--env", "BUN_INSTALL_CACHE_DIR=/cache"].concat(guestEnv.flatMap(value => ["--env", value]), ["--"]);
