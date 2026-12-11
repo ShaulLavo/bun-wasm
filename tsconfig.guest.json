@@ -18,8 +18,6 @@
     "sandbox/template-vite-svelte/**/*",
     "sandbox/template-vite-vue/**/*",
     "examples/vinext-probe/**/*",
-    "spidermonkey/check-smoke.ts",
-    "spidermonkey/unicode-c2-receipt.ts",
     "tests/wasm-tables/contract.ts",
     "tests/wasm-tables/corrections.ts",
     "tests/wasm-tables/lifetime.ts",

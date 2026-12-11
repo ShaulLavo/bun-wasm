@@ -247,6 +247,7 @@ const ownerInputs = {
     "web/tests/engine-interruption-worker.ts",
     "web/tests/process-module-fixture.ts",
     "scripts/spidermonkey-side-core-receipt.ts",
+    "scripts/side-import-delta.ts",
     "scripts/spidermonkey-side-inputs.ts"
   ],
   "worker-modules": [

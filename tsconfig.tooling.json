@@ -44,8 +44,6 @@
     "**/node_modules/**",
     "**/dist/**",
     "tests/linker/quickjs/ordinary-main.ts",
-    "spidermonkey/check-smoke.ts",
-    "spidermonkey/unicode-c2-receipt.ts",
     "web/tests/fixtures/**/*",
     ".internal/reproducers/**/*"
   ]

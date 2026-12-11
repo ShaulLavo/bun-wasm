@@ -12,7 +12,7 @@ const recipes = [
   "crates/bunwasm-engine-quickjs/build.rs", "crates/bunwasm-runtime/build.rs",
   "crates/bunwasm-engine-quickjs/build/transfer_fault.rs",
   "scripts/build-engine-spidermonkey.sh", "scripts/build-bun-spidermonkey.sh",
-  "scripts/spidermonkey-side-core-receipt.ts", "scripts/spidermonkey-side-inputs.ts",
+  "scripts/side-import-delta.ts", "scripts/spidermonkey-side-core-receipt.ts", "scripts/spidermonkey-side-inputs.ts",
   "scripts/guest-build-receipt.ts", "scripts/guest-source-manifest.ts",
   "scripts/src/engine-init.c", "src/engine-kind.ts",
 ];
