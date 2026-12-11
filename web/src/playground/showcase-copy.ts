@@ -36,7 +36,7 @@ export const copy = {
     text: "Framework matrix: 208 of 208 pass.",
     title: "13 frameworks across 4 engines and 4 browsers: Chrome, Firefox, desktop Safari, and iPhone Safari on the iOS simulator. All 208 passed every phase from install to cleanup, measured 2026-11-23.",
     linkText: "Compatibility",
-    href: "https://github.com/ShaulLavo/bun-wasm/blob/main/docs/compatibility.md",
+    href: "https://github.com/waffle-computer/bun-wasm/blob/main/docs/compatibility.md",
   },
   projectLabel: "Project",
   projectTitle: "Open a project template in its own workspace",

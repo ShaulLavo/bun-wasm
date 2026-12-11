@@ -116,7 +116,7 @@ Edit `src/App.tsx`. The page updates without losing the counter, because Bun's o
 The playground is a static site in `web/`. This path needs no Rust toolchain, because it downloads the published browser guest and checks its SHA-256 against the repository's descriptor. It builds only the `browser` engine.
 
 ```sh
-git clone https://github.com/ShaulLavo/bun-wasm
+git clone https://github.com/waffle-computer/bun-wasm
 cd bun-wasm
 url=$(bun -e 'import { BUN_WASM_ASSET as a } from "./src/guest-asset.generated.ts"; console.log(a.url)')
 curl -fsSL -o /tmp/bun-browser.wasm "$url"
