@@ -2,13 +2,15 @@ import { integer, object, revision, timestamp, type Run } from "./model";
 
 export type Request = (path: string) => Promise<unknown>;
 const repository = "ShaulLavo/bun-wasm";
+// The repository is moving to waffle-computer; runs report either owner until the move lands.
+const sameRepository: ReadonlySet<unknown> = new Set([repository, "waffle-computer/bun-wasm"]);
 
 function successful(value: unknown, workflow: number, since: string): Run | null {
   const run = object(value);
   if (run.workflow_id !== workflow || run.path !== ".github/workflows/ci.yml" || run.event !== "push" || run.head_branch !== "main") return null;
   if (run.status !== "completed" || run.conclusion !== "success") return null;
   const head = object(run.head_repository);
-  if (head.full_name !== repository) return null;
+  if (!sameRepository.has(head.full_name)) return null;
   const createdAt = timestamp(run.created_at);
   if (createdAt < since) return null;
   return { revision: revision(run.head_sha), id: integer(run.id), number: integer(run.run_number), createdAt };

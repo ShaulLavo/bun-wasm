@@ -5,8 +5,6 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { TIMING_PREFIX, timingWorkloads, type TimingSample } from "./timing-observation.ts";
 
-const repository = "ShaulLavo/bun-wasm";
-const api = `https://api.github.com/repos/${repository}`;
 const metrics = Object.keys(timingWorkloads);
 const jobs = ["Web host unit and types", "Web browser"];
 const maxLogBytes = 8 * 1024 * 1024;
@@ -117,7 +115,7 @@ export function compareSamples(current: readonly TimingSample[], previous: reado
   });
 }
 
-export function trustedRun(value: unknown): { id: number; run_attempt: number; head_sha: string } {
+export function trustedRun(value: unknown, repository: string): { id: number; run_attempt: number; head_sha: string } {
   const row = record(value);
   if (row.event !== "push" || row.head_branch !== "main" || row.status !== "completed" || row.conclusion !== "success"
     || record(row.head_repository).full_name !== repository || row.path !== ".github/workflows/ci.yml"
@@ -149,19 +147,26 @@ async function requestOnce(url: string, token: string, signal: AbortSignal, cons
   return consume(response);
 }
 
+function eventRepository(event: Record<string, unknown>): string {
+  const name = record(event.repository).full_name;
+  if (typeof name !== "string" || !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(name)) throw new Error("Workflow event names no repository");
+  return name;
+}
+
 class Github {
   private readonly token: string;
   private readonly transport: Transport;
-  constructor(token: string, transport: Transport) { this.token = token; this.transport = transport; }
+  private readonly api: string;
+  constructor(token: string, transport: Transport, repository: string) { this.token = token; this.transport = transport; this.api = `https://api.github.com/repos/${repository}`; }
   bytes(path: string, limit: number): Promise<Uint8Array> {
-    return githubRequest(api + path, this.token, response => readBounded(response, limit), this.transport);
+    return githubRequest(this.api + path, this.token, response => readBounded(response, limit), this.transport);
   }
   async json(path: string): Promise<Record<string, unknown>> {
     return record(JSON.parse(new TextDecoder().decode(await this.bytes(path, maxJsonBytes))));
   }
   async samples(id: number, sha: string): Promise<TimingSample[]> {
     let samples: TimingSample[] = [];
-    await githubRequest(`${api}/actions/jobs/${id}/logs`, this.token, async response => {
+    await githubRequest(`${this.api}/actions/jobs/${id}/logs`, this.token, async response => {
       samples = await parseTimingLog(response, sha);
       return new Uint8Array();
     }, this.transport);
@@ -233,10 +238,12 @@ export async function collectReport(event: unknown, token: string, reportRun: nu
   const issues: string[] = [];
   let samples: TimingSample[] = [], previous: TimingSample[] = [];
   let sourceSha: string | null = null;
-  const client = new Github(token, transport);
   try {
-    const run = trustedRun(record(event).workflow_run);
-    const actual = trustedRun(await client.json(`/actions/runs/${run.id}`));
+    // The event names the repository it ran in, so a renamed or transferred repository needs no code change.
+    const repository = eventRepository(record(event));
+    const client = new Github(token, transport, repository);
+    const run = trustedRun(record(event).workflow_run, repository);
+    const actual = trustedRun(await client.json(`/actions/runs/${run.id}`), repository);
     if (JSON.stringify(actual) !== JSON.stringify(run)) throw new Error("Completed CI identity changed");
     sourceSha = run.head_sha;
     samples = await currentSamples(client, run, issues);
