@@ -25,7 +25,7 @@ for (const path of [
   'spidermonkey/shared-group.ts', 'spidermonkey/native-profile.ts', 'spidermonkey/mozconfig.in',
   'spidermonkey/spidermonkey-wasi.patch', 'spidermonkey/spidermonkey-shared-group.patch',
   'spidermonkey/patch-lifecycle.sh', 'spidermonkey/irregexp-icu/allocator.cpp',
-  'scripts/build-engine-spidermonkey-shared.sh', 'scripts/spidermonkey-side-core-receipt.ts',
+  'scripts/build-engine-spidermonkey-shared.sh', 'scripts/spidermonkey-side-core-receipt.ts', 'scripts/side-import-delta.ts',
   'crates/bunwasm-spidermonkey/build.rs', 'crates/bunwasm-engine-spidermonkey/src/vm.rs',
   'checks/quality-spidermonkey-shared-ci.json', 'scripts/build-native-profile.test.ts',
   'scripts/spidermonkey-native-qualification.ts', 'scripts/spidermonkey-native-qualification.test.ts', 'checks/quality-spidermonkey-native-qualification.json',

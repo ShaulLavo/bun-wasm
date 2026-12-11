@@ -13,7 +13,7 @@ setDefaultTimeout(120_000);
 test("ordinary SpiderMonkey recipes, nested runtime inputs and each reviewed fixture select Rust", () => {
   const paths = ["spidermonkey/mozconfig.in", "spidermonkey/prepare-engine-inputs.ts", "spidermonkey/unresolved-symbols.json",
     "scripts/spidermonkey-ordinary-ci.ts", "scripts/spidermonkey-ordinary-ci.test.ts", "scripts/spidermonkey-ordinary-fixtures.ts",
-    "scripts/spidermonkey-side-core-receipt.ts", "scripts/spidermonkey-side-inputs.ts", "scripts/spidermonkey-engine-semantics.sh",
+    "scripts/spidermonkey-side-core-receipt.ts", "scripts/side-import-delta.ts", "scripts/spidermonkey-side-inputs.ts", "scripts/spidermonkey-engine-semantics.sh",
     "checks/runtime-spidermonkey-ordinary-fixtures.json",
     "crates/bunwasm-runtime/src/data/codec.rs", "crates/bunwasm-runtime/src/ops/client.rs", "crates/bunwasm-engine-quickjs/src/side_modules.rs"]
     .concat(ordinaryFixtures.map(name => `tests/fixtures/${name}/expected.txt`));
@@ -531,7 +531,7 @@ for (const path of [
 for (const path of [
   "spidermonkey/common.sh", "spidermonkey/fetch-spidermonkey.sh", "spidermonkey/build-shared-group.sh",
   "spidermonkey/shared-group.ts", "spidermonkey/spidermonkey-shared-group.patch", "spidermonkey/irregexp-icu/allocator.cpp",
-  "scripts/build-engine-spidermonkey-shared.sh", "scripts/spidermonkey-side-core-receipt.ts",
+  "scripts/build-engine-spidermonkey-shared.sh", "scripts/spidermonkey-side-core-receipt.ts", "scripts/side-import-delta.ts",
 ]) {
   test.each(["pull_request", "push"])(`${path} selects the existing blocking shared native gate for %s`, event => {
     const output = sharedBrowserSelection(path, event);

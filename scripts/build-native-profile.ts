@@ -60,7 +60,7 @@ export function spiderMonkeyNativeInputs(native: string, libcxx: string, sysroot
 
 export function spiderMonkeySources(directory: string = repository) {
   const paths = execFileSync('git', ['ls-files', '-z', '--', 'spidermonkey', 'scripts/build-native-profile.ts', 'scripts/producer-diagnostics.ts',
-    'scripts/build-engine-spidermonkey-shared.sh', 'scripts/spidermonkey-side-core-receipt.ts',
+    'scripts/build-engine-spidermonkey-shared.sh', 'scripts/spidermonkey-side-core-receipt.ts', 'scripts/side-import-delta.ts',
     'crates/bunwasm-engine-quickjs/build/transfer_fault.rs', 'crates/bunwasm-engine-quickjs/src/transfer_fault.rs',
     'scripts/src/transfer-fault.sh'], { cwd: directory, encoding: 'utf8' });
   return paths.split('\0').filter(Boolean).map(path => ({ path, ...fileIdentity(join(directory, path)) }));

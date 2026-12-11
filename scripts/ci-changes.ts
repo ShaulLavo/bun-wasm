@@ -72,7 +72,7 @@ export const sharedNativeFiles: ReadonlySet<string> = new Set([
   "web/tests/shared-wasm-agent/spidermonkey-stack-proof.ts",
   "checks/browser-guest-shared-wasm-memory.json",
   "scripts/spidermonkey-native-qualification.ts", "scripts/spidermonkey-native-qualification.test.ts", "checks/quality-spidermonkey-native-qualification.json",
-  "scripts/src/group-errno-wraps.sh", "scripts/build-engine-spidermonkey-shared.sh", "scripts/spidermonkey-side-core-receipt.ts",
+  "scripts/src/group-errno-wraps.sh", "scripts/build-engine-spidermonkey-shared.sh", "scripts/spidermonkey-side-core-receipt.ts", "scripts/side-import-delta.ts",
   "scripts/src/transfer-fault.sh", "crates/bunwasm-engine-quickjs/src/transfer_fault.rs", "crates/bunwasm-engine-quickjs/build/transfer_fault.rs",
   "scripts/build-native-profile.test.ts", "scripts/spidermonkey-shared-ci.test.ts", "checks/quality-build-native-profile.json", "checks/quality-spidermonkey-shared-ci.json",
   "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "env.sh", "package.json", "bun.lock", ".github/workflows/ci.yml",
@@ -201,7 +201,7 @@ function nativeInput(path: string, checkInputs: readonly string[]): boolean {
 function ordinarySpiderMonkeyInput(path: string): boolean {
   if (path.endsWith(".md")) return false;
   return path.startsWith("spidermonkey/") || path.startsWith("scripts/spidermonkey-ordinary-")
-    || path === "scripts/spidermonkey-side-core-receipt.ts" || path === "scripts/spidermonkey-side-inputs.ts"
+    || path === "scripts/spidermonkey-side-core-receipt.ts" || path === "scripts/side-import-delta.ts" || path === "scripts/spidermonkey-side-inputs.ts"
     || path === "scripts/spidermonkey-engine-semantics.sh"
     || ordinaryFixtures.some(name => path.startsWith(`tests/fixtures/${name}/`));
 }
