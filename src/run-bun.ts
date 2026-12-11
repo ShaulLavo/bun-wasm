@@ -74,11 +74,7 @@ function runResult(result: CommandResult): BunRunResult {
   };
 }
 
-/**
- * Starts `bun <args>` as a process in the page's Runtime. Install Bun on the Runtime with
- * `installBunAdapters` first.
- */
-export function startBun(runtime: Runtime, args: readonly string[], options: RunBunOptions = {}): BunProcess {
+function spawnBun(runtime: Runtime, args: readonly string[], options: RunBunOptions): BunProcess {
   const executable = options.executable ?? DEFAULT_EXECUTABLE;
   const limit = options.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT;
   const command = runtime.spawn(executable, args, {
@@ -97,9 +93,6 @@ export function startBun(runtime: Runtime, args: readonly string[], options: Run
   if (signal?.aborted) stop();
   else signal?.addEventListener("abort", stop, { once: true });
   const result = command.result.then(runResult).finally(() => signal?.removeEventListener("abort", stop));
-  // A caller that never reads `result` must not get an unhandled rejection when the Runtime is
-  // disposed. Awaiting `result` still rejects.
-  void result.catch(() => {});
   return {
     result,
     async kill(sent) {
@@ -109,7 +102,19 @@ export function startBun(runtime: Runtime, args: readonly string[], options: Run
   };
 }
 
+/**
+ * Starts `bun <args>` as a process in the page's Runtime. Install Bun on the Runtime with
+ * `installBunAdapters` first.
+ */
+export function startBun(runtime: Runtime, args: readonly string[], options: RunBunOptions = {}): BunProcess {
+  const started = spawnBun(runtime, args, options);
+  // A caller may keep the process only to `kill()` it, so an unread `result` must not become an
+  // unhandled rejection when the Runtime is disposed. Awaiting `result` still rejects.
+  void started.result.catch(() => {});
+  return started;
+}
+
 /** Runs `bun <args>` to completion and returns its exit status and output. */
 export function runBun(runtime: Runtime, args: readonly string[], options: RunBunOptions = {}): Promise<BunRunResult> {
-  return startBun(runtime, args, options).result;
+  return spawnBun(runtime, args, options).result;
 }

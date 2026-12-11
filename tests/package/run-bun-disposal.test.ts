@@ -3,8 +3,7 @@ import { createRuntime } from "waffle";
 import { startBun } from "../../src/run-bun.js";
 import { test } from "./hang-cap.ts";
 
-/** How long a test watches for an unhandled rejection after the runtime is disposed. */
-const WATCH_MS = 1000;
+const DISPOSED = "Runtime was disposed while running a command";
 
 const unhandled: unknown[] = [];
 const record = (reason: unknown) => void unhandled.push(reason);
@@ -14,23 +13,28 @@ afterEach(() => {
 });
 
 // No Bun adapter is installed: disposal wins while the command is still starting.
-const start = () => {
-  const runtime = createRuntime({ filesystem: { mode: "memory" } });
-  return { runtime, process: startBun(runtime, ["-e", "0"]) };
-};
+const memoryRuntime = () => createRuntime({ filesystem: { mode: "memory" } });
+
+/** Waits for `result` to reject without handling it, then lets the process report it. */
+async function settled(result: Promise<unknown>): Promise<void> {
+  while (Bun.peek.status(result) === "pending") await Bun.sleep(1);
+  await Bun.sleep(0);
+  expect(Bun.peek.status(result)).toBe("rejected");
+}
 
 test("disposing the runtime under a Bun process whose result nobody reads rejects nothing unhandled", async () => {
   process.on("unhandledRejection", record);
-  const { runtime } = start();
+  const runtime = memoryRuntime();
+  const started = startBun(runtime, ["-e", "0"]);
   await runtime.dispose();
-  const deadline = performance.now() + WATCH_MS;
-  while (unhandled.length === 0 && performance.now() < deadline) await Bun.sleep(10);
+  await settled(started.result);
   expect(unhandled).toEqual([]);
 });
 
 test("an awaited Bun result still rejects when the runtime is disposed", async () => {
-  const started = start();
-  const disposed = started.runtime.dispose();
-  await expect(started.process.result).rejects.toThrow("Runtime was disposed while running a command");
+  const runtime = memoryRuntime();
+  const started = startBun(runtime, ["-e", "0"]);
+  const disposed = runtime.dispose();
+  await expect(started.result).rejects.toThrow(DISPOSED);
   await disposed;
 });
