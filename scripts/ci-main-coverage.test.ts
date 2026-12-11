@@ -158,7 +158,7 @@ test("real main CLI bootstraps all flags and records its reason when API proof i
   const head = change("docs/head.md", "docs");
   const output = execFileSync("bun", [join(import.meta.dir, "ci-main-coverage.ts"), head], {
     encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_SHA: head, GITHUB_RUN_ID: "999", GITHUB_REPOSITORY: "ShaulLavo/bun-wasm", GITHUB_TOKEN: "", GITHUB_STEP_SUMMARY: "coverage-summary.md" },
+    env: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_SHA: head, GITHUB_RUN_ID: "999", GITHUB_REPOSITORY: "waffle-computer/bun-wasm", GITHUB_TOKEN: "", GITHUB_STEP_SUMMARY: "coverage-summary.md" },
   });
   expect(output.trim()).toBe(`browser-selection=${JSON.stringify(fullBrowserGuestSelection)}\n` + "browser-base=" + "0".repeat(40) + "\nbrowser-full=true\nselection<<ci-main-selection\nrust=true\njsc=true\nshared=true\nshared_native=true\nbrowser_guest=true\nci-main-selection");
   expect(readFileSync("coverage-summary.md", "utf8")).toContain(`all families selected for head ${head}. Missing GITHUB_TOKEN`);

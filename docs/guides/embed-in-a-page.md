@@ -13,7 +13,7 @@ Pin bun-wasm to an exact commit and match that checkout's `waffle` pin:
 ```json
 {
 	"dependencies": {
-		"bun-wasm": "github:ShaulLavo/bun-wasm#<commit>",
+		"bun-wasm": "github:waffle-computer/bun-wasm#<commit>",
 		"waffle": "npm:@waffle-os/runtime@0.0.156"
 	},
 	"trustedDependencies": ["bun-wasm"]

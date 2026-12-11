@@ -4,7 +4,7 @@ bun-wasm runs JavaScript apps in a browser tab on a WebAssembly runtime. Reports
 
 ## Report a vulnerability
 
-Use GitHub's private vulnerability reporting. Open the repository's **Security** tab and choose **Report a vulnerability**, or go to <https://github.com/ShaulLavo/bun-wasm/security/advisories/new>.
+Use GitHub's private vulnerability reporting. Open the repository's **Security** tab and choose **Report a vulnerability**, or go to <https://github.com/waffle-computer/bun-wasm/security/advisories/new>.
 
 Include the commit or version, what you did, what happened, and what you expected. Redact real hostnames, keys, and tokens.
 

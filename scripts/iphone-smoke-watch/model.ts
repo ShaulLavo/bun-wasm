@@ -109,7 +109,7 @@ function dispatch(value: unknown, startedAt: string): Dispatch {
 }
 
 export function dispatchFailure(job: Job, attempt: number): string {
-  return `iPhone smoke dispatch failure. No durable claim after two delivery windows of ten minutes. Source: ${job.revision}. Attempt: ${attempt}. CI run: https://github.com/ShaulLavo/bun-wasm/actions/runs/${job.id}. Smoke result remains outstanding; inspect watcher STATUS.md and the attempt dispatch.txt before an audited retry.`;
+  return `iPhone smoke dispatch failure. No durable claim after two delivery windows of ten minutes. Source: ${job.revision}. Attempt: ${attempt}. CI run: https://github.com/waffle-computer/bun-wasm/actions/runs/${job.id}. Smoke result remains outstanding; inspect watcher STATUS.md and the attempt dispatch.txt before an audited retry.`;
 }
 
 export function state(value: unknown): State {
@@ -155,8 +155,8 @@ export function compareRuns(first: Run, second: Run): number { return first.numb
 export function redMessage(job: Job, result: Completed): string {
   const previous = result.lastGreen ?? "none recorded";
   const range = result.lastGreen ? `${result.lastGreen}...${job.revision}` : `unavailable...${job.revision}`;
-  if (result.outcome.status === "red" && result.outcome.operational === "safari-tab-count") return `iPhone smoke OPERATIONAL ALERT. Executed functional phases passed; Safari tab-count cleanup is unproved. The raw result remains red and the tested-green baseline is unchanged. Last tested green: ${previous}. Tested main: ${job.revision}. Compare range: ${range}. Failed phase: ${result.outcome.failedPhase}. Report: ${result.outcome.reportPath}. CI run: https://github.com/ShaulLavo/bun-wasm/actions/runs/${job.id}. Attempt: ${result.attempt}.`;
+  if (result.outcome.status === "red" && result.outcome.operational === "safari-tab-count") return `iPhone smoke OPERATIONAL ALERT. Executed functional phases passed; Safari tab-count cleanup is unproved. The raw result remains red and the tested-green baseline is unchanged. Last tested green: ${previous}. Tested main: ${job.revision}. Compare range: ${range}. Failed phase: ${result.outcome.failedPhase}. Report: ${result.outcome.reportPath}. CI run: https://github.com/waffle-computer/bun-wasm/actions/runs/${job.id}. Attempt: ${result.attempt}.`;
   const earlier = job.history.findLast(entry => entry.outcome.status === "red");
   const twice = earlier ? ` Failed twice: attempt ${earlier.attempt} failed at ${earlier.outcome.failedPhase} (report ${earlier.outcome.reportPath}), then attempt ${result.attempt}.` : "";
-  return `iPhone smoke RED.${twice} Last tested green: ${previous}. Failing green main: ${job.revision}. Compare range: ${range}. Failed phase: ${result.outcome.failedPhase}. Report: ${result.outcome.reportPath}. CI run: https://github.com/ShaulLavo/bun-wasm/actions/runs/${job.id}. Attempt: ${result.attempt}.`;
+  return `iPhone smoke RED.${twice} Last tested green: ${previous}. Failing green main: ${job.revision}. Compare range: ${range}. Failed phase: ${result.outcome.failedPhase}. Report: ${result.outcome.reportPath}. CI run: https://github.com/waffle-computer/bun-wasm/actions/runs/${job.id}. Attempt: ${result.attempt}.`;
 }

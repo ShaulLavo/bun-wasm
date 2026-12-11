@@ -368,7 +368,7 @@ bun scripts/ci-report.ts RUN_ID ATTEMPT > summary.md 2> cache-build-evidence.log
 The optional attempt selects one rerun. Total execution wall time spans its first
 job start through its last job finish, excluding queue time and pauses between attempts.
 
-Inspect `gh api --paginate repos/ShaulLavo/bun-wasm/actions/caches` before
+Inspect `gh api --paginate repos/waffle-computer/bun-wasm/actions/caches` before
 changing cache policy. Closed PR caches are isolated from later PRs but still
 consume the shared quota. Pull requests save the native and JSC Cargo
 snapshots only when they restored nothing compatible: re-saving a compatible

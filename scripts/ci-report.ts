@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 const run = process.argv[2];
 const attempt = process.argv[3];
 if (!run || !/^\d+$/.test(run) || (attempt !== undefined && !/^[1-9]\d*$/.test(attempt))) throw new Error("Usage: bun scripts/ci-report.ts <GitHub-run-id> [attempt]");
-const repo = "ShaulLavo/bun-wasm";
+const repo = "waffle-computer/bun-wasm";
 function view(args: readonly string[]): string {
   return execFileSync("gh", ["run", "view", run!, "--repo", repo].concat(attempt ? ["--attempt", attempt] : [], args), { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 }
