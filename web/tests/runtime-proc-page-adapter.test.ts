@@ -169,5 +169,6 @@ function preservedSource(): string {
 
 test("the complete original fixture, diagnostics, guest assertions and finalizer are frozen", () => {
   // Printer hash updated for Waffle v4 adapter/options migration.
-  expect(new Bun.CryptoHasher("sha256").update(preservedSource()).digest("hex")).toBe("05d37763f107f71fe7e7242f0403986c11a005bcdcd9b476ed692681d70c5b00");
+  // Updated for the lint-only filesystem option without a spread and the exit-code sorts using toSorted.
+  expect(new Bun.CryptoHasher("sha256").update(preservedSource()).digest("hex")).toBe("c9c58d1a389fd9e8e5c879dbfdc81c2e2c085a77cb52e0e44a0ae9f1a5c1cd81");
 });
