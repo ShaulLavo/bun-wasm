@@ -1,5 +1,6 @@
 (function (internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   const material = new WeakMap();
   const names = [

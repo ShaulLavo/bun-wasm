@@ -2,49 +2,43 @@
   "scope": "parseArgs implementation only; erased views describe attempted original JS operations, not validated source capabilities",
   "operations": [
     {
-      "line": 1262,
+      "line": 1263,
       "expression": "obj",
       "view": "Record<string, unknown>",
       "classification": "preexisting raw property read returning unknown"
     },
     {
-      "line": 1266,
+      "line": 1267,
       "expression": "longOption",
       "view": "PropertyKey",
       "classification": "attempted ToPropertyKey at original own-property/index operation"
     },
     {
-      "line": 1266,
+      "line": 1267,
       "expression": "longOption",
       "view": "PropertyKey",
       "classification": "attempted ToPropertyKey at original own-property/index operation"
     },
     {
-      "line": 1275,
+      "line": 1276,
       "expression": "value",
       "view": "{ length: number }",
       "classification": "attempted original relational comparison or subtraction on raw length, including coercion"
     },
     {
-      "line": 1275,
+      "line": 1276,
       "expression": "value",
       "view": "{ [index: number]: unknown }",
       "classification": "attempted raw indexed read returning unknown"
     },
     {
-      "line": 1276,
+      "line": 1277,
       "expression": "arg",
       "view": "{ length: unknown }",
       "classification": "original strict length comparison, no result narrowing"
     },
     {
-      "line": 1276,
-      "expression": "arg",
-      "view": "{ [index: number]: unknown }",
-      "classification": "attempted raw indexed read returning unknown"
-    },
-    {
-      "line": 1276,
+      "line": 1277,
       "expression": "arg",
       "view": "{ [index: number]: unknown }",
       "classification": "attempted raw indexed read returning unknown"
@@ -52,20 +46,8 @@
     {
       "line": 1277,
       "expression": "arg",
-      "view": "{ length: number }",
-      "classification": "attempted original relational comparison or subtraction on raw length, including coercion"
-    },
-    {
-      "line": 1277,
-      "expression": "arg",
-      "view": "{ startsWith(prefix: unknown): unknown }",
-      "classification": "attempted raw method call with original receiver and unknown result"
-    },
-    {
-      "line": 1277,
-      "expression": "arg",
-      "view": "{ includes(value: unknown, start: unknown): unknown }",
-      "classification": "attempted raw method call with original receiver and unknown result"
+      "view": "{ [index: number]: unknown }",
+      "classification": "attempted raw indexed read returning unknown"
     },
     {
       "line": 1278,
@@ -86,61 +68,73 @@
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1281,
+      "line": 1279,
       "expression": "arg",
       "view": "{ length: number }",
       "classification": "attempted original relational comparison or subtraction on raw length, including coercion"
     },
     {
-      "line": 1281,
+      "line": 1279,
       "expression": "arg",
-      "view": "{ [index: number]: unknown }",
-      "classification": "attempted raw indexed read returning unknown"
+      "view": "{ startsWith(prefix: unknown): unknown }",
+      "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1281,
+      "line": 1279,
       "expression": "arg",
-      "view": "{ [index: number]: unknown }",
-      "classification": "attempted raw indexed read returning unknown"
+      "view": "{ includes(value: unknown, start: unknown): unknown }",
+      "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1285,
-      "expression": "arg",
-      "view": "{ [index: number]: unknown }",
-      "classification": "attempted raw indexed read returning unknown"
-    },
-    {
-      "line": 1290,
+      "line": 1282,
       "expression": "arg",
       "view": "{ length: number }",
       "classification": "attempted original relational comparison or subtraction on raw length, including coercion"
+    },
+    {
+      "line": 1282,
+      "expression": "arg",
+      "view": "{ [index: number]: unknown }",
+      "classification": "attempted raw indexed read returning unknown"
+    },
+    {
+      "line": 1282,
+      "expression": "arg",
+      "view": "{ [index: number]: unknown }",
+      "classification": "attempted raw indexed read returning unknown"
+    },
+    {
+      "line": 1286,
+      "expression": "arg",
+      "view": "{ [index: number]: unknown }",
+      "classification": "attempted raw indexed read returning unknown"
     },
     {
       "line": 1291,
       "expression": "arg",
+      "view": "{ length: number }",
+      "classification": "attempted original relational comparison or subtraction on raw length, including coercion"
+    },
+    {
+      "line": 1292,
+      "expression": "arg",
       "view": "{ [index: number]: unknown }",
       "classification": "attempted raw indexed read returning unknown"
     },
     {
-      "line": 1293,
+      "line": 1294,
       "expression": "arg",
       "view": "{ length: number }",
       "classification": "attempted original relational comparison or subtraction on raw length, including coercion"
     },
     {
-      "line": 1298,
+      "line": 1299,
       "expression": "arg",
       "view": "{ slice(start: unknown, end?: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1329,
-      "expression": "arg",
-      "view": "{ [index: number]: unknown }",
-      "classification": "attempted raw indexed read returning unknown"
-    },
-    {
-      "line": 1345,
+      "line": 1330,
       "expression": "arg",
       "view": "{ [index: number]: unknown }",
       "classification": "attempted raw indexed read returning unknown"
@@ -152,27 +146,27 @@
       "classification": "attempted raw indexed read returning unknown"
     },
     {
-      "line": 1346,
+      "line": 1347,
+      "expression": "arg",
+      "view": "{ [index: number]: unknown }",
+      "classification": "attempted raw indexed read returning unknown"
+    },
+    {
+      "line": 1347,
       "expression": "arg",
       "view": "{ slice(start: unknown, end?: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1350,
+      "line": 1351,
       "expression": "arg",
       "view": "{ slice(start: unknown, end?: unknown): unknown }",
-      "classification": "attempted raw method call with original receiver and unknown result"
-    },
-    {
-      "line": 1358,
-      "expression": "arg",
-      "view": "{ indexOf(value: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
       "line": 1359,
       "expression": "arg",
-      "view": "{ slice(start: unknown, end?: unknown): unknown }",
+      "view": "{ indexOf(value: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
@@ -182,103 +176,109 @@
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1360,
+      "line": 1361,
+      "expression": "arg",
+      "view": "{ slice(start: unknown, end?: unknown): unknown }",
+      "classification": "attempted raw method call with original receiver and unknown result"
+    },
+    {
+      "line": 1361,
       "expression": "equalIndex",
       "view": "number",
       "classification": "attempted original JS addition with unknown external indexOf result, including string concatenation"
     },
     {
-      "line": 1370,
+      "line": 1371,
       "expression": "token.rawName",
       "view": "{ startsWith(prefix: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1388,
+      "line": 1389,
       "expression": "name",
       "view": "PropertyKey",
       "classification": "attempted ToPropertyKey at original own-property/index operation"
     },
     {
-      "line": 1389,
+      "line": 1390,
       "expression": "name",
       "view": "{ startsWith(prefix: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1392,
+      "line": 1393,
       "expression": "name",
       "view": "{ slice(start: unknown, end?: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
-    },
-    {
-      "line": 1412,
-      "expression": "name",
-      "view": "{ startsWith(prefix: unknown): unknown }",
-      "classification": "attempted raw method call with original receiver and unknown result"
-    },
-    {
-      "line": 1412,
-      "expression": "name",
-      "view": "PropertyKey",
-      "classification": "attempted ToPropertyKey at original own-property/index operation"
     },
     {
       "line": 1413,
       "expression": "name",
+      "view": "{ startsWith(prefix: unknown): unknown }",
+      "classification": "attempted raw method call with original receiver and unknown result"
+    },
+    {
+      "line": 1413,
+      "expression": "name",
+      "view": "PropertyKey",
+      "classification": "attempted ToPropertyKey at original own-property/index operation"
+    },
+    {
+      "line": 1414,
+      "expression": "name",
       "view": "{ slice(start: unknown, end?: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1417,
-      "expression": "name",
-      "view": "PropertyKey",
-      "classification": "attempted ToPropertyKey at original own-property/index operation"
-    },
-    {
-      "line": 1420,
-      "expression": "name",
-      "view": "PropertyKey",
-      "classification": "attempted ToPropertyKey at original own-property/index operation"
-    },
-    {
-      "line": 1420,
+      "line": 1418,
       "expression": "name",
       "view": "PropertyKey",
       "classification": "attempted ToPropertyKey at original own-property/index operation"
     },
     {
       "line": 1421,
+      "expression": "name",
+      "view": "PropertyKey",
+      "classification": "attempted ToPropertyKey at original own-property/index operation"
+    },
+    {
+      "line": 1421,
+      "expression": "name",
+      "view": "PropertyKey",
+      "classification": "attempted ToPropertyKey at original own-property/index operation"
+    },
+    {
+      "line": 1422,
       "expression": "values[name as PropertyKey]",
       "view": "{ push(value: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1421,
+      "line": 1422,
       "expression": "name",
-      "view": "PropertyKey",
-      "classification": "attempted ToPropertyKey at original own-property/index operation"
-    },
-    {
-      "line": 1483,
-      "expression": "token.name",
-      "view": "{ startsWith(prefix: unknown): unknown }",
-      "classification": "attempted raw method call with original receiver and unknown result"
-    },
-    {
-      "line": 1483,
-      "expression": "token.name",
       "view": "PropertyKey",
       "classification": "attempted ToPropertyKey at original own-property/index operation"
     },
     {
       "line": 1484,
       "expression": "token.name",
+      "view": "{ startsWith(prefix: unknown): unknown }",
+      "classification": "attempted raw method call with original receiver and unknown result"
+    },
+    {
+      "line": 1484,
+      "expression": "token.name",
+      "view": "PropertyKey",
+      "classification": "attempted ToPropertyKey at original own-property/index operation"
+    },
+    {
+      "line": 1485,
+      "expression": "token.name",
       "view": "{ slice(start: unknown): unknown }",
       "classification": "attempted raw method call with original receiver and unknown result"
     },
     {
-      "line": 1495,
+      "line": 1496,
       "expression": "parseConfig",
       "view": "{ options: Record<PropertyKey, unknown>; allowNegative: boolean; allowPositionals: boolean }",
       "classification": "preexisting internal snapshot of locals proven by original argsCheck calls"

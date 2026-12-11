@@ -52,6 +52,7 @@ function factory(name: string, overlay?: (source: string) => string, extension =
 function sourceWeb() {
   const globals: Record<string, unknown> = {};
   const internal = {
+    primordials: { Boolean },
     native: { ...native, utf8Encode: (value: string) => new TextEncoder().encode(value),
       timeOrigin: () => performance.timeOrigin, now: () => performance.now(), platformInfo: { version: Bun.version, arch: process.arch } },
     nextTick: (callback: () => void) => queueMicrotask(callback),
@@ -72,7 +73,7 @@ function sourceWeb() {
   return { internal, events, globals };
 }
 export function sourceCodec(sharedObjects?: SharedObjects, hooks?: CodecHooks): Codec {
-  return factory("worker_codec")({ native, sharedObjects }).create({ sharedObjects, ...(hooks ?? {
+  return factory("worker_codec")({ primordials: { Boolean }, native, sharedObjects }).create({ sharedObjects, ...(hooks ?? {
     isPort: () => false,
     prepare() { throw new Error("Unexpected port transfer"); },
     restore() { throw new Error("Unexpected port restore"); },
@@ -80,7 +81,7 @@ export function sourceCodec(sharedObjects?: SharedObjects, hooks?: CodecHooks): 
   }) });
 }
 export function sourceV8(sharedObjects: SharedObjects): { serialize(value: unknown): Uint8Array; deserialize(value: Uint8Array): unknown } {
-  const internal = { native, sharedObjects, require(name: string) {
+  const internal = { primordials: { Boolean }, native, sharedObjects, require(name: string) {
     if (name === "buffer") return { Buffer };
     if (name === "worker_codec") return factory(name)(internal);
     throw new Error(`Unexpected module ${name}`);
@@ -89,14 +90,14 @@ export function sourceV8(sharedObjects: SharedObjects): { serialize(value: unkno
 }
 /** The runtime's own group-lane wrapper over a set of lane natives. */
 export function sourceLanes(wasm: object): BunWasm.GroupLanes {
-  return factory("worker_lane")({ native: { wasm } });
+  return factory("worker_lane")({ primordials: { Boolean }, native: { wasm } });
 }
 /** One guest's worker_channel module: every channel it opens shares the module's state, as in a real guest. */
 export function sourceChannels(host: object): { open(input: number, output: number): Channel } {
-  return factory("worker_channel")({ native: host, concatBytes: (arrays: Uint8Array[]) => Buffer.concat(arrays) });
+  return factory("worker_channel")({ primordials: { Boolean }, native: host, concatBytes: (arrays: Uint8Array[]) => Buffer.concat(arrays) });
 }
 export function sourceChannel(host: object): Channel {
-  return factory("worker_channel")({ native: host, concatBytes: (arrays: Uint8Array[]) => Buffer.concat(arrays) }).open(3, 4);
+  return factory("worker_channel")({ primordials: { Boolean }, native: host, concatBytes: (arrays: Uint8Array[]) => Buffer.concat(arrays) }).open(3, 4);
 }
 function childOverlay(source: string) {
   const target = "return exports;";
@@ -180,7 +181,7 @@ function enqueueImmediate(queue: ImmediateQueue<SourceImmediate>, state: { pendi
 function sourceImmediateClock(active?: () => boolean) {
   const Constructor = factory("immediate_queue")();
   const queue: ImmediateQueue<SourceImmediate> = new Constructor();
-  const state = { pending: 0 };
+  const state = { primordials: { Boolean }, pending: 0 };
   const wake = () => { state.pending--; dispatchImmediate(queue, active); };
   return {
     Constructor,
@@ -204,7 +205,7 @@ export function sourcePorts(options: { sharedObjects?: SharedObjects | BunWasm.S
     ["process", { env, execArgv: [], execPath: "bun", cwd: () => "/" }],
     ["events", source.events], ["structured_clone", { structuredClone }], ["net", {}],
     ["worker_channel", { open: () => options.channel }], ["process_warning", { configure() {} }],
-    ["worker_codec", { create(hooks: CodecHooks) { codec = factory("worker_codec")({ native: runtimeNative, sharedObjects: options.sharedObjects }).create(hooks); return codec; } }],
+    ["worker_codec", { create(hooks: CodecHooks) { codec = factory("worker_codec")({ primordials: { Boolean }, native: runtimeNative, sharedObjects: options.sharedObjects }).create(hooks); return codec; } }],
   ]);
   const lifecycle: Pick<BunWasm.Internal, "workerStartup" | "workerErrorData" | "clonePorts" | "workerExit"> = {};
   const clock = sourceImmediateClock(options.active);

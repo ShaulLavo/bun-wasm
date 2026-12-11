@@ -3,6 +3,7 @@
 // turn of the event loop, like Node does.
 (function (internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   const { Buffer } = internal.require("buffer");
 

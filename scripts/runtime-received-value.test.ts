@@ -33,6 +33,7 @@ function load(name: string, nodeInspect: Inspector, modules: Record<string, unkn
   runInContext(setup, realm);
   const loaded = new Map<string, unknown>();
   const internal: Record<string, unknown> = {
+    primordials: { Boolean },
     eventTargets: { isTarget: () => false },
     stringIntrinsics,
     require(dependency: string): unknown {

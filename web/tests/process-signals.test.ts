@@ -47,6 +47,7 @@ function fixture(procProbeProcess: (pid: number) => number = () => -71) {
   let fatalChecks = 0;
   const context = createContext({ TextEncoder, TextDecoder, Uint8Array, Error });
   const internal = {
+    primordials: { Boolean },
     native: {
       platformInfo: { version: "test", revision: "test", arch: "wasm32" },
       env: () => ({}), argv: () => ["bun"], execArgv: () => [], processIdentity: () => [50, 7], execPath: () => "/bin/bun", cwd: () => "/", isatty: () => false,

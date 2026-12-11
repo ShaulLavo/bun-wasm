@@ -25,9 +25,9 @@ function fixture(trace: string[], trackCode = false): Api {
       throw error;
     },
   };
-  const helpers = runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${optionsSource}`), { Date })({});
+  const helpers = runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${optionsSource}`), { Date })({ primordials: { Boolean } });
   const factory = runInNewContext(fsSource, { Uint8Array, ArrayBuffer, URL, Date, Error, TypeError, FinalizationRegistry });
-  const api = factory({ native, describe: String, isProxy: types.isProxy, realTimers: { setImmediate }, require(name: string) {
+  const api = factory({ primordials: { Boolean }, native, describe: String, isProxy: types.isProxy, realTimers: { setImmediate }, require(name: string) {
     if (name === "buffer") return { Buffer };
     if (name === "path") return path;
     if (name === "fs_options") return helpers;

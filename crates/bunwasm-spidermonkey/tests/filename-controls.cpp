@@ -154,7 +154,7 @@ void setup_provenance_formatter() {
   install("inspectFactory", factory.handle);
   Value setup(script(
       "globalThis.provenanceMaps = [];"
-      "globalThis.provenanceFormatter = inspectFactory({ native: { engine: 'spidermonkey' },"
+      "globalThis.provenanceFormatter = inspectFactory({ primordials: { Boolean }, native: { engine: 'spidermonkey' },"
       "  mapPosition(file) { provenanceMaps.push(file); return file === '/literal%00%25.ts' ? [91, 7] : undefined; },"
       "  getSourceLine() {}, isProxy() { return false; } });",
       "provenance-formatter"));

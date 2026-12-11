@@ -21,6 +21,7 @@ function factory(name: string) {
 function matcherSupport(BunFile?: { readonly prototype: object }, bindings?: Record<string, unknown>) {
   const source = readFileSync(new URL("test_matchers.ts", runtime), "utf8");
   return expression(source, bindings)({
+    primordials: { Boolean },
     BunFile,
     realTimers: { setTimeout },
     promiseState: Bun.peek.status,
@@ -43,10 +44,12 @@ for (const replacement of ["replaced timer", Symbol("timer"), 1n]) {
 
 function runtimeBlob() {
   const state: {
+    primordials: { Boolean: BooleanConstructor };
     native: { platformInfo: { version: string; arch: string }; timeOrigin(): number; utf8Encode(text: string): Uint8Array };
     require(name: string): unknown;
     web?: { Blob: typeof Blob };
   } = {
+    primordials: { Boolean },
     native: {
       platformInfo: { version: "test", arch: "test" },
       timeOrigin: () => 0,
@@ -67,17 +70,18 @@ function runtimeBlob() {
 async function runFixture(name: string) {
   const fixture = new URL(`../tests/fixtures/${name}/`, import.meta.url);
   const support = matcherSupport();
-  const output = factory("pretty_output.ts")({ native: { isatty: () => false } });
+  const output = factory("pretty_output.ts")({ primordials: { Boolean }, native: { isatty: () => false } });
   const modules = {
     inspect: { bunInspect: Bun.inspect },
     // Plain reports, whatever FORCE_COLOR the harness runs under.
     pretty_output: { prettyFmt: output.prettyFmt, markup: output.markup, stdout: false, stderr: false },
-    util: factory("util.ts")({ isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected) }),
+    util: factory("util.ts")({ primordials: { Boolean }, isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected) }),
     test_matchers: support,
   };
-  const extensions = factory("test_extensions.ts")({ isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected), require: (name: keyof typeof modules) => modules[name] });
+  const extensions = factory("test_extensions.ts")({ primordials: { Boolean }, isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected), require: (name: keyof typeof modules) => modules[name] });
   const available = { ...modules, test_extensions: extensions };
   const { exports } = factory("bun_test.js")({
+    primordials: { Boolean },
     native: {},
     fakeTimers: { api: {} },
     require: (name: keyof typeof available) => available[name],

@@ -7,6 +7,7 @@
 // binaries by `process.arch` won't find a match and can fall back.
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   const EventEmitter = internal.require("events");
   const info = native.platformInfo;

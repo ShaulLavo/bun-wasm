@@ -25,6 +25,7 @@ export function bodyConsumerFactory(sources: ReturnType<typeof bodyConsumerSourc
     ["buffer", { Buffer: { from: (bytes: ArrayBuffer) => new Uint8Array(bytes) } }],
   ]);
   const internal = {
+    primordials: { Boolean },
     native: {
       engine: "host", platformInfo: { version: "probe", arch: "probe" }, hostCaps: { fetch: false },
       utf8Encode: (text: string) => encoder.encode(text), utf8Decode: (bytes: Uint8Array) => decoder.decode(bytes),

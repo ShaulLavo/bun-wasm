@@ -2,6 +2,9 @@
 // the page shim and the static host. Nothing here touches the DOM, so every realm can import it.
 import type { PreviewHostInput, PreviewHostOutput } from "waffle/preview";
 
+// The page shim shares the previewed app's realm, so capture before the app can replace the global.
+const { Boolean } = globalThis;
+
 /** Everything the preview origin serves for itself lives under this directory. */
 const PREVIEW_ORIGIN_DIR = "/__bunwasm-preview";
 export const SW_PATH = `${PREVIEW_ORIGIN_DIR}/sw.js`;

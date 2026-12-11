@@ -22,6 +22,7 @@ function packageEntry(control: unknown) {
   const factory = runInNewContext(packageSource);
   const spawned: unknown[] = [];
   const scripts = factory({
+    primordials: { Boolean },
     native: { exists: () => true, readFileUtf8: () => '{"scripts":{"build":"echo never"}}', platformInfo: { version: "test", arch: "wasm32" },
       packageScriptsHandoff() { throw control; } },
     require(name: string) {
@@ -174,6 +175,7 @@ function runImmediateUnwindFixture(
   };
   const immediates: Array<{ _active: boolean; _running: boolean; _context: unknown; _callback: () => void; _args: unknown[] }> = [];
   const internalObj = {
+    primordials: { Boolean },
     exitStarted: false,
     workerPump: null,
     pendingIo: 0,

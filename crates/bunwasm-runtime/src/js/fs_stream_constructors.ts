@@ -1,5 +1,6 @@
-(function () {
+(function (internal: Pick<BunWasm.Internal, "primordials">) {
   "use strict";
+  const { Boolean } = internal.primordials;
 
   const kFs = Symbol("kFs");
   const kIsPerformingIO = Symbol("kIsPerformingIO");

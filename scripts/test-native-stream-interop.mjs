@@ -67,6 +67,7 @@ for (const name of ["chromium", "webkit"]) {
       let frame;
       const proc = { env: {}, nextTick: (fn, ...args) => queueMicrotask(() => fn(...args)), versions: { node: "26.7.0" }, stderr: { write() {} }, emitWarning() {} };
       const internal = {
+        primordials: { Boolean },
         native: {
           engine: "host", getAsyncContext: () => frame, setAsyncContext: value => { frame = value; },
           timeOrigin: () => performance.timeOrigin, now: () => performance.now(),

@@ -3,6 +3,8 @@ import websocketFactory from "bun-wasm:websocket";
 import { SOCKET_MISSED_PINGS, SOCKET_PING_MS, SW_SOCKET } from "./preview-origin/protocol";
 
 const nativeWebSocket = globalThis.WebSocket;
+// Captured before the previewed app can replace the global.
+const { Boolean } = globalThis;
 const script = document.currentScript;
 const previewPort = Number(script?.getAttribute("data-bun-port"));
 const previewPrefix = script?.getAttribute("data-bun-prefix") ?? "/__preview/";
@@ -212,6 +214,7 @@ function previewHash(input: string) {
 
 // Only the byte transport and the runtime's Buffer/crypto adapters differ in a preview page.
 const runtime = websocketFactory({
+  primordials: { Boolean },
   require: () => ({ Buffer: { from: bufferFrom } }),
   builtin: () => ({ createHash: () => ({ update: previewHash }) }),
   concatBytes,

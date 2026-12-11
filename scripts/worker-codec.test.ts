@@ -24,6 +24,7 @@ function codec() {
     Number, String, Boolean, DOMException, EventTarget, Blob, Promise, Symbol, Proxy,
   });
   const implementation = factory({
+    primordials: { Boolean },
     native: {
       base64Encode: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"),
       base64Decode: (value: string) => new Uint8Array(Buffer.from(value, "base64")),
@@ -204,7 +205,7 @@ function guestCore(fault: "before" | "after" | null = null, scope: "attempt" | "
 for (const when of ["before", "after"] as const) {
   test(`a control frame whose write fails ${when} the pipe took it is written exactly once`, () => {
     const core = guestCore(when);
-    const channel = channelFactory()({ native: core.native }).open(1, 2);
+    const channel = channelFactory()({ primordials: { Boolean }, native: core.native }).open(1, 2);
     expect(() => channel.send({ kind: "moving", id: 1 })).not.toThrow();
     // A write that never ran leaves the frame queued; one that ran is counted from its attempt.
     expect(channel.pending).toBe(when === "before");
@@ -218,7 +219,7 @@ for (const scope of ["attempt", "token"] as const) {
   test(`a write that never ran on one channel is not answered by another channel's write (core slot by ${scope})`, () => {
     // One guest: one module, two control channels, and one core slot for the last attempt.
     const core = guestCore(null, scope);
-    const guest = channelFactory()({ native: core.native });
+    const guest = channelFactory()({ primordials: { Boolean }, native: core.native });
     const first = guest.open(1, 2), second = guest.open(3, 4);
     // The first channel's write runs and replies, so the slot holds its attempt and byte count.
     first.send({ kind: "to-a" });
@@ -245,7 +246,7 @@ for (const { when, scope, equal, capacity } of twoChannelCases) {
   const frames = `${equal ? "equal" : "unequal"} frames, ${capacity === 5 ? "partial" : "whole"} writes`;
   test(`two channels, a write failing ${when} it ran: each frame is written once (${frames}, core slot by ${scope})`, () => {
     const core = guestCore(null, scope, capacity);
-    const guest = channelFactory()({ native: core.native });
+    const guest = channelFactory()({ primordials: { Boolean }, native: core.native });
     const first = guest.open(1, 2), second = guest.open(3, 4);
     const toFirst = { kind: "to-a" };
     const toSecond = equal ? { kind: "to-b" } : { kind: "to-b", longer: "x".repeat(23) };
@@ -280,7 +281,7 @@ for (const { when, capacity, lookups } of unknownCases) {
   const kind = `${capacity === 5 ? "partial" : "whole"} write lost ${when} it ran, result unavailable ${lookups} time${lookups > 1 ? "s" : ""}`;
   test(`a frame is written once and in order across flushes (${kind})`, () => {
     const core = guestCore(when, "attempt", capacity);
-    const channel = channelFactory()({ native: core.native }).open(1, 2);
+    const channel = channelFactory()({ primordials: { Boolean }, native: core.native }).open(1, 2);
     const first = { kind: "moving", id: 1 }, second = { kind: "port-wake" };
     core.control.lookups = lookups;
     expect(() => channel.send(first)).not.toThrow();
@@ -307,7 +308,7 @@ for (const { when, capacity, lookups } of unknownCases) {
 
   test(`another channel of the guest does not write over an unknown result (${kind})`, () => {
     const core = guestCore(null, "attempt", capacity);
-    const guest = channelFactory()({ native: core.native });
+    const guest = channelFactory()({ primordials: { Boolean }, native: core.native });
     const first = guest.open(1, 2), second = guest.open(3, 4);
     const toFirst = { kind: "to-a", text: "a".repeat(11) }, toSecond = { kind: "to-b" };
     core.control.fault = when;
@@ -335,7 +336,7 @@ for (const { when, capacity, lookups } of unknownCases) {
 
 test("closing a channel gives up its unknown write, and the guest's other channels write again", () => {
   const core = guestCore("after", "attempt", 5);
-  const guest = channelFactory()({ native: core.native });
+  const guest = channelFactory()({ primordials: { Boolean }, native: core.native });
   const first = guest.open(1, 2), second = guest.open(3, 4);
   core.control.lookups = 1000;
   first.send({ kind: "to-a" });
@@ -355,7 +356,7 @@ test("a control frame that could not be encoded stays queued in order", () => {
     }
   }
   const core = guestCore();
-  const channel = channelFactory(FlakyEncoder)({ native: core.native }).open(1, 2);
+  const channel = channelFactory(FlakyEncoder)({ primordials: { Boolean }, native: core.native }).open(1, 2);
   expect(() => channel.send({ kind: "moving", id: 1 })).not.toThrow();
   expect(channel.pending).toBe(true);
   expect(core.written.size).toBe(0);
@@ -366,7 +367,7 @@ test("a control frame that could not be encoded stays queued in order", () => {
 test("a closed worker input pipe still drains the final incoming control frame", () => {
   const factory = channelFactory();
   const incoming: (Uint8Array | number)[] = [new TextEncoder().encode('{"kind":"exiting"}\n'), 0];
-  const channel = factory({ native: {
+  const channel = factory({ primordials: { Boolean }, native: {
     procWriteOnce: () => -64, procRead: () => incoming.shift() ?? 0, procClose() {},
   } }).open(1, 2);
   const frames: unknown[] = [];
@@ -380,7 +381,7 @@ test("a closed worker input pipe still drains the final incoming control frame",
 test("truncated worker framing fails once", () => {
   const factory = channelFactory();
   const incoming: (Uint8Array | number)[] = [new TextEncoder().encode('{"kind":'), 0];
-  const channel = factory({ native: {
+  const channel = factory({ primordials: { Boolean }, native: {
     procWriteOnce: () => -6, procRead: () => incoming.shift() ?? 0, procClose() {},
   } }).open(1, 2);
   expect(() => channel.pump(() => {})).toThrow("Incomplete worker message");
@@ -390,7 +391,7 @@ test("truncated worker framing fails once", () => {
 test("closing a failed worker channel discards a partial trailing frame", () => {
   const factory = channelFactory();
   const incoming: (Uint8Array | number)[] = [new TextEncoder().encode('{bad}\npartial'), 0];
-  const channel = factory({ native: {
+  const channel = factory({ primordials: { Boolean }, native: {
     procWriteOnce: () => -6, procRead: () => incoming.shift() ?? 0, procClose() {},
   } }).open(1, 2);
   expect(() => channel.pump(() => {})).toThrow();

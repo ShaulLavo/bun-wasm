@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { createHash } from "node:crypto";
 import ts from "typescript-api";
+import { withoutPrimordials } from "./runtime-syntax";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -206,7 +207,7 @@ test("emitted parsed CallSites keep true names and pass only the anonymous prese
       { name: "anonymous", file: "/same.ts", line: 1, column: 2 },
     ];
     (${emit("stack_trace")})({
-      native: { engine: "spidermonkey" }, mappedCallSites: new WeakSet(), defineHidden: Object.assign,
+      primordials: { Boolean }, native: { engine: "spidermonkey" }, mappedCallSites: new WeakSet(), defineHidden: Object.assign,
       require: () => ({ errorFrames: () => records }),
       formatCallSite: (site, identity, anonymous) => JSON.stringify([site.getFunctionName(), identity, anonymous]),
     });
@@ -260,7 +261,7 @@ test("null-prototype descriptors ignore synthetic inherited descriptor fields", 
 
 for (const [name, hash] of Object.entries(originalTokens)) {
   test(`stripped ${name} keeps every original executable token`, () => {
-    const source = emit(name);
+    const source = withoutPrimordials(emit(name));
     expect(syntaxHash(name === "bun_builtins" ? withoutBuiltinLoaderDeltas(source) : withoutStackCapabilityDeltas(source))).toBe(hash);
   });
 
@@ -277,7 +278,7 @@ test("compact factories preserve strict classic-script semantics", () => {
 
   const source = emit("stack_trace", true);
   expect(thrownName(() => runInNewContext(`(function () {
-    (${source})({ native: { engine: "jsc" }, defineHidden: Object.assign });
+    (${source})({ primordials: { Boolean }, native: { engine: "jsc" }, defineHidden: Object.assign });
     return Error.captureStackTrace.caller;
   })()`))).toBe("TypeError");
 });
@@ -287,6 +288,7 @@ test("emitted builtin loader keeps caches, private symbols and unsupported error
   let evaluations = 0;
   const builtin = { fallback: true };
   const loader = factory({
+    primordials: { Boolean },
     bunBuiltinGlobals: { Array, Error, Function, Map, Object, Proxy, RangeError, Reflect, Set, String, Symbol, TypeError, URIError },
     native: {
       bunBuiltinNames: () => ["selected", "node:fallback", "cycle"],
@@ -318,7 +320,7 @@ test("emitted builtin loader keeps caches, private symbols and unsupported error
 });
 
 test("emitted stack adapter leaves host hooks intact", () => {
-  const context = { internal: { native: { engine: "host" }, hasNativeStackTrace: true, defineHidden: Object.assign, require() {} } };
+  const context = { internal: { primordials: { Boolean }, native: { engine: "host" }, hasNativeStackTrace: true, defineHidden: Object.assign, require() {} } };
   const source = emit("stack_trace", true);
   expect(runInNewContext(`const capture = Error.captureStackTrace; (${source})(internal); Error.captureStackTrace === capture`, context)).toBe(true);
 });

@@ -23,6 +23,7 @@ function fixture(results: (Uint8Array | number)[], processAbi = true, networking
   let context = "registration";
   let net: unknown;
   const internal: any = {
+    primordials: { Boolean },
     native: {
       hostCaps: { proc_spawn: processAbi, read: networkingRead },
       getAsyncContext: () => context,
@@ -59,7 +60,7 @@ function fixture(results: (Uint8Array | number)[], processAbi = true, networking
       callback.apply(receiver, args);
     },
     require(name: string): unknown {
-      if (name === "fs_options") return runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${readFileSync(new URL("../crates/bunwasm-runtime/src/js/fs_options.ts", import.meta.url), "utf8")}`))({});
+      if (name === "fs_options") return runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${readFileSync(new URL("../crates/bunwasm-runtime/src/js/fs_options.ts", import.meta.url), "utf8")}`))({ primordials: { Boolean } });
       if (name === "fs_buffers_readdir") return runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${readFileSync(new URL("../crates/bunwasm-runtime/src/js/fs_buffers_readdir.ts", import.meta.url), "utf8")}`), { Uint8Array, ArrayBuffer, DataView })();
       if (name === "buffer") return { Buffer };
       if (name === "fs_watch") return () => ({});

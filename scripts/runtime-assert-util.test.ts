@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import ts from "typescript-api";
+import { withoutPrimordials } from "./runtime-syntax";
 import { constructorControl, keyControl } from "./runtime-util-controls";
 import { astHash, constructorCode, keysCode, restoreDestinations } from "./runtime-util-equivalence";
 
@@ -122,7 +123,8 @@ for (const [name, hash] of Object.entries(originals)) {
     const result = Bun.spawnSync(["node", join(root, "scripts/transpile-runtime.ts"), path, output]);
     expect(result.exitCode).toBe(0);
     const emitted = ts.createSourceFile(`${name}.js`, readFileSync(output, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-    expect(astHash(name === "util" ? restoreDestinations(emitted.text) : restoreAssertionDetails(emitted.text))).toBe(hash);
+    const compared = withoutPrimordials(emitted.text);
+    expect(astHash(name === "util" ? restoreDestinations(compared) : restoreAssertionDetails(compared))).toBe(hash);
     expect(checkPositions(readFileSync(path, "utf8"), emitted)).toBeGreaterThan(1000);
   });
 }
@@ -132,7 +134,7 @@ test("CallTracker AST restoration still rejects unrelated source mutations", () 
   const output = join(scratch, "assert.js");
   const result = Bun.spawnSync(["node", join(root, "scripts/transpile-runtime.ts"), path, output]);
   expect(result.exitCode).toBe(0);
-  const restored = restoreAssertionDetails(readFileSync(output, "utf8"));
+  const restored = restoreAssertionDetails(withoutPrimordials(readFileSync(output, "utf8")));
   const changed = restored.replace("function innerOk(", "function innerOkChanged(");
   expect(changed).not.toBe(restored);
   expect(astHash(changed)).not.toBe(originals.assert);

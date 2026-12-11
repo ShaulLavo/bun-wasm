@@ -1,4 +1,5 @@
-(function (internal: Pick<BunWasm.Internal, "native"> & { hasWatchBacklog?: () => boolean }) {
+(function (internal: Pick<BunWasm.Internal, "native" | "primordials"> & { hasWatchBacklog?: () => boolean }) {
+  const { Boolean } = internal.primordials;
   function watchesReady(): boolean {
     return Boolean(internal.hasWatchBacklog?.()) || internal.native.fsWatchReady();
   }

@@ -1,5 +1,6 @@
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   type Route = BunWasm.WorkerRoute;
   type Graph = BunWasm.WorkerGraph;
   type Snapshot = BunWasm.PortSnapshot;

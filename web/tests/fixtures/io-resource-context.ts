@@ -89,6 +89,7 @@ function hostContext(native: boolean): Context {
       html_server: { websocket: () => undefined, developmentEnabled: () => false, isBundle: () => false, attach() {}, dispose() {}, upgrade: () => false, asset: async () => undefined },
     };
     const internal = {
+      primordials: { Boolean },
       native, builtinFactories: {}, web: { Request, Response, Headers, ReadableStream, DOMException, AbortController },
       require: name => modules[name] ?? {},
       builtin: name => name === "node:stream" ? modules.stream : name === "node:process" ? { nextTick: internal.nextTick, env: {}, emitWarning() {} }

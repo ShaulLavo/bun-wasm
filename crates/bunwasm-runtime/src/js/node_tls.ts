@@ -1,5 +1,6 @@
 (function (internal: BunWasm.Tls.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   type Options = Record<string, unknown>;
   type Context = BunWasm.Tls.ContextOptions;
   type Peer = BunWasm.Tls.Peer;

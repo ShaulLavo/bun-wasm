@@ -5,6 +5,7 @@
 // A child joins the caller's own job; only a `detached` child starts (and owns) a new one.
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   const { Buffer } = internal.require("buffer");
   const frames = internal.require("resource_frame");

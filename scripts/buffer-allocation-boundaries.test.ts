@@ -24,7 +24,7 @@ function loadConcat() {
       new URL("../crates/bunwasm-runtime/src/js/concat_array_buffers.ts", import.meta.url).pathname, output]);
     if (result.exitCode !== 0) throw new Error(result.stderr.toString());
     const factory = runInNewContext(readFileSync(output, "utf8"), { Uint8Array, TypeError, RangeError });
-    const concat: typeof Bun.concatArrayBuffers = factory({ toUint8 });
+    const concat: typeof Bun.concatArrayBuffers = factory({ primordials: { Boolean }, toUint8 });
     return concat;
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }

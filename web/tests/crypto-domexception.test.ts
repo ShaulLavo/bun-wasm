@@ -22,9 +22,9 @@ test("host crypto errors retain the DOMException brand", async () => {
       return (0, eval)(readFileSync(output, "utf8"));
     };
     const streams = compile("streams");
-    const compression = compile("compression_streams")({ native });
+    const compression = compile("compression_streams")({ primordials: { Boolean }, native });
     const webBrand = compile("web_brand")();
-    const bodyStreams = compile("body_streams")({ native });
+    const bodyStreams = compile("body_streams")({ primordials: { Boolean }, native });
     const modules = new Map<string, () => unknown>([
       ["text_decoder", () => TextDecoder],
       ["compression_streams", () => compression],
@@ -34,15 +34,17 @@ test("host crypto errors retain the DOMException brand", async () => {
       ["url_pairs", () => compile("url_pairs")()],
       ["url_errors", () => compile("url_errors")()],
     ]);
-    const streamExports = streams({ native, require(name: string) {
+    const streamExports = streams({ primordials: { Boolean }, native, require(name: string) {
       expect(name).toBe("compression_streams");
       return modules.get(name)!();
     } });
     const internal: {
+      primordials: { Boolean: BooleanConstructor };
       require(name: string): unknown;
       native: typeof native;
       DOMException?: typeof DOMException;
     } = {
+      primordials: { Boolean },
       require(name) {
         if (name === "streams") return streamExports;
         const load = modules.get(name);

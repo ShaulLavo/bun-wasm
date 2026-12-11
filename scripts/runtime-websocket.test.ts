@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import ts from "typescript-api";
-import { runtimeSyntax } from "./runtime-syntax";
+import { runtimeSyntax, withoutPrimordials } from "./runtime-syntax";
 import { join, resolve } from "node:path";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
@@ -34,7 +34,7 @@ test("WebSocket rejects unsupported TLS options before native connection or head
   const factory: (internal: object) => { clientClass(connection: unknown): new(input: string, options?: object) => object } = runInNewContext(readFileSync(output, "utf8"), {
     TextEncoder, TextDecoder, EventTarget, URL, SyntaxError, Error,
   });
-  const runtime = factory({ require: () => ({ Buffer }), native: { hostConnect() { throw new Error("unexpected native connection"); } } });
+  const runtime = factory({ primordials: { Boolean }, require: () => ({ Buffer }), native: { hostConnect() { throw new Error("unexpected native connection"); } } });
   const Socket = runtime.clientClass(class {});
   expect(() => new Socket("wss://127.0.0.1/")).toThrow("WebSocket requires a ws:// URL without credentials or a fragment");
   const options = { tls: {}, get headers() { throw new Error("headers read too early"); } };
@@ -155,7 +155,7 @@ const originalFailureMessage = `_fail(err, code = 1006) {
 }`;
 
 function originalSyntax(text: string) {
-  text = originalStateSyntax(text);
+  text = originalStateSyntax(withoutPrimordials(text));
   const parsed = ts.createSourceFile("factory.js", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const edits: { start: number; end: number; replacement: string }[] = [];
   function visit(node: ts.Node) {
@@ -220,7 +220,7 @@ class Connection {
 function server(source: string, connection: Connection, handlers: () => object) {
   const factory: unknown = runInNewContext(source, { TextEncoder, TextDecoder, setTimeout, clearTimeout });
   if (typeof factory !== "function") throw new TypeError("Expected the factory");
-  const api: unknown = Reflect.apply(factory, undefined, [{ require: () => ({ Buffer }), concatBytes: (chunks: readonly Uint8Array[]) => Buffer.concat(chunks), printError(error: unknown) { throw error; } }]);
+  const api: unknown = Reflect.apply(factory, undefined, [{ primordials: { Boolean }, require: () => ({ Buffer }), concatBytes: (chunks: readonly Uint8Array[]) => Buffer.concat(chunks), printError(error: unknown) { throw error; } }]);
   return call(api, "serverSocket", [connection, handlers, {}, () => {}, () => 0]);
 }
 
@@ -280,6 +280,7 @@ function client(source: string, timers?: (() => void)[], observeRealm?: (realm: 
   const factory = field(realm, "factory");
   if (typeof factory !== "function") throw new TypeError("Expected the factory");
   const api: unknown = Reflect.apply(factory, undefined, [{
+    primordials: { Boolean },
     require: () => ({ Buffer }),
     builtin: () => ({ createHash }),
     native: { hostConnect: () => 1 },

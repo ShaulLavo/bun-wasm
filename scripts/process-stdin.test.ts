@@ -22,6 +22,7 @@ function fixture() {
     procClose(fd: number) { closes.push(fd); return 0; },
   };
   const internal = {
+    primordials: { Boolean },
     native, realTimers: { setImmediate }, nextTick: process.nextTick,
     builtin: () => ({ Readable }),
     addIoWaiter(waiter: Waiter) { waiters.add(waiter); return waiter; },

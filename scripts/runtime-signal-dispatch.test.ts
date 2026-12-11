@@ -10,6 +10,7 @@ function runtime(pending: number[], reject: Record<number, number> = {}, guestEv
   let dequeues = 0;
   const signals: [number, number][] = [];
   const internal: any = {
+    primordials: { Boolean },
     native: {
       platformInfo: {}, env: () => ({}), argv: () => [], execArgv: () => [], processIdentity: () => [47, 7], execPath: () => "/bin/bun",
       hostSignal(signal: number, mode: number) {

@@ -62,6 +62,7 @@ function fixture() {
     },
   };
   const internal = {
+    primordials: { Boolean },
     native, web: { Request, Response, Headers, AbortController, DOMException },
     builtinFactories: {}, nextTick: queueMicrotask, printError(error: unknown) { errors.push(error); },
     pumpIo: () => false, ioPending: () => 0,

@@ -13,7 +13,12 @@ declare namespace BunWasm {
     scope?: string;
   }
   interface PreparedColumns { version: number; columns: Int32Array; }
+  /** Builtins captured by bootstrap.js before user code can replace the globals. */
+  interface Primordials {
+    readonly Boolean: BooleanConstructor;
+  }
   interface Internal {
+    readonly primordials: Primordials;
     isProgramScriptHash?(hash: string): boolean;
     stringIsWellFormed(value: string): boolean;
     /** ERR_INVALID_ARG_TYPE's "Received ..." text (received_value.ts), resolved at bootstrap. */

@@ -20,6 +20,7 @@ export async function processControls(eventsFactory: (internal: object) => Funct
     const state: { writeFailure: { error: unknown } | null; reads: number; bytes: Uint8Array; exitMutation: unknown } = { writeFailure: null, reads: 0, bytes: new TextEncoder().encode("input"), exitMutation: undefined };
     const exitSentinel = new Error("native exit");
     const internal = {
+      primordials: { Boolean },
       native: {
         platformInfo: { version: "test", revision: "test", arch: "wasm32" },
         env: () => ({}), argv: () => ["bun", "fixture.ts"], execArgv: () => [], processIdentity: () => [41, 7], execPath: () => "/bin/bun", cwd: () => "/", isatty: () => false,

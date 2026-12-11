@@ -9,6 +9,7 @@
 // cli/test_command.rs and test_runner/ (expect/*.rs, diff/printDiff.rs).
 (function (internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
 
   const native = internal.native;
   const INSPECT_CUSTOM = Symbol.for("nodejs.util.inspect.custom");

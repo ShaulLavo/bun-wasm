@@ -21,6 +21,7 @@ function fixture(handled = true) {
   const ports = factory("net_port", "ts")();
   const errors: unknown[] = [], exits: number[] = [];
   const internal = {
+    primordials: { Boolean },
     native: { exit(code: number) { exits.push(code); } },
     handleUncaught(error: unknown) { errors.push(error); return handled; },
     builtin(name: string) {
@@ -30,7 +31,7 @@ function fixture(handled = true) {
     require(name: string) {
       if (name === "events") return EventEmitter;
       if (name === "buffer") return { Buffer };
-      if (name === "net_address") return factory(name)({ require: () => ports });
+      if (name === "net_address") return factory(name)({ primordials: { Boolean }, require: () => ports });
       if (name === "node_net_onread") return onread;
       if (name === "node_net_socket_state") return factory(name, "ts")();
       if (name === "node_net_socket_options") return factory(name, "ts")();
@@ -40,6 +41,7 @@ function fixture(handled = true) {
     nextTick: held,
   };
   const { Stream } = factory("node_stream_core")({
+    primordials: { Boolean },
     builtin(name: string) {
       if (name === "node:process") return { nextTick: held, env: {}, emitWarning: held };
       if (name === "node:buffer") return { Buffer };

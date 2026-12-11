@@ -2,6 +2,7 @@
 // Bun's run_command.rs does with its system shell (docs/bun-patches/package-scripts-through-the-shell.md).
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   const process = internal.require("process");
   const path = internal.require("path");

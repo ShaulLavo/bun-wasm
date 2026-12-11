@@ -7,6 +7,7 @@
 // keeps the process alive while ioPending() is non-zero.
 (function (internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   const caps = native.hostCaps;
   const { Request, Response, Headers } = internal.web;

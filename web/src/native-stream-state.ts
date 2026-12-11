@@ -1,6 +1,9 @@
 import { constructNativeReadable } from "./native-direct-stream.ts";
 import { installReadableStreamIteration } from "./native-readable-iterator.ts";
 
+// Captured before the program can replace the global.
+const { Boolean } = globalThis;
+
 const closedKey = Symbol.for("nodejs.webstream.isClosedPromise");
 const errorKey = Symbol.for("nodejs.webstream.controllerErrorFunction");
 const NativeAbortController = globalThis.AbortController;

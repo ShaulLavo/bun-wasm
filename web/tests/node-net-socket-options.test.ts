@@ -20,8 +20,9 @@ function fixture() {
   const native = new Proxy({}, { get: held });
   const processStub = { nextTick: held, env: {}, emitWarning: held };
   const ports = factory("net_port", "ts")();
-  const address = factory("net_address")({ require: () => ports });
+  const address = factory("net_address")({ primordials: { Boolean }, require: () => ports });
   const streamInternal = {
+    primordials: { Boolean },
     builtin(name: string) {
       if (name === "node:process") return processStub;
       if (name === "node:buffer") return { Buffer };
@@ -34,6 +35,7 @@ function fixture() {
   // Run the checked-in stream implementation, not the host's Duplex or a watermark model.
   const { Stream } = factory("node_stream_core")(streamInternal);
   const internal = {
+    primordials: { Boolean },
     native,
     builtin(name: string) { if (name !== "node:stream") return held(); return Stream; },
     require(name: string) {

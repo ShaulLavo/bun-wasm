@@ -9,6 +9,7 @@ export function eventTargetSource(globals: Record<string, unknown> = {}, overrid
   const lines: string[] = [];
   const ticks: (() => void)[] = [];
   const internal = {
+    primordials: { Boolean },
     native: { timeOrigin: () => performance.timeOrigin, now: () => performance.now(), platformInfo: { version: Bun.version, arch: process.arch } },
     nextTick: (callback: () => void) => ticks.push(callback),
     web: { Event, EventTarget, AbortController, AbortSignal },

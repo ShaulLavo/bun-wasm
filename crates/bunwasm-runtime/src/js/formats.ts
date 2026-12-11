@@ -2,6 +2,7 @@
 // materializes their graph and handles JS serialization semantics.
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   type Pair = [string, unknown];
   type Alias = { key: string | null | undefined; name: string; written: boolean };
   type TemporalValue = {

@@ -5,9 +5,11 @@
   "use strict";
 
   const apply = Reflect.apply;
+  // Runtime modules load lazily, after user code can replace globals. They take these captures.
+  const { Boolean } = globalThis;
 
   const uncurry = method => Function.prototype.call.bind(method);
-  const internal = { native, sharedObjects: native.sharedObjects,
+  const internal = { native, sharedObjects: native.sharedObjects, primordials: Object.freeze({ Boolean }),
     stringIsWellFormed: uncurry(String.prototype.isWellFormed),
     // node:path's POSIX operations run on these before user code can replace them.
     stringIntrinsics: { slice: uncurry(String.prototype.slice), indexOf: uncurry(String.prototype.indexOf),
