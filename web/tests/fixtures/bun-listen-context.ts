@@ -65,6 +65,7 @@ function hostContext(native: boolean): Context {
     host.native = native;
     const modules = { immediate_queue: immediateQueueFactory(), events: EventEmitter, buffer: { Buffer }, websocket: { clientClass: () => undefined } };
     const internal = {
+      primordials: { Boolean },
       native, builtinFactories: {}, web: {}, require: name => modules[name] ?? {},
       builtin: name => name === "node:net" ? modules.net.nodeNet() : name === "node:http" ? { STATUS_CODES: { 200: "OK" } } : { Readable, Writable, Duplex, getDefaultHighWaterMark },
       pumpSignals: () => false, handleUncaught: error => { throw error; }, printError: error => { throw error; },

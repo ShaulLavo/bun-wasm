@@ -6,7 +6,7 @@ function provider() {
   let allocations = 0;
   const source = readFileSync(process.env.CRYPTO_VALIDATION_SOURCE || new URL("../../crates/bunwasm-runtime/src/js/crypto.js", import.meta.url),"utf8");
   const factory = runInNewContext(source,{crypto,DOMException,ArrayBuffer,Uint8Array});
-  const internal = {native:{
+  const internal = {primordials:{Boolean},native:{
     randomBytes:length=>{allocations++;return new Uint8Array(length);},
     base64Encode:bytes=>Buffer.from(bytes).toString("base64url"),
     base64Decode:value=>new Uint8Array(Buffer.from(value,"base64url")),

@@ -13,6 +13,7 @@ declare module "bun-wasm:websocket" {
     destroy(): void;
   }
   interface WebsocketFactoryInputs {
+    primordials: { readonly Boolean: BooleanConstructor };
     require(name: "buffer"): {
       Buffer: { from(input: string | ArrayBuffer | ArrayLike<number>): Uint8Array & { toString(encoding: string): string } };
     };

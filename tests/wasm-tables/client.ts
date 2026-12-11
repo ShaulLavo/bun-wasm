@@ -107,7 +107,7 @@ function wasmMemoryBuffer(id: number, previous: ArrayBuffer | undefined) {
   mirrors.set(id, { buffer: new WeakRef(buffer), generation: span.generation });
   return buffer;
 }
-const api = factory({ native: { wasm: native, wasmMemoryBuffer } });
+const api = factory({ primordials: { Boolean }, native: { wasm: native, wasmMemoryBuffer } });
 function fixture(name: string) { return new api.Module(readFileSync(join(scratch, name + '.wasm'))); }
 function check(condition: unknown, message: string) { assert.ok(condition, message); }
 async function collect() {
