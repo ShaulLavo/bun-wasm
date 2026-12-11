@@ -3,6 +3,7 @@
 // Bun's license is in crates/bunwasm-runtime/generated/builtins/LICENSE.md.
 (function (internal) {
 "use strict";
+const { Boolean } = internal.primordials;
 const intrinsics = internal.require("console_constructor");
 const require = name => name === "internal/util/debuglog" ? { formatTime } : intrinsics.require(name);
 "use strict";

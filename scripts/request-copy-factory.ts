@@ -18,7 +18,7 @@ export function requestCopyFactory(kind: "polyfill" | "native" = "polyfill") {
   Object.assign(context, streams);
   const modules = new Map<string, unknown>([
     ["text_decoder", TextDecoder],
-    ["streams", streams], ["body_streams", factory("body_streams")({ native: { engine } })],
+    ["streams", streams], ["body_streams", factory("body_streams")({ primordials: { Boolean }, native: { engine } })],
     ["url_search_params", factory("url_search_params")()], ["web_brand", () => {}],
     ["url_errors", factory("url_errors")()], ["url_pairs", factory("url_pairs")()],
     ["websocket", { clientClass: () => class {} }],
@@ -28,6 +28,7 @@ export function requestCopyFactory(kind: "polyfill" | "native" = "polyfill") {
   const sent: { meta: string; body: Uint8Array }[] = [];
   const closed: number[] = [];
   const internal = {
+    primordials: { Boolean },
     web: { Request, Response, Headers },
     ioPending: () => 0,
     pumpIo: () => {},

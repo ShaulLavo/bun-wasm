@@ -1,4 +1,5 @@
 (function (internal: {
+  primordials: BunWasm.Primordials;
   isPromise(value: unknown): value is Promise<unknown>;
   promiseThen<T, U>(value: Promise<T>, fulfilled: (value: T) => U, rejected?: (error: unknown) => U): Promise<U>;
   require(name: "inspect"): { bunInspect(value: unknown): string };
@@ -6,6 +7,7 @@
     settle<T, U>(value: T | Promise<T>, consume: (value: T) => U | Promise<U>): U | Promise<U>;
   };
 }) {
+  const { Boolean } = internal.primordials;
   type Matcher = (...args: unknown[]) => unknown;
   const inspect = internal.require("inspect").bunInspect;
   const { settle } = internal.require("test_matchers");

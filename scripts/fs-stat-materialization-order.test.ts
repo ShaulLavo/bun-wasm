@@ -35,8 +35,8 @@ function fixture(trace: string[], onPath: () => void): Api {
       throw runInContext("nativeError(info)", realm);
     },
   };
-  const helpers = runInContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${optionsSource}`), realm)({});
-  return runInContext(fsSource, realm)({ native, describe: String, realTimers: { setImmediate },
+  const helpers = runInContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${optionsSource}`), realm)({ primordials: { Boolean } });
+  return runInContext(fsSource, realm)({ primordials: { Boolean }, native, describe: String, realTimers: { setImmediate },
     require(name: string) {
       if (name === "buffer") return { Buffer };
       if (name === "path") return path;

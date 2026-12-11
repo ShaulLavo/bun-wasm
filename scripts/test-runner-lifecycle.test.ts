@@ -55,10 +55,11 @@ async function runner(load: (api: API, file: string, uncaught: (error: unknown) 
       writeFileSync(name: string, contents: string) { written.set(name, contents); onWrite?.(name, runtime.getExpectationOrigin()); } } },
     inspect: { bunInspect: Bun.inspect },
     util: { bunDeepEquals: isDeepStrictEqual },
-    test_matchers: factory("test_matchers.ts")({ isPromise: types.isPromise, promiseState: Bun.peek.status, realTimers: { setTimeout },
+    test_matchers: factory("test_matchers.ts")({ primordials: { Boolean }, isPromise: types.isPromise, promiseState: Bun.peek.status, realTimers: { setTimeout },
       promiseThen: (promise: Promise<unknown>, resolve: (value: unknown) => unknown, reject: (value: unknown) => unknown) => promise.then(resolve, reject) }),
   };
   const internal: { testUncaught?: (error: unknown) => void } & Record<string, unknown> = {
+    primordials: { Boolean },
     native: { now: () => performance.now(), cwd: () => "/", stat: () => ({ mode: 0o100644 }),
       getAsyncContext: () => undefined,
       writeStdout() {}, writeStderr: (value: string) => { stderr += value; } },
@@ -169,7 +170,7 @@ function registerThrowingTimeout(api: API) {
 
 test("timeout is read once before repeat policy can change execution count", async () => {
   const order: string[] = [];
-  const state = { bodies: 0 };
+  const state = { primordials: { Boolean }, bodies: 0 };
   const result = await runner(api => registerTimeoutOrder(api, order, state));
   expect(result.exit).toBe(0);
   expect(state.bodies).toBe(1);
@@ -390,7 +391,7 @@ test("cached preload hooks span files with one global setup and teardown", async
 });
 
 test("preload rejects test and describe registration while retaining hooks", async () => {
-  const state = { ran: false };
+  const state = { primordials: { Boolean }, ran: false };
   const result = await runner((api, file) => registerPreloadGuards(api, file, state), ["/a.test.ts"], ["/preload.ts"]);
   expectCounts(result, 1, 0);
 });

@@ -122,6 +122,7 @@ function fixture(options: { resolve?: (path: string) => { dev?: bigint; ino: big
   };
   /** The internal object fs_watch, net and io_pump share; io_pump installs the I/O hooks on it. */
   const internal: {
+    primordials: { Boolean: BooleanConstructor };
     native: typeof native;
     require(name: string): unknown;
     pumpIo?(): boolean;
@@ -130,6 +131,7 @@ function fixture(options: { resolve?: (path: string) => { dev?: bigint; ino: big
     addIoWaiter?(waiter: { ref?: boolean; step(): unknown; fail?(error: unknown): void }): unknown;
     [field: string]: unknown;
   } = {
+    primordials: { Boolean },
     native,
     nextTick: (callback: () => void) => ticks.push(callback),
     timers: { setInterval() { effects.timers++; return { ref() {}, unref() {} }; }, clearInterval() {} },

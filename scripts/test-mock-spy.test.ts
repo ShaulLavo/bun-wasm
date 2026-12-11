@@ -17,13 +17,14 @@ function factory(name: string) {
 }
 
 test("mock and spy contracts through the runtime factory", async () => {
-  const output = factory("pretty_output.ts")({ native: { isatty: () => false } });
+  const output = factory("pretty_output.ts")({ primordials: { Boolean }, native: { isatty: () => false } });
   const modules = {
     inspect: { bunInspect: Bun.inspect },
     // Plain reports, whatever FORCE_COLOR the harness runs under.
     pretty_output: { prettyFmt: output.prettyFmt, markup: output.markup, stdout: false, stderr: false },
-    util: factory("util.ts")({ isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected) }),
+    util: factory("util.ts")({ primordials: { Boolean }, isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected) }),
     test_matchers: factory("test_matchers.ts")({
+      primordials: { Boolean },
       realTimers: { setTimeout },
       isPromise: types.isPromise,
       promiseThen: (promise: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (value: unknown) => unknown) =>
@@ -32,9 +33,10 @@ test("mock and spy contracts through the runtime factory", async () => {
   };
   const available = {
     ...modules,
-    test_extensions: factory("test_extensions.ts")({ isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected), require: (name: keyof typeof modules) => modules[name] }),
+    test_extensions: factory("test_extensions.ts")({ primordials: { Boolean }, isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected), require: (name: keyof typeof modules) => modules[name] }),
   };
   const runtime = factory("bun_test.js")({
+    primordials: { Boolean },
     native: {},
     fakeTimers: { api: {} },
     require: (name: keyof typeof available) => available[name],

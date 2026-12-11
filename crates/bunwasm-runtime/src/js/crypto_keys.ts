@@ -32,7 +32,7 @@ declare namespace CryptoKeys {
   }
   type Writable = BunWasm.WorkerWritable;
   type WritableConstructor = new(options?: unknown) => Writable;
-  interface Internal extends Pick<BunWasm.Internal, "realTimers"> {
+  interface Internal extends Pick<BunWasm.Internal, "realTimers" | "primordials"> {
     crypto: Crypto;
     native: BunWasm.Native & {
       randomBytes(size: number): Uint8Array;
@@ -121,6 +121,7 @@ declare namespace CryptoKeys {
 }
 (function (internal: CryptoKeys.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   return (Buffer: CryptoKeys.BufferConstructor, inputBytes: CryptoKeys.InputBytes, timingSafeEqual: CryptoKeys.TimingSafeEqual) => {
     const c = internal.crypto;
     const records = new WeakMap<KeyObject, CryptoKeys.Record>();

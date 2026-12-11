@@ -21,12 +21,14 @@ function runtime(pending: number[], reject: Record<number, number> = {}, guestEv
   };
   /** The internal object the process module receives; it installs the signal pump and listener hook. */
   const internal: {
+    primordials: { Boolean: BooleanConstructor };
     native: typeof native;
     /** A runtime module factory's product, untyped as node:vm returns it. */
     require(name: string): ReturnType<typeof runInNewContext>;
     pumpSignals?(): boolean;
     listenerChanged?(target: unknown, name?: string): unknown;
   } = {
+    primordials: { Boolean },
     native,
     require(name: string) {
       if (name === "events" && !guestEvents) return EventEmitter;

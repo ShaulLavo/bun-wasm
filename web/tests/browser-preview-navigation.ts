@@ -46,6 +46,26 @@ try {
     page.on("pageerror", error => console.error(type.name(), error.message));
     await navigateTestPage(page, server.url.href + "nested/app/");
     assert.equal(await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").ready), "ready");
+    const fixture = {
+      url: (path: string) => page.evaluate(path => Reflect.get(globalThis, "navigationFixture").url(path), path),
+      count: (path: string) => page.evaluate(path => Reflect.get(globalThis, "navigationFixture").count(path), path),
+      async requests(path: string, count: number) {
+        const started = Date.now();
+        while (await this.count(path) < count) {
+          if (Date.now() - started > 30000) throw new Error(`${path} was not requested ${count} times`);
+          await page.waitForTimeout(100);
+        }
+      },
+      async open(path: string) {
+        const preview = await this.url(path);
+        await page.evaluate(({ preview, id }) => { const iframe = document.createElement("iframe"); iframe.id = id; iframe.src = preview; document.body.append(iframe); }, { preview, id: path.slice(1) });
+        await page.frameLocator(`#${path.slice(1)}`).locator('[role="status"]').waitFor();
+        // The loading page shows its status before the service worker forwards the guest request.
+        await this.requests(path, 1);
+        return preview;
+      },
+      close: (path: string) => page.locator(`#${path.slice(1)}`).evaluate(element => element.remove()),
+    };
     for (const status of [201, 404]) {
       const target = `/slow-${status}`;
       const preview = await page.evaluate(target => Reflect.get(globalThis, "navigationFixture").url(target), target) + "#kept-fragment";
@@ -61,6 +81,7 @@ try {
       const started = Date.now();
       // Cross WebKit's native 70-second pre-head watchdog once. This is a regression stimulus.
       await page.waitForTimeout(type === webkit && status === 201 ? 75000 : 0);
+      await fixture.requests(target, 1);
       const response = page.waitForResponse(reply => reply.url() === preview.split("#")[0] && reply.status() === status);
       await page.evaluate(({ target, status }) => Reflect.get(globalThis, "navigationFixture").answer(target, status, `Original guest ${status}`), { target, status });
       const delivered = await response;
@@ -74,24 +95,6 @@ try {
       await page.locator("iframe").evaluate(element => element.remove());
       console.log(JSON.stringify({ browser: type.name(), status, headers: "preserved", url: "original", guestRequests: 1, waitMs: Date.now() - started }));
     }
-    const fixture = {
-      url: (path: string) => page.evaluate(path => Reflect.get(globalThis, "navigationFixture").url(path), path),
-      count: (path: string) => page.evaluate(path => Reflect.get(globalThis, "navigationFixture").count(path), path),
-      async requests(path: string, count: number) {
-        const started = Date.now();
-        while (await this.count(path) < count) {
-          if (Date.now() - started > 30000) throw new Error(`${path} was not requested ${count} times`);
-          await page.waitForTimeout(100);
-        }
-      },
-      async open(path: string) {
-        const preview = await this.url(path);
-        await page.evaluate(({ preview, id }) => { const iframe = document.createElement("iframe"); iframe.id = id; iframe.src = preview; document.body.append(iframe); }, { preview, id: path.slice(1) });
-        await page.frameLocator(`#${path.slice(1)}`).locator('[role="status"]').waitFor();
-        return preview;
-      },
-      close: (path: string) => page.locator(`#${path.slice(1)}`).evaluate(element => element.remove()),
-    };
     const failure = "The preview request failed. Try again";
     const offersReload = async (id: string) => {
       await page.frameLocator(`#${id}`).getByText("Taking longer than expected?").waitFor({ timeout: 10000 });
@@ -184,6 +187,8 @@ try {
     const abandoned = await page.evaluate(() => Reflect.get(globalThis, "navigationFixture").url("/abandoned"));
     await page.evaluate(preview => { const iframe = document.createElement("iframe"); iframe.src = preview; document.body.append(iframe); }, abandoned);
     await page.frameLocator("iframe").locator('[role="status"]').waitFor();
+    // The guest request must be in flight before the frame navigates away from it.
+    await fixture.requests("/abandoned", 1);
     const frame = page.frames().find(frame => frame !== page.mainFrame());
     assert(frame);
     const loadingURL = frame.url().split("#")[0];

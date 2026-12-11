@@ -32,6 +32,7 @@ function stackRuntime(reader?: Reader, engine = "spidermonkey"): StackRuntime {
     const inspectFactory = (${source});
     ${stackFactory}
     const internal = {
+      primordials: { Boolean },
       native: { engine, preparedSourceName: () => undefined },
       mappedCallSites: new WeakSet(),
       mapPosition: () => [7, 9],
@@ -56,7 +57,7 @@ function inspector(engine: string, reader?: Reader, hooks: object = {}) {
     'globalThis[Symbol.for("bunwasm.internal.spidermonkey.errorFrames")] = reader;\n' + source,
     { reader },
   );
-  return factory({ native: { engine, preparedSourceName: () => undefined }, ...hooks });
+  return factory({ primordials: { Boolean }, native: { engine, preparedSourceName: () => undefined }, ...hooks });
 }
 
 test("SpiderMonkey CallSite frames use decoded native identities without reading stack again", () => {

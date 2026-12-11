@@ -32,6 +32,7 @@ export function networkFixture(overrides: Record<string, unknown> = {}) {
   });
   const cache = new Map<string, unknown>();
   const internal = {
+    primordials: { Boolean },
     native, web: { Request, Response, Headers }, builtinFactories: {}, nextTick: queueMicrotask,
     toUint8: (value: Uint8Array) => value, printError: (error: unknown) => { throw error; },
     realTimers: { setImmediate }, concatBytes: (parts: readonly Uint8Array[]) => Buffer.concat(parts),

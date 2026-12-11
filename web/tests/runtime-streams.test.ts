@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript-api";
+import { withoutPrimordials } from "../../scripts/runtime-syntax";
 
 const root = resolve(import.meta.dir, "../..");
 const scratch = mkdtempSync(join(process.env.TMPDIR ?? (existsSync("/work/tmp") ? "/work/tmp" : tmpdir()), "bun-wasm-streams-test-"));
@@ -34,7 +35,7 @@ test("streams changes only approved normalization and the own-descriptor invaria
   const emitted = emit("streams");
   const bufferSourceLine = '  const bufferSource = internal.require("buffer_source");\n';
   expect(emitted.split(bufferSourceLine)).toHaveLength(2);
-  const original = emitted
+  const original = withoutPrimordials(emitted)
     .replace(bufferSourceLine, "")
     .replace("const empty = bufferSource.empty;", "const empty = new Uint8Array(0);")
     .replace(/function codecTransformer\(id\s*,\s*convert\s*\)/, "function codecTransformer(id, convert = internal.toUint8)")
@@ -140,6 +141,7 @@ const sentinel = new Error("sentinel");
 let failPush = false;
 const decoders = new Map();
 const internal = {
+  primordials: { Boolean },
   native: { engine: "quickjs", utf8Encode: text => new TextEncoder().encode(text), streams: {
     decoder(label, fatal, ignoreBOM) { events.push(["decoder", label, fatal, ignoreBOM]); const id = decoders.size + 1; decoders.set(id, new TextDecoder(label, {fatal, ignoreBOM})); return {id, encoding: "utf-8"}; },
     push(id, bytes, last) { events.push(["push", id, Array.from(bytes), last]); if (failPush) throw sentinel; return decoders.get(id).decode(bytes, {stream: !last}); },
@@ -230,7 +232,7 @@ test("host wrapper returns the host text constructors and calls only the compres
   const host = { TextEncoderStream, TextDecoderStream, ReadableStream, TransformStream, WritableStream };
   const calls: unknown[][] = [];
   const output: unknown = runInNewContext(`(${emit("streams")})({
-    native: { engine: "host" }, require(name) { record(name); return { create(...args) { record(...args); return {}; } }; }
+    primordials: { Boolean }, native: { engine: "host" }, require(name) { record(name); return { create(...args) { record(...args); return {}; } }; }
   })`, Object.assign({}, host, { record(...args: unknown[]) { calls.push(args); } }));
   expect(output).toMatchObject(host);
   expect(calls).toEqual([["compression_streams"], [TransformStream, ReadableStream, WritableStream]]);

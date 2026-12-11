@@ -2,6 +2,7 @@
 // url.parse/format/resolve API.
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   type HttpOptions = Record<string, string | number>;
   type UrlFields = { [Key in "protocol" | "auth" | "host" | "port" | "hostname" | "hash" | "search" | "pathname"]?: string | null } & { slashes?: boolean | null; query?: unknown };
   const native = internal.native;

@@ -4,6 +4,7 @@
 // leaves echo to the program (docs/bun-patches/bun-repl.md).
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const process = internal.require("process") as unknown as BunWasm.ReplProcess;
   const EventEmitter = internal.require("events") as unknown as new () => BunWasm.NodeEmitter;
 

@@ -31,7 +31,7 @@ export function runtimeTextDecoder(codec?: DecoderCodec) {
     latin1Decode: (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1"),
     streams: codec ?? streams,
   };
-  const internal = { native };
+  const internal = { primordials: { Boolean }, native };
   function evaluate(source: string) {
     return runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${source}`), {
       Uint8Array, ArrayBuffer, SharedArrayBuffer, FinalizationRegistry, TypeError, RangeError,

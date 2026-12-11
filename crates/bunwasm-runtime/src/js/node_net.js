@@ -1,5 +1,6 @@
 (function (internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   return function ({ Connection, addWaiter, waiters, hostError, listenOrThrow, acceptLoop, trackServerConnection, closeNodeServer, disposeNodeServer }) {
     const native = internal.native;
     const { Duplex } = internal.builtin("node:stream");

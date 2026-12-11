@@ -87,6 +87,7 @@ declare namespace BunWasm {
   }
   type WasmBinding = WasmValue | WasmGlobal | { kind: 'callback'; id: number };
   interface WasmInternal {
+    readonly primordials: Primordials;
     native: { wasm: WasmNative; wasmMemoryBuffer(resource: number, previous: ArrayBuffer | undefined): ArrayBuffer; wasmSharedMemoryBuffer(resource: number, visible?: number): SharedArrayBuffer; sharedBufferResource?(buffer: SharedArrayBuffer): number | undefined; wasmNestedExecute<T>(operation: (token: number) => T, callback: (id: number, args: WasmValue[]) => { type: WasmType; value: WasmValue }[]): T };
     isWasmMemoryBuffer?: (value: unknown) => boolean;
     isWasmCapability?: (value: unknown) => boolean;

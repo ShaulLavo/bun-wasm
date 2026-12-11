@@ -1,4 +1,5 @@
 (function (internal: {
+  primordials: BunWasm.Primordials;
   nodeCryptoIsKeyObject?(value: object): boolean;
   require(name: "util"): { types: {
     isAnyArrayBuffer(value: unknown): value is ArrayBufferLike;
@@ -6,6 +7,7 @@
     isTypedArray(value: unknown): boolean;
   } };
 }) {
+  const { Boolean } = internal.primordials;
   type Cycles = { actual: object[]; expected: object[] };
   type Failure = { actual: unknown; expected: unknown; message: unknown; operator: string; stackStartFn: Function };
   const enumerable = (object: object, key: PropertyKey) => Object.prototype.propertyIsEnumerable.call(object, key);

@@ -107,7 +107,7 @@ function wasmMemoryBuffer(id: number, previous: ArrayBuffer | undefined) {
   mirrors.set(id, { buffer: new WeakRef(buffer), generation: span.generation });
   return buffer;
 }
-const api = factory({ native: { wasm: native, wasmMemoryBuffer } });
+const api = factory({ primordials: { Boolean }, native: { wasm: native, wasmMemoryBuffer } });
 function fixture(name: string) { return new api.Module(readFileSync(join(scratch, name + '.wasm'))); }
 function check(condition: unknown, message: string) { assert.ok(condition, message); }
 async function collect() {
@@ -118,7 +118,7 @@ async function collect() {
 async function teardownRoots() {
   const weak = (() => {
     const localFactory = runInNewContext(stripTypeScriptTypes(factorySource));
-    const localApi = localFactory({ native: { wasm: native, wasmMemoryBuffer } });
+    const localApi = localFactory({ primordials: { Boolean }, native: { wasm: native, wasmMemoryBuffer } });
     const root = { teardown: true };
     const table = new localApi.Table({ element: 'externref', initial: 1 });
     table.set(0, root);

@@ -63,7 +63,7 @@ test("a Node child reads relocated controls once and deletes their environment m
       worker_codec: { create: () => ({ prepare: () => ({ graph: {}, commit() {} }) }) },
       worker_channel: { open(input: number, output: number) { channels.push([input, output]); throw stop; } },
     };
-    const implementation = factory({ native: {}, realTimers: { setImmediate() {} }, addIoWaiter() {},
+    const implementation = factory({ primordials: { Boolean }, native: {}, realTimers: { setImmediate() {} }, addIoWaiter() {},
       require: (name: string) => { if (!(name in modules)) throw new Error(`Unexpected module ${name}`); return modules[name]; },
     });
     expect(() => implementation.initialize()).toThrow(stop);

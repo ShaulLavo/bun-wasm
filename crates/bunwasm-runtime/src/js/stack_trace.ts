@@ -1,5 +1,6 @@
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const { native } = internal;
   const capture = Error.captureStackTrace;
   // JavaScriptCore and SpiderMonkey capture stack text natively and never consult the formatter.

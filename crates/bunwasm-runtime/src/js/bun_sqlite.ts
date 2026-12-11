@@ -5,6 +5,7 @@
 // the native side binds positional values, steps and builds rows.
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
 
 
   type DatabaseOptions = { readonly?: unknown; readwrite?: unknown; create?: unknown; strict?: unknown; safeIntegers?: unknown };

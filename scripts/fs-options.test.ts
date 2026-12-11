@@ -60,14 +60,14 @@ function fixture() {
   };
   const factory = runInNewContext(source, { Uint8Array, ArrayBuffer, URL, Date, FinalizationRegistry });
   const fsOptionsPath = new URL("../crates/bunwasm-runtime/src/js/fs_options.ts", import.meta.url);
-  const helpers = host.existsSync(fsOptionsPath) ? runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${host.readFileSync(fsOptionsPath, "utf8")}`), { Date })({}) : null;
+  const helpers = host.existsSync(fsOptionsPath) ? runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${host.readFileSync(fsOptionsPath, "utf8")}`), { Date })({ primordials: { Boolean } }) : null;
   const buffersReaddirSource = host.readFileSync(new URL("../crates/bunwasm-runtime/src/js/fs_buffers_readdir.ts", import.meta.url), "utf8");
   const buffersReaddir = runInNewContext(
     new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${buffersReaddirSource}`),
     { Uint8Array, ArrayBuffer, DataView },
   )();
   const fileHandles = loadFileHandleModule();
-  const { fs } = factory({ native, describe: String,
+  const { fs } = factory({ primordials: { Boolean }, native, describe: String,
     toUint8: (view: ArrayBufferView) => new Uint8Array(view.buffer, view.byteOffset, view.byteLength),
     require(name: string) {
       if (name === "buffer") return { Buffer };
@@ -610,6 +610,7 @@ test("FileHandle GC finalizer closes leaked fds with ERR_INVALID_STATE and never
   );
   const { EventEmitter } = await import("node:events");
   const createFileHandles = factory({
+    primordials: { Boolean },
     describe: String,
     require(name: string) {
       if (name === "events") return EventEmitter;

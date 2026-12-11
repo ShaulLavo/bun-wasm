@@ -47,6 +47,7 @@ function requireHelper(name: string) {
 function formats(encoded?: Uint8Array, nativeError?: Error) {
   const calls: ParsedCall[] = [];
   const internal = {
+    primordials: { Boolean },
     native: {
       parseData(bytes: Uint8Array, format: Format) {
         if (nativeError) throw nativeError;

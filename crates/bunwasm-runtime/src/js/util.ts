@@ -4,6 +4,7 @@
 // semantics) and `bunDeepEquals` (Bun.deepEquals semantics).
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
 
   const kCustomInspect = Symbol.for("nodejs.util.inspect.custom");
   const kCustomPromisify = Symbol.for("nodejs.util.promisify.custom");

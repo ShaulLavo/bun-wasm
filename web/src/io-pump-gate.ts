@@ -3,6 +3,9 @@
 // have fired within the safety ceiling, while keeping watch readiness authoritative on forced
 // scans and notifications that do not advance `watchWord[3]` (such as per-process revocation).
 
+// Captured before the program can replace the global.
+const { Boolean } = globalThis;
+
 export interface IoPumpGateOptions {
   readonly processWake?: Int32Array;
   readonly fsWatchWord?: () => Int32Array | undefined;

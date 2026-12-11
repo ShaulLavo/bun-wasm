@@ -28,6 +28,7 @@ function runtime(tty: boolean) {
     output.push([fd, chunk, flush]);
   }
   const internal = {
+    primordials: { Boolean },
     native: {
       platformInfo: {}, env: () => ({}), argv: () => [], execArgv: () => [], processIdentity: () => [48, 7], execPath: () => "/bin/bun", hostSignal: () => 0,
       isatty() { state.ttyReads++; return tty; },

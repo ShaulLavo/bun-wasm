@@ -1,5 +1,6 @@
-(function (_internal: BunWasm.Internal) {
+(function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
 
 
   type SameSite = "strict" | "lax" | "none";

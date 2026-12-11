@@ -836,7 +836,6 @@ export function createNodeProcess(options: NodeProcessOptions) {
 }
 
 function markPreopenDescriptors(descriptors: DescriptorTable, links: NodeLinks): void {
-  // oxlint-disable-next-line unicorn/no-array-for-each -- DescriptorTable is not an array; forEach is its only public iteration in the pinned Waffle.
   descriptors.forEach(entry => {
     const nodeFd = nodeWasiDescriptor(entry);
     if (nodeFd === undefined) return;

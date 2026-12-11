@@ -20,6 +20,7 @@ function fixture() {
   const closes: number[] = [];
   let netLoaded = false;
   const internal = {
+    primordials: { Boolean },
     native: { hostCaps: {}, isatty: () => false, wake() {},
       procRead: () => chunks.shift() ?? -6, procClose(fd: number) { closes.push(fd); return 0; } },
     web: { Request, Response, Headers }, ioPending: () => 0, pumpIo: () => false,

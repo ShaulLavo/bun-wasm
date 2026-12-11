@@ -88,7 +88,7 @@ export function groupRuntime() {
     base64Decode: (value: string) => new Uint8Array(Buffer.from(value, "base64")),
     transferArrayBuffers: (buffers: ArrayBuffer[]) => structuredClone(undefined, { transfer: buffers }),
   };
-  const internal: { native: typeof native; groupSharedObjects?: SharedObjects & { settle?(): void } } = { native };
+  const internal: { primordials: { Boolean: BooleanConstructor }; native: typeof native; groupSharedObjects?: SharedObjects & { settle?(): void } } = { primordials: { Boolean }, native };
   const api: typeof WebAssembly = factory("webassembly", host)(internal);
   const sharedObjects = internal.groupSharedObjects;
   if (!sharedObjects?.settle) throw new Error("Missing production group provider");

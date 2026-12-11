@@ -28,6 +28,8 @@ native error constructors and token line/column positions after Node type erasur
 The comparison source is `ac43127c85addabed7e0c2a4883247ae074e858c`.
 The generated constructor and its generator are unchanged. Neither handwritten
 adapter copies additional upstream source.
+The generator now binds `Boolean` to the [captured builtin](captured-boolean.md)
+at the top of the generated factory. The constructor body is unchanged.
 The original `src/js/bun.js` adapter now derives `Bun.enableANSIColors` from
 FORCE_COLOR, NO_COLOR, and stderr's TTY state. Bun's Console reads this flag
 when automatic color mode encounters FORCE_COLOR; the old constant false

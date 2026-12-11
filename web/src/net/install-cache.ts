@@ -184,7 +184,7 @@ export async function clearInstallCache(): Promise<boolean> {
     if (typeof storage.delete !== "function") return false;
     const deleted = await storage.delete(CACHE);
     const retired = await Promise.all(RETIRED_CACHES.map(name => storage.delete(name).catch(() => false)));
-    return deleted || retired.some(Boolean);
+    return deleted || retired.some(removed => removed);
   } finally {
     invalidateSession(sessions.get(storage));
     broadcastClear();

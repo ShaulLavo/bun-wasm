@@ -17,6 +17,9 @@ import { createTickScheduler } from "./tick-scheduler.ts";
 import { createIoPumpGate } from "./io-pump-gate.ts";
 import { decodeUtf8, defineField, encodeUtf8, encodeUtf8Into, IN_PLACE_ENCODE } from "./engine-codec.ts";
 
+// Captured before the program can replace the global.
+const { Boolean } = globalThis;
+
 // The host engine (docs/engine-browser.md): run bun-wasm's runtime on the JS engine of
 // whatever runs this file (a browser Web Worker: V8 or JavaScriptCore with JIT; Node for
 // headless tests). bun-browser.wasm (cargo feature engine-host) keeps doing what is real Bun:

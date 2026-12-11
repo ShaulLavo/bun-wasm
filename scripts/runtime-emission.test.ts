@@ -21,7 +21,7 @@ function emit(path: string) {
 test("filesystem options module exports the helper factory expected by node:fs", () => {
   const generated = emit(join(root, "crates/bunwasm-runtime/src/js/fs_options.ts"));
   // oxlint-disable-next-line no-eval -- Initialize the emitted module as bootstrap's internal.require does.
-  const createOptions = (0, eval)(generated)({ native: {} });
+  const createOptions = (0, eval)(generated)({ primordials: { Boolean }, native: {} });
   expect(typeof createOptions).toBe("function");
   const { Stats, flagsNumber } = createOptions({}, (path: string) => path);
   expect(flagsNumber("wx")).toBe(705);
@@ -76,7 +76,7 @@ test("converted Glob preserves replacement error classes and their stacks", asyn
   const factory = runInNewContext(generated, {
     TypeError: ReplacementTypeError, Error: ReplacementError, process: { cwd: () => "/" },
   }, { filename: "bun-wasm:glob" });
-  const { Glob } = factory({ native: {}, require: () => ({ resolve: (cwd: string) => cwd }) });
+  const { Glob } = factory({ primordials: { Boolean }, native: {}, require: () => ({ resolve: (cwd: string) => cwd }) });
   const cases: [() => unknown, new (message?: string) => Error, string][] = [
     [() => new Glob(), ReplacementTypeError, "Glob.constructor: expected 1 arguments, got 0"],
     [() => new Glob(7), ReplacementTypeError, "Glob.constructor: first argument is not a string"],
@@ -460,6 +460,7 @@ test("converted byte sink keeps its factory and copied-buffer behavior", async (
   const generated = emit(join(root, "crates/bunwasm-runtime/src/js/array_buffer_sink.ts"));
   const factory = runInNewContext(generated, { Uint8Array, ArrayBuffer, SharedArrayBuffer, DataView });
   const { ArrayBufferSink } = factory({
+    primordials: { Boolean },
     native: { utf8Encode: (value: string) => new TextEncoder().encode(value) },
     concatBytes(chunks: Uint8Array[]) {
       const bytes = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.byteLength, 0));
@@ -487,6 +488,7 @@ test("converted Function adapter preserves construction and module origins", asy
   const factory = runInContext(generated, context);
   const resolutions: unknown[][] = [];
   const internal = {
+    primordials: { Boolean },
     native: {
       engine: "quickjs",
       prepareFunction: (strings: string[]) => JSON.stringify(strings.map(source => ({
@@ -533,6 +535,7 @@ test("prepared spread eval preserves concurrent context and iterable semantics",
     },
   };
   const internal = {
+    primordials: { Boolean },
     native,
     mainPath: "/spread.ts",
     require: () => ({ "bun:jsc": () => ({ callerSourceOrigin: () => "/spread.ts" }) }),

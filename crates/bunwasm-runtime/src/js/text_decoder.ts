@@ -1,5 +1,6 @@
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native.streams;
   const finalizers = new FinalizationRegistry<number>(id => native.release(id));
   const { empty, isBuffer, inputBytes } = internal.require("buffer_source");

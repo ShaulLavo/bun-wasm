@@ -46,6 +46,7 @@ test("process setup schedules no lifecycle work and loads only its own modules",
   const emitterCalls: string[][] = [];
   function EventEmitter(this: object) { emitterCalls.push(Reflect.ownKeys(this).map(String)); }
   const internal = {
+    primordials: { Boolean },
     native: {
       platformInfo: { version: "test", revision: "test", arch: "wasm32" },
       env: () => ({}), argv: () => ["bun", "fixture.ts"], execArgv: () => [], processIdentity: () => [49, 7], execPath: () => "/bin/bun",
@@ -156,6 +157,7 @@ for (const engine of ["bun", "node"]) {
 // A guest engine reports no rss of its own; its linear memory is its resident memory.
 for (const [usage, rss] of [[{ rss: null, wasmCapacity: 131072 }, 131072], [{ rss: 2048, wasmCapacity: 131072 }, 2048]] as const) test(`derived process memory uses ${usage.rss === null ? "the linear memory" : "a known RSS"}`, () => {
   const internal = {
+    primordials: { Boolean },
     native: {
       platformInfo: { version: "test", revision: "test", arch: "wasm32" },
       env: () => ({}), argv: () => ["bun"], execArgv: () => [], processIdentity: () => [49, 7], execPath: () => "/bin/bun",
