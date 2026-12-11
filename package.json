@@ -127,7 +127,7 @@
     "publish-guest": "bun scripts/publish-guest.ts",
     "quality": "bun scripts/quality.ts",
     "quality:lint": "bun scripts/quality-lint.ts",
-    "quality:types": "tsc -p tsconfig.scripts.json && tsc -p web/tsconfig.quality.json && tsc -p sandbox/tsconfig.quality.json",
+    "quality:types": "tsc -p tsconfig.scripts.json && tsc -p tsconfig.tooling.json && tsc -p web/tsconfig.quality.json && tsc -p sandbox/tsconfig.quality.json",
     "quality:unused": "knip --no-progress",
     "quality:duplicates": "bun scripts/quality-duplicates.ts",
     "quality:structure": "bun scripts/quality-structure.ts",

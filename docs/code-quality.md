@@ -24,6 +24,16 @@ and incremental compilation to limit runner disk use.
 CI runs `bun run quality --javascript` on every PR and main push. The package
 job owns `tsconfig.package.json`; the web job owns the runtime-factory type check.
 `quality:types` owns the scripts/site and broader web/sandbox quality projects.
+Every linted TypeScript and JavaScript file belongs to a TypeScript project.
+The root `tsconfig.json` is a solution file that references each project, so
+editors and type-aware lint find the owning project for any file.
+`tsconfig.tooling.json` covers host tests and tools outside the other projects,
+and `quality:types` checks it. `tsconfig.guest.json` gives type information to
+lint, but `tsc` does not check it. It covers programs that run inside the guest
+or against guest globals, the dormant Hermes and SpiderMonkey tools, sandbox
+template sources whose framework packages are not installed at the root, the
+frozen benchmark baseline, and host scripts that are stale against the current
+API and that no check runs.
 The quality negative controls still rerun individual gates with invalid input.
 Those are required failure checks, not duplicate successful coverage.
 
