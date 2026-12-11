@@ -22,7 +22,8 @@ Reflect.set(globalThis, "navigationFixture", {
     const sink = requests.get(target)?.at(-1);
     if (!sink) throw new Error("Missing original guest request");
     sink.head({ status, statusText: "Guest status", headers: [["content-type", "text/html"], ["x-guest-response", "original"], ["referrer-policy", "no-referrer"]] });
-    sink.data(new TextEncoder().encode(`<!doctype html><body><h1>${body}</h1></body>`));
+    // One small chunk: its backpressure promise is irrelevant before the sink finishes.
+    void sink.data(new TextEncoder().encode(`<!doctype html><body><h1>${body}</h1></body>`));
     sink.end();
   },
   /** Answers the latest request with only its head; `finish` sends the body. */
@@ -34,7 +35,8 @@ Reflect.set(globalThis, "navigationFixture", {
   finish(target: string, body: string) {
     const sink = requests.get(target)?.at(-1);
     if (!sink) throw new Error("Missing original guest request");
-    sink.data(new TextEncoder().encode(`<!doctype html><body><h1>${body}</h1></body>`));
+    // One small chunk: its backpressure promise is irrelevant before the sink finishes.
+    void sink.data(new TextEncoder().encode(`<!doctype html><body><h1>${body}</h1></body>`));
     sink.end();
   },
   /** Answers the latest request with a head, then fails its body before any byte arrives. */
@@ -50,7 +52,8 @@ Reflect.set(globalThis, "navigationFixture", {
     const sink = requests.get(target)?.at(-1);
     if (!sink) throw new Error("Missing original guest request");
     sink.head({ status: 200, statusText: "Guest status", headers: [["content-type", "text/html"]] });
-    sink.data(new TextEncoder().encode("<!doctype html><body><h1>Partial guest"));
+    // One small chunk: its backpressure promise is irrelevant before the sink finishes.
+    void sink.data(new TextEncoder().encode("<!doctype html><body><h1>Partial guest"));
     sink.error("Injected failure after the first chunk");
   },
   /** Answers the latest request with a redirect, with a body, to `location`. */
@@ -58,7 +61,8 @@ Reflect.set(globalThis, "navigationFixture", {
     const sink = requests.get(target)?.at(-1);
     if (!sink) throw new Error("Missing original guest request");
     sink.head({ status: 302, statusText: "Found", headers: [["location", location], ["content-type", "text/html"], ["cross-origin-embedder-policy", "require-corp"]] });
-    sink.data(new TextEncoder().encode("<!doctype html><p>Moved</p>"));
+    // One small chunk: its backpressure promise is irrelevant before the sink finishes.
+    void sink.data(new TextEncoder().encode("<!doctype html><p>Moved</p>"));
     sink.end();
   },
 });

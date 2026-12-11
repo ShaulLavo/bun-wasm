@@ -83,7 +83,7 @@ async function fixture(root: string) {
       return new Response(bytes);
     };
     return { source, manifest, lock, download, requests, server, installing, rangedIntegrity };
-  } catch (error) { server.stop(true); throw error; }
+  } catch (error) { await server.stop(true); throw error; }
 }
 
 test("existing Git and release pins update through real Bun without refreshing unrelated ranges", async () => {
@@ -103,7 +103,7 @@ test("existing Git and release pins update through real Bun without refreshing u
     await updateReleaseLock(f.source, f.download);
     expect(await readFile(join(f.source, "bun.lock"), "utf8")).toBe(updated);
   } finally {
-    server?.stop(true);
+    await server?.stop(true);
     if (previous === undefined) delete process.env.BUN_INSTALL_CACHE_DIR;
     else process.env.BUN_INSTALL_CACHE_DIR = previous;
     await rm(root, { recursive: true, force: true });
@@ -124,7 +124,7 @@ test("a rejected lock cannot publish fresh unrelated resolutions and restores bo
     expect(await readFile(join(f.source, "bun.lock"), "utf8")).toBe(lock);
     expect(await readFile(join(f.source, "package.json"), "utf8")).toBe(f.manifest);
   } finally {
-    server?.stop(true);
+    await server?.stop(true);
     if (previous === undefined) delete process.env.BUN_INSTALL_CACHE_DIR;
     else process.env.BUN_INSTALL_CACHE_DIR = previous;
     await rm(root, { recursive: true, force: true });
@@ -172,7 +172,7 @@ test("a requested Git revision replaces its old lock entry without refreshing un
     expect(await readFile(join(f.source, "bun.lock"), "utf8")).toBe(changedOther);
     expect(await readFile(join(f.source, "package.json"), "utf8")).toBe(manifest);
   } finally {
-    server?.stop(true);
+    await server?.stop(true);
     if (previous === undefined) delete process.env.BUN_INSTALL_CACHE_DIR;
     else process.env.BUN_INSTALL_CACHE_DIR = previous;
     await rm(root, { recursive: true, force: true });
@@ -212,7 +212,7 @@ test("cancelling a real installer restores the manifest and lock and removes res
     clearTimeout(timer);
     child?.kill();
     if (child) await child.exited;
-    server?.stop(true);
+    await server?.stop(true);
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);

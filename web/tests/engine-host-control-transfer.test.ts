@@ -262,7 +262,8 @@ test("tick scheduler drains sync ticks before native await and microtask ticks a
   };
   scheduler.runTask(() => {
     enqueueTick(() => order.push("sync-tick"));
-    Promise.resolve().then(() => {
+    // Ordering probe: this job must stay queued, not be awaited.
+    void Promise.resolve().then(() => {
       enqueueTick(() => order.push("micro-tick"));
       void (async () => {
         await 0;
@@ -345,7 +346,8 @@ test("beforeExit microtask tick drains without triggering an extra beforeExit un
       beforeExitCalls++;
       events.push(`beforeExit:${beforeExitCalls}`);
       if (beforeExitCalls === 1) {
-        Promise.resolve().then(() => {
+        // Ordering probe: this job must stay queued, not be awaited.
+        void Promise.resolve().then(() => {
           events.push("microtask:1");
           ticks.push(() => {
             events.push("tick:1");
@@ -356,7 +358,8 @@ test("beforeExit microtask tick drains without triggering an extra beforeExit un
         return true;
       }
       if (beforeExitCalls === 2) {
-        Promise.resolve().then(() => {
+        // Ordering probe: this job must stay queued, not be awaited.
+        void Promise.resolve().then(() => {
           events.push("microtask:2");
           ticks.push(() => events.push("tick:2"));
           host.ticks.schedule();
@@ -417,10 +420,12 @@ test("unhandledRejection pass drains queued nextTicks before follow-up microtask
       events.push(`rejection:${String(reason)}`);
       ticks.push(() => events.push(`tick:${String(reason)}`));
       host.ticks.schedule();
-      Promise.resolve().then(() => {
+      // Ordering probe: this job must stay queued, not be awaited.
+      void Promise.resolve().then(() => {
         events.push(`micro:${String(reason)}`);
         if (reason === "r2") {
-          Promise.resolve().then(() => {
+          // Ordering probe: this job must stay queued, not be awaited.
+          void Promise.resolve().then(() => {
             emitRejection("from micro");
             flushHostTicks();
           });
@@ -475,7 +480,8 @@ test("unhandledrejection event drains queued nextTicks before follow-up microtas
       events.push(`rejection:${String(reason)}`);
       ticks.push(() => events.push(`tick:${String(reason)}`));
       host.ticks.schedule();
-      Promise.resolve().then(() => events.push(`micro:${String(reason)}`));
+      // Ordering probe: this job must stay queued, not be awaited.
+      void Promise.resolve().then(() => events.push(`micro:${String(reason)}`));
       return true;
     },
     runMain() {

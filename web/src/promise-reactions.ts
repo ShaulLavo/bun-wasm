@@ -79,12 +79,13 @@ export function observePromise(promise: Promise<unknown>, fulfilled?: Reaction, 
       : "non-extensible promise with unsafe constructor or species";
     throw new NativeTypeError(`bun:test browser engine cannot observe this promise: ${cause}. An intrinsic reaction hook is required to mark its rejection handled.`);
   }
+  // define is Object.defineProperty; it returns the promise object, not a pending result.
   try {
-    if (own && !own.configurable) define(promise, "constructor", { value: speciesConstructor });
-    else define(promise, "constructor", { value: speciesConstructor, configurable: true, writable: true });
+    if (own && !own.configurable) void define(promise, "constructor", { value: speciesConstructor });
+    else void define(promise, "constructor", { value: speciesConstructor, configurable: true, writable: true });
     return apply(then, promise, [fulfilled, rejected]);
   } finally {
-    if (own) define(promise, "constructor", own);
+    if (own) void define(promise, "constructor", own);
     else remove(promise, "constructor");
   }
 }

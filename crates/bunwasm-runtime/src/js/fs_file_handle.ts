@@ -279,7 +279,8 @@
         const fd = this.#fd;
         this.#fd = -1;
         this.#disarmFinalizer();
-        (fd === -1 ? Promise.resolve() : settleClose(fd)).then(this.#closeResolve, this.#closeReject);
+        // The callback receives both outcomes.
+        void (fd === -1 ? Promise.resolve() : settleClose(fd)).then(this.#closeResolve, this.#closeReject);
       }
 
       // Closes now for pullSync and writer autoClose.

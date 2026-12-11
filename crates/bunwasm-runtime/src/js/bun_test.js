@@ -330,6 +330,8 @@
         return value.description ? `Symbol(${value.description})` : "Symbol";
       case "function":
         return prettyFunction(value);
+      case "object":
+        break;
     }
     if (isAsymmetric(value)) return prettyAsymmetric(value, indent, seen, snapshot);
     if (seen.has(value)) return "[Circular]";

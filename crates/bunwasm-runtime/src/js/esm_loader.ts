@@ -104,7 +104,8 @@ type RecordSessionBindings = BunWasm.RecordSessionBindings;
   }
 
   function then(promise: Promise<unknown>, onFulfilled: (value: unknown) => void, onRejected: (error: unknown) => void): void {
-    promiseThen(promise, onFulfilled, onRejected);
+    // Both reactions are attached here; the derived promise is unused.
+    void promiseThen(promise, onFulfilled, onRejected);
   }
 
   function capability(): Capability {

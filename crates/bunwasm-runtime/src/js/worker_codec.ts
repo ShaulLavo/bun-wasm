@@ -171,6 +171,8 @@
           case "boolean": node = ["boolean", value]; break;
           case "bigint": node = ["bigint", String(value)]; break;
           case "object": node = value === null ? ["null"] : objectNode(value, implicit); break;
+          case "function":
+          case "symbol":
           default: throw cloneError();
         }
         nodes[index] = node;

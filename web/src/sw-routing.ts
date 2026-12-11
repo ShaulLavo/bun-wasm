@@ -290,6 +290,9 @@ export function createRoutedPreviewServiceWorker(options: RoutedPreviewSWOptions
           cleanup();
           userOnMessage?.(event);
           return;
+        case "data":
+        case "ping":
+        case "pong":
         default:
           userOnMessage?.(event);
           return;

@@ -262,7 +262,7 @@ async function checkOpenPipe(executable: string, sourcePath: string, firstSize: 
   });
   const stdout = new Response(child.stdout).text(), stderr = new Response(child.stderr).text();
   try {
-    child.stdin.write("ab");
+    await child.stdin.write("ab");
     await child.stdin.flush(); // Deliberately do not end the writer before the read returns.
     const [status, output, errors] = await Promise.all([child.exited, stdout, stderr]);
     expect(errors).toBe("");

@@ -324,7 +324,8 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
   try {
     rootConsumerRelease = options.runtime.retainConsumer({
       filesystem: request.filesystem,
-      revoke: () => { if (finished) return; if (!subprocess) { setupRevoked = true; sharedRoute?.close(); stopWorker(); return; } finish({ code: 137 }, false, 9, true); },
+      // stopWorker logs its own failure.
+      revoke: () => { if (finished) return; if (!subprocess) { setupRevoked = true; sharedRoute?.close(); void stopWorker(); return; } finish({ code: 137 }, false, 9, true); },
       stop: stopRoot,
     });
     subprocess = new SubprocessBroker(workerUrl, options.runtime, {
@@ -340,13 +341,15 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
   } catch (error) {
     sharedRoute?.close();
     releaseRootConsumer();
-    stopWorker();
+    // stopWorker logs its own failure.
+    void stopWorker();
     throw error;
   }
   if (setupRevoked || finished) {
     sharedRoute?.close();
     releaseRootConsumer();
-    stopWorker();
+    // stopWorker logs its own failure.
+    void stopWorker();
     throw new Error("Bun root runtime was revoked during setup");
   }
   // Real engine executables are registered once per runtime. Each root inherits an ordinary
@@ -359,7 +362,8 @@ export function startRun(options: RunOptions, hooks: RunHooks): Run {
   } catch (error) {
     sharedRoute?.close();
     releaseRootConsumer();
-    stopWorker();
+    // stopWorker logs its own failure.
+    void stopWorker();
     throw error;
   }
   const onNetwork = (message: unknown) => {

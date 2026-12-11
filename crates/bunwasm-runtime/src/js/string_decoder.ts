@@ -154,6 +154,9 @@
         if (rest > 0) self._missing = 3 - rest;
         return rest;
       }
+      case "ascii":
+      case "hex":
+      case "latin1":
       default:
         return 0;
     }

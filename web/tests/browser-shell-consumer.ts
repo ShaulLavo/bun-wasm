@@ -54,7 +54,7 @@ function cleanup() {
   return cleanupPromise ??= (async () => {
     await Promise.all(Array.from(ownedCommands, stopCommand));
     try { await (browser ?? await launching?.catch(() => undefined))?.close(); }
-    finally { server?.stop(true); if (scratch) await rm(scratch, { recursive: true, force: true }); }
+    finally { await server?.stop(true); if (scratch) await rm(scratch, { recursive: true, force: true }); }
   })();
 }
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => void cleanup().finally(() => process.exit(1)));

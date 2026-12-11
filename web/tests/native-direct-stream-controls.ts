@@ -46,14 +46,16 @@ await check("flush-in-pull-is-deferred-and-methods-bound", async () => {
 await check("flush-true-returns-shared-pending-pressure-and-repulls", async () => {
   let controller!: DirectController;
   let pulls = 0;
-  const body = open({ type: "direct", pull(c) { controller = c; if (++pulls === 1) c.write("init"); } }, { highWaterMark: 2048 });
+  // Pull hooks are synchronous here; write() pressure is observed through reads.
+  const body = open({ type: "direct", pull(c) { controller = c; if (++pulls === 1) void c.write("init"); } }, { highWaterMark: 2048 });
   const reader = body.getReader();
   assert.equal(new TextDecoder().decode((await reader.read()).value), "init");
   const pressure = controller.write("é".repeat(1024));
   if (!(pressure instanceof Promise)) throw new Error("Expected shared pressure promise");
   assert.equal(controller.flush(true), pressure);
   let settled = false;
-  pressure.then(() => { settled = true; });
+  // Probe only: the test asserts this pressure stays unsettled for now.
+  void pressure.then(() => { settled = true; });
   await wait();
   assert.equal(settled, false);
   const chunk = (await reader.read()).value!;
@@ -105,7 +107,8 @@ await check("cancel-before-read-is-lazy-and-awaits-source-cancel", async () => {
 });
 await check("close-truthy-reason-errors-but-end-ignores-argument", async () => {
   const reason = { exact: "close" };
-  const body = open({ type: "direct", pull(c) { c.write("discard"); c.close(reason); } });
+  // Pull hooks are synchronous here; write() pressure is observed through reads.
+  const body = open({ type: "direct", pull(c) { void c.write("discard"); c.close(reason); } });
   const reader = body.getReader();
   const closed = reader.closed.catch(error => error);
   assert.equal(await reader.read().catch(error => error), reason);
@@ -135,7 +138,8 @@ await check("async-pull-does-not-overlap", async () => {
     maxInFlight = Math.max(maxInFlight, inFlight);
     const count = ++pulls;
     await wait();
-    c.write(String(count));
+    // Awaiting pressure here would change the pull overlap under test; reads observe it.
+    void c.write(String(count));
     if (count === 2) c.end();
     inFlight--;
   } });
@@ -166,7 +170,8 @@ async function endInSynchronousPull(buffered: boolean) {
   const events: string[] = [];
   const body = open({ type: "direct", pull(c) {
     events.push("pull");
-    if (buffered) c.write("buffer");
+    // Pull hooks are synchronous here; write() pressure is observed through reads.
+    if (buffered) void c.write("buffer");
     c.end();
     events.push("after-end");
     assert.equal(c.write("late"), 0);
@@ -295,13 +300,15 @@ await check("buffered-end-closes-hook-now-and-settles-pressure-before-read", asy
   let sink!: DirectController;
   let pulls = 0;
   let closes = 0;
-  const body = open({ type: "direct", pull(c) { sink = c; if (++pulls === 1) c.write("init"); }, close(reason) { closes++; assert.equal(reason, undefined); } }, { highWaterMark: 2 });
+  // Pull hooks are synchronous here; write() pressure is observed through reads.
+  const body = open({ type: "direct", pull(c) { sink = c; if (++pulls === 1) void c.write("init"); }, close(reason) { closes++; assert.equal(reason, undefined); } }, { highWaterMark: 2 });
   const reader = body.getReader();
   assert.equal(new TextDecoder().decode((await reader.read()).value), "init");
   const pressure = sink.write("buffer");
   let settled: number | false | undefined;
   if (!(pressure instanceof Promise)) throw new Error("Expected pressure promise");
-  pressure.then(value => { settled = value; });
+  // Probe only: records when the shared pressure settles, which is asserted below.
+  void pressure.then(value => { settled = value; });
   sink.end();
   assert.equal(closes, 1);
   sink.error("ignored after end");

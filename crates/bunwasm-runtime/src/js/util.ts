@@ -767,6 +767,10 @@
         return Number.isNaN(+prim) ? false : true;
       case "number":
         return Number.isNaN(prim) ? false : true;
+      case "bigint":
+      case "boolean":
+      case "function":
+        break;
     }
     return true;
   }

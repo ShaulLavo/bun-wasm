@@ -6,7 +6,8 @@ if (process.argv.includes("--listener")) {
   // If startup fails before the test receives our PID, losing the parent must
   // still close this fixture-owned listener rather than leave an orphan.
   const parentWatch = setInterval(() => { if (process.ppid !== parentPid) stop(); }, 25);
-  function stop(): void { clearInterval(parentWatch); server.stop(true); process.exit(0); }
+  // The process exits immediately; the forced stop only closes the listener first.
+  function stop(): void { clearInterval(parentWatch); void server.stop(true); process.exit(0); }
   process.on("SIGTERM", stop);
   console.log(JSON.stringify({ pid: process.pid, port: server.port }));
 } else {

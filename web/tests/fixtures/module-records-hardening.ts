@@ -39,7 +39,8 @@ function restore(): void {
   Object.defineProperties(Array.prototype, { map: { value: saved.map }, push: { value: saved.push } });
   Object.defineProperties(Map.prototype, { get: { value: saved.get }, set: { value: saved.set } });
   Object.defineProperties(Set.prototype, { has: { value: saved.has }, add: { value: saved.add } });
-  Object.defineProperty(Promise.prototype, "then", { value: saved.then });
+  // defineProperty returns Promise.prototype, not a pending promise.
+  void Object.defineProperty(Promise.prototype, "then", { value: saved.then });
   delete (Object.prototype as Record<string, unknown>).then;
 }
 const bomb = (name: string) => ({ value: function () { throw new Error(`patched ${name}`); } });
@@ -57,9 +58,11 @@ setTimeout(() => {
   Object.defineProperties(Array.prototype, { map: bomb("map"), push: bomb("push") });
   Object.defineProperties(Map.prototype, { get: bomb("get"), set: bomb("set") });
   Object.defineProperties(Set.prototype, { has: bomb("has"), add: bomb("add") });
-  Object.defineProperty(Promise.prototype, "then", bomb("then"));
+  // defineProperty returns Promise.prototype, not a pending promise.
+  void Object.defineProperty(Promise.prototype, "then", bomb("then"));
   Object.defineProperty(Object.prototype, "then", { ...bomb("thenable"), configurable: true, writable: true });
-  saved.then.call(records.importKey("/main.mjs"),
+  // Both outcomes are handled by finish(); the derived promise never rejects.
+  void saved.then.call(records.importKey("/main.mjs"),
     namespace => finish(`${String((namespace as Record<symbol, unknown>)[Symbol.toStringTag])} ${seen.join(",")}`),
     error => finish(`error ${(error as Error).message}`));
 }, 0);

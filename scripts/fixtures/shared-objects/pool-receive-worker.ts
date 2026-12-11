@@ -101,7 +101,7 @@ if (role === "sender") {
   const channel = new runtime.MessageChannel();
   const preattached = new SharedArrayBuffer(65537);
   host.postMessage({ kind: "initial", graph: runtime.codec.encode([channel.port2, preattached], [channel.port2]) });
-  host.on("message", async (data: { kind: string }) => {
+  const run = async (data: { kind: string }) => {
     if (data.kind !== "run") return;
     clearInterval(pump);
     const held: unknown[] = [preattached];
@@ -109,9 +109,11 @@ if (role === "sender") {
     Atomics.store(cells, 0, 1); Atomics.notify(cells, 0);
     await turn(600);
     host.postMessage({ kind: "sent", state: service.inspect(), stats: service.poolStats() });
-  });
+  };
+  // A failure stays an unhandled rejection that fails this fixture worker.
+  host.on("message", (data: { kind: string }) => { void run(data); });
 } else {
-  host.on("message", async (data: { kind: string; graph?: Graph }) => {
+  const restore = async (data: { kind: string; graph?: Graph }) => {
     if (data.kind !== "restore") return;
     await new Promise<void>(resolve => { if (!runtime.codec.wait(data.graph!, resolve)) resolve(); });
     const port = (runtime.codec.decode(data.graph!) as [SourcePort])[0];
@@ -152,5 +154,7 @@ if (role === "sender") {
     const inner = delivered?.message.inner as SourcePort | undefined;
     if (inner) { result.hasPort = true; inner.postMessage({ v: "viaPort" }); await turn(100); }
     host.postMessage({ kind: "result", result });
-  });
+  };
+  // A failure stays an unhandled rejection that fails this fixture worker.
+  host.on("message", (data: { kind: string; graph?: Graph }) => { void restore(data); });
 }

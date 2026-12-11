@@ -208,7 +208,8 @@ actions.chainWorker = async () => {
 };
 actions.promise = async () => { let d = 0; const f = () => (++d === n ? 0 : 1 + f()); await Promise.resolve().then(f); };
 actions.async = async () => { let d = 0; const f = async () => { if (++d < n) await f(); }; await f(); };
-(async () => {
+// Guest entry point: left unawaited so module evaluation ends as before; an escaped failure stays an unhandled rejection.
+void (async () => {
   // What this guest was given, so a measurement can record the settings that were in effect.
   const { BUN_WASM_STACK_KIB: budget = null, BUN_WASM_JSC_PARSER_RESERVE: parserReserve = null } = process.env;
   console.log('settings', JSON.stringify({ budget, parserReserve }));

@@ -64,7 +64,8 @@
       if (pending) return pending;
       const m = material(plan.r);
       pending = (m ? importHost(m) : Promise.reject(new Error("no host key"))).then(key => key, () => null);
-      pending.then(key => ready.set(plan.key, key));
+      // The host computation settles by resolving; it never rejects.
+      void pending.then(key => ready.set(plan.key, key));
       importing.set(plan.key, pending);
       return pending;
     }

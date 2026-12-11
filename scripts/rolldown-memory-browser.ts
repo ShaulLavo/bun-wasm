@@ -113,7 +113,7 @@ try {
       `${entry.browser}/${entry.mode} failed; retained in ${result}`);
   }
 } finally {
-  server.stop(true);
+  await server.stop(true);
   for (const path of generated) rmSync(path, { force: true });
   rmSync(scratch, { recursive: true, force: true });
   writeFileSync(result, JSON.stringify({ controls, removedScratch: scratch }, null, 2) + "\n");

@@ -78,7 +78,7 @@ function cleanup() {
   return cleanupPromise ??= (async () => {
     try { await (browser ?? await launching?.catch(() => undefined))?.close(); }
     finally {
-      server?.stop(true);
+      await server?.stop(true);
       const directory = scratch ?? await scratchCreation?.catch(() => undefined);
       if (directory) await rm(directory, { recursive: true, force: true });
       if (originalTmpdir === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = originalTmpdir;

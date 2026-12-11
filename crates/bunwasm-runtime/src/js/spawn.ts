@@ -1100,7 +1100,8 @@
       child.emit("exit", child.exitCode, child.signalCode);
       // Web stream completion schedules Node stream end callbacks as immediates.
       // Give those callbacks a turn before close, including unread output pipes.
-      drainNodeOutputs(child).then(() => internal.realTimers.setImmediate(() => child.emit("close", child.exitCode, child.signalCode)));
+      // Output drains never reject; they resolve once both pipes close.
+      void drainNodeOutputs(child).then(() => internal.realTimers.setImmediate(() => child.emit("close", child.exitCode, child.signalCode)));
     }
 
     function nodeSpawnError(error: Loose, command: string, args: string[], sync: boolean) {
@@ -1154,7 +1155,8 @@
         child.emit("error", failure);
         child.stdin?.destroy();
         // Startup errors still drain/close their existing descriptors, just like successful exits.
-        drainNodeOutputs(child).then(() => internal.realTimers.setImmediate(() => child.emit("close", child.exitCode, null)));
+        // Output drains never reject; they resolve once both pipes close.
+        void drainNodeOutputs(child).then(() => internal.realTimers.setImmediate(() => child.emit("close", child.exitCode, null)));
       });
       return child;
     }

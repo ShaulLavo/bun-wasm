@@ -608,7 +608,8 @@
       const active = pending;
       pending = null;
       if (active) active.receive(request.body, request.trailers);
-      Promise.resolve()
+      // The chain ends in its own catch handler.
+      void Promise.resolve()
         .then(() => {
           if (conn.closed) return false;
           const response = active ? active.response : handleRequest(request, conn, keepAlive);
@@ -852,7 +853,8 @@
       publish(topic, data) { return publish(String(topic), data); },
       subscriberCount(topic) { return Array.from(sockets).filter((socket) => socket.isSubscribed(topic)).length; },
       [Symbol.dispose]() {
-        server.stop(true);
+        // Forced stop settles synchronously and never rejects.
+        void server.stop(true);
       },
     };
 

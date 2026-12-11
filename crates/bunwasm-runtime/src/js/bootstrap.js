@@ -830,7 +830,8 @@
   function queueMicrotask(callback) {
     checkCallback(callback);
     // Errors thrown by a microtask are uncaught exceptions, not rejections.
-    Promise.resolve().then(() => {
+    // Microtask hop; the callback handles its own errors.
+    void Promise.resolve().then(() => {
       try {
         callback();
       } catch (err) {

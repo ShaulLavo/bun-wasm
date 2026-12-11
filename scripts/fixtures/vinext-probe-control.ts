@@ -20,7 +20,7 @@ function writeAsset(name: string) {
 const startRegistry = nextRegistry;
 const sharedRegistry = join(directory, "shared-registry");
 mkdirSync(sharedRegistry);
-mock.module(join(root, "web/tests/next-framework-registry.ts"), () => ({
+await mock.module(join(root, "web/tests/next-framework-registry.ts"), () => ({
   nextRegistry(extra: string, port: number) {
     const registry = startRegistry(extra, port, undefined, undefined, sharedRegistry);
     return {
@@ -32,9 +32,9 @@ mock.module(join(root, "web/tests/next-framework-registry.ts"), () => ({
     };
   },
 }));
-mock.module("vinext-control-playwright", () => ({ chromium: { executablePath: () => process.execPath } }));
+await mock.module("vinext-control-playwright", () => ({ chromium: { executablePath: () => process.execPath } }));
 process.env.PLAYWRIGHT = "vinext-control-playwright";
-mock.module(join(root, "scripts/app-matrix/browser.mjs"), () => ({
+await mock.module(join(root, "scripts/app-matrix/browser.mjs"), () => ({
   async browserHost() {
     return {
       async runApp({ app, engine, record }: { app: unknown; engine: string; record(...args: unknown[]): void }) {

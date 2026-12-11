@@ -54,6 +54,9 @@
         const shown = value.length > 28 ? `${value.slice(0, 25)}...` : value;
         return shown.indexOf("'") === -1 ? `type string ('${shown}')` : `type string (${JSON.stringify(shown)})`;
       }
+      case "object":
+      case "undefined":
+        break;
     }
     if (value.constructor && "name" in value.constructor) return `an instance of ${value.constructor.name}`;
     return lazyInspect(value);

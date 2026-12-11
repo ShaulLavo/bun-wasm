@@ -11,9 +11,10 @@ export function createNotifyObserver() {
   const observer: { current?: Notify; notify: Notify } = {
     notify: (...args) => actual.atomicsNotify(...args),
   };
-  mock.module(path, () => ({ ...actual,
+  // Synchronous factory: the module is replaced before mock.module returns.
+  void mock.module(path, () => ({ ...actual,
     atomicsNotify: (...args: Parameters<typeof Atomics.notify>) => (observer.current ?? actual.atomicsNotify)(...args),
   }));
-  afterAll(() => { mock.module(path, () => actual); });
+  afterAll(async () => { await mock.module(path, () => actual); });
   return observer;
 }

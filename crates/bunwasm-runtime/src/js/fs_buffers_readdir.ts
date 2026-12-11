@@ -195,7 +195,8 @@
       linkType = undefined;
       if (typeof cb !== "function") throw deps.invalidArg("cb", "of type function", cb);
     } else if (typeof cb !== "function") {
-      deps.symlinkPromise(target, path, linkType).then(cb as never, cb as never);
+      // The callback receives both outcomes.
+      void deps.symlinkPromise(target, path, linkType).then(cb as never, cb as never);
       return;
     }
     const fn = cb as (err?: unknown) => void;

@@ -2,7 +2,7 @@ import { fixtureModule } from "./process-module-fixture.ts";
 import { controlLoad, claimOutcome, readOutcome, DescriptorTable, revokeFilesystem, type FilesystemIdentity, WorkerProcessClient, type WorkerProcessMessage } from "waffle/adapter/worker";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import { expect, test } from "bun:test";
-import { createFilesystemIdentity, createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
+import { createFilesystemIdentity, createWorkerProcessTransport, workerProcessState, type ProcessHandle } from "waffle/adapter/host";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { startRun } from "../src/runner";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
@@ -116,7 +116,8 @@ test("generic host failure confirms after its filesystem fence before physical t
     const record = supervisor.get(pid)!;
     let confirmedAtTermination = -1;
     const terminationRequested = Promise.withResolvers<void>();
-    worker.terminate = () => {
+    // The supervisor drives workers through Waffle's ProcessHandle, whose terminate() may return a promise.
+    (worker as ProcessHandle).terminate = () => {
       confirmedAtTermination = record.jobSafe && record.result !== null ? 1 : 0;
       terminationRequested.resolve();
       return physicalTermination;

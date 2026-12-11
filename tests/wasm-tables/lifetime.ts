@@ -28,4 +28,5 @@ async function lifetime() {
   check(rooted.deref(), 'table retains object');
   console.log('PASS provider GC retains table/callable/callback and externref roots');
 }
-lifetime();
+// Guest entry point: a failure surfaces as an unhandled rejection and fails the run.
+void lifetime();

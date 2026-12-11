@@ -122,6 +122,11 @@
           throw new RangeError(`BigInt value '${value}' is out of range`);
         }
         return value;
+      case "function":
+      case "object":
+      case "symbol":
+      case "undefined":
+        break;
     }
     if (value instanceof Uint8Array) return value;
     if (isTypedArray(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);

@@ -24,7 +24,7 @@ let launch: Promise<Browser> | undefined;
 let disposal: Promise<void> | undefined;
 async function dispose() {
   try { await (browser ?? await launch?.catch(() => undefined))?.close(); }
-  finally { server?.stop(true); if (scratch) await rm(scratch, { recursive: true, force: true }); }
+  finally { await server?.stop(true); if (scratch) await rm(scratch, { recursive: true, force: true }); }
 }
 function cleanup() { return disposal ??= dispose(); }
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => { void cleanup().finally(() => process.exit(1)); });

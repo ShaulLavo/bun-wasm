@@ -153,7 +153,10 @@ test("abort is not producer settlement and host deletion must wait for a late wr
   const reason = new Error("pending producer abort");
   const pending = joinProcessBundleProducer({ exited, kill(signal) { events.push(String(signal)); } }, controller.signal);
   let settled = false;
-  const cleaned = pending.finally(async () => { settled = true; events.push("cleanup"); await rm(scratch, { recursive: true }); });
+  const cleaned = (async () => {
+    try { await pending; }
+    finally { settled = true; events.push("cleanup"); await rm(scratch, { recursive: true }); }
+  })();
   try {
     controller.abort(reason);
     await Promise.resolve();

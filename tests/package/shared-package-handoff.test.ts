@@ -28,6 +28,7 @@ async function usingShared(surviving: boolean, run: (f: Awaited<ReturnType<typeo
       workers.push(this);
       if (String(url) === workerUrl) sourceWorkers.push(this);
     }
+    // oxlint-disable-next-line typescript/no-misused-promises -- Waffle's ProcessHandle awaits a promise-returning terminate().
     override async terminate() {
       if (this === sourceWorkers[0] && !surviving) { stopEntered.resolve(); await stopGate.promise; }
       await Reflect.apply(nativeTerminate, this, []);

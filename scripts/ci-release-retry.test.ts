@@ -49,7 +49,7 @@ test.each([process.execPath, "node"])("%s retries a stalled body with a fresh de
     expect(cancellations).toBe(2);
     expect(await readdir(directory)).toEqual([releaseCacheKey(url)]);
     expect(await readFile(join(directory, releaseCacheKey(url)), "utf8")).toBe("complete archive");
-  } finally { server.stop(true); await rm(directory, { recursive: true, force: true }); }
+  } finally { await server.stop(true); await rm(directory, { recursive: true, force: true }); }
 });
 
 test("three timed-out headers fail and remove staging instead of caching partial bytes", async () => {

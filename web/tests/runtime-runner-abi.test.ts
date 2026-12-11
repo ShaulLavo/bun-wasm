@@ -214,11 +214,13 @@ test("ordinary root completion freezes only its own pipe row, not a reserved ind
     const registry = attachPipePublicationRegistry((state.root.data as { pipeRegistry: PipePublicationRegistryHandle }).pipeRegistry);
     controller = new PipeController({ registry, relay: "manual", capacity: 16 });
     const parent = controller.retain(1, "write"), child = controller.retain(pid, "write"), reader = controller.retain(pid, "read");
-    state.broker.rootExit(0);
+    // The pipe row must freeze synchronously; the exit itself is awaited after these checks.
+    const exiting = state.broker.rootExit(0);
     expect(parent.tryWrite([new Uint8Array([1])])).toBeLessThan(0);
     expect(child.tryWrite([new Uint8Array([2])])).toBe(1);
     expect(registry.isRevoked(pid)).toBe(false);
     parent.close(); child.close(); reader.close();
+    await exiting;
   } finally { controller?.dispose(); await state.dispose(); }
 });
 

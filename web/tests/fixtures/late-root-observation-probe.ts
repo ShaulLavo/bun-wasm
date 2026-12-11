@@ -36,6 +36,7 @@ class ControlledWorker extends NativeWorker {
     super.postMessage(value, transfer);
   }
   inspect(transport: ReturnType<typeof createWorkerProcessTransport>) { super.postMessage({ transport, gate: gate.buffer }); }
+  // oxlint-disable-next-line typescript/no-misused-promises -- models Waffle's ProcessHandle.terminate(), which may return a promise.
   override terminate(): void | Promise<void> {
     if (!this.root) return super.terminate();
     calls++;

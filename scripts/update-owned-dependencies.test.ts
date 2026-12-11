@@ -211,7 +211,7 @@ esac
     expect(pathCheck.stderr.toString()).toBe("");
     expect(pathCheck.exitCode).toBe(0);
   } finally {
-    server?.stop(true);
+    await server?.stop(true);
     await rm(root, { recursive: true, force: true });
   }
 });

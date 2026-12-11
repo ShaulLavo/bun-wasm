@@ -46,7 +46,8 @@
         try {
           const text = `${specifier}`;
           const selected = mode(options);
-          apply(then, resolved(), [() => run(load, text, selected, resolve, reject), reject]);
+          // Both reactions are attached here; the derived promise is unused.
+          void apply(then, resolved(), [() => run(load, text, selected, resolve, reject), reject]);
         } catch (error) { reject(error); }
       });
     },
@@ -61,10 +62,12 @@
   internal.defineGlobal("__bunwasm_dynamicImport", (from: string) => (specifier: unknown, options?: unknown) =>
     imports.request(specifier, options, (text, selected, resolve, reject) => {
       const name = imports.resolve(text, from, selected);
-      const load = () => apply(then, native.importModule(name), [resolve, reject]);
+      // Both reactions are attached here; the derived promise is unused.
+      const load = (): void => { void apply(then, native.importModule(name), [resolve, reject]); };
       // An async mock.module() factory settles before its module loads (bun_test.js).
       const mocked = internal.mockImportReady?.(name);
-      if (mocked) apply(then, mocked, [load, reject]);
+      // Both reactions are attached here; the derived promise is unused.
+      if (mocked) void apply(then, mocked, [load, reject]);
       else load();
     }));
   return imports;

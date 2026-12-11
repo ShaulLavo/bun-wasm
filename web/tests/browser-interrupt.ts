@@ -63,7 +63,7 @@ async function cleanup(): Promise<void> {
         const watchdog = setTimeout(() => ownedDriver.kill("SIGKILL"), 5000);
         try { await ownedDriver.exited; } finally { clearTimeout(watchdog); driver = undefined; }
       } },
-      { name: "listenerStopped", run() { server?.stop(true); } },
+      { name: "listenerStopped", async run() { await server?.stop(true); } },
       { name: "scratchRemoved", async run() {
         const directory = scratch ?? await scratchCreation?.catch(() => undefined);
         if (directory) await rm(directory, { recursive: true, force: true });

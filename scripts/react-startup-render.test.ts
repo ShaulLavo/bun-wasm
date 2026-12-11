@@ -18,7 +18,7 @@ beforeAll(async () => {
   } });
   browser = await chromium.launch();
 });
-afterAll(async () => { try { await browser?.close(); } finally { server?.stop(true); } });
+afterAll(async () => { try { await browser?.close(); } finally { await server?.stop(true); } });
 
 test("React timing ends only after the visible frame paints and the counter works", async () => {
   const page = await browser.newPage();

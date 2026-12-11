@@ -33,7 +33,8 @@ for (const [name, parts, code] of [
   const fixture = net.createServer(peer => {
     peers.push(peer);
     peer.on("error", () => {});
-    peer.once("data", () => sendResponse(peer, parts));
+    // sendResponse only writes to the peer, whose errors are ignored above.
+    peer.once("data", () => { void sendResponse(peer, parts); });
   });
   fixture.listen(0, "127.0.0.1");
   await new Promise(resolve => fixture.once("listening", resolve));

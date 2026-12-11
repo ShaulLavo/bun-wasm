@@ -987,7 +987,8 @@ export class Playground extends TypedEventTarget<{ change: Event }> {
             this.runtimeRetiredCleanly = true;
           }
         });
-        this.trackUnsettled(partialCleanup);
+        // trackUnsettled already records the failure.
+        void this.trackUnsettled(partialCleanup);
       }
       throw error;
     }

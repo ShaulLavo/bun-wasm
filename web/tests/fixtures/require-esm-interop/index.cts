@@ -14,4 +14,5 @@ async function run() {
   if (!original.includes("__toESM(require(")) throw new Error("public import control did not exercise interop");
   console.log("public bundler unchanged");
 }
-run();
+// CommonJS guest entry point: a failure surfaces as an unhandled rejection and fails the run.
+void run();
