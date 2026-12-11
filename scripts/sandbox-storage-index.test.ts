@@ -30,7 +30,7 @@ async function nativeTransactions(engine: typeof chromium, origin: string): Prom
     const context = await browser.newContext();
     const page = await context.newPage();
     await navigateTestPage(page, origin);
-    await page.waitForFunction(() => !!globalThis.sandboxIndexChecks);
+    await page.waitForFunction(() => Boolean(globalThis.sandboxIndexChecks));
     expect(await page.evaluate(() => sandboxIndexChecks.indexTransactions())).toHaveLength(6);
     if (engine !== chromium) return;
     await quotaControl(browser, origin);
@@ -42,7 +42,7 @@ async function quotaControl(browser: Awaited<ReturnType<typeof chromium.launch>>
   try {
     const page = await context.newPage();
     await navigateTestPage(page, origin);
-    await page.waitForFunction(() => !!globalThis.sandboxIndexChecks);
+    await page.waitForFunction(() => Boolean(globalThis.sandboxIndexChecks));
     const cdp = await context.newCDPSession(page);
     // Cap before the first IndexedDB write so Chromium never caches a large space grant.
     await cdp.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: 4 * 1024 * 1024 });

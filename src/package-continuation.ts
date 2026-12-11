@@ -34,7 +34,7 @@ class LocalWork {
 
 function shared(value: unknown): value is SharedArrayBuffer { return value instanceof SharedArrayBuffer && value.byteLength >= 4; }
 function reservation(value: unknown): value is FilesystemReservation {
-  return !!value && typeof value === "object" && "handle" in value && typeof value.handle === "number"
+  return typeof value === "object" && value !== null && "handle" in value && typeof value.handle === "number"
     && "source" in value && shared(value.source) && "sourceKey" in value && typeof value.sourceKey === "number"
     && "target" in value && shared(value.target) && "targetKey" in value && typeof value.targetKey === "number"
     && "targetOwner" in value && typeof value.targetOwner === "number" && "state" in value && shared(value.state);

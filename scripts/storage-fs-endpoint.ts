@@ -39,7 +39,7 @@ export function observeFilesystemEndpoint(
   }
   const port = connection.port;
   if (port.onmessage || port.onmessageerror) throw Error("endpoint observer installed too late");
-  const inherited = connection.segments.map((buffer) => !!buffer);
+  const inherited = connection.segments.map((buffer) => Boolean(buffer));
   const originalSend = port.postMessage;
   const originalClose = port.close;
   let handlersQualified = false;
@@ -150,7 +150,7 @@ export function observeFilesystemEndpoint(
         owner: connection.owner,
         generation: connection.requests.generation,
         resident: connection.residentPublication?.kind ?? null,
-        publication: !!connection.publication,
+        publication: Boolean(connection.publication),
         handlersQualified,
         sends,
         receives,
@@ -212,7 +212,7 @@ function describeSegment(index: number, buffer: unknown, inherited: readonly boo
     bytes: buffer.byteLength,
     maximum: buffer.maxByteLength,
     growable: buffer.growable,
-    inherited: !!inherited[index - 1],
+    inherited: Boolean(inherited[index - 1]),
   };
 }
 

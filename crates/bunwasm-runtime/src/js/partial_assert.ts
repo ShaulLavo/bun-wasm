@@ -89,7 +89,7 @@
   function keys(actual: object, expected: object, cycles: Cycles): boolean {
     if (!internal.nodeCryptoIsKeyObject?.(actual) || !internal.nodeCryptoIsKeyObject(expected)) return false;
     const equals: unknown = Reflect.get(actual, "equals");
-    return typeof equals === "function" && !!equals.call(actual, expected) && properties(actual, expected, cycles);
+    return typeof equals === "function" && Boolean(equals.call(actual, expected)) && properties(actual, expected, cycles);
   }
 
   function errors(actual: Error, expected: Error, cycles: Cycles): boolean {

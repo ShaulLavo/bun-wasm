@@ -37,6 +37,14 @@
       3
     ],
     "no-nested-ternary": "error",
+    "no-implicit-coercion": [
+      "error",
+      {
+        "boolean": true,
+        "number": false,
+        "string": false
+      }
+    ],
     "no-else-return": [
       "error",
       {
@@ -84,6 +92,14 @@
       ],
       "rules": {
         "no-unused-expressions": "off"
+      }
+    },
+    {
+      "files": [
+        "spidermonkey/emoji-sequences.ts"
+      ],
+      "rules": {
+        "no-implicit-coercion": "off"
       }
     }
   ],

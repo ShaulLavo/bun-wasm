@@ -310,7 +310,7 @@
 
     quiet(isQuiet?: boolean): this { return this.#quiet(isQuiet ?? true); }
     nothrow(): this { this.#throws = false; return this; }
-    throws(doThrow?: boolean): this { this.#throws = !!doThrow; return this; }
+    throws(doThrow?: boolean): this { this.#throws = Boolean(doThrow); return this; }
 
     async text(encoding?: string) {
       const { stdout } = await this.#quiet(true);
@@ -391,7 +391,7 @@
     }
 
     throws(doThrow?: boolean) {
-      this[throwsSymbol] = !!doThrow;
+      this[throwsSymbol] = Boolean(doThrow);
       return this;
     }
   }

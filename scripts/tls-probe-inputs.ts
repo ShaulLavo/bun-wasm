@@ -11,7 +11,7 @@ const tlsSourcePaths = ["CMakeLists.txt", "cmake", "include", "crypto", "ssl", "
 const tlsRepositoryPaths = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "env.sh", "crates/bunwasm-crypto-sys", "jsc/wasi-jsc.cmake", "scripts/check-cmake-cache.cmake", "tests/native/tls-probe.cpp", "scripts/quality-command.ts", "scripts/quality-rust.ts", "scripts/quality-wasi.ts", "scripts/src/program-profile.ts"];
 
 export function object(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 export function digest(bytes: string | Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");

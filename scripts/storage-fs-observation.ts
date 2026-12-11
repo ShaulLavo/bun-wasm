@@ -202,7 +202,7 @@ export function retain(row: object, state: Retention, emit: (value: object) => v
     emit({ kind: "causal-overflow", truncated: true, causalEventsAtLeast: 17, droppedAtLeast: 1, limits: { recent: 32, causalEmissions: 16 } });
     return;
   }
-  emit({ firstObservation: row, recent: state.recent.slice(), recentDropped: state.recentDropped ?? 0, limits: { recent: 32, causalEmissions: 16 }, truncated: !!state.recentDropped, initiatingCauseProved: false });
+  emit({ firstObservation: row, recent: state.recent.slice(), recentDropped: state.recentDropped ?? 0, limits: { recent: 32, causalEmissions: 16 }, truncated: Boolean(state.recentDropped), initiatingCauseProved: false });
 }
 
 function serviceTransfer(message: unknown, options: Transferable[] | StructuredSerializeOptions | undefined) {

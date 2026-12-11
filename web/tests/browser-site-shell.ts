@@ -55,7 +55,7 @@ async function runButtonReady(page: Page): Promise<void> {
 async function exercise(page: Page, engine: string) {
   const base = `http://127.0.0.1:${port}/playground/`;
   await page.goto(`http://127.0.0.1:${port}/playground/?engine=${engine}`);
-  await page.waitForFunction(() => !!Reflect.get(globalThis, "playground"));
+  await page.waitForFunction(() => Boolean(Reflect.get(globalThis, "playground")));
   await page.evaluate(`globalThis.siteShellScreen = ${screen.toString()}`);
   await ready(page);
   const shared = await page.evaluate(async () => {
@@ -140,7 +140,7 @@ async function exercise(page: Page, engine: string) {
   await checkRootSignals(page, base, "chromium", engine);
   await checkPipelineReader(page, base, "chromium", engine);
   await page.goto(`${base}?engine=${engine}`);
-  await page.waitForFunction(() => !!Reflect.get(globalThis, "playground"));
+  await page.waitForFunction(() => Boolean(Reflect.get(globalThis, "playground")));
   await ready(page);
   await page.evaluate(`globalThis.siteShellScreen = ${screen.toString()}`);
   const columns = await page.evaluate(() => Reflect.get(globalThis, "playground").term.cols);
@@ -152,7 +152,7 @@ async function exercise(page: Page, engine: string) {
   await command(page, "exit");
   await page.getByRole("button", { name: "Reload" }).waitFor();
   await Promise.all([page.waitForNavigation(), page.getByRole("button", { name: "Reload" }).click()]);
-  await page.waitForFunction(() => !!Reflect.get(globalThis, "playground")?.shell && !document.querySelector<HTMLButtonElement>("#run")?.disabled);
+  await page.waitForFunction(() => Boolean(Reflect.get(globalThis, "playground")?.shell) && !document.querySelector<HTMLButtonElement>("#run")?.disabled);
   await page.evaluate(`globalThis.siteShellScreen = ${screen.toString()}`);
   await command(page, "echo RESTART_RECOVERED");
   await contains(page, "RESTART_RECOVERED");

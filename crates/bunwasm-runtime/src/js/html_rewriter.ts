@@ -32,7 +32,7 @@
     detach() { this.#rewrite = undefined; }
     call<K extends keyof BunWasm.HTMLTokenValues>(action: K, value = "", options?: Options, extra?: string | number): BunWasm.HTMLTokenValues[K] | undefined {
       if (!this.#rewrite) return undefined;
-      return native.htmlToken(this.#rewrite.id, action, value, !!options?.html, extra);
+      return native.htmlToken(this.#rewrite.id, action, value, Boolean(options?.html), extra);
     }
     before(content: unknown, options?: Options) { if (!this.#rewrite) return this; this.call("before", domString(content), options); return this; }
     after(content: unknown, options?: Options) { if (!this.#rewrite) return this; this.call("after", domString(content), options); return this; }

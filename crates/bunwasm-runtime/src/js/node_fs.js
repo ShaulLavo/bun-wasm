@@ -839,8 +839,8 @@
       const parent = path.dirname(p);
       const ancestor = parent !== "." && parent !== "/" && parent !== p && isExcluded(parent);
       const skip = ancestor || (typeof exclude === "function" ? exclude(withTypes ? dirent(p) : p) : exclude.some((g) => native.globMatch(g, p)));
-      excluded.set(p, !!skip);
-      return !!skip;
+      excluded.set(p, Boolean(skip));
+      return Boolean(skip);
     }
     for (const glob of patterns) {
       let paths = native.globScan(glob, cwd, false, false, options.followSymlinks === true, false, false, true);

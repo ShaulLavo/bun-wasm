@@ -109,7 +109,7 @@
   class AsymmetricMatcher {
     constructor(sample, inverse) {
       this.sample = sample;
-      this.inverse = !!inverse;
+      this.inverse = Boolean(inverse);
       /** @type {"resolves" | "rejects" | undefined} set by expect.resolvesTo and expect.rejectsTo */
       this.promise = undefined;
     }
@@ -1300,7 +1300,7 @@
 
   defineValueMatcher("toBeTrue", (v) => v === true);
   defineValueMatcher("toBeFalse", (v) => v === false);
-  defineValueMatcher("toBeTruthy", (v) => !!v);
+  defineValueMatcher("toBeTruthy", (v) => Boolean(v));
   defineValueMatcher("toBeFalsy", (v) => !v);
   defineValueMatcher("toBeNull", (v) => v === null);
   defineValueMatcher("toBeUndefined", (v) => v === undefined);
@@ -1629,7 +1629,7 @@
   });
 
   defineMatcher("toSatisfy", "predicate", (ctx, received, predicate) => {
-    if (!failed(ctx, !!predicate(received))) return null;
+    if (!failed(ctx, Boolean(predicate(received)))) return null;
     const not = ctx.not ? "not " : "";
     return { body: pf`\n\nExpected: ${not}<green>${inspect(predicate)}<r>\nReceived: <red>${inspect(received)}<r>\n` };
   });
@@ -2331,8 +2331,8 @@
       fn: hasFn ? fn : null,
       parent: scope,
       mode: effectiveMode(scope, mode),
-      only: !!modifiers.only,
-      failing: !!modifiers.failing,
+      only: Boolean(modifiers.only),
+      failing: Boolean(modifiers.failing),
       concurrent: effectiveConcurrent(scope, modifiers),
       timeout,
       retry: repeat.retry,
@@ -2370,7 +2370,7 @@
     const parent = currentScope("describe");
     const { description, callback: fn } = describeArguments(args);
     const label = describeLabel(description);
-    const scope = createScope(label, parent, effectiveMode(parent, modifiers.mode || "run"), !!modifiers.only, effectiveConcurrent(parent, modifiers));
+    const scope = createScope(label, parent, effectiveMode(parent, modifiers.mode || "run"), Boolean(modifiers.only), effectiveConcurrent(parent, modifiers));
     if (scope.only) collecting.hasOnly = true;
     parent.children.push(scope);
     if (typeof fn !== "function") return;

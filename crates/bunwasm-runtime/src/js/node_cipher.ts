@@ -113,7 +113,7 @@
     const methods = {
       setAutoPadding(this: Cipher, ap?: unknown) {
         const handle = live(state(this), "setAutoPadding");
-        native.setAutoPadding(handle.id, !!ap);
+        native.setAutoPadding(handle.id, Boolean(ap));
         return this;
       },
       getAuthTag(this: Cipher) {

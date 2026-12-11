@@ -19,7 +19,7 @@
     if (typeof minify !== "object" && typeof minify !== "function") throw new TypeError("Expected minify to be a boolean or an object");
     for (const [field, option] of [["whitespace", "minifyWhitespace"], ["syntax", "minifySyntax"], ["identifiers", "minifyIdentifiers"]]) {
       const value: unknown = Reflect.get(minify, field);
-      if (value !== undefined) config[option] = !!value;
+      if (value !== undefined) config[option] = Boolean(value);
     }
   }
 

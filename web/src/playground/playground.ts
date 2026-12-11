@@ -113,7 +113,7 @@ const encoder = new TextEncoder();
 const ERRNO_EXIST = 20;
 
 function isExistsError(error: unknown): boolean {
-  return !!error && typeof error === "object" && "errno" in error && error.errno === ERRNO_EXIST;
+  return typeof error === "object" && error !== null && "errno" in error && error.errno === ERRNO_EXIST;
 }
 /** Why Run became Reload. Startup and ownership failures also lock the workspace controls. */
 export type Failure = "startup" | "ownership" | "shell";

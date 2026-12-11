@@ -224,7 +224,7 @@
       algorithm: copy(a),
       displayAlgorithm: copy(a),
       type,
-      extractable: !!extractable,
+      extractable: Boolean(extractable),
       usages: keyUsages.filter((usage) => usages.includes(usage)),
       key,
     });

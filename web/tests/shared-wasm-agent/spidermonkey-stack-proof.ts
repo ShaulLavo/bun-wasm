@@ -6,7 +6,7 @@ let pointer: WebAssembly.ImportValue | undefined;
 let low: number | undefined;
 let high: number | undefined;
 self.addEventListener("message", (event: MessageEvent) => {
-  observing = event.data?.engine === "spidermonkey" && !!event.data?.memoryGroup;
+  observing = event.data?.engine === "spidermonkey" && Boolean(event.data?.memoryGroup);
   stackBytes = event.data?.memoryGroup?.stackBytes;
 });
 const NativeInstance = WebAssembly.Instance;

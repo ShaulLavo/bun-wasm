@@ -44,7 +44,7 @@ async function filesystemInfoCheck(base: string, mode: "memory" | "fast" | null)
   const page = await context.newPage();
   try {
     await navigateTestPage(page, `${base}/playground/${mode ? `?mode=${mode}` : ""}`);
-    await page.waitForFunction(() => !!window.playground);
+    await page.waitForFunction(() => Boolean(window.playground));
     assert.deepEqual(await page.evaluate(() => {
       const fs = window.playground!.fs;
       return { mode: fs.vfs.mode, persistent: fs.vfs.persistent };
@@ -66,7 +66,7 @@ async function filesystemInfoCheck(base: string, mode: "memory" | "fast" | null)
     });
     assert.equal(await page.evaluate(async () => new TextDecoder().decode(await window.playground!.fs.readFile("/home/user/index.ts"))), saved);
     await page.reload();
-    await page.waitForFunction(() => !!window.playground);
+    await page.waitForFunction(() => Boolean(window.playground));
     assert.equal(await page.locator("#editor .cm-content").innerText(), mode === "memory" ? initial : saved);
     console.log(`ok ${engine} playground: ${mode ?? "default fast"} welcome reports ${storage}; real editor saves ${durability} reload`);
   } finally { await context.close(); }
@@ -81,8 +81,8 @@ async function fastWaitCheck(base: string) {
   try {
     const owner = await context.newPage();
     await navigateTestPage(owner, `${base}/playground/?mode=fast&wait-startup=1`);
-    await owner.waitForFunction(() => !!(globalThis as any).playground?.editor || document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
-    assert.equal(await owner.evaluate(() => !!(globalThis as any).playground?.editor), true, await owner.locator("#status").innerText());
+    await owner.waitForFunction(() => Boolean((globalThis as any).playground?.editor) || document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
+    assert.equal(await owner.evaluate(() => Boolean((globalThis as any).playground?.editor)), true, await owner.locator("#status").innerText());
     await owner.evaluate(async () => {
       const fs = (globalThis as any).playground.fs;
       await fs.writeFile("/home/user/index.ts", "console.log('queued owner save');");
@@ -103,7 +103,7 @@ async function fastWaitCheck(base: string) {
     await waiting.evaluate(() => { (globalThis as any).queuedDocument = crypto.randomUUID(); });
     const documentId = await waiting.evaluate(() => (globalThis as any).queuedDocument);
     await owner.close();
-    await waiting.waitForFunction(() => !!(globalThis as any).playground?.editor);
+    await waiting.waitForFunction(() => Boolean((globalThis as any).playground?.editor));
     assert.equal(await waiting.evaluate(() => (globalThis as any).queuedDocument), documentId);
     assert.equal(await waiting.evaluate(async () => new TextDecoder().decode(await (globalThis as any).playground.fs.readFile("/home/user/index.ts"))), "console.log('queued owner save');");
     for (const selector of ["#run", "#new-file", "#engine", "#file-select"]) {
@@ -145,7 +145,7 @@ async function startupFailureCheck(base: string) {
     await page.waitForFunction(() => document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
     assert.match(await page.locator("#status").innerText(), /injected filesystem startup failure/);
     assert.doesNotMatch(await page.locator("#status").innerText(), /opened in another tab/);
-    assert.equal(await page.evaluate(() => !!(globalThis as any).playground?.editor), false);
+    assert.equal(await page.evaluate(() => Boolean((globalThis as any).playground?.editor)), false);
     const reload = page.locator("#run");
     assert.equal(await reload.innerText(), "Reload");
     assert.equal(await reload.isEnabled(), true);
@@ -153,7 +153,7 @@ async function startupFailureCheck(base: string) {
       assert.equal(await page.locator(selector).isDisabled(), true);
     }
     await Promise.all([page.waitForNavigation({ timeout: 4_000 }), reload.click()]);
-    await page.waitForFunction(() => !!(globalThis as any).playground?.editor);
+    await page.waitForFunction(() => Boolean((globalThis as any).playground?.editor));
     assert.equal(await page.locator("#run").isEnabled(), true);
     assert.deepEqual(errors, []);
     console.log(`ok ${engine} playground: ordinary filesystem startup failure has a working Reload and recovers`);
@@ -175,7 +175,7 @@ async function startupSteal(base: string, app: string, rejectPending: boolean) {
     await owner.waitForFunction(() => (globalThis as any).startupFilesystem?.paused);
     const contender = await context.newPage();
     await navigateTestPage(contender, `${base}/${app}/?takeover-startup=1`);
-    await contender.waitForFunction(app => !!(globalThis as any)[app]?.editor, app);
+    await contender.waitForFunction(app => Boolean((globalThis as any)[app]?.editor), app);
     await contender.evaluate(async app => {
       const fs = (globalThis as any)[app].fs;
       await fs.writeFile("/startup-saved", "saved during takeover"); await fs.flush();
@@ -190,7 +190,7 @@ async function startupSteal(base: string, app: string, rejectPending: boolean) {
     if (process.env.STARTUP_ERROR_SCREENSHOT) await owner.screenshot({ path: `${process.env.STARTUP_ERROR_SCREENSHOT}-${app}-${rejectPending ? "rejected" : "pending"}.png` });
     await contender.close();
     await Promise.all([owner.waitForNavigation({ timeout: 4_000 }), button.click()]);
-    await owner.waitForFunction(app => !!(globalThis as any)[app]?.editor, app);
+    await owner.waitForFunction(app => Boolean((globalThis as any)[app]?.editor), app);
     assert.equal(await owner.evaluate(async app => new TextDecoder().decode(await (globalThis as any)[app].fs.readFile("/startup-saved")), app), "saved during takeover");
     assert.deepEqual(errors, []);
     console.log(`ok ${engine} ${app}: startup steal ${rejectPending ? "rejection" : "pending request"}, complete error and working Reload`);
@@ -394,7 +394,7 @@ try {
     const { fs } = (globalThis as any).sandbox;
     return {
       text: new TextDecoder().decode(await fs.readFile("/home/user/app/src/App.tsx")),
-      deletedRestored: !!await fs.lookup("/home/user/app/deleted.ts"),
+      deletedRestored: Boolean(await fs.lookup("/home/user/app/deleted.ts")),
       custom: await fs.lookup("/home/user/app/custom.ts"),
     };
   }), { text: "export default 'original template';", deletedRestored: true, custom: undefined });
@@ -415,7 +415,7 @@ try {
   });
   await page.reload();
   await page.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
-  assert.equal(await page.evaluate(async () => !!await (globalThis as any).playground.fs.lookup("/home/user/math.test.ts")), true);
+  assert.equal(await page.evaluate(async () => Boolean(await (globalThis as any).playground.fs.lookup("/home/user/math.test.ts"))), true);
   await page.evaluate(async () => {
     const { editor, fs } = (globalThis as any).playground;
     editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "console.log('saved playground');" } });

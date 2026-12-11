@@ -168,7 +168,7 @@
     if (typeof start !== "number") throw new Error("toBeWithin() requires the first argument to be a number");
     if (typeof end !== "number") throw new Error("toBeWithin() requires the second argument to be a number");
     const pass = typeof received === "number" && received >= start && received < end;
-    if (pass !== !!ctx.not) return null;
+    if (pass !== Boolean(ctx.not)) return null;
     const m = ctx.markup ?? withoutTags;
     return { body: m`\n\nExpected: ${ctx.not ? "not " : ""}between <green>${start}<r> <d>(inclusive)<r> and <green>${end}<r> <d>(exclusive)<r>\nReceived: <red>${String(received)}<r>\n` };
   }
@@ -213,7 +213,7 @@
   function constant(ctx: Context, name: "pass" | "fail", pass: boolean, args: unknown[]): Failure {
     if (args.length > 0 && !isStringValue(args[0])) throw new TypeError(`Expected message to be a string for '${name}'.`);
     const message = args.length === 0 ? `${pass ? "passes" : "fails"} by .${name}() assertion` : String(args[0]);
-    if (pass !== !!ctx.not) return null;
+    if (pass !== Boolean(ctx.not)) return null;
     return { body: `\n\n${message}\n` };
   }
 
@@ -223,7 +223,7 @@
     if (typeof size !== "number" || !Number.isInteger(size) || Object.is(size, -0) || size < -(2 ** 51) || size >= 2 ** 51) {
       throw new Error("toBeArrayOfSize() requires the first argument to be a number");
     }
-    if ((Array.isArray(received) && received.length === size) !== !!ctx.not) return null;
+    if ((Array.isArray(received) && received.length === size) !== Boolean(ctx.not)) return null;
     return { body: (ctx.markup ?? withoutTags)`\n\nReceived: <red>${inspect(received)}<r>\n` };
   }
 
@@ -235,7 +235,7 @@
     }
     const pass = isStringValue(received)
       && String(received).replace(/[ \t-\r]/g, "") === String(expected).replace(/[ \t-\r]/g, "");
-    if (pass !== !!ctx.not) return null;
+    if (pass !== Boolean(ctx.not)) return null;
     return { body: (ctx.markup ?? withoutTags)`\n\nExpected: ${ctx.not ? "not " : ""}<green>${inspect(expected)}<r>\nReceived: <red>${inspect(received)}<r>\n` };
   }
 
@@ -270,12 +270,12 @@
     const type = record && "type" in record ? record.type : undefined;
     const value = record && "value" in record ? record.value : undefined;
     const pass = type === "return" && equals(value, expected, false);
-    return settle(pass, matched => nthReturnFailure(matched, !!not, call, results.length, type, value, expected, inspect, formatDiff, m));
+    return settle(pass, matched => nthReturnFailure(matched, Boolean(not), call, results.length, type, value, expected, inspect, formatDiff, m));
   }
 
   function nthReturnFailure(pass: boolean, not: boolean, call: number, count: number, type: unknown, value: unknown, expected: unknown,
     inspect: (value: unknown) => string, formatDiff: (received: string, expected: string, strict: boolean) => string, m: Markup): Failure {
-    if (pass !== !!not) return null;
+    if (pass !== Boolean(not)) return null;
     if (not) return { body: m`\n\nExpected mock function not to have returned on call ${call}: <green>${inspect(expected)}<r>\nBut it did.\n` };
     if (call > count) {
       return { body: `\n\nThe mock function was called ${count} time${count === 1 ? "" : "s"}, but call ${call} was requested.\n` };
