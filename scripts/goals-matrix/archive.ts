@@ -72,10 +72,10 @@ export function validateArchive(value: unknown): asserts value is ArchivedReport
   if (typeof source.dirty !== "boolean" || source.assets === undefined) throw new Error("Invalid source identity");
   const cells = array(report.cells), boxes = cells.map(archivedBox);
   const deadlines = archivedDeadlines(report.deadlines, validateInventory(boxes));
-  cells.forEach((cell, index) => {
+  for (const [index, cell] of cells.entries()) {
     validateCellEvidence(cell, boxes[index]!, deadlines);
     validateHistory(cell);
-  });
+  }
   for (const resource of report.resources === undefined ? [] : array(report.resources)) {
     const data = object(resource); text(data.host);
     if (data.kind !== "asset-server" || typeof data.pid !== "number" || !Number.isSafeInteger(data.pid) || data.pid < 1 || typeof data.stopped !== "boolean") throw new Error("Invalid owned resource");

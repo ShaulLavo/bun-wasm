@@ -1,6 +1,5 @@
 import { bytes } from "waffle";
-import { PipePublicationRegistry } from "waffle/adapter/host";
-import { workerProcessState } from "waffle/adapter/host";
+import { PipePublicationRegistry, workerProcessState } from "waffle/adapter/host";
 import { type WorkerProcessTransport } from "waffle/adapter/worker";
 import { fixtureReservations } from "../../tests/helpers/process-reservations.ts";
 

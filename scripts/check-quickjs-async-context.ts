@@ -56,7 +56,7 @@ try {
   const input = join(scratch, "controls.js");
   const binary = join(scratch, "quickjs-context");
   writeFileSync(input, script);
-  const inputs = readdirSync(engine).filter(name => /\.[ch]$/.test(name)).sort();
+  const inputs = readdirSync(engine).filter(name => /\.[ch]$/.test(name)).toSorted();
   const hashes = Object.fromEntries(inputs.map(name => [name, hashFile(join(engine, name))]));
   const ordinaryLibrary = producedLibrary(engine, inputs);
   console.log(JSON.stringify({ engine, hashes, scriptSha256: createHash("sha256").update(script).digest("hex"), compiler: process.env.CC ?? "cc" }));

@@ -1,8 +1,7 @@
-import { bootstrap, type WorkerExecutionContext } from "waffle/adapter/worker";
+import { bootstrap, type WorkerExecutionContext, claimOutcome } from "waffle/adapter/worker";
 import { createBunExecutor, type RunRequest } from "../../../web/src/bun-executor.js";
 import { plan } from "./package-continuation.js";
 import { packageBinding } from "../../../src/package-continuation-binding.js";
-import { claimOutcome } from "waffle/adapter/worker";
 
 export interface Request extends RunRequest { mode: string }
 const source = new TextEncoder();

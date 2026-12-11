@@ -95,7 +95,7 @@ function section(path: string, name: string, text: string) {
 function importSuite(directory: string) {
   const engines = ["quickjs", "jsc", "browser"];
   const runs = engines.map(engine => record(JSON.parse(readFileSync(join(directory, `${engine}.json`), "utf8"))));
-  const selections = runs.map(run => array(run.results).map(value => string(record(value).file)).sort());
+  const selections = runs.map(run => array(run.results).map(value => string(record(value).file)).toSorted());
   for (const selection of selections) {
     if (new Set(selection).size !== selection.length || JSON.stringify(selection) !== JSON.stringify(selections[0])) throw new Error("Suite engine selections differ");
   }
@@ -123,14 +123,14 @@ const evidence = "docs/app-matrix/measurements/2026-10-17/";
 const before = matrix(evidence + "before.json");
 const after = matrix(evidence + "after.json");
 const recording = matrix(evidence + "recording.json");
-const selection = (rows: readonly Stage[]) => rows.map(row => `${row.app}/${row.engine}/${row.host}/${row.stage}`).sort();
+const selection = (rows: readonly Stage[]) => rows.map(row => `${row.app}/${row.engine}/${row.host}/${row.stage}`).toSorted();
 if (JSON.stringify(selection(before.rows)) !== JSON.stringify(selection(after.rows))) throw new Error("App replay selections differ");
 for (const run of [recording, after]) {
   const registry = record(run.provenance.registry);
   if (array(registry.misses).length || array(registry.errors).length) throw new Error(`${run.path} has registry misses or errors`);
 }
 
-const apps = Array.from(new Set(after.rows.map(row => row.app))).sort();
+const apps = Array.from(new Set(after.rows.map(row => row.app))).toSorted();
 const appRows = apps.map(app => {
   const rows = after.rows.filter(row => row.app === app);
   const first = rows.find(row => row.status === "fail");

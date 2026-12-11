@@ -26,7 +26,7 @@ test("exports the raw split pair and every original receipt without rewriting ca
     await exportOrdinaryJscProgram(directory, join(directory, "bun-core.wasm.core.json"), output, source);
     for (const name of ordinaryJscFiles) expect(await Bun.file(join(output, name)).bytes()).toEqual(await Bun.file(join(directory, name)).bytes());
     const expected: readonly string[] = ordinaryJscFiles;
-    expect((await readdir(output)).sort()).toEqual(expected.concat(["delivery.json", "source.txt"]).sort());
+    expect((await readdir(output)).toSorted()).toEqual(expected.concat(["delivery.json", "source.txt"]).toSorted());
     const result = await verifyOrdinaryJscProgram(output, join(output, "bun-core.wasm.core.json"), source);
     expect(await Bun.file(join(output, "delivery.json")).json()).toStrictEqual(result.delivery);
     expect(result.delivery.capacity.sideMemory).not.toHaveProperty("maximum");

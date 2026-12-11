@@ -51,7 +51,7 @@ Object.defineProperty(Document.prototype, "cookie", {
   configurable: true,
   enumerable: true,
   get: () => jar.scriptString(location.pathname),
-  set: (line: unknown) => writeCookie(String(line)),
+  set: (line: unknown) => { writeCookie(String(line)); },
 });
 
 interface StoreCookie { name?: string; value?: string; path?: string; expires?: number | Date | null; sameSite?: string }

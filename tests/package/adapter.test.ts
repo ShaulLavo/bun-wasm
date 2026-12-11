@@ -2,15 +2,11 @@ import { quickjsPair } from "./quickjs-plan-fixture.ts";
 import { prepareProgram } from "../../src/assets.ts";
 import { processRuntimeFixture } from "../../web/tests/process-runtime-fixture";
 import { networkPathScopeFixture, socketDirectoryFixture } from "../../web/tests/socket-runtime-fixture";
-import { outcomeWord } from "waffle/adapter/host";
+import { outcomeWord, FilesystemClient, MemoryBackend, FilesystemService, createFilesystemConnection, FilesystemError } from "waffle/adapter/host";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { Runtime, ProcessService } from "waffle";
 import type { GuestLauncher, ProgramDefinition } from "waffle/programs";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
-import { FilesystemClient } from "waffle/adapter/host";
-import { MemoryBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import { createFilesystemConnection, FilesystemError } from "waffle/adapter/host";
 import { installBunAdapters as installReal, BunWasmExecutableConflictError } from "../../src/bun-adapter.js";
 import type { BunAdapterOptions } from "../../src/index.js";
 import { runtimeSharedObjectRoute } from "../../web/src/shared-objects/runtime.js";
@@ -24,7 +20,7 @@ const installBunAdapters = (runtime: ProcessRuntime, options: FixtureOptions = {
 
 const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
 const cleanups: Array<() => void> = [];
-afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
+afterEach(() => { for (const cleanup of cleanups.splice(0).toReversed()) cleanup(); });
 function fixture() {
   const adapters = new Map<string, GuestLauncher>();
   const hostAdapters = new Set<string>();

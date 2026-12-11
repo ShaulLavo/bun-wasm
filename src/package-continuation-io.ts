@@ -1,5 +1,5 @@
 import type { DescriptorTable, Resource } from "waffle/adapter/worker";
-import { FilesystemClient } from "waffle/adapter/host";
+import type { FilesystemClient } from "waffle/adapter/host";
 import { shareFileResource, withFileOffset } from "waffle/adapter/worker";
 import { CommandStdioError } from "waffle";
 

@@ -39,9 +39,9 @@ export function unlockCandidates(rows: readonly ProductResultRow[]) {
     groups.set(signature.id, group);
   }
   return Array.from(groups.values(), group => ({
-    ...group.signature, projects: Array.from(group.projects).sort(), stages: Array.from(group.stages).sort(),
+    ...group.signature, projects: Array.from(group.projects).toSorted(), stages: Array.from(group.stages).toSorted(),
     confidence: "Observed failure signature; shared root cause and unlock count need confirmation",
-  })).sort((left, right) => right.projects.length - left.projects.length || left.id.localeCompare(right.id));
+  })).toSorted((left, right) => right.projects.length - left.projects.length || left.id.localeCompare(right.id));
 }
 
 function cell(rows: readonly ProductResultRow[], stages: readonly string[]): string {

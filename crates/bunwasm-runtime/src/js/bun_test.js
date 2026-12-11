@@ -526,21 +526,22 @@
   // Keep `context` lines of each unchanged run next to a change; elide the rest.
   function chunkSegments(segments, context) {
     const out = [];
-    segments.forEach((seg, i) => {
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
       if (seg.kind !== "equal") {
         out.push(seg);
-        return;
+        continue;
       }
       const head = i > 0 ? context : 0;
       const tail = i + 1 < segments.length ? context : 0;
       if (seg.lines.length <= head + tail) {
         out.push(seg);
-        return;
+        continue;
       }
       if (head > 0) out.push({ kind: "equal", lines: seg.lines.slice(0, head) });
       out.push({ kind: "skipped", count: seg.lines.length - head - tail });
       if (tail > 0) out.push({ kind: "equal", lines: seg.lines.slice(seg.lines.length - tail) });
-    });
+    }
     return out;
   }
 
@@ -571,12 +572,13 @@
     let removedCount = 0;
     let insertedCount = 0;
     let wasSkipped = segments.some((seg) => seg.kind === "skipped");
-    segments.forEach((seg, i) => {
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
       if (seg.kind === "skipped") {
         wasSkipped = true;
         removedLine += seg.count;
         insertedLine += seg.count;
-        return;
+        continue;
       }
       if (wasSkipped) {
         wasSkipped = false;
@@ -593,7 +595,7 @@
       else if (seg.kind === "removed") out += rows(seg.lines, "- ");
       else if (seg.kind === "inserted") out += rows(seg.lines, "+ ");
       else out += rows(seg.removed, "- ") + rows(seg.inserted, "+ ");
-    });
+    }
     return `${out}\n- Expected  - ${removedCount}\n+ Received  + ${insertedCount}`;
   }
 
@@ -2486,12 +2488,14 @@
     addConditionals(fn, (condition) => (condition ? fn.failing : fn));
     fn.each = (table) => (name, callback, timeout) => {
       guardRegistration("test");
-      eachRows(table).forEach((args, index) => {
+      const rows = eachRows(table);
+      for (let index = 0; index < rows.length; index++) {
+        const args = rows[index];
         const label = formatLabel(String(name), args, index);
         const usesDone = typeof callback === "function" && callback.length > args.length;
         const body = typeof callback === "function" ? (...extra) => callback(...args.concat(extra)) : callback;
         registerTest(Object.assign({}, modifiers, { usesDone }), label, body, timeout);
-      });
+      }
     };
     return fn;
   }
@@ -2505,9 +2509,11 @@
     });
     fn.each = (table) => (name, callback) => {
       guardRegistration("describe");
-      eachRows(table).forEach((args, index) => {
+      const rows = eachRows(table);
+      for (let index = 0; index < rows.length; index++) {
+        const args = rows[index];
         registerDescribe(modifiers, formatLabel(String(name), args, index), () => callback(...args));
-      });
+      }
     };
     return fn;
   }
@@ -2640,7 +2646,8 @@
   function scopeChain(scope) {
     const chain = [];
     for (let s = scope; s; s = s.parent) chain.push(s);
-    return chain.reverse();
+    chain.reverse();
+    return chain;
   }
 
   function displayNames(node) {
@@ -2804,7 +2811,7 @@
     let result = concurrentGroups === 0 && internal.realTimers?.setImmediate
       ? await new Promise((resolve) => internal.realTimers.setImmediate(() => resolve(runAttempt())))
       : await runAttempt();
-    const after = await runHooks(cleanupHooks(record, chain.reverse().flatMap((s) => s.afterEach)), slot);
+    const after = await runHooks(cleanupHooks(record, chain.toReversed().flatMap((s) => s.afterEach)), slot);
     if (!result.ok && !after.ok) {
       printFileHeaderIfNeeded();
       const failure = failureFromResult(test.failing ? after : result, test);

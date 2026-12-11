@@ -1,8 +1,6 @@
 import type { ControlCells } from "waffle/adapter/host";
 import { controlLoad, controlStore, controlAdd, controlCas } from "waffle/adapter/host";
-import { WasiExit } from "waffle/adapter/worker";
-import { ProcessSignalExit } from "waffle/adapter/worker";
-import { RuntimeWorkerSignal } from "waffle/adapter/worker";
+import { WasiExit, ProcessSignalExit, RuntimeWorkerSignal } from "waffle/adapter/worker";
 import { DefaultSignal } from "../src/default-signal";
 
 // Test-only evidence shared between the page and the instrumented guest worker.

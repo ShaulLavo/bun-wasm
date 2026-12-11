@@ -1,8 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { WASI } from "node:wasi";
-import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { Wasi, MemFS } from "waffle/adapter/worker";
 import { adoptLinkPlan, instantiateLinkPlan, prepareLinkPlan, type SharedLinkPlan, type LinkedGroup } from "waffle/adapter/host";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";
 import { programKind, programProfile, type PairedEngine } from "../../src/engine-kind.ts";

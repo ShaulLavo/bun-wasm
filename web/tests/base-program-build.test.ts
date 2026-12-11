@@ -109,7 +109,7 @@ test("base asset staging preserves only supplied wasm representations byte for b
     const result = await Bun.build({ entrypoints: [entry], outdir, target: "browser", plugins: [baseProgramAssets(entry)] });
     expect(result.success).toBe(true);
     const staged = join(outdir, "programs/base/coreutils/dist");
-    expect((await readdir(staged)).sort()).toEqual(Array.from(variants.keys()).sort());
+    expect((await readdir(staged)).toSorted()).toEqual(Array.from(variants.keys()).toSorted());
     for (const [name, bytes] of variants) expect(await Bun.file(join(staged, name)).bytes()).toEqual(bytes);
   } finally {
     await rm(root, { recursive: true, force: true });

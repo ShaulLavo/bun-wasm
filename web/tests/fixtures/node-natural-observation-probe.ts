@@ -3,8 +3,7 @@ import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { NodeProcessBroker } from "../../scripts/node-spawn.ts";
 import { createNodeSignalController } from "../../scripts/node-signals.ts";
-import { workerProcessState } from "waffle/adapter/host";
-import { captureProcessObserver } from "waffle/adapter/host";
+import { workerProcessState, captureProcessObserver } from "waffle/adapter/host";
 
 let broker: NodeProcessBroker | undefined;
 let worker: Worker | undefined;

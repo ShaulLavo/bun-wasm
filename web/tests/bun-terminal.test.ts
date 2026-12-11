@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import { claimTerminalAuthority, createTerminalInput, createTerminalSession } from "waffle/adapter/host";
+import { claimTerminalAuthority, createTerminalInput, createTerminalSession, createWorkerProcessTransport } from "waffle/adapter/host";
 import type { RuntimeWorkerRequest } from "waffle/adapter/worker";
-import { createWorkerProcessTransport } from "waffle/adapter/host";
 import { terminalPreview1Executor } from "../src/preview1-executor";
 import { attachBunTerminal } from "../src/bun-terminal";
 

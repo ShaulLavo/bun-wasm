@@ -133,9 +133,9 @@ export function installHostSlotsViaImport(instance: WebAssembly.Instance, impls:
   const table = slotTable(instance, memory);
   if (!table) return null;
   const fns: (SlotFunction | undefined)[] = SLOT_NAMES.map((slot) => impls[slot]);
-  fns.forEach((fn, index) => {
-    if (fn && index < table.count) table.view.setUint32(table.ptr + 8 + 4 * index, VIA_IMPORT, true);
-  });
+  for (let index = 0; index < fns.length; index++) {
+    if (fns[index] && index < table.count) table.view.setUint32(table.ptr + 8 + 4 * index, VIA_IMPORT, true);
+  }
   return (slot, args) => {
     const fn = fns[slot];
     const name = SLOT_NAMES[slot];
@@ -169,9 +169,9 @@ export function installHostSlots(instance: WebAssembly.Instance, impls: SlotImpl
   const module = new WebAssembly.Module(trampolineModule(wanted.map((s) => ARITY[s.slot])));
   const h = Object.fromEntries(wanted.map((s, i) => [`f${i}`, s.fn]));
   const trampolines = new WebAssembly.Instance(module, { h }).exports;
-  wanted.forEach((s, i) => {
+  for (let i = 0; i < wanted.length; i++) {
     const index = table.grow(1, trampolines[`f${i}`] as never);
-    view.setUint32(ptr + 8 + 4 * s.index, index, true);
-  });
+    view.setUint32(ptr + 8 + 4 * wanted[i]!.index, index, true);
+  }
   return wanted.map((s) => s.slot);
 }

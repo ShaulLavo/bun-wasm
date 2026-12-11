@@ -36,8 +36,8 @@ async function settle(what: string, check: () => Promise<string | undefined>): P
 }
 
 function siteFiles(): string[] {
-  const hashedEntries = Array.from(new Bun.Glob("{,__bunwasm/,playground/,playground/__bunwasm/}entry-*").scanSync(dist)).sort();
-  const chunkFiles = Array.from(new Bun.Glob("{,__bunwasm/,playground/,playground/__bunwasm/}chunks/*.js").scanSync(dist)).sort();
+  const hashedEntries = Array.from(new Bun.Glob("{,__bunwasm/,playground/,playground/__bunwasm/}entry-*").scanSync(dist)).toSorted();
+  const chunkFiles = Array.from(new Bun.Glob("{,__bunwasm/,playground/,playground/__bunwasm/}chunks/*.js").scanSync(dist)).toSorted();
   return [
     "index.html", "main.js", "worker.js", "sw.js",
     "playground/index.html", "playground/main.js", "playground/sw.js",

@@ -110,7 +110,7 @@ test("a rejected signal registration leaves no listener and no disposition chang
   expect(process.listenerCount("SIGTERM")).toBe(1);
   expect(process.eventNames()).toEqual(["SIGTERM"]);
   // The rejected registrations changed no disposition: SIGTERM's was the only one published.
-  expect(calls.filter(([, mode]) => mode === 2).map(([signal]) => signal).sort()).toEqual([1, 1, 1, 1, 1, 15, 2]);
+  expect(calls.filter(([, mode]) => mode === 2).map(([signal]) => signal).toSorted()).toEqual([1, 1, 1, 1, 1, 15, 2]);
 });
 
 test("a failing publication restores single and multiple listener states exactly", () => {

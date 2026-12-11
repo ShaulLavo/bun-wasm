@@ -17,5 +17,5 @@ export function rustTestPackages(metadata: Metadata): string[] {
   const members = new Set(metadata.workspace_members);
   const names = metadata.packages.filter(item => members.has(item.id)).map(item => item.name);
   if (names.length !== members.size) throw new Error("cargo metadata is missing workspace members");
-  return names.filter(name => !dormantRustPackages.includes(name)).sort().concat(patchedTestPackages).flatMap(name => ["-p", name]);
+  return names.filter(name => !dormantRustPackages.includes(name)).toSorted().concat(patchedTestPackages).flatMap(name => ["-p", name]);
 }

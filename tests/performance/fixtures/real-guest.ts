@@ -72,7 +72,7 @@ async function trace() {
   const warnings = Array.from(result.warnings, warning => ({ name: warning.name, code: warning.code ?? null, message: warning.message }));
   warnings.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
   console.log(marker + JSON.stringify({ mode, entries, ignores, packages,
-    fileList: Array.from(result.fileList).sort(), esmFileList: Array.from(result.esmFileList).sort(), warnings, counts, stubUse: {} }));
+    fileList: Array.from(result.fileList).toSorted(), esmFileList: Array.from(result.esmFileList).toSorted(), warnings, counts, stubUse: {} }));
 }
 
 async function main() {

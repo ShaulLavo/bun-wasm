@@ -292,7 +292,7 @@ test("a partial final write preserves the complete record and removes its siblin
     expect(await readFile(join(f.root, "final-copy"), "utf8")).toBe("copied");
     expect(await readFile(join(f.repository, "scripts/waffle-release-inputs.json"), "utf8")).toBe(f.before);
     const files = await readdir(join(f.repository, "scripts"));
-    expect(files.sort()).toEqual(["ci-release-download.ts", "waffle-release-inputs.json"]);
+    expect(files.toSorted()).toEqual(["ci-release-download.ts", "waffle-release-inputs.json"]);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 

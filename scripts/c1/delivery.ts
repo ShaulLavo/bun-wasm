@@ -19,7 +19,7 @@ function sealedMode(path: string): SealedMode {
 function octal(mode: number): string { return `0${(mode & 0o7777).toString(8)}`; }
 
 function walk(root: string, path = ""): string[] {
-  return readdirSync(join(root, path)).sort().flatMap(name => {
+  return readdirSync(join(root, path)).toSorted().flatMap(name => {
     const member = path ? `${path}/${name}` : name;
     const stat = lstatSync(join(root, member));
     if (stat.isDirectory()) return walk(root, member);
@@ -117,8 +117,8 @@ export function readSealedDelivery(root: string): SealedDelivery {
   const manifest = parseDelivery(JSON.parse(readFileSync(identity.path, "utf8")));
   if (octal(lstatSync(identity.path).mode) !== SEALED_FILE_MODE) throw new DeliveryError("DELIVERY.json is not sealed 0444");
   requireCompletePublicationFiles(manifest.files, archivedWaffleMembers(manifest));
-  const actual = walk(root).filter(path => path !== MANIFEST).sort();
-  const listed = manifest.files.map(file => file.path).sort();
+  const actual = walk(root).filter(path => path !== MANIFEST).toSorted();
+  const listed = manifest.files.map(file => file.path).toSorted();
   if (actual.join("\0") !== listed.join("\0")) throw new DeliveryError("delivery has missing or extra files");
   for (const member of manifest.files) requireMember(root, member);
   requireSealedDirectories(root);

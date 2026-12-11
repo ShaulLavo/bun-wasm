@@ -171,7 +171,7 @@ export function verifyPublicationReport(snapshot: PublicationSnapshot, report: u
   assert.equal(output.cleanup?.safe, true, "publication runner cleanup passed");
   assert.ok(!output.unsafeCleanup, "publication has no unsafe cleanup");
   assert.ok(Array.isArray(output.reports), "publication includes browser receipts");
-  assert.deepEqual(output.reports.map(browser => browser.browser).sort(), Array.from(browsers).sort(), "all publication browsers supplied receipts");
+  assert.deepEqual(output.reports.map(browser => browser.browser).toSorted(), Array.from(browsers).toSorted(), "all publication browsers supplied receipts");
   for (const browser of output.reports) {
     assert.equal(browser.ok, true, `${browser.browser} acceptance passed`);
     assert.equal(browser.artifacts.length, snapshot.artifacts.length, `${browser.browser} artifact receipt count`);

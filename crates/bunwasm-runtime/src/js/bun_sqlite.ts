@@ -235,7 +235,7 @@
 
     all(...args: unknown[]) {
       const rows = sql.rows(this.#id, this.#values(args), 1, this.#safeIntegers);
-      if (this.#proto !== null) rows.forEach((row) => this.#shape(row));
+      if (this.#proto !== null) for (const row of rows) this.#shape(row);
       return rows;
     }
 
@@ -449,7 +449,7 @@
     }
 
     clearQueryCache() {
-      this.#queryCache.forEach((stmt) => stmt.finalize());
+      for (const stmt of this.#queryCache.values()) stmt.finalize();
       this.#queryCache.clear();
     }
 

@@ -1,12 +1,9 @@
 import { expect, test } from "bun:test";
 import { createRuntime } from "waffle";
 import { type ProgramDefinition } from "waffle/programs";
-import { type RuntimeProcessContext } from "waffle/adapter/host";
-import type { HostLauncher } from "waffle/adapter/host";
-import { DescriptorTable, type Stream } from "waffle/adapter/worker";
+import { type RuntimeProcessContext, type HostLauncher } from "waffle/adapter/host";
+import { type DescriptorTable, type Stream, createRuntimeTerminalCodec, createWorkerPipeCodec } from "waffle/adapter/worker";
 import { createProgramShell } from "./fixtures/program-shell.js";
-import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
-import { createWorkerPipeCodec } from "waffle/adapter/worker";
 import { installBunAdapters } from "../../src/bun-adapter.js";
 import { PACKAGE_ADAPTER, PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.js";
 import { guest } from "../../scripts/fixtures/shared-objects/executor-guest.js";
@@ -66,14 +63,14 @@ async function using(mode: string, run: (f: Fixture) => Promise<void>, held = fa
     await run(f);
   } finally {
     gate.resolve();
-    for (const installed of installations.reverse()) installed.dispose();
+    for (const installed of installations.toReversed()) installed.dispose();
     await cleanup(runtime, remove, tables);
   }
 }
 
 async function cleanup(runtime: ReturnType<typeof createRuntime>, remove: Array<() => void>, tables: DescriptorTable[]) {
   try { await runtime.dispose(); }
-  finally { for (const unregister of remove.reverse()) unregister(); for (const table of tables) table.dispose(); }
+  finally { for (const unregister of remove.toReversed()) unregister(); for (const table of tables) table.dispose(); }
 }
 
 const successful = ["live", "resizable", "file-stderr", "reserved-root", "failed-move"];

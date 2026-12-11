@@ -39,7 +39,7 @@ function record(options: { state?: bigint; rejection?: bigint; misses?: bigint; 
 function fixture(words: bigint[]) {
   const memory = new WebAssembly.Memory({ initial: 1 });
   const view = new DataView(memory.buffer);
-  words.forEach((value, index) => view.setBigUint64(RECORD + index * 8, value, true));
+  for (const [index, value] of words.entries()) view.setBigUint64(RECORD + index * 8, value, true);
   return { memory, view, exports: { jsc_allocation_boundary: () => RECORD } };
 }
 
@@ -107,7 +107,7 @@ test("a record is evidence only for the instance whose generation it acknowledge
 
 function telemetryFixture(words: bigint[]) {
   const f = fixture(words);
-  const put = (base: number, values: readonly bigint[]) => values.forEach((value, index) => f.view.setBigUint64(base + index * 8, value, true));
+  const put = (base: number, values: readonly bigint[]) => { for (const [index, value] of values.entries()) f.view.setBigUint64(base + index * 8, value, true); };
   put(128, [1n, 80n, 100n, 200n, 25297737n, 2n, 1n, 41n, 4n, 65536n]);
   put(2048, [1n, 192n, 3n].concat(Array.from({ length: 17 }, () => unknown), [25297737n, 1n, 9n, unknown]));
   let refreshes = 0;

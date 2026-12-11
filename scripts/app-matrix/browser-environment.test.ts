@@ -270,7 +270,7 @@ test("fixture admission removes all seeded and stale project files, not runtime 
     if (!app) throw new Error("Missing Next pages fixture");
     const files: Record<string, string> = projectFiles(app, "http://127.0.0.1:12345");
     for (const [path, contents] of Object.entries(files)) await fs.writeFile(`/home/user/${path}`, contents);
-    expect((await fs.listFiles("/home/user")).sort()).toEqual(Object.keys(files).map(path => `/home/user/${path}`).sort());
+    expect((await fs.listFiles("/home/user")).toSorted()).toEqual(Object.keys(files).map(path => `/home/user/${path}`).toSorted());
     for (const [path, contents] of Object.entries(files)) expect(new TextDecoder().decode(await fs.readFile(`/home/user/${path}`))).toBe(contents);
     expect(new TextDecoder().decode(await fs.readFile("/usr/local/lib/runtime.ts"))).toBe("preserved runtime");
     await runInNewContext(`(${resetBrowserProject.toString()})()`, { globalThis: { playground: { fs } } });

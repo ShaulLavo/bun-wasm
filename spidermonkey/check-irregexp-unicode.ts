@@ -16,7 +16,7 @@ const functions = new Set(["u_foldCase", "u_isalpha", "u_getPropertyEnum", "u_ge
 const headers = new Set(["uchar.h", "uniset.h", "unistr.h", "usetiter.h", "utf16.h", "utypes.h", "locid.h"]);
 
 function files(directory: string): string[] {
-  return readdirSync(directory, { recursive: true, encoding: "utf8" }).sort()
+  return readdirSync(directory, { recursive: true, encoding: "utf8" }).toSorted()
     .filter((path) => statSync(join(directory, path)).isFile());
 }
 function identity(path: string) {
@@ -59,7 +59,7 @@ function main() {
   for (const method of api) assert(new RegExp(`\\b${method}\\s*\\(`).test(declarations), `missing adapter signature: ${method}`);
   const enumHeader = read("spidermonkey/irregexp-icu/include/unicode/uchar.h") + read("spidermonkey/irregexp-icu/include/unicode/utypes.h");
   const parser = read(join(root, "js/src/irregexp/imported/regexp-parser.cc"));
-  const constants = Array.from(new Set(Array.from(parser.matchAll(/\bUCHAR_\w+/g), (match) => match[0]))).sort();
+  const constants = Array.from(new Set(Array.from(parser.matchAll(/\bUCHAR_\w+/g), (match) => match[0]))).toSorted();
   for (const name of constants) assert(enumHeader.includes(name), `missing property constant: ${name}`);
   const result = {
     gate: "C0", sourceRoot: root, revision: head,

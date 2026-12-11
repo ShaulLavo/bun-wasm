@@ -202,8 +202,8 @@ export function analyzeGecko(input: unknown, window: { before: number; after: nu
       gcNamedSamples: stacks.filter(stack => stack.some(frame => /js::gc::|GCRuntime::|GC::collect|collectGarbage/.test(frame))).length,
       unknownLeafSamples: stacks.filter(stack => !stack.length || /^(?:0x|\(unknown\))/.test(stack.at(-1)!)).length,
       strippedWasmSamples: stacks.filter(stack => stack.some(frame => /wasm-function\[\d+\]/.test(frame))).length,
-      self: Array.from(names, ([frame, count]) => ({ frame, samples: count })).sort((a, b) => b.samples - a.samples),
-      innermostNamed: Array.from(named, ([frame, count]) => ({ frame, samples: count })).sort((a, b) => b.samples - a.samples),
+      self: Array.from(names, ([frame, count]) => ({ frame, samples: count })).toSorted((a, b) => b.samples - a.samples),
+      innermostNamed: Array.from(named, ([frame, count]) => ({ frame, samples: count })).toSorted((a, b) => b.samples - a.samples),
       sampleKinds: { included: "All DOM Worker samples in the epoch-aligned command/known-lifetime intersection, including idle, empty and native addresses", excluded: "Other thread roles and samples outside window or known lifetime; unsymbolicated addresses and missing lifetime endpoints stay unknown" },
       boundaryAnalysis: null, boundaryReason: "Raw Gecko mixed native/JS/Wasm stacks have no validated equivalent to Chrome structural Wasm URL boundaries" };
   });

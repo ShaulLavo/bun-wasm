@@ -284,9 +284,9 @@ export function checkRecordedObjectClosure(objects: readonly string[], members: 
     return { path: entry.path, sha256: entry.sha256, bytes: entry.bytes };
   });
   assert.equal(new Set(objects).size, objects.length, "duplicate archive object path");
-  assert.deepEqual(records.map(entry => entry.path).sort(), objects.toSorted(), "archive object list differs from authenticated manifest");
-  const expected = records.map(entry => JSON.stringify([basename(entry.path), entry.bytes, entry.sha256])).sort();
-  const actual = members.map(member => JSON.stringify([member.name, member.bytes.length, hash(member.bytes)])).sort();
+  assert.deepEqual(records.map(entry => entry.path).toSorted(), objects.toSorted(), "archive object list differs from authenticated manifest");
+  const expected = records.map(entry => JSON.stringify([basename(entry.path), entry.bytes, entry.sha256])).toSorted();
+  const actual = members.map(member => JSON.stringify([member.name, member.bytes.length, hash(member.bytes)])).toSorted();
   assert.deepEqual(actual, expected, "archive members differ from authenticated objects");
 }
 
@@ -459,7 +459,7 @@ export function freshNativeSymbols(text: string) {
   const baseline: unknown = JSON.parse(readFileSync(path, "utf8"));
   assert(record(baseline) && baseline.schema === 1 && baseline.mozillaRevision === pin && baseline.archiveSha256 === baselineHash);
   assert(Array.isArray(baseline.unresolved) && baseline.unresolved.every((name: unknown) => typeof name === "string" && /^\S+$/.test(name)));
-  assert.deepEqual(baseline.unresolved, Array.from(new Set(baseline.unresolved)).sort(), "baseline names must be sorted and unique");
+  assert.deepEqual(baseline.unresolved, Array.from(new Set(baseline.unresolved)).toSorted(), "baseline names must be sorted and unique");
   const symbols = baseline.unresolved.map(name => `${name} U`).join("\n");
   return { baseline: { path: "spidermonkey/unresolved-symbols.json", sha256: fileHash(path), archiveSha256: baselineHash }, ...checkSymbolDelta(text, symbols) };
 }

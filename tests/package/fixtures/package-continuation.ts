@@ -1,12 +1,9 @@
 import { createRuntime, type Runtime } from "waffle";
 import { type GuestLauncher } from "waffle/programs";
 import { type RuntimeProcessContext } from "waffle/adapter/host";
-import { DescriptorTable, type Stream } from "waffle/adapter/worker";
+import { type DescriptorTable, type Stream, createRuntimeTerminalCodec, createWorkerPipeCodec } from "waffle/adapter/worker";
 import { createProgramShell } from "./program-shell.js";
-import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
-import { createWorkerPipeCodec } from "waffle/adapter/worker";
-import { BrowserProcessBroker } from "waffle/adapter/host";
-import { FilesystemClient } from "waffle/adapter/host";
+import { BrowserProcessBroker, FilesystemClient } from "waffle/adapter/host";
 import { packageContinuation, admittedIdentity } from "../../../src/package-continuation.js";
 import type { PackagePlan } from "../../../src/package-continuation-plan.js";
 
@@ -69,7 +66,7 @@ export async function fixture(launch?: GuestLauncher, setup?: (context: RuntimeP
 async function cleanup(runtime: Runtime, unregister: Array<() => void>, tables: DescriptorTable[], clients: FilesystemClient[]): Promise<void> {
   try { await runtime.dispose(); }
   finally {
-    for (const remove of unregister.reverse()) remove();
+    for (const remove of unregister.toReversed()) remove();
     for (const table of tables) table.dispose();
     for (const client of clients) client.dispose();
   }

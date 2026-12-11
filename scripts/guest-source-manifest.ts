@@ -75,7 +75,7 @@ async function inputFiles(root: string, path: string, allowedRoots: readonly str
     return [{ path, ...await fingerprint(physical) }];
   }
   if (!metadata.isDirectory()) throw new Error(`Unsupported source input: ${path}`);
-  const names = (await readdir(physical)).filter(name => name !== ".git").sort();
+  const names = (await readdir(physical)).filter(name => name !== ".git").toSorted();
   let files: InputFile[] = [];
   for (const name of names) files = files.concat(await inputFiles(root, join(path, name), allowedRoots, ancestors.concat([physical])));
   return files;
@@ -174,9 +174,9 @@ export async function captureSourceManifest(options: SourceOptions, scope: "gues
       paths.push(".bunwasm-artifacts", "build/jsc/CMakeCache.txt", "build/jsc/cmakeconfig.h", ...headers.prebuild);
       absentHeaderSearchPaths.push(...headers.absent);
     }
-    groups.push(await group("jsc-prebuild", options.jscBuild, Array.from(new Set(paths)).sort()));
-    if (headers?.sdk.length) groups.push(await group("jsc-helper-sdk-headers", sdk, Array.from(new Set(headers.sdk)).sort()));
-    if (headers?.sysroot.length) groups.push(await group("jsc-helper-sysroot-headers", sysroot, Array.from(new Set(headers.sysroot)).sort(), [sdk]));
+    groups.push(await group("jsc-prebuild", options.jscBuild, Array.from(new Set(paths)).toSorted()));
+    if (headers?.sdk.length) groups.push(await group("jsc-helper-sdk-headers", sdk, Array.from(new Set(headers.sdk)).toSorted()));
+    if (headers?.sysroot.length) groups.push(await group("jsc-helper-sysroot-headers", sysroot, Array.from(new Set(headers.sysroot)).toSorted(), [sdk]));
   }
   const tools = await Promise.all(Object.entries(options.tools).map(([name, path]) => tool(name, path, repository)));
   if (git(repository, "rev-parse", "HEAD") !== source.head || git(repository, "status", "--porcelain", "--untracked-files=normal")) throw new Error("Guest source changed while collecting manifest");
@@ -189,7 +189,7 @@ export async function captureSourceManifest(options: SourceOptions, scope: "gues
       "Waffle browser runtime is not compiled into this guest; only its checksum-verified released-source libc builder and patch are inventoried.",
       "JSC/tools prebuild archives, compiler flags and input stamp identify linked inputs; direct tools Yarr sources are inventoried, but remaining WebKit/ICU headers and full prebuild source closure are not. JSC embedding receipt remains separate.",
     ].concat(absentHeaderSearchPaths.length ? [
-      `JSC compiler search paths absent at capture (bound by this snapshot): ${JSON.stringify(absentHeaderSearchPaths.sort())}`,
+      `JSC compiler search paths absent at capture (bound by this snapshot): ${JSON.stringify(absentHeaderSearchPaths.toSorted())}`,
     ] : []),
   };
 }

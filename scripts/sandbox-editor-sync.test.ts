@@ -26,7 +26,7 @@ test("Sandbox Editor reconciles clean buffers, tracks resetGeneration conflicts,
       return { text: files.get(path) ?? null, resetGeneration: resetGen };
     },
     async listFiles() {
-      return Array.from(files.keys()).sort();
+      return Array.from(files.keys()).toSorted();
     },
     async save(path, text, _rev, editResetGen, options) {
       const gate = blockSave;
@@ -114,7 +114,7 @@ test("Sandbox Editor invalidates pending loads cleanly and falls back when activ
       return { text: files.get(path) ?? null, resetGeneration: 0 };
     },
     async listFiles() {
-      return Array.from(files.keys()).sort();
+      return Array.from(files.keys()).toSorted();
     },
     async save(path, text) { files.set(path, text); },
     async checkpoint() {},

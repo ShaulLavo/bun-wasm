@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, lutimesSync, mkdirSync, readFileSync, readdirSync, readlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, lutimesSync, mkdirSync, readFileSync, readdirSync, readlinkSync, type Stats, utimesSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 type InputTime = { hash: string; mtime: number };
@@ -18,11 +18,15 @@ function readReceipt(path: string): Receipt {
   return receipt;
 }
 
+function scanContents(path: string, stat: Stats, state: { root: string; previous: Receipt; next: Receipt; now: number }): string | Buffer {
+  if (stat.isDirectory()) return JSON.stringify(readdirSync(path).toSorted().map(name => [name, scan(join(path, name), state)]));
+  if (stat.isSymbolicLink()) return `symlink:${readlinkSync(path)}`;
+  return readFileSync(path);
+}
+
 function scan(path: string, state: { root: string; previous: Receipt; next: Receipt; now: number }): string {
   const stat = lstatSync(path);
-  const contents = stat.isDirectory()
-    ? JSON.stringify(readdirSync(path).sort().map(name => [name, scan(join(path, name), state)]))
-    : stat.isSymbolicLink() ? `symlink:${readlinkSync(path)}` : readFileSync(path);
+  const contents = scanContents(path, stat, state);
   const hash = createHash("sha256").update(`${stat.mode}:`).update(contents).digest("hex");
   const key = relative(state.root, path);
   const saved = state.previous.get(key);

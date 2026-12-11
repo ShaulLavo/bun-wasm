@@ -1171,7 +1171,9 @@
     }
     // Sorted names, then every Set-Cookie line last, as Bun iterates.
     *entries() {
-      for (const name of Array.from(this.#map.keys()).sort()) yield [name, this.#map.get(name)];
+      const names = Array.from(this.#map.keys());
+      names.sort();
+      for (const name of names) yield [name, this.#map.get(name)];
       for (const c of this.#cookies) yield ["set-cookie", c];
     }
     *keys() {
@@ -1525,6 +1527,7 @@
     }
     clone() {
       const body = bodyStreams.clone(this);
+      // oxlint-disable-next-line unicorn/no-invalid-fetch-options -- The copy keeps this request's method; a GET or HEAD request has a null body.
       const copy = new Request(this, { body });
       copy._bodyType = this._bodyType;
       return copy;

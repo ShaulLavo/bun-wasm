@@ -3,16 +3,9 @@ import { isPmCommand, isToolCommand } from "../src/tool-command.ts";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { Worker } from "node:worker_threads";
-import { ExecutableRegistry } from "waffle/adapter/host";
-import { ProcessSupervisor } from "waffle/adapter/node";
-import { WorkerProcessBroker } from "waffle/adapter/node";
-import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
-import { WorkerPipeBroker } from "waffle/adapter/node";
-import type { ProcessContext } from "waffle/adapter/host";
-import { startStatus } from "waffle/adapter/host";
-import { captureNativeReturn, captureProcessObserver } from "waffle/adapter/host";
-import { PipeController, PipePublicationRegistry } from "waffle/adapter/host";
+import type { Worker } from "node:worker_threads";
+import { ExecutableRegistry, createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage, type WorkerProcessTransport, startStatus, captureNativeReturn, captureProcessObserver, PipeController, PipePublicationRegistry, ProcessErrno, ProcessError, type ProcessContext } from "waffle/adapter/host";
+import { ProcessSupervisor, WorkerProcessBroker, WorkerPipeBroker } from "waffle/adapter/node";
 import {
   createNodeFileInheritedBuffer,
   createNodeFilePendingBuffer,
@@ -25,7 +18,6 @@ import {
   type NodeFileToken,
 } from "./node-process.ts";
 import { drainDiagnostic } from "waffle/adapter/worker";
-import { ProcessErrno, ProcessError } from "waffle/adapter/host";
 
 export const nodeExecutables = ["/bin/bun", "/bin/node", "/bin/nodejs"] as const;
 export type NodeEngineModules = Partial<Record<import("../../src/engine-kind.ts").PairedEngine, WebAssembly.Module>>;
@@ -45,7 +37,7 @@ function denyNonRegularExecutable(): never {
 /** Registry shebang admission reads only its bounded first line, after guest symlink resolution. */
 function nodeExecutableHeader(preopens: Record<string, string>, path: string) {
   const file = nodeExecutableLookup(preopens, path);
-  const native = file && nodeMountedPath(Object.entries(preopens).sort(([a], [b]) => b.length - a.length), file.path);
+  const native = file && nodeMountedPath(Object.entries(preopens).toSorted(([a], [b]) => b.length - a.length), file.path);
   if (!native) return undefined;
   const fd = openSync(native, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -58,7 +50,7 @@ function nodeExecutableHeader(preopens: Record<string, string>, path: string) {
 /** Resolve guest path components before normalization: file/.. must remain ENOTDIR.
  * Symlink targets live in the guest namespace, just as they do in preview1. */
 function nodeExecutableLookup(preopens: Record<string, string>, absolute: string) {
-  const mounts = Object.entries(preopens).sort(([a], [b]) => b.length - a.length);
+  const mounts = Object.entries(preopens).toSorted(([a], [b]) => b.length - a.length);
   const lookup = (path: string) => {
     const native = nodeMountedPath(mounts, path);
     try { return native ? { native, stat: lstatSync(native) } : undefined; }
@@ -192,7 +184,7 @@ function nodeExecutableFiles(preopens: Record<string, string>, engines: NodeEngi
 
 export function validateNodeCwd(preopens: Record<string, string>, cwd: string): void {
   const path = posix.resolve("/", cwd || "/");
-  const mounts = Object.entries(preopens).sort(([a], [b]) => b.length - a.length);
+  const mounts = Object.entries(preopens).toSorted(([a], [b]) => b.length - a.length);
   const mount = mounts.find(([guest]) => guest === "/" || path === guest || path.startsWith(`${guest}/`));
   if (!mount) throw new Error(`spawn: cwd does not exist: ${path}`);
   const [guest, host] = mount;

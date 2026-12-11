@@ -149,7 +149,7 @@ export const STAGES: readonly Stage[] = [
 class StageDefinitionError extends Error {}
 function validAction(action: unknown): boolean {
   if (!action || typeof action !== "object" || !("kind" in action)) return false;
-  const keys = Object.keys(action).sort().join(",");
+  const keys = Object.keys(action).toSorted().join(",");
   if (action.kind === "command") return keys === "command,kind" && "command" in action && typeof action.command === "function";
   if (action.kind !== "step" || keys !== "kind,module,name" || !("module" in action) || !("name" in action)) return false;
   return typeof action.module === "string" && isAbsolute(action.module) && typeof action.name === "string" && action.name !== "";

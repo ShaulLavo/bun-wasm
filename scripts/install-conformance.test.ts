@@ -1706,7 +1706,7 @@ async function verifyKilledLeaseAndReadOnlyNoInstall(
   const killedBuckets = readdirSync(join(killedDir, "killed-cache/bunx"));
   assert.equal(killedBuckets.length, 1);
   const bucketDir = join(killedDir, "killed-cache/bunx", killedBuckets[0]!);
-  const retainedReady = readdirSync(bucketDir).filter(n => n.startsWith("ready-")).sort();
+  const retainedReady = readdirSync(bucketDir).filter(n => n.startsWith("ready-")).toSorted();
   assert.equal(retainedReady.length, 2, "SIGKILLed caller lease must not pin older cache tree");
 
   // Warm `--no-install` must succeed when the ready directory or entire bucket is read-only

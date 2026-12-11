@@ -288,7 +288,7 @@ function describePath(root: string, file: string): string {
   const stat = host.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return "missing";
   if (stat.isSymbolicLink()) return `link ${host.readlinkSync(file).replace(root, "R")}`;
-  if (stat.isDirectory()) return `dir ${host.readdirSync(file).sort().join(",")}`;
+  if (stat.isDirectory()) return `dir ${host.readdirSync(file).toSorted().join(",")}`;
   return `file ${host.readFileSync(file, "utf8")}`;
 }
 function copyOutcome(api: typeof host, root: string, entry: CopyCase): string {

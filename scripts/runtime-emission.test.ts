@@ -505,7 +505,7 @@ test("converted Function adapter preserves construction and module origins", asy
   factory(internal);
   expect(runInContext('new Function("return 7")()', context)).toBe(7);
   expect(() => runInContext('new Function("return @")', context)).toThrow();
-  expect(await runInContext('new Function("return import(\\\"./leaf\\\")")()', context)).toEqual({ path: "/loaded.ts" });
+  expect(await runInContext('new Function("return import(\\"./leaf\\")")()', context)).toEqual({ path: "/loaded.ts" });
   expect(resolutions).toEqual([["./leaf", "/entry.ts", "inferred"]]);
 });
 

@@ -18,7 +18,7 @@ export class RunSecrets {
       if (rendering.length < 16) throw new Error("A run secret is too short to redact without hiding ordinary text");
       for (const form of [rendering, JSON.stringify(rendering).slice(1, -1), encodeURIComponent(rendering)]) this.forms.add(form);
     }
-    this.sorted = Array.from(this.forms).sort((a, b) => b.length - a.length);
+    this.sorted = Array.from(this.forms).toSorted((a, b) => b.length - a.length);
   }
   renderings(): readonly string[] { return this.sorted; }
   redact(text: string): string { return this.sorted.reduce((redacted, form) => redacted.split(form).join(REDACTED), text); }
@@ -38,7 +38,7 @@ function prefixOverlap(text: string, form: string): number {
 function occurrences(text: string, forms: readonly string[]): { index: number; length: number }[] {
   const found: { index: number; length: number }[] = [];
   for (const form of forms) for (let index = text.indexOf(form); index >= 0; index = text.indexOf(form, index + 1)) found.push({ index, length: form.length });
-  return found.sort((a, b) => a.index - b.index || b.length - a.length);
+  return found.toSorted((a, b) => a.index - b.index || b.length - a.length);
 }
 /**
  * A bounded, redacted tail of a stream, in time linear in its input. Each write redacts the carried

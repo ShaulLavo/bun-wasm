@@ -2,8 +2,7 @@
 // The app owns `/` there, with its own cookies and storage. This page mounts one hidden relay
 // frame per origin and hands it a MessagePort bound to that port's one Waffle grant; the origin's
 // service worker carries every request of the app over it (docs/preview-origins.md).
-import type { PreviewServer } from "waffle/preview";
-import type { PreviewHostRelay } from "waffle/preview";
+import type { PreviewServer, PreviewHostRelay } from "waffle/preview";
 import { Previews, type PreviewState } from "../preview.js";
 import { CookieJar } from "./cookie-jar.js";
 import { frameIndex, UnreadableNavigation, withoutFragment, type FrameWatch } from "./frame-watch.js";

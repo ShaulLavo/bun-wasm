@@ -111,7 +111,7 @@ test("exports use exactly the selected engine producers and never add a receipt 
   expect(producers[2]!.run).toBe('source env.sh\nbun scripts/producer-diagnostics.ts run "$RUNNER_TEMP/shared-spidermonkey-producer" "$SHARED_PRODUCER_DEADLINE_MS" \\\n  bash scripts/with-build-cache.sh bun scripts/build-native-profile.ts shared-group "$CARGO_TARGET_DIR/shared-native" spidermonkey\n');
   const engines: string[] = exports.map(output => output.engine);
   for (const engine of engines.concat(["spidermonkey"])) {
-    expect(Object.keys(uploadFor(engine)).sort()).toEqual(["if", "name", "timeout-minutes", "uses", "with"]);
+    expect(Object.keys(uploadFor(engine)).toSorted()).toEqual(["if", "name", "timeout-minutes", "uses", "with"]);
     expect(uploadFor(engine)["timeout-minutes"]).toBe(5);
   }
 });

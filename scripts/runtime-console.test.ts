@@ -41,7 +41,7 @@ for (const [name, hash] of Object.entries(originals)) {
     const file = ts.createSourceFile("runtime.js", output.text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
     function visit(node: ts.Node): void {
       const children = node.getChildren(file);
-      if (children.length) { children.forEach(visit); return; }
+      if (children.length) { for (const child of children) visit(child); return; }
       const { line, character } = file.getLineAndCharacterOfPosition(node.getStart(file));
       const token = node.getText(file);
       expect(lines.slice(line).join("\n").slice(character, character + token.length)).toBe(token);

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { claimOutcome, readOutcome } from "waffle/adapter/host";
-import { createWorkerProcessTransport } from "waffle/adapter/host";
+import { claimOutcome, readOutcome, createWorkerProcessTransport } from "waffle/adapter/host";
 import { createNodeProcess, type NodeWasiImports } from "../scripts/node-process.ts";
 import { guest } from "../../scripts/fixtures/shared-objects/executor-guest.ts";
 

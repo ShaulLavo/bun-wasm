@@ -24,13 +24,13 @@ function collect(repository: string, path: string): string[] {
   const metadata = lstatSync(absolute);
   if (metadata.isFile()) return path.endsWith(".md") ? [] : [path];
   if (!metadata.isDirectory()) throw new Error(`Unsupported SpiderMonkey source input: ${path}`);
-  return readdirSync(absolute).sort().flatMap(name => collect(repository, `${path}/${name}`));
+  return readdirSync(absolute).toSorted().flatMap(name => collect(repository, `${path}/${name}`));
 }
 
 /** Content identity of the ordinary side and its native recipes, independent of Git provenance. */
 export function sideSourceSha256(repository: string): string {
   const crates = join(repository, "crates");
   const manifests = existsSync(crates) ? readdirSync(crates).map(name => `crates/${name}/Cargo.toml`) : [];
-  const paths = Array.from(new Set(directories.concat(recipes, manifests).flatMap(path => collect(repository, path)))).sort();
+  const paths = Array.from(new Set(directories.concat(recipes, manifests).flatMap(path => collect(repository, path)))).toSorted();
   return hash(JSON.stringify(paths.map(path => [path, hash(readFileSync(join(repository, path)))])));
 }

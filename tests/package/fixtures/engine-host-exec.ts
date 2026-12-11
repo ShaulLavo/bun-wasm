@@ -1,6 +1,5 @@
-import { DescriptorTable } from "waffle/adapter/worker";
+import { DescriptorTable, WorkerProcessClient, type WorkerProcessTransport } from "waffle/adapter/worker";
 import { createWorkerProcessTransport } from "waffle/adapter/host";
-import { WorkerProcessClient, type WorkerProcessTransport } from "waffle/adapter/worker";
 
 // The package binding and its bootstrap must consume the same installed Waffle peer.
 export { bootstrap } from "waffle/adapter/worker";

@@ -202,15 +202,15 @@ const collections: [object, string][] = [[Set.prototype, "add"], [Set.prototype,
 function interrupted(stop: number, after: boolean, action: () => void): boolean {
   let seen = 0, hit = false;
   const originals = collections.map(([target, name]) => Reflect.get(target, name) as (...args: unknown[]) => unknown);
-  collections.forEach(([target, name], index) => Reflect.set(target, name, function (this: unknown, ...args: unknown[]) {
+  for (const [index, [target, name]] of collections.entries()) Reflect.set(target, name, function (this: unknown, ...args: unknown[]) {
     if (seen++ !== stop) return Reflect.apply(originals[index]!, this, args);
     hit = true;
     if (after) Reflect.apply(originals[index]!, this, args);
     throw new RangeError("Maximum call stack size exceeded");
-  }));
+  });
   try { action(); }
   catch (error) { if (!hit) throw error; }
-  finally { collections.forEach(([target, name], index) => Reflect.set(target, name, originals[index])); }
+  finally { for (const [index, [target, name]] of collections.entries()) Reflect.set(target, name, originals[index]); }
   return hit;
 }
 

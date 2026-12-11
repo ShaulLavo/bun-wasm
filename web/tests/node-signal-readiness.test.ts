@@ -1,8 +1,6 @@
-import { controlLoad, controlStore } from "waffle/adapter/host";
+import { controlLoad, controlStore, createSignalState, setSignalDisposition, takeSignal } from "waffle/adapter/host";
 import { expect, test } from "bun:test";
-import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
-import { createSignalState, setSignalDisposition, takeSignal } from "waffle/adapter/host";
+import { Wasi, MemFS } from "waffle/adapter/worker";
 import { createNodeSignalController } from "../scripts/node-signals";
 
 test("Node executor readiness ignores stale hints and expires a WASI clock normally", () => {

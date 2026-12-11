@@ -147,8 +147,8 @@ test("every playground helper reader has a maintained transcript or public-state
   const root = new URL("../../", import.meta.url).pathname;
   const found = Bun.spawnSync(["git", "grep", "-l", "-z", "playground.mjs", "--", "*.ts", "*.mjs", "*.js"], { cwd: root });
   expect(found.exitCode).toBe(0);
-  const actual = found.stdout.toString().split("\0").filter(Boolean).sort();
-  const classified = transcriptCallers.concat(nonTranscriptCallers, inheritedTranscriptCallers).sort();
+  const actual = found.stdout.toString().split("\0").filter(Boolean).toSorted();
+  const classified = transcriptCallers.concat(nonTranscriptCallers, inheritedTranscriptCallers).toSorted();
   expect(actual).toEqual(classified);
   for (const path of transcriptCallers) {
     const source = await Bun.file(new URL(path, `file://${root}`)).text();

@@ -93,11 +93,11 @@
   // private file path when the command runs.
   function interpolate(raw: readonly string[], values: readonly unknown[], redirects: Redirect[]): string {
     let script = raw[0];
-    values.forEach((value, index) => {
+    for (let index = 0; index < values.length; index++) {
       const state = quoteState(script);
       if (state === "`") throw new TypeError("Bun.$ cannot interpolate inside a `...` command substitution; use $(...)");
-      script += word(value, script, state, redirects) + raw[index + 1];
-    });
+      script += word(values[index], script, state, redirects) + raw[index + 1];
+    }
     return script;
   }
   function word(value: unknown, before: string, state: Quote, redirects: Redirect[]): string {

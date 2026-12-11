@@ -34,7 +34,7 @@ async function treeFiles(root: string, path: string, allowed: readonly string[],
   assert.ok(!ancestors.includes(physical), "Cyclic TLS source input");
   assert.ok(lstatSync(physical).isDirectory(), `TLS input is not a directory: ${path}`);
   let files: { path: string; sha256: string; bytes: number }[] = [];
-  for (const name of readdirSync(physical).filter(name => name !== ".git").sort()) files = files.concat(await treeFiles(root, join(path, name), allowed, ancestors.concat([physical])));
+  for (const name of readdirSync(physical).filter(name => name !== ".git").toSorted()) files = files.concat(await treeFiles(root, join(path, name), allowed, ancestors.concat([physical])));
   return files;
 }
 export async function treeIdentity(root: string, paths: readonly string[], allowed: readonly string[] = [realpathSync(root)]) {
@@ -45,7 +45,7 @@ export async function treeIdentity(root: string, paths: readonly string[], allow
 // Bun's readdirSync returns raw filesystem order, which differs between runner images:
 // sort the probe scripts so producer and consumer bind the same bytes in the same order.
 export function tlsRepositoryIdentity(workspace: string) {
-  const probes = readdirSync(join(workspace, "scripts")).filter(name => /^tls-probe.*\.ts$/.test(name) && !/\.test\.ts$|tls-probe-fixture\.ts$/.test(name)).sort();
+  const probes = readdirSync(join(workspace, "scripts")).filter(name => /^tls-probe.*\.ts$/.test(name) && !/\.test\.ts$|tls-probe-fixture\.ts$/.test(name)).toSorted();
   return treeIdentity(workspace, tlsRepositoryPaths.concat(probes.map(name => `scripts/${name}`), ["checks/native-probe-tls.json"]));
 }
 function required(env: NodeJS.ProcessEnv, name: string): string {

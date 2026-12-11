@@ -29,7 +29,7 @@ test("unchanged raw bytes, optimizer and flags reuse the validated tools output"
     await optimizeTools(options);
     expect(calls()).toBe(1);
     expect(readFileSync(options.output)).toEqual(readFileSync(options.raw));
-    expect(readdirSync(options.cache).sort()).toEqual(["bun-tools.wasm", "receipt.json"]);
+    expect(readdirSync(options.cache).toSorted()).toEqual(["bun-tools.wasm", "receipt.json"]);
   });
 });
 

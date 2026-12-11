@@ -1,11 +1,7 @@
 import { installBunAdapters, loadBunWasm, ENGINE_BIN } from "bun-wasm";
 import { createRuntime, type Runtime, type ProcessService } from "waffle";
-import { DescriptorTable } from "waffle/adapter/worker";
-import { createProcessFilesystemIdentity } from "waffle/adapter/host";
-import { PipePublicationRegistry } from "waffle/adapter/host";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
-import { WorkerProcessClient } from "waffle/adapter/worker";
-import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
+import { DescriptorTable, WorkerProcessClient, createRuntimeTerminalCodec } from "waffle/adapter/worker";
+import { createProcessFilesystemIdentity, PipePublicationRegistry, createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 
 const NativeWorker = globalThis.Worker;
 const workers = new Set<Worker>();

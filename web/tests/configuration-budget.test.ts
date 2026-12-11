@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
-import { DescriptorTable, type Stream } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
-import { ProcessABI } from "waffle/adapter/worker";
+import { DescriptorTable, type Stream, MemFS, ProcessABI } from "waffle/adapter/worker";
 import { ExecutableRegistry } from "waffle/adapter/host";
 import { ProcessSupervisor } from "waffle/adapter/node";
 import type { ProcessContext } from "waffle/adapter/host";

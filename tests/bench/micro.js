@@ -55,5 +55,5 @@ time("strings", () => {
   for (let i = 0; i < 20_000; i++) words.push("w" + ((i * 7919) % 1000));
   const counts = {};
   for (const w of words) counts[w] = (counts[w] || 0) + 1;
-  return Object.keys(counts).length + words.sort().join(",").length;
+  return Object.keys(counts).length + words.toSorted().join(",").length;
 });

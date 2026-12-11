@@ -1,13 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { readFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { spawnSync } from "node:child_process";
 import { brotliDecompressSync } from "node:zlib";
-import { markStarted } from "waffle/adapter/host";
-import { workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
+import { markStarted, workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
 import { prepareProgram, programMetadata } from "../src/assets.ts";
 import { pairedEngines, pairedEngineKinds, isSupportedPairedEngine, isPairedEngine, parseProgramFiles, programKind, programProfile, verifyProgramSide } from "../src/engine-kind.ts";
 import { quickjsPair } from "../tests/package/quickjs-plan-fixture.ts";
@@ -329,7 +327,7 @@ test("the actual optional web staging hashes and compresses both tiny SpiderMonk
     const builds = await stage(Bun, existsSync, join, dirname, resolve, statSync, out, root, {
       env: { SPIDERMONKEY_WASM: join(root, programProfile(kind).core) },
     }, join(root, "missing-quickjs.wasm"), (directory: string, builds: Record<string, string>) => stageSharedPrograms(directory, builds, { quickjs: undefined, jsc: undefined }), stageGuestWasm, async () => {}, settleAll);
-    expect(Object.keys(builds).sort()).toEqual(["bun-spidermonkey.wasm", "spidermonkey-engine.wasm"]);
+    expect(Object.keys(builds).toSorted()).toEqual(["bun-spidermonkey.wasm", "spidermonkey-engine.wasm"]);
     for (const name of [programProfile(kind).core, programProfile(kind).side]) {
       const raw = readFileSync(join(root, name));
       expect(builds[name]).toBe(new Bun.CryptoHasher("sha256").update(raw).digest("hex"));

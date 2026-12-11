@@ -75,7 +75,7 @@
     return () => {
       if (released) return;
       released = true;
-      buffers.forEach(release);
+      for (const buffer of buffers) release(buffer);
     };
   }
 

@@ -173,7 +173,7 @@ function retainedProduced(root: string): StageContext["produced"] {
 }
 /** Content and metadata witness of a retained root: every entry's mode and inode, every file's bytes and SHA-256. */
 export function treeWitness(root: string, path = ""): string[] {
-  return readdirSync(join(root, path)).sort().flatMap(name => {
+  return readdirSync(join(root, path)).toSorted().flatMap(name => {
     const member = path ? `${path}/${name}` : name;
     const stat = lstatSync(join(root, member), { bigint: true });
     const content = stat.isFile() ? fileIdentity(join(root, member)).sha256 : "";

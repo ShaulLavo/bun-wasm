@@ -26,7 +26,7 @@ async function fixture(check: (root: string, artifact: string) => Promise<void>)
 }
 
 async function preflight(root: string, env: NodeJS.ProcessEnv = {}) {
-  const before = (await readdir(root)).sort();
+  const before = (await readdir(root)).toSorted();
   const child = Bun.spawn([process.execPath, gate, "chromium"], {
     env: {
       ...process.env,
@@ -42,7 +42,7 @@ async function preflight(root: string, env: NodeJS.ProcessEnv = {}) {
   });
   try {
     const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    expect((await readdir(root)).sort()).toEqual(before);
+    expect((await readdir(root)).toSorted()).toEqual(before);
     return { code, stdout, stderr };
   } finally { child.kill(); await child.exited; }
 }

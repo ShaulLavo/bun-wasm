@@ -43,7 +43,7 @@ test("a group side imports the shared memory and never exports it", () => {
   const converted = new WebAssembly.Module(convertSideInitializers(side(true), "shared-group"));
   const exported = WebAssembly.Module.exports(converted);
   expect(exported.filter(entry => entry.kind === "memory")).toEqual([]);
-  expect(exported.map(entry => entry.name).sort()).toEqual(["__stack_pointer", "spidermonkey_apply_data_relocs", "spidermonkey_call_ctors", "spidermonkey_initialize_memory"]);
+  expect(exported.map(entry => entry.name).toSorted()).toEqual(["__stack_pointer", "spidermonkey_apply_data_relocs", "spidermonkey_call_ctors", "spidermonkey_initialize_memory"]);
 });
 
 test("the split conversion keeps its memory export and each profile refuses the other's side", () => {

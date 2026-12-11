@@ -1,5 +1,4 @@
-import { bootstrap } from "waffle/adapter/worker";
-import { Wasi } from "waffle/adapter/worker";
+import { bootstrap, Wasi } from "waffle/adapter/worker";
 import { guest } from "../../../scripts/fixtures/shared-objects/executor-guest.ts";
 import { createBunExecutor, type RunRequest } from "../../../web/src/bun-executor.ts";
 import * as nested from "../../../web/src/nested/host.ts";

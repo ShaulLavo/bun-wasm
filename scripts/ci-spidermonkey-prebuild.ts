@@ -19,7 +19,7 @@ function git(args: string[]): string {
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
-  if (record(value)) return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
+  if (record(value)) return '{' + Object.keys(value).toSorted().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
   const result = JSON.stringify(value);
   assert(result !== undefined, 'Invalid producer recipe value');
   return result;
@@ -81,7 +81,7 @@ function importedRecipes(root: string, paths: string[]): string[] {
       inputs.add(dependency);
     }
   }
-  return Array.from(inputs).sort();
+  return Array.from(inputs).toSorted();
 }
 
 export function sharedSpiderMonkeyRecipes(root = repository): string {
@@ -93,7 +93,7 @@ export function sharedSpiderMonkeyRecipes(root = repository): string {
   const tracked = execFileSync('git', ['ls-files', '-z', '--'].concat(inputs), { cwd: root, encoding: 'utf8' })
     .split('\0').filter(Boolean);
   const imports = importedRecipes(root, recipePaths.filter(path => path.endsWith('.ts')).concat(commands, ['spidermonkey/shared-group.ts']));
-  const paths = Array.from(new Set(tracked.concat(imports))).sort();
+  const paths = Array.from(new Set(tracked.concat(imports))).toSorted();
   return hash(canonical({ producer, files: paths.map(path => ({ path, sha256: fileHash(join(root, path)) })) }));
 }
 
@@ -101,7 +101,7 @@ export function sharedSpiderMonkeyRecipes(root = repository): string {
 function files(root: string, path: string): { path: string; sha256: string }[] {
   const absolute = join(root, path);
   const stat = lstatSync(absolute);
-  if (stat.isDirectory()) return readdirSync(absolute).sort().flatMap(name => files(root, `${path}/${name}`));
+  if (stat.isDirectory()) return readdirSync(absolute).toSorted().flatMap(name => files(root, `${path}/${name}`));
   assert(stat.isFile(), `SpiderMonkey prebuild cannot transfer a link or special file: ${path}`);
   return [{ path, sha256: fileHash(absolute) }];
 }

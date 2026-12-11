@@ -83,8 +83,8 @@ async function unpack(work: string, dependencies: string, scratch: string) {
     assert.equal(manifest.version, variantVersion);
     await checkClosure(directory);
     assert.equal(digest(await readFile(join(directory, `${addon.addon}.wasm32-wasi.wasm`))), addon.wasmSha256);
-    const expected = strings(manifest.files).concat(["package.json", "README.md"]).sort();
-    assert.deepEqual((await readdir(directory)).sort(), expected);
+    const expected = strings(manifest.files).concat(["package.json", "README.md"]).toSorted();
+    assert.deepEqual((await readdir(directory)).toSorted(), expected);
     results.push({ addon: addon.addon, files: expected, sha256: digest(await readFile(archive)), directory, originalDirectory });
   }
   return results;

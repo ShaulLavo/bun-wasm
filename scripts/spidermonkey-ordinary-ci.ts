@@ -20,7 +20,7 @@ function required(env: NodeJS.ProcessEnv, key: string): string {
 }
 
 export function directoryIdentity(root: string) {
-  const paths = directoryFiles(root).sort();
+  const paths = directoryFiles(root).toSorted();
   return paths.map(path => ({ path, sha256: hash(readFileSync(join(root, path))) }));
 }
 

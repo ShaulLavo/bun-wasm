@@ -1,13 +1,8 @@
 import { workerControlFixture } from "./worker-control-fixture.ts";
 import { afterAll, expect, mock, spyOn, test } from "bun:test";
-import { createFilesystemConnection, revokeFilesystem } from "waffle/adapter/worker";
-import { controlAdd, controlLoad } from "waffle/adapter/worker";
-import { WasiExit, type Wasi } from "waffle/adapter/worker";
-import { claimOutcome, readOutcome } from "waffle/adapter/worker";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
-import { bootstrap, type RuntimeWorkerHost, type WorkerSetupContext } from "waffle/adapter/worker";
+import { createFilesystemConnection, revokeFilesystem, controlAdd, controlLoad, WasiExit, type Wasi, claimOutcome, readOutcome, bootstrap, type RuntimeWorkerHost, type WorkerSetupContext } from "waffle/adapter/worker";
+import { createWorkerProcessTransport, workerProcessState, createNotificationBridge } from "waffle/adapter/host";
 import { createRing } from "waffle/adapter/net";
-import { createNotificationBridge } from "waffle/adapter/host";
 import { DefaultSignal } from "../src/default-signal";
 import type { BunExecutorHost, RunRequest, WorkerMessage } from "../src/bun-executor";
 import { earlyInstance, type EarlyInstance } from "../src/early-instance";
@@ -377,7 +372,7 @@ test("every network slot refuses to run once the process has a fatal outcome", c
     // A page's fetch cannot stream an HTTP/1.1 upload, so browsers leave fetch_stream unset.
     const supportedSlots = SLOT_NAMES.filter(name => name !== "fetch_stream");
     supportedSlots.sort();
-    expect(Object.keys(slots).sort()).toEqual(supportedSlots);
+    expect(Object.keys(slots).toSorted()).toEqual(supportedSlots);
     expect(slots.lookup_start).toBeFunction();
     expect(slots.lookup_head).toBeFunction();
     claimOutcome(signals.outcome, { kind: "signaled", code: 15 });
@@ -440,12 +435,12 @@ for (const kind of ["exited", "signaled"] as const) test(`every process import c
     }, host);
   } finally { connection.client.port.close(); connection.server.port.close(); }
   // Keep this list explicit, so silently dropping an import cannot reduce coverage.
-  expect(Object.keys(imports).sort()).toEqual([
+  expect(Object.keys(imports).toSorted()).toEqual([
     "access_cancel", "access_start", "access_take", "default_signal", "dup", "getpid",
     "interrupted", "job_of", "kill", "kill_job", "parent_process_id", "pipe", "poll", "probe_process", "process_id", "read", "signal", "spawn",
     "wait", "wait_job", "write",
   ]);
-  expect(Array.from(refused.keys()).sort()).toEqual(Object.keys(imports).sort());
+  expect(Array.from(refused.keys()).toSorted()).toEqual(Object.keys(imports).toSorted());
   for (const [name, error] of refused) {
     expect(error, name).toBeInstanceOf(kind === "signaled" ? DefaultSignal : WasiExit);
   }

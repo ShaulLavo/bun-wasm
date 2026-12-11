@@ -1,16 +1,13 @@
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { controlStore } from "waffle/adapter/host";
+import { controlStore, createWorkerProcessTransport, type WorkerProcessMessage, type SpawnRequest } from "waffle/adapter/host";
 // Exercise the actual Node WASI fd table, not a stub that happens to choose different numbers.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { WASI } from "node:wasi";
 import { Worker } from "node:worker_threads";
 import { OpenDescription } from "waffle/adapter/worker";
-import { nodeWasiDescriptor } from "waffle/adapter/node";
-import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/adapter/host";
-import type { SpawnRequest } from "waffle/adapter/host";
-import { WorkerPipeBroker } from "waffle/adapter/node";
+import { nodeWasiDescriptor, WorkerPipeBroker } from "waffle/adapter/node";
 import { createNodeProcess, type NodeWasiImports } from "../../scripts/node-process.ts";
 
 // Original minimal guest with exported memory and an empty _start. Starting Node WASI binds
@@ -68,12 +65,12 @@ function setup(preopenCount = 0, transport = createWorkerProcessTransport(), env
   };
   const poll = (subscriptions: { type: number; fd?: number; timeout?: bigint; userdata?: bigint }[]) => {
     bytes().fill(0, 1024, 3076);
-    subscriptions.forEach((item, index) => {
+    for (const [index, item] of subscriptions.entries()) {
       const ptr = 1024 + index * 48;
       view().setBigUint64(ptr, item.userdata ?? BigInt(index), true);
       view().setUint8(ptr + 8, item.type); view().setUint32(ptr + 16, item.fd ?? 1, true);
       if (item.type === 0) view().setBigUint64(ptr + 24, item.timeout ?? 0n, true);
-    });
+    }
     const status = call("poll_oneoff", 1024, 2048, subscriptions.length, 3072);
     const events = status ? [] : Array.from({ length: view().getUint32(3072, true) }, (_, index) => {
       const ptr = 2048 + index * 32;

@@ -678,15 +678,16 @@ export class NestedHost {
   private validateBindings(imports: readonly ImportInfo[], bindings: readonly Binding[]): void {
     if (imports.length !== bindings.length) throw new Error("nested import count");
     const types = new Map<string, FunctionType>();
-    imports.forEach((item, index) => {
+    for (let index = 0; index < imports.length; index++) {
+      const item = imports[index]!;
       this.validateBinding(item, bindings[index]!);
-      if (item.kind !== "function") return;
+      if (item.kind !== "function") continue;
       const key = JSON.stringify([item.module, item.name]);
       const previous = types.get(key);
       // Different signatures for one import name remain outside this admitted subset.
       if (previous && JSON.stringify(previous) !== JSON.stringify(item.type)) throw new Error("incompatible duplicate nested function import");
       types.set(key, item.type);
-    });
+    }
   }
 
   private validateBinding(item: ImportInfo, binding: Binding): void {
@@ -714,20 +715,21 @@ export class NestedHost {
     const regionNames = info.imports.filter(item => item.module === "bunwasm_region").map(item => item.name);
     imports.bunwasm_region = this.regionImports(region, regionNames);
     const pending = new Map<string, unknown[]>();
-    imported.forEach((item, index) => {
+    for (let index = 0; index < imported.length; index++) {
+      const item = imported[index]!;
       const namespace = imports[item.module] ??= Object.create(null);
       const key = JSON.stringify([item.module, item.name]);
       const value = this.importValue(item, bindings[index]!);
       const previous = pending.get(key);
       if (previous) {
         previous.push(value);
-        return;
+        continue;
       }
       const values = [value];
       pending.set(key, values);
       let next = 0;
       Object.defineProperty(namespace, item.name, { enumerable: true, get: () => values[next++] });
-    });
+    }
     return imports as WebAssembly.Imports;
   }
 

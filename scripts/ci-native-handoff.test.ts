@@ -1,6 +1,6 @@
 import { expandedCiWorkflow } from "./fixtures/ci-jsc-workflow";
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected workflow object");
@@ -22,7 +22,6 @@ test("native quality, ordinary-build, rust and rust-fixtures preserve bounded pa
 
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { needsJsc, needsRust } from "./ci-changes";
@@ -350,7 +349,7 @@ for (const mode of ["corrupt", "missing", "extra", "overlay", "sysroot", "manife
     expect(imported.status, imported.stdout).not.toBe(0);
     if (mode === "missing" || mode === "extra") {
       expect(imported.stderr).toContain("Unexpected native bundle files: expected");
-      expect(imported.stderr).toContain(`found ${JSON.stringify(readdirSync(bundle).sort())}`);
+      expect(imported.stderr).toContain(`found ${JSON.stringify(readdirSync(bundle).toSorted())}`);
     }
     expect(readFileSync(env.GITHUB_OUTPUT!, "utf8")).toBe("");
     if (mode !== "source-check") expect(existsSync(join(root, "temp/source-verified"))).toBe(false);

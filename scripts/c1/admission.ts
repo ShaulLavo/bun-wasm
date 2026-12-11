@@ -85,7 +85,7 @@ async function sourced(script: string, env: Readonly<Record<string, string>>, st
 function pathList(value: string | undefined): string[] { return Array.from(new Set((value ?? "").split(":").filter(Boolean))); }
 /** Differences that matter: every variable except declared shell bookkeeping, PATH compared without repeated prefixes. */
 export function environmentDifferences(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): string[] {
-  const keys = Array.from(new Set(Object.keys(a).concat(Object.keys(b)))).filter(key => !SHELL_BOOKKEEPING.includes(key)).sort();
+  const keys = Array.from(new Set(Object.keys(a).concat(Object.keys(b)))).filter(key => !SHELL_BOOKKEEPING.includes(key)).toSorted();
   return keys.flatMap(key => {
     if (key === "PATH") return pathList(a.PATH).join(":") === pathList(b.PATH).join(":") ? [] : ["PATH"];
     return a[key] === b[key] ? [] : [key];

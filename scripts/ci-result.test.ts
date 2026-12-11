@@ -135,7 +135,7 @@ test("existing required Code quality name is a final non-skippable gate over eve
   const workflow = object(Bun.YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")));
   const jobs = object(workflow.jobs);
   const gate = object(jobs["ci-result"]);
-  expect(Object.keys(jobs).filter(id => id !== "ci-result" && id !== "update-status").sort()).toEqual(jobIds.toSorted());
+  expect(Object.keys(jobs).filter(id => id !== "ci-result" && id !== "update-status").toSorted()).toEqual(jobIds.toSorted());
   if (!Array.isArray(gate.needs)) throw new Error("Missing aggregate dependencies");
   expect(gate.needs.toSorted()).toEqual(jobIds.toSorted());
   expect(gate.name).toBe("Code quality");

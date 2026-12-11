@@ -83,7 +83,7 @@ export function cleanupGroups(ownedGroup: "private" | "ordinary", options: { ove
     const steps: unknown = JSON.parse(args[2]!);
     if (!Array.isArray(steps)) throw new Error("Expected native steps");
     const rows = steps.map(object);
-    rows.forEach(input);
+    for (const row of rows) input(row);
     return tabBatch(snapshot(), rows.map(row => String(row.command)));
   };
   return { command, cards, closed, selected: () => selected, inOverview: () => overview };

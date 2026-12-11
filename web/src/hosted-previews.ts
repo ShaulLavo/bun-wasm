@@ -1,6 +1,5 @@
 import type { Runtime } from "waffle";
-import type { PreviewServer } from "waffle/preview";
-import type { PreviewHostDispatcher, PreviewHostRelay } from "waffle/preview";
+import type { PreviewServer, PreviewHostDispatcher, PreviewHostRelay } from "waffle/preview";
 import { Previews, type PreviewState } from "./preview";
 import { PreviewCleanupError, PreviewOwnerClient } from "./preview-owner-client";
 

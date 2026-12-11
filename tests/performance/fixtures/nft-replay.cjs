@@ -240,7 +240,7 @@ async function main() {
     stat(file) { counts.stat++; return inputs.stat(file); },
     ignore(file) { counts.ignore++; return path.isAbsolute(file) && !file.startsWith(root) ? true : isIgnored(file); },
   });
-  const files = Array.from(result.fileList).sort();
+  const files = Array.from(result.fileList).toSorted();
   const outcome = { files: files.length, fileListHash: hashList(files), warnings: result.warnings.size, counts };
   if (mode === "record") {
     fixture.expected = outcome;
@@ -249,7 +249,7 @@ async function main() {
   const matches = mode === "record" || JSON.stringify(outcome) === JSON.stringify(fixture.expected);
   const warnings = Array.from(result.warnings, warning => ({ name: warning.name, code: warning.code || null, message: warning.message }));
   warnings.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-  say("BUN_WASM_PERF_RESULT " + JSON.stringify({ mode, fileList: files, esmFileList: Array.from(result.esmFileList).sort(), warnings,
+  say("BUN_WASM_PERF_RESULT " + JSON.stringify({ mode, fileList: files, esmFileList: Array.from(result.esmFileList).toSorted(), warnings,
     counts: { readFile: counts.readFile, readStringLength: counts.readBytes, readlink: counts.readlink, stat: counts.stat, ignore: counts.ignore },
     entries: fixture.entries, ignores: fixture.ignores, modules: Object.keys(fixture.modules).length, stubUse: fixture.stubUse }));
   if (Object.keys(fixture.stubUse).length) throw new Error("unexpected stub use");

@@ -231,7 +231,7 @@ interface Execution {
 
 function stageFixture(work: string): FileIdentity[] {
   mkdirSync(work, { recursive: true });
-  const names = readdirSync(fixture).filter(name => name.endsWith(".ts")).sort();
+  const names = readdirSync(fixture).filter(name => name.endsWith(".ts")).toSorted();
   for (const name of names) copyFileSync(join(fixture, name), join(work, name));
   return names.map(name => identity("fixture", join(fixture, name)));
 }

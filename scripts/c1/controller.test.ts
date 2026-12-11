@@ -263,7 +263,7 @@ function gitWitness(path: string): string[] {
     const full = join(entry.parentPath, entry.name);
     const stat = lstatSync(full, { bigint: true });
     return `${full}\0${stat.mtimeNs}\0${stat.ctimeNs}\0${stat.ino}\0${stat.mode}\0${stat.size}\0${entry.isFile() ? sha256(readFileSync(full)) : ""}`;
-  }).sort();
+  }).toSorted();
 }
 
 function reportWebkitFailure(fixture: ReturnType<typeof webkitFixture>, privateRoot: string, error: unknown): void {

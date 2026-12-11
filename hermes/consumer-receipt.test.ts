@@ -181,7 +181,7 @@ test("generation binds repository, upstream, generated and external SDK headers 
     writeFileSync(join(build, "wasi/lib/libhermesvm_bunwasm.a"), "archive fixture");
     writeFileSync(join(build, "wasi/shim-dependencies.txt"), `shim.cpp.o: #deps 6, deps mtime 1 (VALID)\n${paths.map(path => `    ${path}`).join("\n")}\n\nunused.o: #deps 1, deps mtime 1 (STALE)\n    /unrelated/not/consumed.h\n\n`);
     const original = hermesConsumerReceipt(repository, build);
-    expect(original.consumerInputs.inputs.map(input => input.root).sort()).toEqual(["absolute", "build", "build", "build", "repository", "repository"]);
+    expect(original.consumerInputs.inputs.map(input => input.root).toSorted()).toEqual(["absolute", "build", "build", "build", "repository", "repository"]);
     const receipt = join(root, "original.json");
     writeFileSync(receipt, JSON.stringify({ sha256: hash("archive fixture"), bytes: 15, ...original }));
     const script = `import {hermesConsumerReceipt,verifyHermesLibrary} from ${JSON.stringify(join(import.meta.dir, "consumer-receipt.ts"))}; verifyHermesLibrary(process.argv[1],process.argv[2],process.argv[3]); process.stdout.write(JSON.stringify(hermesConsumerReceipt(process.argv[1],process.argv[2])));`;

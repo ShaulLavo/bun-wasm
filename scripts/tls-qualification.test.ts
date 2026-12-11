@@ -15,11 +15,10 @@ import { qualificationCases, assertCaseContext, assertPgResult } from "./tls-qua
 import { qualificationFixture, type FixtureOverrides, type TlsFixture } from "./tls-qualification-fixture.ts";
 import { handoffMemberPaths, tlsPagePaths } from "./producer-closure.ts";
 import { DELIVERY_RECORDS, type InputManifest } from "./c1/contract.ts";
-import { FIXTURE_TLS_OPTIONS, FIXTURE_TUPLE, fixtureArchives } from "./c1/contract-fixture.ts";
+import { FIXTURE_TLS_OPTIONS, FIXTURE_TUPLE, fixtureArchives, fixtureHostTools } from "./c1/contract-fixture.ts";
 import { fileIdentity } from "./c1/identity.ts";
 import { UNRESOLVED_RELAY } from "./c1/tls-page.ts";
 import { PgWireAudit, piLane, stderrTail } from "../web/tests/tls-relay-services.ts";
-import { fixtureHostTools } from "./c1/contract-fixture.ts";
 import type { HostTool, HostTools } from "./c1/replay.ts";
 import { PassThrough } from "node:stream";
 import { GUEST_OBSERVER_BINDING, GuestObserver, TlsGuestCaseFailure, guardedToken, guestCaseFailure, installGuestObserver, verifyTlsBrowserHost } from "../web/tests/tls-relay-browser.ts";
@@ -882,7 +881,7 @@ describe("TLS guest observer", () => {
     const stderr = `${"x".repeat(3000)}${guestSecret}${"y".repeat(2030)}`;
     const records = [{ type: "phase", name: "worker-start" }, { type: "stdout", bytes: 3, text: "ok\n" }, { type: "stderr", bytes: stderr.length, text: stderr },
       { type: "error", code: 1, errno: null, message: `password ${guestSecret} rejected`, cleanupErrors: [] }];
-    records.forEach((row, index) => observer.accept(observerRow(index + 1, row)));
+    for (const [index, row] of records.entries()) observer.accept(observerRow(index + 1, row));
     const page = new Error("evaluate: Error: Guest TLS pg case failed");
     const failure = await guestCaseFailure(observer, "verified", page, async () => ({ sent: 4, failed: 0, firstFailure: "" }), secrets);
     expect(failure).toBeInstanceOf(TlsGuestCaseFailure);

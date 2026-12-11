@@ -1,12 +1,8 @@
 import { expect, test } from "bun:test";
 import { createRuntime } from "waffle";
 import { type RuntimeProcessContext } from "waffle/adapter/host";
-import { BrowserProcessBroker } from "waffle/adapter/host";
-import { DescriptorTable } from "waffle/adapter/worker";
-import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
-import { createWorkerPipeCodec } from "waffle/adapter/worker";
-import { FilesystemSection } from "waffle/adapter/host";
-import { captureProcessObserver } from "waffle/adapter/host";
+import { BrowserProcessBroker, FilesystemSection, captureProcessObserver } from "waffle/adapter/host";
+import { type DescriptorTable, createRuntimeTerminalCodec, createWorkerPipeCodec } from "waffle/adapter/worker";
 import { installBunAdapters } from "../../src/bun-adapter.ts";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { admittedIdentity } from "../../src/package-continuation.ts";

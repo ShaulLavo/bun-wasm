@@ -13,7 +13,7 @@ function identity(path: string) {
   return { path, bytes: bytes.length, sha256: hash(bytes) };
 }
 function inventory(directory: string): ReturnType<typeof identity>[] {
-  return readdirSync(directory, { recursive: true, encoding: "utf8" }).sort()
+  return readdirSync(directory, { recursive: true, encoding: "utf8" }).toSorted()
     .filter((path) => statSync(join(directory, path)).isFile())
     .map((path) => identity(join(directory, path)));
 }
@@ -26,7 +26,7 @@ function lockEntries(path: string) {
   });
 }
 function imports(module: WebAssembly.Module): string[] {
-  return WebAssembly.Module.imports(module).map((item) => `${item.module}.${item.name}:${item.kind}`).sort();
+  return WebAssembly.Module.imports(module).map((item) => `${item.module}.${item.name}:${item.kind}`).toSorted();
 }
 function compilerInputs(output: string) {
   const cpp = readdirSync(output).filter((name) => name.endsWith(".d")).map((name) => join(output, name));
@@ -37,7 +37,7 @@ function compilerInputs(output: string) {
     const text = readFileSync(path, "utf8").replaceAll("\\\n", " ");
     return text.slice(text.indexOf(":") + 1).trim().split(/\s+/);
   });
-  return Array.from(new Set(dependencies)).sort().filter((path) =>
+  return Array.from(new Set(dependencies)).toSorted().filter((path) =>
     path.startsWith("/") && !path.endsWith(":") && existsSync(path) && statSync(path).isFile()).map(identity);
 }
 
@@ -74,7 +74,7 @@ function main() {
   const coreExports = new Set(WebAssembly.Module.exports(core).map((item) => item.name));
   const addedCoreImports = importDelta(probeModule, coreExports);
   const selfBoundImports = WebAssembly.Module.imports(probeModule).filter((item) =>
-    item.module === "env" && exported.has(item.name)).map((item) => item.name).sort();
+    item.module === "env" && exported.has(item.name)).map((item) => item.name).toSorted();
   const sourceLock = lockEntries("Cargo.lock");
   assert.deepEqual(lockEntries(join(output, "Cargo.lock")), sourceLock, "probe locks all ICU crates identically to the source");
   const receipt = {

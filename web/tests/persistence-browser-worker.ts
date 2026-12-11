@@ -178,7 +178,7 @@ function valid(bytes: Uint8Array, index: number, size: number): boolean {
   return true;
 }
 async function snapshotInterrupted() {
-  const files: string[] = (await execute("listFiles", ["/"])).sort();
+  const files: string[] = (await execute("listFiles", ["/"])).toSorted();
   const metadata = await Promise.all(files.map(async path => ({ path, ...await execute("lookup", [path]) })));
   const oldShape = JSON.stringify(files) === JSON.stringify(["/old-only", "/victim"]);
   const newShape = JSON.stringify(files) === JSON.stringify(["/new-only", "/renamed"]);

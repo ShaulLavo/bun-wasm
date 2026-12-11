@@ -13,7 +13,7 @@ export function importDelta(side: WebAssembly.Module, coreExports: ReadonlySet<s
     .filter(entry => !(entry.module === "env" && linkerProvided.has(entry.name)))
     .filter(entry => !coreExports.has(entry.name) && (entry.module === "GOT.mem" || !sideExports.has(entry.name)))
     .map(entry => `${entry.module}.${entry.name}`)
-    .sort();
+    .toSorted();
 }
 
 if (import.meta.main) {

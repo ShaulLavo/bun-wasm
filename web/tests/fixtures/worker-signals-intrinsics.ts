@@ -1,7 +1,5 @@
-import { controlLoad, controlNotify, controlWait } from "waffle/adapter/worker";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
-import { requestSignal } from "waffle/adapter/host";
-import { setSignalDisposition, takeSignal } from "waffle/adapter/worker";
+import { controlLoad, controlNotify, controlWait, setSignalDisposition, takeSignal } from "waffle/adapter/worker";
+import { createWorkerProcessTransport, workerProcessState, requestSignal } from "waffle/adapter/host";
 
 const context = self as unknown as DedicatedWorkerGlobalScope;
 const post = context.postMessage.bind(context);
@@ -30,6 +28,6 @@ context.onmessage = (event: MessageEvent<{ evidence: SharedArrayBuffer; gate: Sh
     post({ phase: "done", waited, action, delivered, requested, intercepted });
   } finally {
     Object.defineProperties(Atomics, methods);
-    properties.forEach((name, index) => Object.defineProperty(prototype, name, descriptors[index]!));
+    for (const [index, name] of properties.entries()) Object.defineProperty(prototype, name, descriptors[index]!);
   }
 };

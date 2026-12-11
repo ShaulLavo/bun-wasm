@@ -194,10 +194,11 @@ function poolGrant(value: unknown): SharedPoolGrant {
     || !Array.isArray(input.lanes) || input.lanes.length !== sharedPoolLanes) throw poolError();
   const stock: unknown[] = input.stock, lanes: unknown[] = input.lanes;
   const cursors = new Int32Array(input.control as SharedArrayBuffer);
-  sharedPoolClasses.forEach(({ bytes, count }, index) => {
+  for (let index = 0; index < sharedPoolClasses.length; index++) {
+    const { bytes, count } = sharedPoolClasses[index]!;
     const buffers = stock[index], cursor = Atomics.load(cursors, index);
     if (!Array.isArray(buffers) || buffers.length !== count || !buffers.every(buffer => nativeSharedFixed(buffer, bytes)) || cursor < 0 || cursor > count) throw poolError();
-  });
+  }
   const laneCursor = Atomics.load(cursors, sharedPoolLaneCursor);
   if (laneCursor < 0 || laneCursor > sharedPoolLanes || !lanes.every(lane => nativeSharedFixed(lane, sharedLaneBytes))) throw poolError();
   const charged = Atomics.load(cursors, poolChargedWord), disposed = Atomics.load(cursors, poolDisposedWord);

@@ -177,7 +177,7 @@ export function requireCompletePublicationFiles(files: readonly { readonly path:
 
 /** JSC and the shared sysroot retain their existing original-input admission checks. */
 export function verifyPublicationNativeBacking(value: unknown): void {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).sort().join(",") !== "jsc,sysroot") throw new Error("Publication native backing must contain only JSC and the sysroot");
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).toSorted().join(",") !== "jsc,sysroot") throw new Error("Publication native backing must contain only JSC and the sysroot");
   for (const name of ["jsc", "sysroot"]) {
     const path: unknown = Reflect.get(value, name);
     if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`Invalid publication native backing: ${name}`);

@@ -1,8 +1,5 @@
-import { MemoryBackend, type FilesystemBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import { createFilesystemConnection } from "waffle/adapter/host";
+import { MemoryBackend, type FilesystemBackend, FilesystemService, createFilesystemConnection, isRevoked } from "waffle/adapter/host";
 import { MemFS } from "waffle/adapter/worker";
-import { isRevoked } from "waffle/adapter/host";
 
 export const diagnosticPath = "/tmp/ng-9kxMAf/angular-errors.log";
 export type DiagnosticFixture = { contents?: string; missing?: boolean; symlink?: string; stalled?: boolean; replacement?: { path: string; after: "resolve" | "stat" } };

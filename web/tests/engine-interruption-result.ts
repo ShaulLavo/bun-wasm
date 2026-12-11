@@ -62,7 +62,7 @@ export function assertEngineInterruptionResult(
   assert.equal(result.checks.length, expected.length, "all selected paired and Browser/Preview1 proofs");
   const nativeStops = engines.reduce((sum, engine) => sum + nativeStopProofNames(engine).length, 0);
   assert.equal(result.checks.filter((check: { route: string }) => check.route === "runtimeProcess").length, 8 * engines.length + nativeStops + 1, "selected new-route proofs");
-  assert.deepEqual(result.checks.map(identity).sort(), expected.map(identity).sort(), "exact selected named proofs");
+  assert.deepEqual(result.checks.map(identity).toSorted(), expected.map(identity).toSorted(), "exact selected named proofs");
   assert.equal(new Set(result.checks.map(identity)).size, expected.length, "all named proofs are distinct");
   assert.equal(result.cleanup.activeWorkers, 0, "worker cleanup");
   if (benchmark) assert.equal(result.benchmarks.length, engines.length, "per-engine overhead measurements");

@@ -6,12 +6,8 @@ import { installBunAdapters } from "../../src/bun-adapter";
 import { ENGINE_BIN, engineEnvironment } from "../../src/executable-paths";
 import { socketRuntimeFixture as processRuntimeFixture } from "../../web/tests/socket-runtime-fixture";
 import { startRun } from "../../web/src/runner";
-import { MemoryBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import { connectFilesystemIdentity, createFilesystemIdentity, revokeFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
-import { WorkerProcessClient } from "waffle/adapter/worker";
-import { createWorkerProcessTransport } from "waffle/adapter/host";
-import { DescriptorTable } from "waffle/adapter/worker";
+import { MemoryBackend, FilesystemService, connectFilesystemIdentity, createFilesystemIdentity, revokeFilesystem, type FilesystemIdentity, createWorkerProcessTransport } from "waffle/adapter/host";
+import { WorkerProcessClient, DescriptorTable } from "waffle/adapter/worker";
 
 const module = fixtureModule(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
 const workerUrl = new URL("../../web/tests/fixtures/telemetry-environment-worker.ts", import.meta.url).href;

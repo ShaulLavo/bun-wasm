@@ -56,7 +56,7 @@ test("normal CI retires Hermes work instead of recording it as passed", () => {
   expect(workflow).not.toMatch(/hermes/i);
   expect(workflow).toContain("bun scripts/jsc-embedding.ts verify dist/bun-jsc.wasm");
   expect(workflow).toContain("name: browser-program");
-  expect(discoverChecks().filter(check => /^scripts\/hermes-/.test(check.path))).toEqual([]);
+  expect(discoverChecks().filter(check => check.path.startsWith("scripts/hermes-"))).toEqual([]);
   expect(discoverChecks().filter(check => check.path === "scripts/no-hermes-publication.test.ts").map(check => check.owner)).toEqual(["quality"]);
 });
 
@@ -79,7 +79,7 @@ test("web staging ignores dormant files and preserves both required paired-side 
       resolve, join, (path: string) => resolve(path, ".."), "/synthetic/web", { env: { HERMES_WASM: "/old/bun-hermes.wasm" } }, "/synthetic/bun.wasm");
     return names;
   };
-  expect((await copy()).sort()).toEqual(publicationAssets.toSorted());
+  expect((await copy()).toSorted()).toEqual(publicationAssets.toSorted());
   await expect(copy("quickjs.wasm")).rejects.toThrow("QuickJS core requires its matching side");
   await expect(copy("jsc-engine.wasm")).rejects.toThrow("JSC core requires its matching side");
 });

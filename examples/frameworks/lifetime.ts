@@ -12,7 +12,7 @@ export function lifetime() {
 
 async function drain(acquired: (() => Promise<unknown>)[]) {
   const failures: unknown[] = [];
-  for (const stop of acquired.reverse()) {
+  for (const stop of acquired.toReversed()) {
     try { await stop(); } catch (error) { failures.push(error); }
   }
   if (failures.length) throw new AggregateError(failures, "App shutdown failed");

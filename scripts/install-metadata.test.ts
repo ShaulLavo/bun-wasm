@@ -176,7 +176,7 @@ test("unpredicted alias demand stays within metadata concurrency limits without 
     assert.equal(registry.trace.peak, METADATA_HANDLES, "concurrent metadata fetches must stay within handle cap");
     assert.equal(registry.trace.requests.length, 3 + METADATA_HANDLES, "nested alias lookups must not duplicate requests");
     const rows = lockRows(directory);
-    assert.deepEqual(Array.from(rows.keys()).sort(), ["a-shared", "b-parent", "b-parent/a-shared", "c-parent"].concat(Array.from({ length: METADATA_HANDLES - 1 }, (_, index) => `item-${index}`)).sort());
+    assert.deepEqual(Array.from(rows.keys()).toSorted(), ["a-shared", "b-parent", "b-parent/a-shared", "c-parent"].concat(Array.from({ length: METADATA_HANDLES - 1 }, (_, index) => `item-${index}`)).toSorted());
     const rootAlias = rows.get("a-shared"), nestedAlias = rows.get("b-parent/a-shared");
     assert.ok(Array.isArray(rootAlias) && Array.isArray(nestedAlias));
     assert.equal(rootAlias[0], "real-old@1.0.0");

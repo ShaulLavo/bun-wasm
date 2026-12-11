@@ -1,15 +1,7 @@
-import { controlLoad } from "waffle/adapter/host";
+import { controlLoad, BrowserProcessBroker, FilesystemClient, createProcessFilesystemIdentity, revokeFilesystem, reapFilesystem, type FilesystemIdentity, ProcessError, ProcessErrno, type ProcessExit, type SpawnRequest, readOutcome, createWorkerProcessTransport, workerProcessSlots, workerProcessState, type WorkerProcessTransport, WorkerPipeHost } from "waffle/adapter/host";
 import { createRuntime, type Runtime, type RuntimeOptions, type ProcessService } from "waffle";
-import { BrowserProcessBroker } from "waffle/adapter/host";
 import { bunLauncher, preview1Launcher } from "../src/bun-launcher";
-import { DescriptorTable } from "waffle/adapter/worker";
-import { FilesystemClient, createProcessFilesystemIdentity, revokeFilesystem, reapFilesystem, type FilesystemIdentity } from "waffle/adapter/host";
-import { ProcessABI } from "waffle/adapter/worker";
-import { ProcessError, ProcessErrno, type ProcessExit, type SpawnRequest } from "waffle/adapter/host";
-import { readOutcome } from "waffle/adapter/host";
-import { createWorkerProcessTransport, workerProcessSlots, workerProcessState, type WorkerProcessTransport } from "waffle/adapter/host";
-import { WorkerProcessClient } from "waffle/adapter/worker";
-import { WorkerPipeHost } from "waffle/adapter/host";
+import { DescriptorTable, ProcessABI, WorkerProcessClient } from "waffle/adapter/worker";
 import { processFixture, type ProcessFixture } from "./process-fixtures";
 import { measureProcessStarts } from "./process-benchmark";
 import { connectProcessFilesystem, type ProcessConnectionCapture, type ProcessConnectionScope } from "./process-connection-capture";
@@ -143,7 +135,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
       async function dispose() {
         const errors: unknown[] = failures.slice();
         try { await service!.rootExit(workerProcessState(root!).pid, 0); } catch (error) { errors.push(error); }
-        for (const owned of controllers.reverse()) try { owned.dispose(); } catch (error) { errors.push(error); }
+        for (const owned of controllers.toReversed()) try { owned.dispose(); } catch (error) { errors.push(error); }
         if (!owner) {
           try { await runtime.dispose(); } catch (error) { errors.push(error); }
           finally { if (activeRuntime === runtime) activeRuntime = undefined; }
@@ -156,7 +148,7 @@ export async function runProcessCases(databaseName?: string, diagnostics: { capt
         check() { if (failures.length) throw new AggregateError(failures, "generic controller message failed"); },
       };
     } catch (error) {
-      for (const owned of controllers.reverse()) owned.dispose();
+      for (const owned of controllers.toReversed()) owned.dispose();
       if (!owner) { await runtime.dispose(); if (activeRuntime === runtime) activeRuntime = undefined; }
       throw error;
     }

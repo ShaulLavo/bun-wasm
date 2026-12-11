@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
-import { NetHost } from "waffle/adapter/net";
-import { NetNamespace } from "waffle/adapter/net";
-import { createRing } from "waffle/adapter/net";
+import { NetHost, NetNamespace, createRing } from "waffle/adapter/net";
 import { NetHelper } from "../src/net/helper";
 import { createCliPreview } from "../scripts/cli-preview";
 

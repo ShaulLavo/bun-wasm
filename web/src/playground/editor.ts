@@ -58,7 +58,7 @@ export class Editor {
 
   private extensions(path: string): Extension[] {
     const ts = /\.(m|c)?tsx?$/.test(path);
-    const jsx = /x$/.test(path);
+    const jsx = path.endsWith("x");
     return [
       basicSetup,
       javascript({ typescript: ts, jsx }),

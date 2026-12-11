@@ -45,7 +45,7 @@ function checkout(): { head: string; tree: string } {
 export function siteInventory(dir: string): Record<string, string> {
   const files: Record<string, string> = {};
   const walk = (at: string) => {
-    for (const entry of readdirSync(at).sort()) {
+    for (const entry of readdirSync(at).toSorted()) {
       const path = join(at, entry);
       if (statSync(path).isDirectory()) walk(path);
       else files[relative(dir, path).split("\\").join("/")] = sha256(readFileSync(path));

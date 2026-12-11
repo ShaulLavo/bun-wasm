@@ -29,7 +29,7 @@ test("stream consumers resolves through public require and import metadata with 
   const module = require("node:module");
   expect(module.isBuiltin("stream/consumers")).toBe(true);
   expect(module.builtinModules).toContain("stream/consumers");
-  expect(Object.keys(consumers).sort()).toEqual(["arrayBuffer", "blob", "buffer", "bytes", "json", "text"]);
+  expect(Object.keys(consumers).toSorted()).toEqual(["arrayBuffer", "blob", "buffer", "bytes", "json", "text"]);
   for (const value of Object.values(consumers)) expect(typeof value).toBe("function");
   expect(source.emitted.get("stream_consumers")).toContain("async function text(");
   expect(tools("builtin", ["stream/consumers", "node:stream/consumers"]).trim().split("\n"))

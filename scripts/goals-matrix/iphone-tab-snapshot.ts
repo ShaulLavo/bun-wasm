@@ -65,7 +65,7 @@ function complete(overview: Overview): boolean {
 }
 
 function sameLabels(before: Button[], after: Button[]): boolean {
-  return JSON.stringify(before.map(node => node.label).sort()) === JSON.stringify(after.map(node => node.label).sort());
+  return JSON.stringify(before.map(node => node.label).toSorted()) === JSON.stringify(after.map(node => node.label).toSorted());
 }
 
 function includesLabels(cards: Button[], expected: Button[]): boolean {

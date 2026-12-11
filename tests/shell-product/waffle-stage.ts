@@ -117,7 +117,7 @@ function installedWaffleEntries(lock: unknown, specifier: string): [string, stri
     else assert.ok(!/(?:^|\/)waffle$/.test(key), "Invalid runtime lock identity");
   }
   const runtimeEntries = selected.filter(([, name]) => name === "waffle" || name === waffleRuntimeName);
-  const runtimeKeys = runtimeEntries.map(([key]) => key).sort();
+  const runtimeKeys = runtimeEntries.map(([key]) => key).toSorted();
   const scopedRuntime = lock.packages[waffleRuntimeName];
   const sameLockArtifact = Array.isArray(scopedRuntime)
     && scopedRuntime[0] === runtime[0]

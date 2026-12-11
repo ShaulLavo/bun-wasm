@@ -115,7 +115,7 @@ export function parserReserveControls(host: ProbeHost): CapacityRecord[] {
     records.push(record);
     return record;
   };
-  const budgets = Array.from(new Set(Object.values(jscStackBudgets)), Number).sort((a, b) => a - b);
+  const budgets = Array.from(new Set(Object.values(jscStackBudgets)), Number).toSorted((a, b) => a - b);
   const defaults = new Map(budgets.map(budget => [budget, at(budget)]));
   const smallest = defaults.get(budgets[0]!)!;
   compare(smallest, smallest, chainModes, a => a > 0, "above zero, unlike");

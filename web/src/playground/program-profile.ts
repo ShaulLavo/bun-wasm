@@ -64,7 +64,7 @@ export async function registerPlaygroundBun(options: {
     const dispose = () => {
       if (disposed) return;
       disposed = true;
-      for (const remove of removals.splice(0).reverse()) remove();
+      for (const remove of removals.splice(0).toReversed()) remove();
       packages?.dispose();
     };
     options.onAbandon?.(dispose);

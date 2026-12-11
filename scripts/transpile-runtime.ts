@@ -250,19 +250,23 @@ function run(): void {
   const scratch = compact ? mkdtempSync(join(dirname(paths[1] ?? "."), ".runtime-strip-")) : undefined;
   try {
     const inputs = scratch ? eraseTypes(sources, scratch) : sources;
-    sources.forEach((source, index) => {
+    for (const [index, source] of sources.entries()) {
       const destination = paths[index * 2 + 1], input = inputs[index];
       if (!source || !destination || !input) throw new Error("Missing runtime source or destination");
       if (batch) console.error(`runtime-js phase=${compact ? "compact" : "strip"} source=${source}`);
-      try {
-        if (compact) writeFileSync(destination, minify(readFileSync(input, "utf8")));
-        else strip(source, destination);
-      } catch (error) {
-        throw new Error(`runtime-js phase=${compact ? "compact" : "strip"} source=${source}`, { cause: error });
-      }
-    });
+      transpileOne(source, input, destination, compact);
+    }
   } finally {
     if (scratch) rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function transpileOne(source: string, input: string, destination: string, compact: boolean): void {
+  try {
+    if (compact) writeFileSync(destination, minify(readFileSync(input, "utf8")));
+    else strip(source, destination);
+  } catch (error) {
+    throw new Error(`runtime-js phase=${compact ? "compact" : "strip"} source=${source}`, { cause: error });
   }
 }
 

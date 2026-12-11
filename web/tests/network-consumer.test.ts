@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { outcomeWord } from "waffle/adapter/host";
+import { outcomeWord, claimOutcome } from "waffle/adapter/host";
 import { processRuntimeFixture } from "./process-runtime-fixture";
 import { networkPathScopeFixture, socketDirectoryFixture } from "./socket-runtime-fixture";
 import type { ProcessService } from "waffle";
@@ -42,11 +42,8 @@ test("Bun child launches receive a per-process networking ring", async () => {
   } finally { await options.runtime.dispose(); }
 });
 
-import { NetHost } from "waffle/adapter/net";
-import { createRing } from "waffle/adapter/net";
-import { AGAIN } from "waffle/adapter/net";
+import { NetHost, createRing, AGAIN } from "waffle/adapter/net";
 import { createBunNetworkHelper, dispatchBunNetwork, type BunNetworkOptions, type RuntimeNetworkHelper } from "../src/net/helper";
-import { claimOutcome } from "waffle/adapter/host";
 
 test("borrowed sessions share ports, duplex bytes, half-close and release only their owner", async () => {
   const runtime = processRuntimeFixture({ directoryHandle: socketDirectoryFixture });

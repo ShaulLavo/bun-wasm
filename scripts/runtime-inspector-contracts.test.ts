@@ -144,9 +144,9 @@ for (const declarations of [all, all.toReversed()]) {
     const lines = invalid.map(([source]) => source);
     const result = check(declarations, 'declare const internal: BunWasm.Internal;\n' + lines.join("\n"));
     expect(result.exitCode).not.toBe(0);
-    invalid.forEach(([, code], index) => {
+    for (const [index, [, code]] of invalid.entries()) {
       expect(result.diagnostics).toMatch(new RegExp(`probe\\.ts\\(${index + 2},\\d+\\): error TS${code}:`));
-    });
+    }
     expect(result.diagnostics.match(/error TS/g)).toHaveLength(invalid.length);
   });
 }

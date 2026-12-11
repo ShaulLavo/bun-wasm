@@ -156,7 +156,7 @@ test("simultaneous consumers cannot both own the saved response body", async () 
     router.fetch(navigation(url, loading), "", "first-result"),
     router.fetch(navigation(url, loading), "", "second-result"),
   ]);
-  expect(results.map(result => result?.status).sort()).toEqual([200, 403]);
+  expect(results.map(result => result?.status).toSorted()).toEqual([200, 403]);
   expect(await results.find(result => result?.status === 200)?.text()).toBe("one owner");
 });
 

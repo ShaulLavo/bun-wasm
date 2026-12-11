@@ -32,7 +32,7 @@ export function FileTree(handle: Handle<{ sandbox: Sandbox }>) {
 
   function items(folder: Folder, prefix: string, depth: number) {
     const { sandbox } = handle.props;
-    const folders = Array.from(folder.folders).sort(([a], [b]) => a.localeCompare(b)).map(([name, child]) => {
+    const folders = Array.from(folder.folders).toSorted(([a], [b]) => a.localeCompare(b)).map(([name, child]) => {
       const path = prefix + name;
       const open = !closed.has(path);
       return (
@@ -44,7 +44,7 @@ export function FileTree(handle: Handle<{ sandbox: Sandbox }>) {
         </li>
       );
     });
-    const files = folder.files.sort().map((path) => (
+    const files = folder.files.toSorted().map((path) => (
       <li key={path} role="treeitem">
         <button
           type="button" class="file" style={`--depth: ${depth}`} data-path={path}

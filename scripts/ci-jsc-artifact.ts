@@ -41,7 +41,7 @@ function walk(root: string, path: string, profile: Profile, inventory: Inventory
   if (!stat.isFile() && kind === "file") throw new Error(`Unsupported JSC artifact member: ${path}`);
   if (selected.retain) inventory.entries.set(path, { path, kind });
   if (kind !== "directory") return;
-  for (const name of readdirSync(absolute).sort()) walk(root, join(path, name), profile, inventory, excludedAncestor || !selected.retain);
+  for (const name of readdirSync(absolute).toSorted()) walk(root, join(path, name), profile, inventory, excludedAncestor || !selected.retain);
 }
 
 function excludedPath(path: string, options: Options, inventory: Inventory): boolean {

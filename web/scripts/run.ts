@@ -9,11 +9,9 @@ import { MemFS } from "../src/fs";
 import { NetHost } from "../src/net/host";
 import { createRing } from "../src/net/ring";
 import { HOST_CALL_FD, installHostSlots, installHostSlotsViaImport } from "../src/net/trampoline";
-import { Wasi, type Stream } from "waffle/adapter/worker";
-import { ProcessABI, ProcessSignalExit } from "waffle/adapter/worker";
-import { ExecutableRegistry } from "waffle/adapter/host";
+import { Wasi, type Stream, ProcessABI, ProcessSignalExit } from "waffle/adapter/worker";
+import { ExecutableRegistry, adoptLinkPlan, instantiateLinkPlan, type LinkedGroup } from "waffle/adapter/host";
 import { ProcessSupervisor } from "waffle/adapter/node";
-import { adoptLinkPlan, instantiateLinkPlan, type LinkedGroup } from "waffle/adapter/host";
 import { loadNodeProgram } from "./node-linked";
 
 const [wasmPath, ...args] = process.argv.slice(2);

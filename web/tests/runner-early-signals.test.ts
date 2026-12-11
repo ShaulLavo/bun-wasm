@@ -1,10 +1,7 @@
 import { fixtureModule } from "./process-module-fixture.ts";
 import { expect, test } from "bun:test";
 import type { RuntimeNetworkHelper } from "waffle";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
-import { claimOutcome, readOutcome } from "waffle/adapter/host";
-import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
+import { createFilesystemIdentity, revokeFilesystem, claimOutcome, readOutcome, setSignalDisposition, takeSignal, createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { startRun, type Run } from "../src/runner";
 import type { RunRequest } from "../src/bun-executor";
 import { fixtureFilesystemConnection } from "./process-runtime-fixture";

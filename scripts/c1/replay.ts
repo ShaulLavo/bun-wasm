@@ -91,7 +91,7 @@ type Row = Record<string, unknown>;
 function row(value: unknown, label: string, keys: readonly string[]): Row {
   if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`${label}: expected an object`);
   const fields = value as Row;
-  const actual = Object.keys(fields).sort().join(",");
+  const actual = Object.keys(fields).toSorted().join(",");
   if (actual !== keys.toSorted().join(",")) fail(`${label}: expected exactly ${keys.join(", ")}`);
   return fields;
 }

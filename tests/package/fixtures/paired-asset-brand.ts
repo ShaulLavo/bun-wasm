@@ -4,8 +4,7 @@ import { createHash } from "node:crypto";
 import * as root from "bun-wasm";
 import * as assets from "bun-wasm/asset";
 
-import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { Wasi, MemFS } from "waffle/adapter/worker";
 import { instantiateLinkPlan, adoptLinkPlan } from "waffle/adapter/host";
 
 const [corePath, sidePath, smCorePath, smSidePath] = process.argv.slice(2);

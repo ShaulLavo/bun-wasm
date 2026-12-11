@@ -49,7 +49,9 @@
       if (!name.startsWith("@")) { packages.push(base); continue; }
       for (const [child] of native.readdir(base)) packages.push(path.resolve(base, child));
     }
-    return packages.sort().reverse();
+    packages.sort();
+    packages.reverse();
+    return packages;
   }
 
   function moduleBinary(modules: string, name: string, manifests: boolean): string | undefined {

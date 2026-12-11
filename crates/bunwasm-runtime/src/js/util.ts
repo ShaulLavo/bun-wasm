@@ -1421,7 +1421,7 @@
     if (!multiple) return argsCheck(typeof value === type, name, `of type ${type}`, value);
     argsCheck(Array.isArray(value), name, "an instance of Array", value);
     // Bun reports the array itself as the received value for a bad element.
-    value.forEach((item, i) => argsCheck(typeof item === type, `${name}[${i}]`, `of type ${type}`, value));
+    for (let i = 0; i < value.length; i++) if (i in value) argsCheck(typeof value[i] === type, `${name}[${i}]`, `of type ${type}`, value);
   }
 
   function isPlainObjectArg(value: unknown): value is Record<string, unknown> {

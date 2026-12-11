@@ -81,7 +81,7 @@ for (const mode of ["success", "failure", "deadline", "cancel"] as const) {
     if (mode === "deadline" || mode === "cancel") expect(result.signal).toBe("SIGKILL");
     expect(result.diagnostic).toContain("phase=lifecycle-control");
     expect(result.stderr).toContain("runtime-js phase=fixture source=");
-    expect(readdirSync(directory).sort()).toEqual([`${mode}.pid`, "descendant.pid"].sort());
+    expect(readdirSync(directory).toSorted()).toEqual([`${mode}.pid`, "descendant.pid"].toSorted());
     assertGone(directory);
   });
 }

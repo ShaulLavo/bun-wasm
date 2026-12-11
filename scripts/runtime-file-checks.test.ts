@@ -78,7 +78,7 @@ test("only audited runtime files opt into process isolation", () => {
   ]);
   expect(plan.serial).toContain("scripts/spidermonkey-ordinary-fixtures.test.ts");
   expect(plan.serial).toContain("scripts/spidermonkey-loop-controls.test.ts");
-  expect(plan.serial.concat(plan.isolated).sort()).toEqual(paths);
+  expect(plan.serial.concat(plan.isolated).toSorted()).toEqual(paths);
   expect(() => runtimePlan(paths.concat([paths[0]!]), checks)).toThrow("selection");
   expect(() => runtimePlan(["scripts/ci-quality.test.ts"], checks)).toThrow("selection");
   const path = "scripts/example.test.ts";
@@ -204,7 +204,7 @@ test.skipIf(process.platform !== "linux")("real serial and bounded runs have equ
     const root = fixture();
     const run = start(root, { BUN_WASM_RUNTIME_JOBS: jobs, PAIRS: jobs === "2" || jobs === "4" ? "1" : "0" });
     expect(await run.exited, run.output()).toBe(0);
-    expect(readdirSync(join(root, "events")).filter(file => file.endsWith(".done")).sort()).toEqual(["a.done", "b.done", "c.done", "d.done", "serial.done"]);
+    expect(readdirSync(join(root, "events")).filter(file => file.endsWith(".done")).toSorted()).toEqual(["a.done", "b.done", "c.done", "d.done", "serial.done"]);
     const pids = ["a", "b", "c", "d", "serial"].map(name => readFileSync(join(root, "events", `${name}.started`), "utf8"));
     expect(new Set(pids).size).toBe(jobs === "2" || jobs === "4" ? 5 : 1);
     expect(readdirSync(join(root, "tmp"))).toEqual([]);
@@ -219,7 +219,7 @@ test.skipIf(process.platform !== "linux")("real runtime failure retains its orig
     const events = readdirSync(join(root, "events"));
     const started = events.filter(file => file.endsWith(".started")).map(file => file.replace(".started", ""));
     const done = events.filter(file => file.endsWith(".done")).map(file => file.replace(".done", ""));
-    expect(done.sort()).toEqual(started.sort());
+    expect(done.toSorted()).toEqual(started.toSorted());
     expect(readdirSync(join(root, "tmp"))).toEqual([]);
   }
 }, 60000);

@@ -237,6 +237,6 @@ try {
   assert.deepEqual(evaluated, [native.bunBuiltinNames().indexOf("node:wasi")]);
   console.log("PASS Bun WASI through real host WebAssembly: args, UTF-8 env, random, preopen, path_open, fd_write/read/close, EBADF; generated modules=[node:wasi]");
 } finally {
-  handles.forEach(closeWasi);
+  for (const handle of handles) closeWasi(handle);
   fs.rmSync(scratch, { recursive: true, force: true });
 }

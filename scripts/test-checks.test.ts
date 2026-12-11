@@ -135,7 +135,7 @@ test("capacity, process and large IO retain blocking coverage on three ordinary 
   const env = { SPIDERMONKEY_WASM: "/ordinary pair/core.wasm" };
   const groups = nativeEngineGroups(paths, { count: 1, env });
   expect(groups.map(group => group.engine)).toEqual(["quickjs", "jsc", "spidermonkey"]);
-  for (const group of groups) expect(group.commands[0]?.slice(-3)).toEqual(paths.map(path => path.slice("tests/fixtures/".length)).sort());
+  for (const group of groups) expect(group.commands[0]?.slice(-3)).toEqual(paths.map(path => path.slice("tests/fixtures/".length)).toSorted());
   expect(checkCommand("native", [paths[0]!], "split", "spidermonkey", env)).toEqual([
     "bash", join(root, "scripts/test.sh"), "--no-build", "--engine", "spidermonkey", "--wasm", "/ordinary pair/core.wasm", "--tier", "interp", "process-wasm-capacity",
   ]);
@@ -174,10 +174,10 @@ test("testJobs validates bounds and shardTestFiles distributes every path once a
     expect(new Set(shards.flat()).size).toBe(expected.length);
   }
   const heavyPrefix = ["scripts/ci-changes.test.ts", "scripts/ci-check-inputs.test.ts", "scripts/goals-matrix/playground.test.ts", "scripts/quality-probes.test.ts"];
-  heavyPrefix.forEach((file, index) => {
+  for (const [index, file] of heavyPrefix.entries()) {
     expect(relativeShards[index]?.[0]).toBe(file);
     expect(absoluteShards[index]?.[0]).toBe(join(root, file));
-  });
+  }
 });
 
 test("runShardedFiles preserves sibling and signaled child diagnostics instead of discarding buffered output", () => {
@@ -466,7 +466,7 @@ function sandboxPageInputs(): string[] {
       if (input.startsWith(`${root}/`) && !input.includes("/node_modules/")) pending.push(input);
     }
   }
-  return Array.from(inputs, path => relative(root, path)).sort();
+  return Array.from(inputs, path => relative(root, path)).toSorted();
 }
 
 test("every consumed sandbox page input selects its real guest regression", () => {

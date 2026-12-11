@@ -7,7 +7,7 @@ import { nativeWebSocket } from "./fixtures/preview-native-websocket";
 import { nativeBinding } from "./fixtures/preview-owner-relay";
 
 const releases: (() => void | Promise<void>)[] = [];
-afterEach(async () => { for (const release of releases.reverse()) await release(); releases.length = 0; });
+afterEach(async () => { for (const release of releases.toReversed()) await release(); releases.length = 0; });
 function hosting() {
   const host = new PreviewOwnerHost();
   const server: Server<OwnerSession> = Bun.serve({ hostname: "127.0.0.2", port: 0, websocket: host.websocket,

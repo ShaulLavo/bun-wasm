@@ -15,7 +15,7 @@ import { clock, type SafariProtocolFact } from "./safari-protocol";
 setDefaultTimeout(120_000);
 
 const cleanup: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
+afterEach(async () => { for (const close of cleanup.splice(0).toReversed()) await close(); });
 const target = { pid: 101, birth: "7" };
 const noopSink: Sink = { async write() {}, async close() {} };
 const identity = { run: "report-local", source: { commit: "972a04f46ffa7e02098ab47d31fdd2647e716afe", dirty: false }, cell: "tiny/safari/browser", attempt: 1 };

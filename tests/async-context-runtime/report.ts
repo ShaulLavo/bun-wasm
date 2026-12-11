@@ -127,10 +127,10 @@ export function evidenceFailures(value: unknown): string[] {
     assert.equal(report.version, 1);
     const expectedCaseRows = expectedCases.map(entry => JSON.stringify([entry.name, entry.id, entry.compiledOnce, requests]));
     const actualCaseRows = array(report.cases).map(caseRow);
-    assert.deepEqual(actualCaseRows.sort(), expectedCaseRows.sort(), "complete case and request set required");
+    assert.deepEqual(actualCaseRows.toSorted(), expectedCaseRows.toSorted(), "complete case and request set required");
     const expectedOriginRows = expectedCases.map(entry => JSON.stringify([entry.id, entry.kind, entry.constructor, entry.compiledOnce]));
     const actualOriginRows = array(report.origins).map(originRow);
-    assert.deepEqual(actualOriginRows.sort(), expectedOriginRows.sort(), "complete origin set required");
+    assert.deepEqual(actualOriginRows.toSorted(), expectedOriginRows.toSorted(), "complete origin set required");
     return observationErrors(array(report.observations));
   } catch (error) {
     return [error instanceof Error ? error.message : String(error)];

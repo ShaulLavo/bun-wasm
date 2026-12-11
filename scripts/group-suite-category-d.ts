@@ -44,7 +44,7 @@ function groups(key: "error" | "cause") {
     items.push(row);
     grouped.set(row[key], items);
   }
-  return Array.from(grouped, ([id, members]) => ({ id, members, example: members.at(0)?.file ?? "" })).sort((a, b) => b.members.length - a.members.length || a.id.localeCompare(b.id));
+  return Array.from(grouped, ([id, members]) => ({ id, members, example: members.at(0)?.file ?? "" })).toSorted((a, b) => b.members.length - a.members.length || a.id.localeCompare(b.id));
 }
 
 function table(headers: string[], data: string[][]): string {

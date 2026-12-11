@@ -4,8 +4,7 @@ import { createShell, SharedBridge, control, OUTPUT_CAPACITY, runtimeSnapshot, t
 import { installBunAdapters, type BunAdapterInstallation, type RuntimeNetworkHelper } from "bun-wasm";
 import { createRuntime, type ProcessAdmissionEvent } from "waffle";
 import { type RuntimeSupervisor } from "waffle/adapter/host";
-import { PreviewRouter } from "waffle/preview";
-import { activated } from "waffle/preview";
+import { PreviewRouter, activated } from "waffle/preview";
 import { binaryBytes, commands, guests, previewPort } from "./guests";
 import { MessageListenerProbe } from "./message-listener-probe";
 

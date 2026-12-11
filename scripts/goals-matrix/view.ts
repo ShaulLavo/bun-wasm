@@ -106,10 +106,10 @@ function history(cell: ViewCell, inputs: Projection["inputs"]): string[] {
 }
 export function viewMarkdown(view: Projection): string {
   const lines = ["# Framework evidence view", "", "NON-RESUMABLE. This is a read-only projection, not an executable campaign.", "", "Each input keeps its own runner source, product assets, deadline policy and history in VIEW.json. Install PASS does not mean overall PASS. Unattempted is not a result.", "", "The latest actual attempt is selected by finish time, then start time, never by success. Pending and prerequisite observations remain in history and cannot overwrite attempts.", "", "## Inputs", ""];
-  view.inputs.forEach((input, index) => {
+  for (const [index, input] of view.inputs.entries()) {
     lines.push(`### Input ${index + 1}`, "");
     lines.push(...json({ path: input.path, sha256: input.sha256, run: input.report.run, createdAt: input.report.createdAt, command: input.report.command, runner: { commit: input.report.source.commit, dirty: input.report.source.dirty }, productAssets: assets(input.report.source.assets), deadlines: input.report.deadlines, inventoryCount: input.report.cells.length, sourceAndFullInventory: `VIEW.json inputs[${index}].report` }));
-  });
+  }
   lines.push("## Selected cells", "", "| Cell | Install | Overall | Selected actual attempt |", "| --- | --- | --- | --- |");
   for (const cell of view.cells) {
     const install = cell.install ? cell.install.status.toUpperCase() : "Not attempted";

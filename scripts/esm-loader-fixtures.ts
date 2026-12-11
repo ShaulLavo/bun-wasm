@@ -17,7 +17,7 @@ function register(file: string): string {
 
 function records(dir: string): Records {
   const out: Records = { modules: {}, cjs: {} };
-  for (const file of readdirSync(dir).sort()) {
+  for (const file of readdirSync(dir).toSorted()) {
     const path = join(dir, file);
     if (file.endsWith(".mjs")) out.modules[`/${file}`] = register(path);
     if (!file.endsWith(".cjs")) continue;

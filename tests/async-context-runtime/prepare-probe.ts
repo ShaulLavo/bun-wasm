@@ -146,7 +146,7 @@ for (const generate of [yieldOnly, nestedYield, rejectedValue]) {
   await Promise.all(["A", "B"].map(name => storage.run(name, async () => {
     await generate(Promise.reject(name), (reason: string) => rows.push([name, reason, storage.getStore()])).next();
   })));
-  assert.deepEqual(rows.sort(), [["A", "A", "A"], ["B", "B", "B"]]);
+  assert.deepEqual(rows.toSorted(), [["A", "A", "A"], ["B", "B", "B"]]);
 }
 const rawEscaped = readFileSync(new URL("./escaped-callsite.mjs", import.meta.url), "utf8");
 assert.ok(!rawEscaped.includes("eval") && !rawEscaped.includes("await") && !rawEscaped.includes("yield"));

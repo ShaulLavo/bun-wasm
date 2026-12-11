@@ -11,7 +11,7 @@ import { discoverChecks, selectChecks } from "../test-checks";
 import { needsRust } from "../ci-changes";
 
 const cleanup: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
+afterEach(async () => { for (const close of cleanup.splice(0).toReversed()) await close(); });
 async function directory() {
   const root = await mkdtemp(join(tmpdir(), "bun-wasm-exit-capture-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));

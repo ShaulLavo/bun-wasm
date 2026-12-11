@@ -179,7 +179,7 @@ export async function runNativeLiveCase(command: NativeCommand, item: NativeLive
       return { url, server: await until(read, server(() => true), admission, pollMs, describe) };
     }],
     // The sandbox runs `bun install` to completion before it starts the dev server.
-    ["install", limits.installMs, async admission => ({ server: await until(read, server(text => !/^installing/.test(text) && !/^(?:loading|checking|waiting)/.test(text)), admission, pollMs, describe) })],
+    ["install", limits.installMs, async admission => ({ server: await until(read, server(text => !text.startsWith("installing") && !/^(?:loading|checking|waiting)/.test(text)), admission, pollMs, describe) })],
     // A tab can show the dev server of another tab on the same workspace, on any engine; the case
     // counts only a server this tab runs on the requested engine.
     ["dev", limits.phaseMs, async admission => ({ owner, url: await until(read, nodes => barTexts(nodes).includes(owner) ? server(text => listening.test(text))(nodes) : undefined, admission, pollMs, describe) })],

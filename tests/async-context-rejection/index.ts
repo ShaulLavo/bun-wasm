@@ -152,7 +152,7 @@ async function p1() {
   await Promise.all([rejectionRequest("A", 2, observations), rejectionRequest("B", 1, observations)]);
   const mismatches = observations.filter(line => !line.endsWith(`store=${line[0]}`) && !line.endsWith(`store=${line[0]}:entered`));
   print(`P1 observations=${observations.length} mismatches=${mismatches.length}`);
-  for (const line of observations.sort()) print(`P1 ${line}`);
+  for (const line of observations.toSorted()) print(`P1 ${line}`);
 }
 
 // P2: the hooked shapes keep rejection identity, accessor reads, the

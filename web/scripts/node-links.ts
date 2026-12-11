@@ -146,7 +146,7 @@ class GuestNamespace {
         current.pop();
         if (found.target.startsWith("/")) current.length = 0;
         if (directories && namesDirectory(found.target)) pending.push(DIRECTORY);
-        for (const next of parts(found.target).reverse()) pending.push(next);
+        for (const next of parts(found.target).toReversed()) pending.push(next);
         continue;
       }
       if (!last && found.kind === "missing") return NOENT;
@@ -418,11 +418,12 @@ function resolvedCall(namespace: GuestNamespace, guest: Memory, paths: Map<numbe
   if (outputs.some(([at, size]) => !guest.inside(at, size))) return FAULT;
   const errno = guest.borrow(texts.filter(Boolean), outputs, ptrs => {
     let index = 0;
-    op.paths.forEach((arg, slot) => {
-      if (!texts[slot]) return;
+    for (let slot = 0; slot < op.paths.length; slot++) {
+      if (!texts[slot]) continue;
+      const arg = op.paths[slot]!;
       next[arg.ptr] = ptrs[index++];
       next[arg.len] = encoder.encode(texts[slot]).length;
-    });
+    }
     return call(...next);
   });
   return { errno, guests };

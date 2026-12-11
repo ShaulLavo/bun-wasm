@@ -99,7 +99,7 @@ const scratch = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "bun-wasm-esm-tes
 const counts: Record<Outcome, number> = { pass: 0, fail: 0, transform: 0, skip: 0 };
 try {
   const loader = loaderSource();
-  for (const file of testFiles(join(test262, "test/language/module-code")).sort()) {
+  for (const file of testFiles(join(test262, "test/language/module-code")).toSorted()) {
     const [outcome, detail] = runTest(file, scratch, loader);
     counts[outcome] += 1;
     if (outcome === "fail" || outcome === "transform") console.log(`${outcome.toUpperCase()} ${file.slice(test262.length + 1)} :: ${detail.slice(0, 200)}`);

@@ -7,7 +7,7 @@ import { cleanupTimeoutMs } from "../goals-matrix/deadlines";
 import { playgroundURL } from "../goals-matrix/run";
 import { preflight } from "../goals-matrix/preparation";
 import { createIphoneTransport } from "../goals-matrix/iphone-transport";
-import { withSignals } from "../goals-matrix/lifetime";
+import { withSignals, ownedCommand } from "../goals-matrix/lifetime";
 import { object } from "../goals-matrix/evidence";
 import { profileEngineFiles } from "../goals-matrix/engines";
 import { templateProfile, type PlaygroundProfile } from "../../web/src/playground/program-profile";
@@ -19,7 +19,6 @@ import { smokeCases } from "./cases";
 import { liveFetch, liveSource, withLiveRoot, type LiveFetch } from "./live";
 import { runNativeLiveCase, sandboxCaseURL, type NativeLiveCase } from "./native-live";
 import { runIphoneSandboxRoot } from "./sandbox-root";
-import { ownedCommand } from "../goals-matrix/lifetime";
 import type { NativeCommand } from "../goals-matrix/iphone-cleanup";
 
 type Selection = { box: Box; framework: Framework; profile: PlaygroundProfile };

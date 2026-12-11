@@ -22,7 +22,7 @@ const PREVIEW_HOST = /^[a-z2-7]{52}-(\d{1,5})-pv\./;
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  for (const fn of cleanups.splice(0).reverse()) await fn();
+  for (const fn of cleanups.splice(0).toReversed()) await fn();
 });
 
 /**
@@ -496,7 +496,7 @@ function requestEcho(page: Page, method = "GET"): Promise<RequestEcho> {
   return inPreview(page, async (verb: string) => (await fetch("/api/request", { method: verb })).json() as Promise<RequestEcho>, "request echo failed", { argument: method });
 }
 
-const sorted = (cookies: string) => cookies.split("; ").sort();
+const sorted = (cookies: string) => cookies.split("; ").toSorted();
 
 for (const browserName of browsers) {
   test(`${browserName}: a Vite app hot-reloads on its own origin, a second tab previews it, and a lost port recovers`, async () => {

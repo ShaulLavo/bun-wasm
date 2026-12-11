@@ -35,7 +35,7 @@ test("a staged guest ships Brotli and gzip twins of its exact bytes and no raw f
   const builds: Record<string, string> = {};
   await stageGuestWasm(join(root, "source.wasm"), "bun-browser.wasm", join(root, "out"), builds);
   expect(builds).toEqual({ "bun-browser.wasm": sha256(guest) });
-  expect((await readdir(join(root, "out"))).sort()).toEqual(["bun-browser.wasm.br", "bun-browser.wasm.gz"]);
+  expect((await readdir(join(root, "out"))).toSorted()).toEqual(["bun-browser.wasm.br", "bun-browser.wasm.gz"]);
   expect(new Uint8Array(brotliDecompressSync(await readFile(join(root, "out/bun-browser.wasm.br"))))).toEqual(guest);
   expect(new Uint8Array(gunzipSync(await readFile(join(root, "out/bun-browser.wasm.gz"))))).toEqual(guest);
 });
@@ -92,7 +92,7 @@ test("a failed guest in a concurrent batch is reported only after the other writ
   ])).rejects.toThrow("staging failed");
   expect(finished).toBe(true);
   expect(builds).toEqual({ "bun.wasm": sha256(guest) });
-  expect((await readdir(out)).sort()).toEqual(["bun.wasm.br", "bun.wasm.gz"]);
+  expect((await readdir(out)).toSorted()).toEqual(["bun.wasm.br", "bun.wasm.gz"]);
 });
 
 test("the compression cache reuses a twin by input digest and quality and leaves no temporary files", async () => {
@@ -113,7 +113,7 @@ test("the compression cache reuses a twin by input digest and quality and leaves
   process.env.BUN_WASM_BROTLI_QUALITY = "3";
   await stageGuestWasm(join(root, "source.wasm"), "bun.wasm", join(root, "third"), {});
   expect(new Uint8Array(brotliDecompressSync(await readFile(join(root, "third/bun.wasm.br"))))).toEqual(guest);
-  expect((await readdir(cache)).sort()).toEqual([`${sha256(guest)}.q3.br`, `${sha256(guest)}.q4.br`]);
+  expect((await readdir(cache)).toSorted()).toEqual([`${sha256(guest)}.q3.br`, `${sha256(guest)}.q4.br`]);
 });
 
 test("concurrently recorded builds serialize in a stable order", () => {

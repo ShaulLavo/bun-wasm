@@ -40,9 +40,9 @@ export type EditorHost = {
 const SAVE_DELAY_MS = 350;
 
 async function language(path: string): Promise<Extension> {
-  if (/\.css$/.test(path)) return (await import("@codemirror/lang-css")).css();
+  if (path.endsWith(".css")) return (await import("@codemirror/lang-css")).css();
   if (/\.html?$/.test(path)) return (await import("@codemirror/lang-html")).html();
-  return javascript({ typescript: /\.(m|c)?tsx?$/.test(path), jsx: /x$/.test(path) });
+  return javascript({ typescript: /\.(m|c)?tsx?$/.test(path), jsx: path.endsWith("x") });
 }
 
 function matchesChangedPath(openPath: string, changedPaths: ReadonlySet<string>): boolean {

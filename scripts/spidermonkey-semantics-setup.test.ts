@@ -72,7 +72,7 @@ function scanOwnedGroup(group: number | undefined) {
 }
 
 function scratchNames(root: string): string[] | null {
-  try { return readdirSync(root, { recursive: true, encoding: "utf8" }).sort(); }
+  try { return readdirSync(root, { recursive: true, encoding: "utf8" }).toSorted(); }
   catch { return null; }
 }
 
@@ -207,8 +207,8 @@ const controls = prepareRegressionControls();
 
 test("independent native compilers start together instead of spending the setup budget in sequence", () => {
   const stages = controls.slow.compilerTrace.trim().split("\n").map(line => line.slice(line.indexOf(" ") + 1));
-  expect(stages.slice(0, 2).sort()).toEqual(["c++ entered", "rustup entered"]);
-  expect(stages.slice(2).sort()).toEqual(["c++ exec", "rustup exec"]);
+  expect(stages.slice(0, 2).toSorted()).toEqual(["c++ entered", "rustup entered"]);
+  expect(stages.slice(2).toSorted()).toEqual(["c++ exec", "rustup exec"]);
 });
 
 test("native compiler setup can exceed five seconds and report executed controls in agent sessions", () => {

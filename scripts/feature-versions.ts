@@ -13,7 +13,7 @@ export function versionRecords(path: string, source: string): string[] {
   }
   if (path.endsWith("Cargo.toml")) return Array.from(source.matchAll(/^version(?:\.workspace)?\s*=\s*[^\n]+/gm), match => match[0]);
   if (path.endsWith("Cargo.lock")) return source.split("[[package]]").filter(block => /^\nname = "bunwasm-[^"]+"\n/.test(block))
-    .map(block => block.match(/^name = [^\n]+\nversion = [^\n]+/m)?.[0] ?? "").sort();
+    .map(block => block.match(/^name = [^\n]+\nversion = [^\n]+/m)?.[0] ?? "").toSorted();
   if (path.endsWith("bun.lock")) return Array.from(source.split('  "packages": {')[0]!.matchAll(/^[ \t]+"(?:name|version)": [^\n]+/gm), match => match[0]);
   return [];
 }

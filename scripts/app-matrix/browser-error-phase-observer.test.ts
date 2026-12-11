@@ -171,7 +171,7 @@ test("installed fixture hooks use the public cache and distinct same-URL request
     await register();
     requireServingObserver(JSON.stringify({ pid: process.pid, observer: observerSnapshot() }));
     await exerciseInstalled(new DevServer(), sockets);
-    expect(getObserverState().registration?.hooks.map(hook => hook.target).sort()).toEqual(observerHooks.toSorted());
+    expect(getObserverState().registration?.hooks.map(hook => hook.target).toSorted()).toEqual(observerHooks.toSorted());
   } finally {
     for (const socket of sockets) socket.destroy();
     for (const row of descriptors) restoreProperty(row.prototype, row.name, row.descriptor);

@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { createRuntime } from "waffle";
-import { BrowserProcessBroker } from "waffle/adapter/host";
-import { FilesystemService, MemoryBackend, type FilesystemConnection } from "waffle/adapter/host";
-import { workerProcessState } from "waffle/adapter/host";
+import { BrowserProcessBroker, FilesystemService, MemoryBackend, type FilesystemConnection, workerProcessState } from "waffle/adapter/host";
 import { startRun } from "../../src/runner.ts";
 import type { RunRequest, WorkerMessage } from "../../src/bun-executor.ts";
 import { fixtureModule } from "../process-module-fixture.ts";

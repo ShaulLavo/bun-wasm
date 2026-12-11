@@ -147,7 +147,9 @@ export class CookieJar {
       if (cookie.expires !== null && cookie.expires <= now) this.cookies.delete(key);
     }
     // Longer paths first, then older cookies first (RFC 6265 5.4).
-    return Array.from(this.cookies.values()).sort((a, b) => b.path.length - a.path.length || a.created - b.created);
+    const cookies = Array.from(this.cookies.values());
+    cookies.sort((a, b) => b.path.length - a.path.length || a.created - b.created);
+    return cookies;
   }
 
   private pairs(path: string, now: number, script: boolean): string | null {

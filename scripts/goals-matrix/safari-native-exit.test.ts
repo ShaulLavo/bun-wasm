@@ -16,7 +16,7 @@ import { jsonlSink } from "./safari-exit-sink";
 setDefaultTimeout(120_000);
 
 const cleanup: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
+afterEach(async () => { for (const close of cleanup.splice(0).toReversed()) await close(); });
 
 async function fixture(joinMs = 1000, sink?: Sink) {
   const children: ReturnType<typeof Bun.spawn>[] = [];

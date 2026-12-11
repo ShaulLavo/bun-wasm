@@ -25,7 +25,7 @@ export async function stageGuestWasm(source: string, name: string, out: string, 
 
 /** Guests stage concurrently, so their digests are recorded in completion order. Sort them for stable output. */
 export function sortedBuilds(builds: Readonly<Record<string, string>>): Record<string, string> {
-  return Object.fromEntries(Object.entries(builds).sort(([first], [second]) => first < second ? -1 : first > second ? 1 : 0));
+  return Object.fromEntries(Object.entries(builds).toSorted(([first], [second]) => first < second ? -1 : first > second ? 1 : 0));
 }
 
 export function sha256(bytes: Uint8Array): string {

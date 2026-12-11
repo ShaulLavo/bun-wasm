@@ -69,13 +69,13 @@ function vmModule(engine: Engine = "quickjs", compiled: string[] = []): VmModule
 
 function withoutGlobals<T>(names: string[], callback: () => T): T {
   const descriptors = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
-  const clear = () => names.forEach(name => delete (globalThis as Record<string, unknown>)[name]);
+  const clear = () => { for (const name of names) delete (globalThis as Record<string, unknown>)[name]; };
   clear();
   try {
     return callback();
   } finally {
     clear();
-    descriptors.forEach((descriptor, index) => descriptor && Object.defineProperty(globalThis, names[index]!, descriptor));
+    for (const [index, descriptor] of descriptors.entries()) if (descriptor) Object.defineProperty(globalThis, names[index]!, descriptor);
   }
 }
 

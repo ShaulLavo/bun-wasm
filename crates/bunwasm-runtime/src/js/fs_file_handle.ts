@@ -118,9 +118,9 @@
     const last = args[args.length - 1];
     const hasOptions = last !== null && typeof last === "object" && !("transform" in last) && !("write" in last);
     const transforms = hasOptions ? args.slice(0, -1) : args;
-    transforms.forEach((transform, index) => {
-      if (!isTransform(transform)) throw invalidType(`transforms[${index}]`, "an instance of Function or Object with transform()", transform);
-    });
+    for (let index = 0; index < transforms.length; index++) {
+      if (!isTransform(transforms[index])) throw invalidType(`transforms[${index}]`, "an instance of Function or Object with transform()", transforms[index]);
+    }
     if (transforms.length > 0) {
       throw codeError(Error, "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM", "FileHandle pull transforms are not supported in bun-wasm");
     }
