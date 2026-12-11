@@ -77,7 +77,7 @@ test("with no IDE origin configured nothing may frame a preview page", async () 
 
 test("the built files carry the worker, the shim inside it, and one placeholder for the IDE origins", async () => {
   const assets = await previewOriginAssets();
-  expect(Object.keys(assets).sort()).toEqual(["bootstrap.html", "relay.html", "sw.js", "top.html"]);
+  expect(Object.keys(assets).toSorted()).toEqual(["bootstrap.html", "relay.html", "sw.js", "top.html"]);
   expect(assets["sw.js"]).toContain("bunwasm-preview-attach");
   // The page shim travels inside the worker, which serves it at /__bunwasm-preview/ws.js.
   expect(assets["sw.js"]).toContain("bunwasm-preview-frame");

@@ -19,7 +19,8 @@ const runtime = join(root, "crates/bunwasm-runtime/src/js");
 const originals = {
   assert: "28846dddf1a0b3c6cfbb0eb1279bba24e9ca7a99b54267c76604076a5e54b57f",
   // Re-pinned for isFunctionWithTag asking function_brands for the native placeholder (docs/bun-patches/node-utility-fragments.md).
-  util: "7f389f43997000b99082fe43e8d1a860843745d0b786ffec5b800b7114c419f3",
+  // Re-pinned for validateDefault checking array items with an index loop that keeps forEach's skipping of holes.
+  util: "46c79f63b144425d554df675d60bef4b75e2b479e11de879d4fc55d7e22afbb3",
 };
 
 function restoreCallTrackerDelta(text: string): string {
@@ -98,7 +99,10 @@ function checkPositions(source: string, emitted: ts.SourceFile): number {
   let count = 0;
   function visit(node: ts.Node): void {
     const children = node.getChildren(emitted);
-    if (children.length) return children.forEach(visit);
+    if (children.length) {
+      for (const child of children) visit(child);
+      return;
+    }
     const { line, character } = emitted.getLineAndCharacterOfPosition(node.getStart(emitted));
     const text = node.getText(emitted);
     const start = offsets[line];

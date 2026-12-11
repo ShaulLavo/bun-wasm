@@ -63,7 +63,7 @@ async function rotateAppBuild(buildA: string, buildB: string, templateHtmlPath: 
   const buildASwVersion = (buildABuilds["sw.js"] ?? "").slice(0, 16);
 
   const chunkDir = join(buildB, "chunks");
-  const chunkFiles = readdirSync(chunkDir).filter(name => name.endsWith(".js")).sort();
+  const chunkFiles = readdirSync(chunkDir).filter(name => name.endsWith(".js")).toSorted();
   if (!chunkFiles.length) throw new Error(`App build ${buildB} has no JS chunks to rotate`);
 
   const renames = new Map<string, string>();

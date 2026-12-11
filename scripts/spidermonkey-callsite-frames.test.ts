@@ -174,11 +174,11 @@ for (const order of [[1, 2], [2, 1]]) {
     expect(observed.map(site => String(site))).toEqual(observed.map(site => site.toString()));
     const prototype = Object.getPrototypeOf(observed[0]);
     expect(Object.getOwnPropertyDescriptor(prototype, "toString")).toEqual({ value: prototype.toString, enumerable: false, writable: true, configurable: true });
-    expect(Object.getOwnPropertyNames(prototype).sort()).toEqual([
+    expect(Object.getOwnPropertyNames(prototype).toSorted()).toEqual([
       "constructor", "getColumnNumber", "getEvalOrigin", "getFileName", "getFunction", "getFunctionName", "getLineNumber",
       "getMethodName", "getPromiseIndex", "getScriptNameOrSourceURL", "getThis", "getTypeName", "isAsync", "isConstructor",
       "isEval", "isNative", "isPromiseAll", "isToplevel", "toString",
-    ].sort());
+    ].toSorted());
   });
 }
 

@@ -110,6 +110,7 @@
       "ignoreDependencies": [
         "^bash-web(?:/.*)?$",
         "^oxlint$",
+        "^oxlint-tsgolint$",
         "^unknot$"
       ]
     },

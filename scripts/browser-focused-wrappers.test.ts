@@ -161,7 +161,7 @@ test("focused manifests preserve the browser-guest blocking owner, exact inputs 
     const manifest = JSON.parse(readFileSync(new URL(`../checks/browser-guest-${owner}.json`, import.meta.url), "utf8"));
     const expected = browserGuestManifest(owner);
     expect({ ...manifest, inputs: undefined }).toEqual({ ...expected, inputs: undefined });
-    expect(manifest.inputs.toSorted()).toEqual(Array.from(new Set(expected.inputs.concat(["scripts/browser-guest-wrapper.ts"]))).sort());
+    expect(manifest.inputs.toSorted()).toEqual(Array.from(new Set(expected.inputs.concat(["scripts/browser-guest-wrapper.ts"]))).toSorted());
     const wrapper = readFileSync(new URL(`../${manifest.path}`, import.meta.url), "utf8");
     expect(wrapper).toContain("withBrowserGuestRegression");
     expect(wrapper).toContain("3_120_000");

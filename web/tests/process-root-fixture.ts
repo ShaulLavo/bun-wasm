@@ -1,9 +1,7 @@
 import { recordProgramMemory } from "../../src/program-memory.ts";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
-import { DescriptorTable } from "waffle/adapter/worker";
-import { createWorkerProcessTransport, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
-import { WorkerProcessClient } from "waffle/adapter/worker";
+import { createFilesystemIdentity, revokeFilesystem, createWorkerProcessTransport, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
+import { DescriptorTable, WorkerProcessClient } from "waffle/adapter/worker";
 import { SubprocessBroker, type SubprocessBrokerOptions } from "../src/subprocess-broker";
 import type { SharedFilesystem } from "../src/shared-fs";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";

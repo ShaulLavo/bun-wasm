@@ -123,7 +123,7 @@ function bindChildren(author: Node, target: Node, live: Map<Node, Node>, pending
 }
 
 function attributes(element: Element): string {
-  return JSON.stringify(Array.from(element.attributes, attr => [attr.namespaceURI, attr.name, attr.value]).sort((a, b) => String(a[1]).localeCompare(String(b[1]))));
+  return JSON.stringify(Array.from(element.attributes, attr => [attr.namespaceURI, attr.name, attr.value]).toSorted((a, b) => String(a[1]).localeCompare(String(b[1]))));
 }
 
 function protectedElement(element: Element): boolean {
@@ -209,7 +209,7 @@ function apply(baseline: Baseline, candidate: Candidate): Baseline {
   try {
     for (const change of patch.changes) { write(change, change.after); applied.push(change); }
   } catch (error) {
-    for (const change of applied.reverse()) write(change, change.before);
+    for (const change of applied.toReversed()) write(change, change.before);
     throw error;
   }
   return { tree: candidate.tree, live: patch.live, stamp: candidate.stamp, policy: candidate.policy };

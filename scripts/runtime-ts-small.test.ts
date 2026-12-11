@@ -29,7 +29,8 @@ for (const [name, hash] of Object.entries(originals)) {
   });
 }
 
-const originalSQLite = "17351b2617aea8d3ae066d19e39428fd76b870f87e471abb154a6550218c881a";
+// Re-pinned for the statement loops replacing rows.forEach and the query-cache forEach.
+const originalSQLite = "35310710a348cd023a6238923542394bbc65b9a23b1f4b0d05aab65d18eca67a";
 
 function sqliteSource() {
   const output = join(scratch, "sqlite-delta.js");
@@ -84,7 +85,8 @@ test("SQLite delta proof detects changed iteration and unrelated runtime behavio
   expect(restoreSQLiteIteration(changedElsewhere)).not.toBe(originalSQLite);
 });
 
-const originalFormats = "2e6b5465d602987a9a0a5a455d7ced74ab893db48fc4617cb23cd89d24bae930";
+// Re-pinned for the graph node loops replacing graph.nodes.forEach.
+const originalFormats = "a7d355c2dd3e58fe2989cbbc830c6cab0c658a8110f6d7150dfeca504fa1091a";
 
 function formatsSource() {
   const output = join(scratch, "formats.js");
@@ -141,7 +143,10 @@ test("SQLite preserves each emitted runtime token's TypeScript source position",
   expect(emitted.split("\n").length).toBe(original.length);
   function visit(node: ts.Node) {
     const children = node.getChildren(parsed);
-    if (children.length) return children.forEach(visit);
+    if (children.length) {
+      for (const child of children) visit(child);
+      return;
+    }
     const start = node.getStart(parsed);
     const { line, character } = parsed.getLineAndCharacterOfPosition(start);
     expect(original[line]?.slice(character, character + node.getWidth(parsed))).toBe(node.getText(parsed));

@@ -1,15 +1,11 @@
 import { terminalOutputFixture } from "./terminal-output-fixture";
 import { expect, test } from "bun:test";
 import { createRuntime, type Runtime } from "waffle";
-import { FilesystemService } from "waffle/adapter/host";
-import { MemoryBackend } from "waffle/adapter/host";
-import type { FilesystemConnection } from "waffle/adapter/host";
+import { FilesystemService, MemoryBackend, workerProcessState, setSignalDisposition, takeSignal } from "waffle/adapter/host";
+import { type FilesystemConnection, type PipePublicationRegistryHandle } from "waffle/adapter/host";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
-import { workerProcessState } from "waffle/adapter/host";
 import { createRuntimeEngineScope } from "./engine-interruption-scope";
-import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
 import { attachPipePublicationRegistry } from "waffle/adapter/worker";
-import { type PipePublicationRegistryHandle } from "waffle/adapter/host";
 import { preview1SignalClockGuest } from "./engine-interruption-preview1";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
 

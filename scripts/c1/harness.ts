@@ -64,7 +64,7 @@ export function changedPaths(root: string, product: SourceIdentity, harness: Sou
   catch { fail(`product source ${product.head} is not an ancestor of the harness ${harness.head}`); }
   if (git(root, ["rev-parse", `${product.head}^{tree}`]) !== product.tree) fail("product commit has another tree than the product source names");
   const output = git(root, ["diff", "--name-only", "--no-renames", "-z", product.head, harness.head]);
-  return output.split("\0").filter(Boolean).sort();
+  return output.split("\0").filter(Boolean).toSorted();
 }
 /** Refuses every changed path outside the exact consumer list. */
 export function requireConsumerPaths(paths: readonly string[]): void {
@@ -138,7 +138,7 @@ function reviewFindings(review: unknown, verdict: string): string[] {
   const ids = rows.map(row => field(row, "id"));
   if (ids.some(id => typeof id !== "string" || !id) || new Set(ids).size !== ids.length) fail("independent finding IDs must be unique non-empty strings");
   if ((verdict === "PASS") !== (ids.length === 0)) fail("independent review verdict and findings differ");
-  return (ids as string[]).sort();
+  return (ids as string[]).toSorted();
 }
 /** Protect every pinned review and correction artifact from the replay output roots. */
 export function reviewProtectedPaths(harness: HarnessIdentity): string[] {

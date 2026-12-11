@@ -1,15 +1,10 @@
 import { terminalOutputFixture } from "./terminal-output-fixture";
-import { controlLoad, controlStore } from "waffle/adapter/host";
+import { controlLoad, controlStore, createFilesystemIdentity, revokeFilesystem, createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage, type WorkerProcessTransport, claimOutcome, setSignalDisposition } from "waffle/adapter/host";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import { afterAll, expect, mock, test } from "bun:test";
-import { DescriptorTable } from "waffle/adapter/worker";
-import { createFilesystemIdentity, revokeFilesystem } from "waffle/adapter/host";
-import { createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
-import { WorkerProcessClient } from "waffle/adapter/worker";
+import { DescriptorTable, WorkerProcessClient } from "waffle/adapter/worker";
 import type { SharedFilesystem } from "../src/shared-fs";
 import { SubprocessBroker } from "../src/subprocess-broker";
-import { claimOutcome } from "waffle/adapter/host";
-import { setSignalDisposition } from "waffle/adapter/host";
 import type { RunRequest, WorkerMessage } from "../src/worker";
 
 const outcomeModulePath = new URL("../proc/outcome.ts", import.meta.resolve("waffle/adapter/host")).pathname;

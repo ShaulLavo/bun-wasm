@@ -1,9 +1,7 @@
 import { workerControlFixture } from "./worker-control-fixture.ts";
 import { expect, test } from "bun:test";
-import { Wasi } from "waffle/adapter/worker";
-import { prepareLinkPlan } from "waffle/adapter/host";
-import { createFilesystemConnection, FilesystemClient } from "waffle/adapter/host";
-import { MemFS } from "waffle/adapter/worker";
+import { Wasi, MemFS } from "waffle/adapter/worker";
+import { prepareLinkPlan, createFilesystemConnection, FilesystemClient } from "waffle/adapter/host";
 import { BUN_MEMORY_GROUP_POLICY } from "../../src/engine-kind.ts";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";
 import { initializationPair } from "../../tests/package/engine-initialization-fixture.ts";

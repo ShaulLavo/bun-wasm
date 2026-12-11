@@ -1,9 +1,6 @@
-import { MemoryBackend, type FilesystemBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import { createFilesystemConnection } from "waffle/adapter/host";
+import { MemoryBackend, type FilesystemBackend, FilesystemService, createFilesystemConnection, isRevoked } from "waffle/adapter/host";
 import { MemFS } from "waffle/adapter/worker";
-import { isRevoked } from "waffle/adapter/host";
-import { nextBuildFiles } from "./next-build-files";
+import type { nextBuildFiles } from "./next-build-files";
 
 export function nextBuildFilesystem() {
   const fs = new MemFS();
@@ -96,9 +93,11 @@ function observeReplies(port: MessagePort, replied: (id: unknown) => void): void
   if (!accessor?.get || !accessor.set) throw new Error("Cannot observe filesystem replies");
   Object.defineProperty(port, "onmessage", { configurable: true,
     get: () => accessor.get?.call(port),
-    set: (listener: ((event: MessageEvent) => void) | null) => accessor.set?.call(port, typeof listener !== "function" ? listener : (event: MessageEvent) => {
-      try { listener.call(port, event); }
-      finally { if (event.data && typeof event.data === "object" && "completed" in event.data) replied(event.data.completed); }
-    }),
+    set: (listener: ((event: MessageEvent) => void) | null) => {
+      accessor.set?.call(port, typeof listener !== "function" ? listener : (event: MessageEvent) => {
+        try { listener.call(port, event); }
+        finally { if (event.data && typeof event.data === "object" && "completed" in event.data) replied(event.data.completed); }
+      });
+    },
   });
 }

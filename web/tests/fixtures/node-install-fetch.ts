@@ -23,7 +23,7 @@ function host(wake = new Int32Array(new SharedArrayBuffer(4))) {
   adapter.install();
   const call = (slot: number, a = 0, b = 0, c = 0, d = 0) => {
     const view = new DataView(memory.buffer);
-    [slot, a, b, c, d].forEach((value, index) => view.setInt32(index * 4, value, true));
+    for (const [index, value] of [slot, a, b, c, d].entries()) view.setInt32(index * 4, value, true);
     assert.equal(imports.wasi_snapshot_preview1.sock_send!(0x7fffb0b0, 0, 1, 0, 32), 0);
     return new DataView(memory.buffer).getInt32(32, true);
   };
@@ -160,7 +160,7 @@ function boundedReads(h: Host): void {
     while (total < 190000) {
       const count = h.wait(() => h.call(3, id, 8192, 4093));
       assert(count > 0);
-      new Uint8Array(h.memory.buffer, 8192, count).forEach((value, offset) => assert.equal(value, ((total + offset) * 17 + 3) % 251));
+      for (const [offset, value] of new Uint8Array(h.memory.buffer, 8192, count).entries()) assert.equal(value, ((total + offset) * 17 + 3) % 251);
       total += count;
     }
     completion(h, id); h.close(id);
@@ -259,7 +259,7 @@ async function protocol(): Promise<void> {
       const body = current.body;
       assert(body instanceof Uint8Array && body.length > 0 && body.length <= PACKET_LIMIT);
       assert.equal(body.byteOffset, 0); assert.equal(body.buffer.byteLength, body.length);
-      body.forEach((value, index) => assert.equal(value, ((total + index) * 17 + 3) % 251));
+      for (const [index, value] of body.entries()) assert.equal(value, ((total + index) * 17 + 3) % 251);
       total += body.length; maximum = Math.max(maximum, body.buffer.byteLength);
       port1.postMessage({ kind: "ack", id: 1 }); acknowledgments++;
       current = await packet();

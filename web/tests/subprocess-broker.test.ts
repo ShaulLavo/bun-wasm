@@ -1,12 +1,8 @@
-import { controlLoad } from "waffle/adapter/host";
+import { controlLoad, prepareLinkPlan, readOutcome, setSignalDisposition, takeSignal, workerProcessState } from "waffle/adapter/host";
 import { expect, spyOn, test } from "bun:test";
-import { prepareLinkPlan } from "waffle/adapter/host";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";
 import { initializationPair } from "../../tests/package/engine-initialization-fixture.ts";
 import { physicalStop } from "../src/runner.ts";
-import { readOutcome } from "waffle/adapter/host";
-import { setSignalDisposition, takeSignal } from "waffle/adapter/host";
-import { workerProcessState } from "waffle/adapter/host";
 import type { RunRequest } from "../src/bun-executor";
 import { SubprocessBroker } from "../src/subprocess-broker";
 import { importingModule, rootFixture } from "./process-root-fixture";

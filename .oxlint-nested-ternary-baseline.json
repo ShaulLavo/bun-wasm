@@ -11,9 +11,6 @@
     "crates/bunwasm-runtime/src/js/buffer_encoding_bindings.ts": [
       "1c937a283b033a24"
     ],
-    "crates/bunwasm-runtime/src/js/bun.js": [
-      "8f0fbade2f817253"
-    ],
     "crates/bunwasm-runtime/src/js/bun_color.ts": [
       "1d13a53129cd5969",
       "849b23aadcf521f2"
@@ -409,12 +406,6 @@
     ],
     "scripts/publish-guest.ts": [
       "77c644f3dfaf7a5d"
-    ],
-    "scripts/quality-input-times.ts": [
-      "2e907c10da680161"
-    ],
-    "scripts/quickjs-regexp-test.test.ts": [
-      "fba2334cc6143c9d"
     ],
     "scripts/refresh-compatibility-docs.ts": [
       "a2dc6d9e1a120ee2"

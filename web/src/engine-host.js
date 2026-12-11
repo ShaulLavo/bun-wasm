@@ -577,16 +577,17 @@ class EngineHost {
   buildNative(d) {
     const native = {};
     const call = this.wasm.call;
-    d.natives.forEach((name, index) => {
+    for (let index = 0; index < d.natives.length; index++) {
+      const name = d.natives[index];
       const fn = (...args) => call(index, args);
       const dot = name.indexOf(".");
       if (dot < 0) {
         native[name] = fn;
-        return;
+        continue;
       }
       const group = name.slice(0, dot);
       (native[group] || (native[group] = {}))[name.slice(dot + 1)] = fn;
-    });
+    }
     Object.assign(native, d.constants);
     // Networking: the bun_wasm ABI functions net.js calls (native.host*),
     // implemented in JS by the host (o.net), not by wasm slots.
@@ -858,7 +859,7 @@ class EngineHost {
     const bytes = utf8.encode(code);
     const parts = [];
     let end = bytes.length;
-    const imports = info.imports.slice().sort((a, b) => b.start - a.start);
+    const imports = info.imports.toSorted((a, b) => b.start - a.start);
     for (const imp of imports) {
       parts.push(bytes.subarray(imp.end, end));
       parts.push(utf8.encode(this.replacement(key, imp)));

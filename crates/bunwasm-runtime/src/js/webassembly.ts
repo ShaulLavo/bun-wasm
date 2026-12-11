@@ -357,7 +357,10 @@
       finally { if (info.backend !== 'nested') sync(refreshMemory); }
       const exports: Exports = Object.create(null);
       const globals = new Map<number, Global>();
-      importedGlobals.forEach((global, index) => { if (global) globals.set(index, global); });
+      for (let index = 0; index < importedGlobals.length; index++) {
+        const global = importedGlobals[index];
+        if (global) globals.set(index, global);
+      }
       for (const item of info.exports) installExport(id, exports, item, globals, info.backend);
       if (info.backend !== 'nested') sync(refreshMemory);
       instanceExports.set(this, Object.freeze(exports));

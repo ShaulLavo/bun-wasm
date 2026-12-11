@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { chromium, firefox, webkit } from "playwright";
-import { indexTransactions, quotaTransaction, refusedQuotaTransaction } from "../sandbox/tests/workspace-index";
+import type { indexTransactions, quotaTransaction, refusedQuotaTransaction } from "../sandbox/tests/workspace-index";
 import { navigateTestPage } from "../web/tests/navigate-test-page.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.

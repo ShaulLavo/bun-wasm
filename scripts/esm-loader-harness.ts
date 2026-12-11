@@ -16,7 +16,7 @@ export function fixtureCases(): string[] {
   return readdirSync(fixturesDir, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
     .map(entry => entry.name)
-    .sort();
+    .toSorted();
 }
 
 function readRecords(name: string): Records {

@@ -28,7 +28,7 @@ test("exports one standard Browser and same-source tools guest with unmodified r
     await exportBrowserProgram(directory, output, source);
     const result = await verifyBrowserProgram(output, source);
     for (const file of result.files) expect(file.bytes).toEqual(await Bun.file(join(directory, file.name)).bytes());
-    expect((await readdir(output)).sort()).toEqual(result.files.map(file => file.name).concat(["delivery.json", "source.txt"]).sort());
+    expect((await readdir(output)).toSorted()).toEqual(result.files.map(file => file.name).concat(["delivery.json", "source.txt"]).toSorted());
     expect(await Bun.file(join(output, "delivery.json")).json()).toEqual(result.delivery);
     expect(result.delivery.programs.map(program => program.build)).toEqual(["browser", "tools", "pm", "quickjs"]);
     expect(await Bun.file(join(output, "source.txt")).text()).toBe(`${source.head}\n${source.tree}\n`);

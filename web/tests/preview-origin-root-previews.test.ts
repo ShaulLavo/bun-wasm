@@ -177,7 +177,7 @@ test("each port and each workspace identity gets its own origin, and a relay tha
   const a = previews.registerListener(5173, server());
   const b = previews.registerListener(3000, server());
   await settle();
-  expect(frames.map(frame => frame.src).sort()).toEqual([`${origin}${RELAY_PATH}`, `${origin.replace("-5173-pv", "-3000-pv")}${RELAY_PATH}`].sort());
+  expect(frames.map(frame => frame.src).toSorted()).toEqual([`${origin}${RELAY_PATH}`, `${origin.replace("-5173-pv", "-3000-pv")}${RELAY_PATH}`].toSorted());
   expect(await previews.waitUntilRegistered(5173, a)).toBe("failed");
   expect(await previews.waitUntilRegistered(3000, b)).toBe("failed");
   expect(await previews.ready).toBe("failed");

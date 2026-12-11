@@ -227,11 +227,11 @@
 
     function fill(target: StatsRecord, args: unknown[], bigint: boolean): StatsRecord {
       const given: StatsRecord = {};
-      kArgumentOrder.forEach((key, index) => { given[key] = args[index]; });
+      for (let index = 0; index < kArgumentOrder.length; index++) given[kArgumentOrder[index]] = args[index];
       for (const key of kLayout) own(target, key, given[key]);
       const times = kTimes.map((_, index) => args[10 + index]);
-      kTimes.forEach((name, index) => own(target, `${name}Ms`, bigint ? Number(bigInt64(times[index])) / 1e6 : times[index]));
-      if (bigint) kTimes.forEach((name, index) => own(target, `${name}Ns`, times[index]));
+      for (let index = 0; index < kTimes.length; index++) own(target, `${kTimes[index]}Ms`, bigint ? Number(bigInt64(times[index])) / 1e6 : times[index]);
+      if (bigint) for (let index = 0; index < kTimes.length; index++) own(target, `${kTimes[index]}Ns`, times[index]);
       return target;
     }
 

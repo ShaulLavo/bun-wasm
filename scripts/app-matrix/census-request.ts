@@ -76,7 +76,7 @@ export function selectCensusArm(value: unknown, label: string): CensusSelection 
   if (!arm) throw new Error(`census arm ${label} is not registered for ${plan.host}`);
   const child = censusChild(arm, measurementHost, {});
   const labels = censusArms(plan.armRegistry, measurementHost).map(arm => arm.label);
-  assert.deepEqual(plan.children.map(labelOf).sort(), labels.toSorted(), "census typed requests must cover every arm exactly once");
+  assert.deepEqual(plan.children.map(labelOf).toSorted(), labels.toSorted(), "census typed requests must cover every arm exactly once");
   const candidate = plan.children.find(request => labelOf(request) === label);
   if (!candidate) throw new Error(`census plan has no typed request for ${label}`);
   const selection = { plan, registry: plan.armRegistry, arm, child, measurementHost };

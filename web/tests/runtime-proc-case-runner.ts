@@ -269,7 +269,7 @@ Reflect.set(globalThis, "runtimeProcDiagnostics", () => result ?? {
 });
 try {
   equal(crossOriginIsolated, true, "SharedArrayBuffer isolation");
-  runtime = createRuntime({ filesystem: { ...(databaseName ? { mode: "fast" as const, name: databaseName } : {}) }, workers: { fs: new URL("./fs-worker.js", location.href) },
+  runtime = createRuntime({ filesystem: databaseName ? { mode: "fast" as const, name: databaseName } : {}, workers: { fs: new URL("./fs-worker.js", location.href) },
     onProcessAdmission(event) {
       admissionReports++;
       if (admissions.length === 128) admissions.shift();
@@ -323,8 +323,8 @@ try {
     equal(reaps[1]!.completedGuests.length, 4, "background exited only after the foreground wait completed");
     if (reaps[0]!.job === reaps[1]!.job) throw new Error("background must have a separate job identity");
     for (const exit of exits) equal(exit.type, "exit", "all guests exit normally");
-    equal(exits.map(exit => exit.code).sort((a, b) => a - b).join(","), "0,0,0,31,32", "descendants retain distinct ordinary exits while shell preserves leader zero");
-    equal(reaps[0]!.completedGuests.map(exit => exit.code).sort((a, b) => a - b).join(","), "0,31,32", "foreground result is not the last descendant status");
+    equal(exits.map(exit => exit.code).toSorted((a, b) => a - b).join(","), "0,0,0,31,32", "descendants retain distinct ordinary exits while shell preserves leader zero");
+    equal(reaps[0]!.completedGuests.map(exit => exit.code).toSorted((a, b) => a - b).join(","), "0,31,32", "foreground result is not the last descendant status");
   }
   if (workersCreated < (jobWait ? 6 : 3)) throw new Error(`expected real filesystem and all guest workers, saw ${workersCreated}`);
   // Completion acknowledges guest descriptor release. The run and broker must stop both guests.

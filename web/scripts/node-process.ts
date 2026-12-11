@@ -1,17 +1,9 @@
-import { readOutcome } from "waffle/adapter/host";
+import { readOutcome, ProcessErrno, ProcessError, WorkerPipeHost, type WorkerProcessMessage, type WorkerProcessTransport, type PipePublicationRegistryHandle } from "waffle/adapter/host";
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, fdatasyncSync, fstatSync, fsyncSync, ftruncateSync, futimesSync, openSync, readSync, writeSync } from "node:fs";
 import { threadId } from "node:worker_threads";
-import { DescriptorTable, OpenDescription, type Stream } from "waffle/adapter/worker";
+import { DescriptorTable, OpenDescription, type Stream, MemFS, memoryViews, ProcessABI, ProcessSignalExit, WorkerProcessClient, type WorkerDescriptorCodec } from "waffle/adapter/worker";
 import { installNodeWasiDescriptors, nodeWasiDescriptor, type NodeWasiImports } from "waffle/adapter/node";
-import { ProcessErrno, ProcessError } from "waffle/adapter/host";
-import { MemFS } from "waffle/adapter/worker";
-import { memoryViews } from "waffle/adapter/worker";
-import { ProcessABI, ProcessSignalExit } from "waffle/adapter/worker";
-import { WorkerProcessClient, type WorkerDescriptorCodec } from "waffle/adapter/worker";
-import { type WorkerProcessMessage, type WorkerProcessTransport } from "waffle/adapter/host";
-import { WorkerPipeHost } from "waffle/adapter/host";
-import type { PipePublicationRegistryHandle } from "waffle/adapter/host";
 import { HOST_CALL_FD, installHostSlotsViaImport, type SlotImpls } from "../src/net/trampoline.ts";
 import { writeStdio } from "./node-stdio.ts";
 import { createNodeSignalController } from "./node-signals.ts";
@@ -811,8 +803,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
         return 0;
       };
       const fetch = (slot: number) => (...args: number[]) => fetchCall?.(slot, args[0] ?? 0, args[1] ?? 0, args[2] ?? 0, args[3] ?? 0) ?? -4;
-      const slots: SlotImpls = {
-        ...(fetchCall ? {
+      const slots: SlotImpls = fetchCall ? {
           poll: fetch(0),
           fetch: fetch(1),
           fetch_head: fetch(2),
@@ -823,8 +814,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
           connect: fetch(9),
           error: fetch(10),
           peer_addr: fetch(11),
-        } : {}),
-      };
+        } : {};
       // Bridge runtime_proc.read/write on native preview1 file handles (e.g. shell builtin redirections).
       for (const operation of ["read", "write"] as const) {
         const call = proc[operation]!;
@@ -846,6 +836,7 @@ export function createNodeProcess(options: NodeProcessOptions) {
 }
 
 function markPreopenDescriptors(descriptors: DescriptorTable, links: NodeLinks): void {
+  // oxlint-disable-next-line unicorn/no-array-for-each -- DescriptorTable is not an array; forEach is its only public iteration in the pinned Waffle.
   descriptors.forEach(entry => {
     const nodeFd = nodeWasiDescriptor(entry);
     if (nodeFd === undefined) return;

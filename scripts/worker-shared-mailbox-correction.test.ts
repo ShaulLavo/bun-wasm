@@ -12,7 +12,7 @@ setDefaultTimeout(120_000);
 const cleanup: (() => void)[] = [];
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 8));
 const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
-afterEach(async () => { for (const close of cleanup.splice(0).reverse()) close(); await tick(); });
+afterEach(async () => { for (const close of cleanup.splice(0).toReversed()) close(); await tick(); });
 type Packet = Parameters<Parameters<typeof createSharedObjects>[1]["postMessage"]>[0];
 function setup(observe: (packet: Packet) => void = () => {}) {
   const broker = createSharedObjectBroker();

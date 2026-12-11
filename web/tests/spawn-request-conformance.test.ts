@@ -1,9 +1,6 @@
 import { expect, test } from "bun:test";
-import { DescriptorTable } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
-import { ProcessABI } from "waffle/adapter/worker";
-import { outcomeWord } from "waffle/adapter/host";
-import { createSignalState } from "waffle/adapter/host";
+import { DescriptorTable, MemFS, ProcessABI } from "waffle/adapter/worker";
+import { outcomeWord, createSignalState } from "waffle/adapter/host";
 import type { SpawnRequest } from "waffle/adapter/host";
 
 // The same fixture drives the native host's decoder (tests/fixtures/runtime-proc-spawn-requests.json).

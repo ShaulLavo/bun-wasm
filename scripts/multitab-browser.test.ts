@@ -18,7 +18,7 @@ const browsers = Array.from(
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  for (const fn of cleanups.splice(0).reverse()) {
+  for (const fn of cleanups.splice(0).toReversed()) {
     await fn();
   }
 });

@@ -121,7 +121,7 @@ export async function installBunAdapters(runtime: ProcessRuntime, options: BunAd
       if (await createExecutable(filesystem, name)) created.push(name);
     }
   } catch (error) {
-    for (const unregister of unregisters.reverse()) unregister();
+    for (const unregister of unregisters.toReversed()) unregister();
     packages?.rollback();
     if (filesystem) await rollbackExecutables(filesystem, created);
     throw error;
@@ -134,7 +134,7 @@ export async function installBunAdapters(runtime: ProcessRuntime, options: BunAd
     dispose() {
       if (!active) return;
       active = false;
-      for (const unregister of unregisters.splice(0).reverse()) unregister();
+      for (const unregister of unregisters.splice(0).toReversed()) unregister();
       packages?.dispose();
       if (installations.get(runtime) === installation) installations.delete(runtime);
     },

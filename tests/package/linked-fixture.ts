@@ -1,5 +1,4 @@
-import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { Wasi, MemFS } from "waffle/adapter/worker";
 import { adoptLinkPlan, instantiateLinkPlan, type SharedLinkPlan } from "waffle/adapter/host";
 
 export function linkedFixtureValue(shared: SharedLinkPlan | undefined): number {

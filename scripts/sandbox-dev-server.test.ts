@@ -722,7 +722,7 @@ test("follower tab navigates to the owner's broadcast cross-origin hosted previe
     expect(sandbox.serverState.url).toBe(hostedUrl);
     expect(frame.src).toBe(hostedUrl);
 
-    for (const fn of [...(listeners.get("load") ?? [])]) {
+    for (const fn of (listeners.get("load") ?? []).slice()) {
       fn({ isTrusted: true } as Event);
     }
     expect(sandbox.status.kind).toBe("ok");

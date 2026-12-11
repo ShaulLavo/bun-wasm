@@ -93,7 +93,7 @@ test("app router action probes use the matching React action API", () => {
 });
 
 test("pages fixtures retain ISR source without claiming an unimplemented cache oracle", () => {
-  for (const app of nextApps.filter(candidate => /-pages$/.test(candidate.id))) {
+  for (const app of nextApps.filter(candidate => candidate.id.endsWith("-pages"))) {
     expect(app.files["pages/isr.tsx"]).toContain("revalidate: 1");
     expect(feature(app, "isr:")).toBe("isr:pending-cache-sequence-probe");
     const check = command(app, "dev").check;

@@ -33,7 +33,7 @@ function json(path: string): Record<string, unknown> {
 }
 function files(path: string): string[] {
   return readdirSync(path, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name).slice(path.length + 1)).sort();
+    .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name).slice(path.length + 1)).toSorted();
 }
 export function overlayFiles(): string[] {
   return files(join(recipe, "irregexp-icu")).filter((path) =>
@@ -197,7 +197,8 @@ export function checkUnicodeCommands(entries: readonly CompileCommand[], root: s
   assert(!units.includes("imported/special-case.cc"), "original generated support compiled");
   assert(!units.includes("imported/gen-regexp-special-case.cc"), "host generator compiled");
   assert.equal(new Set(units).size, units.length, "duplicate irregexp source recipe");
-  assert.deepEqual(units.sort(), requiredIrregexpUnits.toSorted(), "unexpected irregexp source recipe");
+  units.sort();
+  assert.deepEqual(units, requiredIrregexpUnits.toSorted(), "unexpected irregexp source recipe");
   return units;
 }
 export function symbolSets(text: string) {
@@ -243,15 +244,15 @@ const requiredSubsetDefinitions = [
 export function checkSymbolDelta(currentText: string, baselineText: string) {
   const current = symbolSets(currentText);
   const baseline = symbolSets(baselineText);
-  const unresolved = Array.from(current.undefinedSymbols).filter((name) => !current.defined.has(name)).sort();
+  const unresolved = Array.from(current.undefinedSymbols).filter((name) => !current.defined.has(name)).toSorted();
   const baselineUnresolved = new Set(Array.from(baseline.undefinedSymbols).filter((name) => !baseline.defined.has(name)));
   const added = unresolved.filter((name) => !baselineUnresolved.has(name));
-  const unresolvedIcu = unresolved.filter((name) => /^u_/.test(name) || /^_ZNK?3icu/.test(name));
+  const unresolvedIcu = unresolved.filter((name) => name.startsWith("u_") || /^_ZNK?3icu/.test(name));
   assert.deepEqual(unresolvedIcu, [], "unresolved ICU4C calls");
   assert.deepEqual(added.filter((name) => !rustRequirements.includes(name)), [], "undocumented new native requirement");
   for (const name of rustRequirements) assert(unresolved.includes(name), `missing Rust requirement: ${name}`);
   for (const name of embedHooks) assert(unresolved.includes(name), `missing embed hook requirement: ${name}`);
-  const subsetDefinitions = Array.from(current.defined).filter((name) => /^u_/.test(name) || /^_ZNK?3icu/.test(name)).sort();
+  const subsetDefinitions = Array.from(current.defined).filter((name) => name.startsWith("u_") || /^_ZNK?3icu/.test(name)).toSorted();
   for (const name of requiredSubsetDefinitions) assert(current.defined.has(name), `missing subset definition: ${name}`);
   return { unresolved, added, subsetDefinitions };
 }

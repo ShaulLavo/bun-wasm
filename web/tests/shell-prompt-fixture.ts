@@ -40,7 +40,7 @@ async function repositoryFiles(root: string): Promise<PromptRepositoryFixture["f
     const path = join(entry.parentPath, entry.name).slice(root.length + 1);
     files.push({ path, bytes: Array.from(await readFile(join(root, path))) });
   }
-  return files.sort((left, right) => left.path.localeCompare(right.path));
+  return files.toSorted((left, right) => left.path.localeCompare(right.path));
 }
 
 async function collectRepositoryStates(root: string): Promise<PromptRepositoryFixture[]> {

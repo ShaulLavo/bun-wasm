@@ -222,9 +222,9 @@ test("refreshed archive pools discard obsolete and unrelated debs before saving"
     for (const filename of ["libcurrent_2.deb", "libcurrent_1.deb", "libunrelated.deb", "lock"]) writeFileSync(join(directory, filename), filename);
     const current = { uri: "https://example.invalid/current.deb", filename: "libcurrent_2.deb", size: 1, sha256: "a".repeat(64) };
     await pruneArchives([current], directory);
-    expect(readdirSync(directory).sort()).toEqual(["libcurrent_2.deb", "lock"]);
+    expect(readdirSync(directory).toSorted()).toEqual(["libcurrent_2.deb", "lock"]);
     await pruneArchives([], directory);
-    expect(readdirSync(directory).sort()).toEqual(["lock"]);
+    expect(readdirSync(directory).toSorted()).toEqual(["lock"]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

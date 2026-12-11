@@ -44,7 +44,7 @@ export function spiderMonkeyNativeInputs(native: string, libcxx: string, sysroot
   assert.equal(fileIdentity(join(native, 'js-confdefs.h')).sha256, receipt.confdefsSha256, 'SpiderMonkey configuration changed');
   const include = join(native, 'include');
   const headers = readdirSync(include, { recursive: true, encoding: 'utf8' })
-    .filter(path => /\.(?:h|hpp|inc)$/.test(path) && statSync(join(include, path)).isFile()).sort()
+    .filter(path => /\.(?:h|hpp|inc)$/.test(path) && statSync(join(include, path)).isFile()).toSorted()
     .map(path => ({ path, sha256: fileIdentity(join(include, path)).sha256 }));
   assert.deepEqual(receipt.headers, { count: headers.length, sha256: hash(JSON.stringify(headers, null, 2) + '\n') }, 'SpiderMonkey headers changed');
   const patches = ['spidermonkey-wasi.patch', 'spidermonkey-shared-group.patch'];

@@ -485,13 +485,18 @@
       super([output.contents], { type });
       this.path = output.path;
       this.kind = kind;
-      this.loader = /\.css$/.test(output.path) ? "css" : kind === "sourcemap" || kind === "metafile" ? "json" : entryLoader(output, entrypoints);
+      this.loader = outputLoader(output, kind, entrypoints);
       this.hash = null;
       this.sourcemap = null;
     }
   }
 
   // An entry point's loader is its source's (`tsx` for App.tsx -> App.js), like Bun's.
+  function outputLoader(output, kind, entrypoints) {
+    if (output.path.endsWith(".css")) return "css";
+    if (kind === "sourcemap" || kind === "metafile") return "json";
+    return entryLoader(output, entrypoints);
+  }
   function entryLoader(output, entrypoints) {
     if (output.kind === "asset") return "file";
     if (output.kind !== "entry-point") return "js";

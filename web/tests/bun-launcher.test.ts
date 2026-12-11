@@ -1,9 +1,8 @@
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { createFilesystemConnection } from "waffle/adapter/host";
+import { createFilesystemConnection, outcomeWord } from "waffle/adapter/host";
 import { workerControlFixture } from "./worker-control-fixture";
 import { processRuntimeFixture } from "./process-runtime-fixture";
 import { networkPathScopeFixture, socketDirectoryFixture } from "./socket-runtime-fixture";
-import { outcomeWord } from "waffle/adapter/host";
 import type { ProcessService } from "waffle";
 import type { RuntimeProcessContext } from "waffle/adapter/host";
 import { bunLauncher, preview1Launcher } from "../src/bun-launcher";

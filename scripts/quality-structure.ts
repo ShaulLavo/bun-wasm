@@ -117,7 +117,7 @@ function verifyAllowlistEntries(current: ReadonlyMap<string, number>, base: Read
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (isObject(value)) {
-    const pairs = Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+    const pairs = Object.keys(value).toSorted().map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
     return `{${pairs.join(",")}}`;
   }
   return JSON.stringify(value);

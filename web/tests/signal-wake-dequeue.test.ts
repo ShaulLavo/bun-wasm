@@ -1,11 +1,7 @@
-import { controlLoad, controlWait } from "waffle/adapter/host";
+import { controlLoad, controlWait, outcomeWord, createSignalState, requestSignal, signalPending } from "waffle/adapter/host";
 import { expect, test } from "bun:test";
-import { Wasi } from "waffle/adapter/worker";
+import { Wasi, MemFS, ProcessABI } from "waffle/adapter/worker";
 import type { Stream } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
-import { outcomeWord } from "waffle/adapter/host";
-import { ProcessABI } from "waffle/adapter/worker";
-import { createSignalState, requestSignal, signalPending } from "waffle/adapter/host";
 
 test("dequeue preserves later pending signals and releases the final WASI wait", () => {
   const signals = { signalState: createSignalState(), interrupt: new Int32Array(new SharedArrayBuffer(4)),

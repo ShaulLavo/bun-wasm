@@ -73,7 +73,7 @@ async function spiderMonkeyReceipts(source: string, core: Uint8Array, side: Uint
 function compositionSource(value: unknown) {
   assert(record(value), "Missing shared SpiderMonkey composition source");
   const { head, tree } = value;
-  assert(Object.keys(value).sort().join() === "head,tree" && typeof head === "string" && /^[a-f0-9]{40}$/.test(head)
+  assert(Object.keys(value).toSorted().join() === "head,tree" && typeof head === "string" && /^[a-f0-9]{40}$/.test(head)
     && typeof tree === "string" && /^[a-f0-9]{40}$/.test(tree), "Invalid shared SpiderMonkey composition source");
   return { head, tree };
 }

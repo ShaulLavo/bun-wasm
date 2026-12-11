@@ -282,7 +282,7 @@ export function table(results: EngineResult[]): string {
 }
 
 async function main(): Promise<void> {
-  const names = values.cases?.split(",") ?? readdirSync(fixtures).filter(name => name.startsWith("bun-probe-")).sort();
+  const names = values.cases?.split(",") ?? readdirSync(fixtures).filter(name => name.startsWith("bun-probe-")).toSorted();
   const cases = names.map(fixtureCase).concat(values.cases ? [] : PLAYGROUND_CASES.concat(GAP_CASES), values.network ? NETWORK_CASES : []);
   const task = session("bun-wasm-api-probe-");
   try {

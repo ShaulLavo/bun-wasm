@@ -69,8 +69,8 @@ test("source-cache inputs and write work without the unused optimizer prerequisi
     expect(finished.exitCode).toBe(0);
     const receipt = await Bun.file(`${fixture.artifact}.build.json`).json();
     verifyGuestBuildReceipt(await readFile(fixture.artifact), receipt);
-    expect(receipt.sourceManifest.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(
-      ["rustc", "cargo", "bun", "node", "rust-lld", "clang", "clang++", "llvm-ar", "wasm-ld", "cmake", "ninja"].sort(),
+    expect(receipt.sourceManifest.tools.map((tool: { name: string }) => tool.name).toSorted()).toEqual(
+      ["rustc", "cargo", "bun", "node", "rust-lld", "clang", "clang++", "llvm-ar", "wasm-ld", "cmake", "ninja"].toSorted(),
     );
     expect(() => verifyGuestBuildReceipt(wasm.subarray(1), receipt)).toThrow("does not match artifact bytes");
   });

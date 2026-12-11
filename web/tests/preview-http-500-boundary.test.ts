@@ -10,7 +10,7 @@ import { nativeWebSocket } from "./fixtures/preview-native-websocket";
 import { PreviewOwnerClient } from "../src/preview-owner-client";
 
 const releases: (() => void | Promise<void>)[] = [];
-afterEach(async () => { for (const release of releases.reverse()) await release(); releases.length = 0; });
+afterEach(async () => { for (const release of releases.toReversed()) await release(); releases.length = 0; });
 
 type Scenario = "complete" | "no-eof" | "close";
 type Encoding = "gzip" | "identity";

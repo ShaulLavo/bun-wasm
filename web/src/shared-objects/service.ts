@@ -1,9 +1,8 @@
 import { createDynamicSharedLaneBuffer, openSharedLane } from "./lane.ts";
 import { assertPoolActive } from "./lane-overflow.ts";
-import type { LaneBacking } from "./protocol.ts";
+import type { LaneBacking, BunSharedNativeHost, SharedAttachment, SharedObjects, SharedPoolGrant, SharedPort, SharedPublication, SharedReference, SharedRouteCommand, SharedWasmValue } from "./protocol.ts";
 import { createSharedMailbox } from "./mailbox.ts";
 import { messageData, sharedAttachmentValue, sharedBufferLength, sharedError, sharedObjectLimit, sharedPoolClasses, sharedPoolLaneCursor, sharedResponse, sharedRouteCommand } from "./protocol.ts";
-import type { BunSharedNativeHost, SharedAttachment, SharedObjects, SharedPoolGrant, SharedPort, SharedPublication, SharedReference, SharedRouteCommand, SharedWasmValue } from "./protocol.ts";
 
 const nativeClone = globalThis.structuredClone.bind(globalThis);
 
@@ -144,8 +143,11 @@ export function createSharedObjects(owner: string, port: SharedPort): SharedObje
   function acceptPool(grant: SharedPoolGrant) {
     if (pool) { close(sharedError("Duplicate shared-object pool")); return; }
     pool = grant; poolCursors = new Int32Array(grant.control);
-    grant.stock.forEach((buffers, classIndex) => buffers.forEach((buffer, slot) => poolIds.set(buffer, `pool/c${classIndex}-${slot}`)));
-    grant.lanes.forEach((buffer, index) => poolIds.set(buffer, `pool/l${index}`));
+    for (let classIndex = 0; classIndex < grant.stock.length; classIndex++) {
+      const buffers = grant.stock[classIndex]!;
+      for (let slot = 0; slot < buffers.length; slot++) if (slot in buffers) poolIds.set(buffers[slot]!, `pool/c${classIndex}-${slot}`);
+    }
+    for (let index = 0; index < grant.lanes.length; index++) if (index in grant.lanes) poolIds.set(grant.lanes[index]!, `pool/l${index}`);
     resolveReady();
   }
   /** Lifetime quota: a saturating cursor, never past capacity, and never reused. */

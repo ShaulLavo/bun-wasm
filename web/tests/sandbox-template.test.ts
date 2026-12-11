@@ -92,7 +92,7 @@ test("source export preserves special filenames through project parsing", async 
     writeFileSync(join(root, "node_modules/private.ts"), "private install");
     writeFileSync(join(root, "dist/output.js"), "generated output");
     const files = await exportTemplateFiles(root);
-    expect(Object.keys(files).sort()).toEqual(Object.keys(expected).sort());
+    expect(Object.keys(files).toSorted()).toEqual(Object.keys(expected).toSorted());
     expect(templateFiles(JSON.stringify({ files }))).toEqual(expected);
     expect(Object.hasOwn(files, "__proto__")).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }

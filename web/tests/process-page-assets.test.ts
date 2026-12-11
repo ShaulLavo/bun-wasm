@@ -53,7 +53,7 @@ async function checkCompleteMap(map: Record<string, Blob>, out: string): Promise
   const files = Array.from(new Bun.Glob("**/*").scanSync({ cwd: out, onlyFiles: true, dot: true }));
   const expected = files.map(path => "/current/" + path.split("/").map(encodeURIComponent).join("/"));
   expected.sort();
-  expect(Object.keys(map).sort()).toEqual(expected);
+  expect(Object.keys(map).toSorted()).toEqual(expected);
   for (const file of files) {
     const url = "/current/" + file.split("/").map(encodeURIComponent).join("/");
     const blob = map[url];

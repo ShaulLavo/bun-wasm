@@ -1,10 +1,6 @@
 import type { Runtime, ProcessService } from "waffle";
-import type { RuntimeSupervisor } from "waffle/adapter/host";
-import { DescriptorTable, type Stream } from "waffle/adapter/worker";
-import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
-import { createWorkerPipeCodec } from "waffle/adapter/worker";
-import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/adapter/host";
-import { WorkerProcessClient } from "waffle/adapter/worker";
+import { type RuntimeSupervisor, createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/adapter/host";
+import { DescriptorTable, type Stream, createRuntimeTerminalCodec, createWorkerPipeCodec, WorkerProcessClient } from "waffle/adapter/worker";
 
 export async function createProgramShell(runtime: Runtime, tables: DescriptorTable[]) {
   const service = await runtime.processes();

@@ -74,6 +74,6 @@ test("shared proof requires all declared checks once and in order, with a succes
   expect(() => verifyWorkerProof(output, 0)).not.toThrow();
   expect(() => verifyWorkerProof(output, 1)).toThrow();
   expect(() => verifyWorkerProof(output.split("\n").slice(1).join("\n"), 0)).toThrow();
-  expect(() => verifyWorkerProof(output.split("\n").reverse().join("\n"), 0)).toThrow();
+  expect(() => verifyWorkerProof(output.split("\n").toReversed().join("\n"), 0)).toThrow();
   expect(() => verifyWorkerProof(output + "\nFAIL hidden failure", 0)).toThrow();
 });

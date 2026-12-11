@@ -35,7 +35,10 @@ export interface AllocationBoundary extends Record<(typeof headerFields)[number]
 // Every key in `names` is assigned, so the record is complete.
 function recordOf<K extends string>(names: readonly K[], value: (name: K, index: number) => number | null): Record<K, number | null> {
   const record = {} as Record<K, number | null>;
-  names.forEach((name, index) => { record[name] = value(name, index); });
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index]!;
+    record[name] = value(name, index);
+  }
   return record;
 }
 

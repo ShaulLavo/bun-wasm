@@ -1,8 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import type { RuntimeNetwork } from "waffle";
 import { createFilesystemIdentity } from "waffle/adapter/host";
-import { NetHost as RuntimeNetHost } from "waffle/adapter/net";
-import { NetNamespace } from "waffle/adapter/net";
+import { NetHost as RuntimeNetHost, NetNamespace } from "waffle/adapter/net";
 
 import { NetHost } from "../src/net/host";
 import { NetHelper, createBunNetworkHelper, dispatchBunNetwork, disposeBunNetworkHelper } from "../src/net/helper";

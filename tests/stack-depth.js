@@ -127,7 +127,7 @@ function addChainMode(kind, pass, width) {
   };
 }
 for (const kind of Object.keys(chains)) {
-  for (const pass of ['Compile', 'Call']) ['8', '16'].forEach((width) => addChainMode(kind, pass, width));
+  for (const pass of ['Compile', 'Call']) for (const width of ['8', '16']) addChainMode(kind, pass, width);
 }
 Object.assign(actions, chainModes);
 function chainCompletes(attempt, depth) {

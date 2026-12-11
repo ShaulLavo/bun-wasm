@@ -2,16 +2,9 @@ import { pairedEngineKinds } from "../../src/engine-kind.ts";
 // Bun's composition over the page runtime's process service. The service owns admission,
 // supervision, descriptors, signals and worker lifetimes; this adds Bun's engine programs, the
 // run that roots a process tree. Executable resolution belongs to the guest and its PATH.
-import type { ProcessExit, SharedControlGrant } from "waffle/adapter/host";
-import { checkedSignal } from "waffle/adapter/host";
-import type { SignalTransport } from "waffle/adapter/host";
+import { type ProcessExit, type SharedControlGrant, checkedSignal, type SignalTransport, type RuntimeSupervisor, type RootMemoryGroupMember, type SharedLinkPlan, type WorkerProcessMessage, type WorkerProcessTransport, type FilesystemIdentity } from "waffle/adapter/host";
 import type { ProcessService, MemoryDeclaration } from "waffle";
-import type { RuntimeSupervisor } from "waffle/adapter/host";
-import type { RootMemoryGroupMember } from "waffle/adapter/host";
-import type { SharedLinkPlan } from "waffle/adapter/host";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
-import type { WorkerProcessMessage, WorkerProcessTransport } from "waffle/adapter/host";
-import type { FilesystemIdentity } from "waffle/adapter/host";
 import { bunLauncher, preview1Launcher, siblingWorkerUrl, type Preview1LauncherOptions } from "./bun-launcher.js";
 import type { BunNetworkOptions } from "./net/helper.js";
 import type { Engine } from "./bun-executor.js";
@@ -170,7 +163,7 @@ export function installBunAdapters(runtime: ProcessRuntime, workerUrl: string, l
   const packages = packageService(runtime);
   const removals: Array<() => void> = [];
   const rollback = () => {
-    for (const remove of removals.reverse()) remove();
+    for (const remove of removals.toReversed()) remove();
     packages.rollback();
     installedAdapters.delete(runtime);
     programFiles.delete(runtime);

@@ -10,7 +10,7 @@ import { sourcePorts } from "./source-runtime";
 export function testCleanup(): Set<() => void> {
   const cleanup = new Set<() => void>();
   afterEach(async () => {
-    for (const close of Array.from(cleanup).reverse()) close();
+    for (const close of Array.from(cleanup).toReversed()) close();
     cleanup.clear();
     await new Promise<void>(resolve => setImmediate(resolve));
   });

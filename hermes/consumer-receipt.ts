@@ -52,7 +52,7 @@ export function hermesConsumerReceipt(repository: string, build: string) {
   const shimSource = join(repository, shimPath);
   const metadata = readFileSync(join(build, dependencyPath));
   const dependencies = compilerDependencies(metadata.toString("utf8"), join(build, "wasi"), shimSource);
-  const inputs = dependencies.paths.sort().map(path => consumerInput(path, repository, build));
+  const inputs = dependencies.paths.toSorted().map(path => consumerInput(path, repository, build));
   return {
     shimSource,
     shimSha256: hash(readFileSync(shimSource)),

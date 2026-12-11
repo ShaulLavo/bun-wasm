@@ -3,7 +3,7 @@ import { Agent, request } from "node:http";
 import { PreviewPortSockets, type SocketAliasOwner } from "../scripts/preview-port-sockets";
 
 const releases: (() => void | Promise<void>)[] = [];
-afterEach(async () => { for (const release of releases.reverse()) await release(); releases.length = 0; });
+afterEach(async () => { for (const release of releases.toReversed()) await release(); releases.length = 0; });
 async function pool() {
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null) });
   releases.push(() => probe.stop(true));

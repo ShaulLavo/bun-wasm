@@ -141,8 +141,8 @@ test("preparation compiles and runs the exact controls once with real overlappin
     const result = await run(root);
     expect(result.exitCode, result.err).toBe(0);
     const events = readFileSync(join(root, "events"), "utf8").trim().split("\n");
-    expect(events.slice(0, 2).sort()).toEqual(["c++ started", "rustup started"]);
-    expect(events.slice(2).sort()).toEqual(["c++ exec", "rustup exec"]);
+    expect(events.slice(0, 2).toSorted()).toEqual(["c++ started", "rustup started"]);
+    expect(events.slice(2).toSorted()).toEqual(["c++ exec", "rustup exec"]);
     expect(readFileSync(join(root, "c++.versions"), "utf8").trim().split("\n")).toEqual(["--version|stable|0"]);
     expect(readFileSync(join(root, "rustup.versions"), "utf8").trim().split("\n")).toEqual([
       "--version|stable|0", "run stable rustc --version --verbose|stable|0",

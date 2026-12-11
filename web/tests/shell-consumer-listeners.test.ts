@@ -22,6 +22,7 @@ test("negative control: removing a different callback fails the same listener te
   const probe = new MessageListenerProbe(target, () => { delivered++; });
   target.addEventListener("message", probe.listener);
   try {
+    // oxlint-disable-next-line unicorn/no-invalid-remove-event-listener -- This negative control removes a callback that was never added.
     target.removeEventListener("message", () => {});
     expect(probe.count()).toBe(1);
     expect(() => probe.assertRemoved()).toThrow("zero owned page listeners, got 1");

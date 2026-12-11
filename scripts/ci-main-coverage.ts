@@ -2,9 +2,8 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { selectBrowserGuestCoverage, type CoverageManifestSnapshot } from "./browser-guest-selection";
 import { fullBrowserGuestSelection, unionBrowserGuestSelections, type BrowserGuestSelection } from "./browser-guest-catalogue";
-import { changedPaths } from "./ci-changes";
+import { changedPaths, selectChanges, selectionOutput, type CheckSelection } from "./ci-changes";
 import { nativeCheckInputsAt, verifiedCheckManifestsAt } from "./ci-check-inputs";
-import { selectChanges, selectionOutput, type CheckSelection } from "./ci-changes";
 
 export const coverageMarker = "Resolve cumulative main coverage v3";
 const workflowPath = ".github/workflows/ci.yml";

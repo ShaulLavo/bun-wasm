@@ -234,7 +234,7 @@ export function mapProgramFiles<T, U>(files: ProgramFiles<T>, map: (file: T) => 
 
 export function parseProgramFiles<T>(value: unknown, parse: (file: unknown) => T): ProgramFiles<T> {
   if (!value || typeof value !== "object" || Array.isArray(value) || !("kind" in value) || !("core" in value)) throw new TypeError("Invalid program files");
-  const keys = Object.keys(value).sort().join(",");
+  const keys = Object.keys(value).toSorted().join(",");
   if (value.kind === "single" && keys === "core,kind") return { kind: "single", core: parse(value.core) };
   if (isPairedEngine(value.kind) && keys === "core,kind,side" && "side" in value) {
     return { kind: value.kind, core: parse(value.core), side: parse(value.side) };

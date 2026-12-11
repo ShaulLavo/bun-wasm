@@ -94,7 +94,7 @@ function withLocalImports(directory: string, selected: readonly string[]): strin
     if (local.startsWith(`..${sep}`) || local.split(sep).includes("node_modules")) return;
     paths.add(local);
   }
-  return Array.from(paths).sort();
+  return Array.from(paths).toSorted();
 }
 
 export function auditTemporaryPaths(directory = root): string[] {

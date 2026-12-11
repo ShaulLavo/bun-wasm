@@ -1,4 +1,4 @@
-import { adoptLinkPlan, instantiateLinkPlan, type LinkedGroup, type SharedLinkPlan } from "waffle/adapter/host";
+import { adoptLinkPlan, instantiateLinkPlan, type LinkedGroup, type SharedLinkPlan, isProcessExecutionTerminated, observedProcessExit } from "waffle/adapter/host";
 import { programKind } from "../../src/engine-kind.js";
 import { createMemoryPublisher, observeMemoryImports } from "./memory-channel.js";
 import { createMemoryReader, publishBrowserCallTrap, type EngineDiagnostics, type MemorySnapshot, type MemoryTelemetryTransport } from "./memory-telemetry.js";
@@ -11,9 +11,7 @@ import type { RuntimeWorkerRequest, RuntimeWorkerMessage, WorkerExecutor } from 
 import { NetHost } from "./net/host.js";
 import { engineStackBudgetKey, engineStackBudgets, jscParserReserve, type StackHost } from "./engine-stack-budget.js";
 import { DefaultSignal } from "./default-signal.js";
-import { WasiExit } from "waffle/adapter/worker";
-import { RuntimeWorkerSignal } from "waffle/adapter/worker";
-import { isProcessExecutionTerminated, observedProcessExit } from "waffle/adapter/host";
+import { WasiExit, RuntimeWorkerSignal } from "waffle/adapter/worker";
 import type { NetRequest } from "./net/protocol.js";
 import { HOST_CALL_FD, installHostSlots, installHostSlotsViaImport } from "./net/trampoline.js";
 import { createLookupClient, type LookupClient } from "./net/lookup.js";

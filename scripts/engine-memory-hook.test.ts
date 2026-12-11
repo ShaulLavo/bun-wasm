@@ -288,8 +288,7 @@ function frozenFixture(limitBytes: number | null = LIMIT_BYTES) {
 }
 
 function latchFrozen(f: ReturnType<typeof frozenFixture>) {
-  [2n, 104n, 100000n, 3n, 40012n, 80024n, 160048n, 196608n, 196608n, 0n, 1n, 131072n, 131072n]
-    .forEach((value, index) => f.put(512, index, value));
+  for (const [index, value] of [2n, 104n, 100000n, 3n, 40012n, 80024n, 160048n, 196608n, 196608n, 0n, 1n, 131072n, 131072n].entries()) f.put(512, index, value);
 }
 
 test("frozen allocator state is cached separately from current allocator and engine failures", () => {

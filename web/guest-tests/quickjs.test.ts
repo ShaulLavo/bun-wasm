@@ -1,12 +1,10 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { SLOT_NAMES, installHostSlots } from "../src/net/trampoline";
+import { SLOT_NAMES, installHostSlots, HOST_CALL_FD } from "../src/net/trampoline";
 import { testCompose } from "./compose";
 import { readFileSync } from "node:fs";
 import { MemFS } from "../src/fs";
-import { memoryViews } from "waffle/adapter/worker";
-import { HOST_CALL_FD } from "../src/net/trampoline";
-import { Wasi } from "waffle/adapter/worker";
+import { memoryViews, Wasi } from "waffle/adapter/worker";
 import { instantiateLinkPlan, prepareLinkPlan } from "waffle/adapter/host";
 import { engineLinkPlan } from "../../src/quickjs-program.ts";
 

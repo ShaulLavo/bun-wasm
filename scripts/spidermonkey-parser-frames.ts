@@ -351,10 +351,10 @@ function functionFacts(module: Module, position: number): FunctionFacts {
 function moduleFunctions(bytes: Uint8Array, filter: (name: string) => boolean): Map<number, FunctionFacts> {
   const module = readModule(bytes);
   const functions = new Map<number, FunctionFacts>();
-  module.bodies.forEach((_, position) => {
+  for (let position = 0; position < module.bodies.length; position++) {
     const name = module.names.get(position + module.imports);
     if (name && filter(name)) functions.set(position + module.imports, functionFacts(module, position));
-  });
+  }
   return functions;
 }
 

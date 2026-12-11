@@ -34,7 +34,7 @@ test("SvelteKit uses maintained sources for the full lifecycle", () => {
   expect(fixture.buildOutputs).toEqual(["build/index.js", "build/handler.js", "build/server/index.js"]);
 });
 
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile, readdir, chmod } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { hash, type SourceManifest } from "./guest-source-manifest.ts";
@@ -84,7 +84,6 @@ for (const invalid of ["relative", "mismatch"]) {
   }, 5000);
 }
 
-import { readdir, chmod } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
 import { acceptedGuest, createFinishlineRun, openRegistry, runMode, networkSnapshot } from "../tests/ten-app-finishline/acceptance.ts";

@@ -23,7 +23,7 @@ export function initialJavaScript(outputs: OutputGraph, roots: readonly string[]
     }
   }
   for (const root of roots) visit(root);
-  return Array.from(seen).sort();
+  return Array.from(seen).toSorted();
 }
 
 /** Reservation/directory cells, process observation, signal and terminal turn control, and startup diagnostics
@@ -118,7 +118,7 @@ export function moduleContributions(
     }
   }
   return Array.from(contributions, ([path, minified]) => ({ path, minified }))
-    .sort((a, b) => b.minified - a.minified || a.path.localeCompare(b.path));
+    .toSorted((a, b) => b.minified - a.minified || a.path.localeCompare(b.path));
 }
 
 async function layer(context: BuildContext, name: string, entries: readonly string[]) {
@@ -153,7 +153,7 @@ async function application(context: BuildContext, name: "web" | "sandbox", split
   const rowFor = async (key: string) => ({ path: posix.normalize(key), ...await bytes(fileFor(key), hashes) });
   const main = initialJavaScript(outputs, [keyFor("main.js")]);
   const worker = initialJavaScript(outputs, [keyFor("worker.js")]);
-  const initialKeys = Array.from(new Set(main.concat(worker, initialJavaScript(outputs, [keyFor("fs-worker.js")])))).sort();
+  const initialKeys = Array.from(new Set(main.concat(worker, initialJavaScript(outputs, [keyFor("fs-worker.js")])))).toSorted();
   const logicalFiles = (await Promise.all(initialKeys.map(rowFor))).concat([{ path: "sw.js", ...serviceWorker }]);
   const logicalEntries = await Promise.all(["main.js", "worker.js", "fs-worker.js"].map(async (entry) => {
     const files = await Promise.all(initialJavaScript(outputs, [keyFor(entry)]).map(rowFor));
@@ -167,7 +167,7 @@ async function application(context: BuildContext, name: "web" | "sandbox", split
   );
   // Page and filesystem worker share root URLs; a cold URL downloads once, not once per importer.
   const initialDownloads = Array.from(new Map(downloadRows.map(row => [row.path, row])).values());
-  const inputs = Array.from(new Set(initialKeys.flatMap((key) => Object.keys(outputs[key]!.inputs)))).sort();
+  const inputs = Array.from(new Set(initialKeys.flatMap((key) => Object.keys(outputs[key]!.inputs)))).toSorted();
   const runtime = resolveRuntimePackage(resolve(root, name, "src/main.ts"));
   const procInputs = processServiceInputs(inputs, runtime);
   const bunAdapterInputs = bunProcessAdapterInputs(inputs);

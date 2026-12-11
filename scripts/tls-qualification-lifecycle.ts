@@ -10,7 +10,7 @@ export class TlsCleanup {
   close(): Promise<void> { return this.closing ??= this.drain(); }
   private async drain(): Promise<void> {
     const failures: unknown[] = [];
-    for (const close of this.closers.reverse()) {
+    for (const close of this.closers.toReversed()) {
       try { await close(); } catch (error) { failures.push(error); }
     }
     if (failures.length) throw new AggregateError(failures, "TLS cleanup unconfirmed");

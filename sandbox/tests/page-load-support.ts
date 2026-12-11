@@ -202,7 +202,7 @@ export function storagePhases(entries: readonly { name: string; end: number }[],
   const stages = entries.filter(entry => entry.name.startsWith("bunwasm:stage:") || entry.name === "bunwasm:dev-server" || entry.name === "bunwasm:preview")
     .map(entry => ({ phase: entry.name.replace(/^bunwasm:(stage:)?/, ""), until: entry.end }))
     .filter(stage => ready === null || stage.until <= ready)
-    .sort((a, b) => a.until - b.until);
+    .toSorted((a, b) => a.until - b.until);
   const last = stages.at(-1)?.until ?? Number.NEGATIVE_INFINITY;
   const bounded = ready !== null && ready > last ? stages.concat([{ phase: "ready", until: ready }]) : stages;
   const tail = { phase: ready === null ? "after-last-stage" : "after-ready", until: Number.POSITIVE_INFINITY };

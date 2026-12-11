@@ -40,7 +40,7 @@ test("a failed twin write keeps the earlier raw and gzip files and leaves no tem
     await expect(writeWasmWithSidecars(path, new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]), failing)).rejects.toThrow("disk full");
     expect(await Bun.file(path).text()).toBe("earlier raw");
     expect(await Bun.file(`${path}.gz`).text()).toBe("earlier gzip");
-    expect((await readdir(directory)).sort()).toEqual(["env.wasm", "env.wasm.gz"]);
+    expect((await readdir(directory)).toSorted()).toEqual(["env.wasm", "env.wasm.gz"]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -76,12 +76,12 @@ test("a failed second rename over an existing pair restores the whole previous p
     await expect(replaceFiles(outputs, writeFile, { move: failingSecondRename(path) })).rejects.toThrow("rename failed");
     expect(await Bun.file(`${path}.gz`).text()).toBe("old gzip");
     expect(await Bun.file(`${path}.br`).text()).toBe("old br");
-    expect((await readdir(directory)).sort()).toEqual(["bun.wasm.br", "bun.wasm.gz"]);
+    expect((await readdir(directory)).toSorted()).toEqual(["bun.wasm.br", "bun.wasm.gz"]);
     // A later attempt that succeeds replaces both and keeps no backups.
     await replaceFiles(outputs);
     expect(await Bun.file(`${path}.gz`).text()).toBe("new gzip");
     expect(await Bun.file(`${path}.br`).text()).toBe("new br");
-    expect((await readdir(directory)).sort()).toEqual(["bun.wasm.br", "bun.wasm.gz"]);
+    expect((await readdir(directory)).toSorted()).toEqual(["bun.wasm.br", "bun.wasm.gz"]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -173,7 +173,7 @@ test("a failed shell guest is reported only after the sibling guest finished wri
     const guests = [{ program: "shell-engine.wasm", path: join(directory, "shell.wasm") }, { program: "env.wasm", path: join(directory, "env.wasm") }];
     await expect(writeShellGuests(guests, join(directory, "out"), write)).rejects.toThrow("env write failed");
     expect(shellWrites).toBe(3);
-    expect((await readdir(join(directory, "out/programs"))).sort()).toEqual(["shell-engine.wasm", "shell-engine.wasm.br", "shell-engine.wasm.gz"]);
+    expect((await readdir(join(directory, "out/programs"))).toSorted()).toEqual(["shell-engine.wasm", "shell-engine.wasm.br", "shell-engine.wasm.gz"]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -223,7 +223,7 @@ test("a directory in a target's place is refused before any file is replaced", a
     await mkdir(`${path}.br`);
     await expect(writeWasmWithSidecars(path, new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))).rejects.toMatchObject({ code: "EISDIR" });
     expect(await Bun.file(path).text()).toBe("earlier raw");
-    expect((await readdir(directory)).sort()).toEqual(["env.wasm", "env.wasm.br"]);
+    expect((await readdir(directory)).toSorted()).toEqual(["env.wasm", "env.wasm.br"]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

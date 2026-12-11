@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { EditorState } from "@codemirror/state";
-import { SharedFilesystem } from "waffle/adapter/host";
-import { FilesystemClient, FilesystemError, FilesystemService, MemoryBackend, createFilesystemConnection } from "waffle/adapter/host";
+import { SharedFilesystem, FilesystemClient, FilesystemError, FilesystemService, MemoryBackend, createFilesystemConnection } from "waffle/adapter/host";
 import { deferred, filesystem, filesystemFixture as pageFilesystem, method, models, turn } from "./ui-model-helpers";
 import { StorageRecovery } from "../../sandbox/src/workspace-policy";
 import { PACKAGE_CONTINUATION } from "../../src/package-continuation-binding.ts";

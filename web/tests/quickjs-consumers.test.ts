@@ -51,7 +51,7 @@ test("sandbox stages matching QuickJS side Brotli and gzip twins and manifest wi
   expect(Bun.gunzipSync(await readFile(join(out, "quickjs.wasm.gz")))).toEqual(side);
   expect(new Uint8Array(brotliDecompressSync(await readFile(join(out, "bun.wasm.br"))))).toEqual(core);
   expect(new Uint8Array(brotliDecompressSync(await readFile(join(out, "quickjs.wasm.br"))))).toEqual(side);
-  expect((await readdir(out)).sort()).toEqual(["bun.wasm.br", "bun.wasm.gz", "engine-builds.json", "quickjs.wasm.br", "quickjs.wasm.gz"]);
+  expect((await readdir(out)).toSorted()).toEqual(["bun.wasm.br", "bun.wasm.gz", "engine-builds.json", "quickjs.wasm.br", "quickjs.wasm.gz"]);
   expect(JSON.parse(await readFile(join(out, "engine-builds.json"), "utf8"))).toEqual({ "bun.wasm": digest(core), "quickjs.wasm": digest(side) });
   await rm(join(root, "dist/quickjs.wasm"));
   await expect(stagedAssets(root)).rejects.toThrow("matching side module");

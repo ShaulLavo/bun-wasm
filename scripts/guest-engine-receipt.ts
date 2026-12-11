@@ -61,7 +61,7 @@ export function uncoveredInputs(repository: string, target: string, paths: reado
   const build = canonical(root, target);
   const covered = inventoried(groups);
   const local = paths.map(path => canonical(root, path)).filter(path => inside(root, path) && !inside(build, path));
-  return Array.from(new Set(local.map(path => relative(root, path)).filter(path => !covered.has(path)))).sort();
+  return Array.from(new Set(local.map(path => relative(root, path)).filter(path => !covered.has(path)))).toSorted();
 }
 
 /** Fails unless the side archive's dep-info names its crate root and every repository input is in the receipt groups. */

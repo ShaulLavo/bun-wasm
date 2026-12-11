@@ -139,7 +139,7 @@ beforeAll(async () => {
 }, 200000); // three Wrangler starts; the limits only catch a hang, a busy machine starts them slowly
 
 afterAll(async () => {
-  for (const stop of stops.reverse()) await stop();
+  for (const stop of stops.toReversed()) await stop();
   if (root) await rm(root, { recursive: true, force: true });
 });
 

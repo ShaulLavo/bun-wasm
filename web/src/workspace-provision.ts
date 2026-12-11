@@ -152,7 +152,7 @@ export async function rollbackMarkersDurably(
   expectedContent: Uint8Array,
 ): Promise<void> {
   const results = await Promise.allSettled(
-    Array.from(paths).reverse().map((path) => fs.remove(path, { ifContent: expectedContent })),
+    Array.from(paths).toReversed().map((path) => fs.remove(path, { ifContent: expectedContent })),
   );
   const errors = results
     .filter((r): r is PromiseRejectedResult => r.status === "rejected")

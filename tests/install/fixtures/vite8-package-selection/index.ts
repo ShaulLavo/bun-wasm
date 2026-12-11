@@ -7,7 +7,7 @@ function dump(error: unknown, depth = 0): void {
   console.error("blocker", depth, String(error), error instanceof Error ? error.stack : "");
   if (depth >= 6 || !(error instanceof Error)) return;
   if (error.cause) dump(error.cause, depth + 1);
-  if (error instanceof AggregateError) error.errors.forEach(cause => dump(cause, depth + 1));
+  if (error instanceof AggregateError) for (const cause of error.errors) dump(cause, depth + 1);
 }
 
 interface LightningCss {

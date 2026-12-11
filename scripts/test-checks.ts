@@ -127,7 +127,7 @@ export function parseCheck(value: unknown, file: string): Check {
 
 export function discoverChecks(directory = root): Check[] {
   const manifests = join(directory, "checks");
-  const files = readdirSync(manifests).sort();
+  const files = readdirSync(manifests).toSorted();
   if (files.length === 0) throw new Error("Missing check manifests");
   const checks = files.map(file => {
     if (!/^[a-z0-9-]+\.json$/.test(file) || !lstatSync(join(manifests, file)).isFile()) throw new Error(`Unsafe manifest: ${file}`);
@@ -151,7 +151,7 @@ export function discoverChecks(directory = root): Check[] {
     if (other && !(sharedNative(other) && sharedNative(check))) throw new Error(`Conflicting check owners: ${check.path}`);
     first.set(check.path, other ?? check);
   }
-  return checks.sort((left, right) => compare(left.path, right.path) || compare(left.entry ?? "", right.entry ?? ""));
+  return checks.toSorted((left, right) => compare(left.path, right.path) || compare(left.entry ?? "", right.entry ?? ""));
 }
 
 function compare(left: string, right: string): number {
@@ -187,7 +187,7 @@ export function namedCheckBatches(owner: string, checks: readonly Check[] = disc
   if (owner === "local-runtime") return [{ name: "default", paths: Array.from(ids) }];
   const batches = new Map<string, string[]>();
   for (const check of checks.filter(check => ids.has(checkId(check)))) batches.set(check.batch, (batches.get(check.batch) ?? []).concat([checkId(check)]));
-  return Array.from(batches.keys()).sort().map(name => ({ name, paths: batches.get(name)! }));
+  return Array.from(batches.keys()).toSorted().map(name => ({ name, paths: batches.get(name)! }));
 }
 
 export function checkBatches(owner: string, checks: readonly Check[] = discoverChecks(), profile: NativeProfile = "split"): string[][] {
@@ -201,8 +201,8 @@ export function selectCheckBatch(owner: string, name: string, checks: readonly C
 }
 
 export function automaticChecks(directory = root): { owner: string; path: string }[] {
-  return ["tests/package", "web/tests"].flatMap(folder => readdirSync(join(directory, folder)).sort()
-    .filter(file => folder === "tests/package" ? /\.test\.ts$/.test(file) : /\.test\.(?:js|ts)$/.test(file))
+  return ["tests/package", "web/tests"].flatMap(folder => readdirSync(join(directory, folder)).toSorted()
+    .filter(file => folder === "tests/package" ? file.endsWith(".test.ts") : /\.test\.(?:js|ts)$/.test(file))
     .map(file => ({ owner: folder === "tests/package" ? "package" : "web", path: `${folder}/${file}` })));
 }
 
@@ -234,7 +234,7 @@ export function runCheck(command: readonly string[], env = process.env): number 
 export function nativeGroups(paths: readonly string[], count: number): string[][] {
   const size = Math.max(1, Math.min(count, paths.length));
   const groups = Array.from({ length: size }, (): string[] => []);
-  paths.forEach((path, index) => groups[index % size]!.push(path));
+  for (const [index, path] of paths.entries()) groups[index % size]!.push(path);
   return groups;
 }
 
@@ -308,7 +308,7 @@ export function shardTestFiles(paths: readonly string[], jobs: number): string[]
   const ordered = heavy.concat(rest);
   const count = Math.min(jobs, ordered.length);
   const shards = Array.from({ length: count }, (): string[] => []);
-  ordered.forEach((path, index) => shards[index % count]!.push(path));
+  for (const [index, path] of ordered.entries()) shards[index % count]!.push(path);
   return shards;
 }
 

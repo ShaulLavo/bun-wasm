@@ -54,7 +54,7 @@ export function checkGroupSymbols(text: string): void {
   const { defined, undefinedSymbols } = symbolSets(text);
   assert(defined.has(groupRegionConstructor), "missing the group-region SharedArrayBuffer constructor");
   for (const name of groupImports) assert(undefinedSymbols.has(name) && !defined.has(name), `missing core requirement: ${name}`);
-  const unexpected = Array.from(undefinedSymbols).filter(name => /^bun_/.test(name) && !defined.has(name) && !groupImports.includes(name));
+  const unexpected = Array.from(undefinedSymbols).filter(name => name.startsWith("bun_") && !defined.has(name) && !groupImports.includes(name));
   assert.deepEqual(unexpected, [], "undocumented core requirement");
 }
 

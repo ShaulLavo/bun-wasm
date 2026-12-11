@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { Worker } from "node:worker_threads";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
-import { readOutcome } from "waffle/adapter/host";
+import { createWorkerProcessTransport, workerProcessState, readOutcome } from "waffle/adapter/host";
 import { guest } from "../../../scripts/fixtures/shared-objects/executor-guest.ts";
 
 const adapter = process.argv[2];

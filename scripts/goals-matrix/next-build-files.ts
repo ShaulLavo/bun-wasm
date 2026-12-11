@@ -62,7 +62,7 @@ export function parseBuildFile(file: FileRead): ParsedFile {
 function manifest(path: NextBuildPath, json: Record<string, unknown>): ParsedFile {
   if (typeof json.version !== "number" || !Number.isSafeInteger(json.version) || !Array.isArray(json.files) || !json.files.every((item: unknown) => typeof item === "string")) return { path, status: "partial", reason: "Unexpected manifest shape" };
   const files: string[] = json.files;
-  return { path, status: "manifest", version: json.version, files: files.sort() };
+  return { path, status: "manifest", version: json.version, files: files.toSorted() };
 }
 export function compareBuildFiles(baseline: readonly ParsedFile[], current: readonly ParsedFile[], dispatchedAt: number) {
   return current.map(file => {

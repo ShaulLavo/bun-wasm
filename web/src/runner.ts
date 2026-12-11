@@ -15,13 +15,9 @@ import { SubprocessBroker, type ExecutableRegistration } from "./subprocess-brok
 import { siblingWorkerUrl, type Preview1LauncherOptions } from "./bun-launcher.js";
 import { entryAssetUrl } from "./entry-assets.js";
 import { PAGE_INSTALL_ENV } from "./install-cache.js";
-import { createNotificationBridge, type NotificationBridge } from "waffle/adapter/host";
-import { createPreview1Network } from "waffle/adapter/host";
+import { createNotificationBridge, type NotificationBridge, claimOutcome, type OutcomeWord, captureNativeReturn, captureProcessObserver, type ProcessObserver, createPreview1Network, waitStatus } from "waffle/adapter/host";
 import { isPmCommand, isToolCommand } from "./tool-command";
 import { ENGINE_BIN, bunEnvironment, engineEnvironment } from "../../src/executable-paths.js";
-import { claimOutcome, type OutcomeWord } from "waffle/adapter/host";
-import { captureNativeReturn, captureProcessObserver, type ProcessObserver } from "waffle/adapter/host";
-import { waitStatus } from "waffle/adapter/host";
 import { installLookupServer } from "./net/lookup.js";
 import { runtimeRelay } from "./net/relay.js";
 import type { Engine, RunRequest, WorkerMessage } from "./bun-executor";

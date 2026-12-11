@@ -165,7 +165,7 @@ function admitBun(source: string, bun: string, scratch: string): void {
   if (!base) fail("scripts/sync-bun.sh has no Bun base pin");
   cleanSource(bun);
   if (!lstatSync(join(bun, ".git")).isDirectory() || existsSync(join(bun, ".git/commondir")) || existsSync(join(bun, ".git/objects/info/alternates"))) fail("Bun donor must have independent Git metadata");
-  const patches = readdirSync(join(source, "patches/bun")).filter(name => name.endsWith(".patch")).sort().map(name => join(source, "patches/bun", name));
+  const patches = readdirSync(join(source, "patches/bun")).filter(name => name.endsWith(".patch")).toSorted().map(name => join(source, "patches/bun", name));
   if (patchedTree(bun, base, patches, join(scratch, "bun")) !== git(bun, ["rev-parse", "HEAD^{tree}"])) fail("Bun donor tree differs from the source's patch series");
 }
 /** WebKit must be the pinned commit plus the source's patch, checked without writing its repository. */

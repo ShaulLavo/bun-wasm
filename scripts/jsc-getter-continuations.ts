@@ -16,7 +16,7 @@ function requireMatch(condition: unknown, message: string): asserts condition {
 function uniqueNames(text: string, pattern: RegExp): string[] {
   const names = Array.from(text.matchAll(pattern), match => match[1]!);
   requireMatch(new Set(names).size === names.length, `Duplicate continuations in ${pattern}`);
-  return names.sort();
+  return names.toSorted();
 }
 
 function section(text: string, label: string): string {

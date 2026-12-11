@@ -64,4 +64,4 @@ await overlap();
 await rejected();
 await scheduled();
 await nested();
-console.log("async context", observations.sort().join(","));
+console.log("async context", observations.toSorted().join(","));

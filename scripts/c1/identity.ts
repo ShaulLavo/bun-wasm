@@ -50,7 +50,7 @@ function treeLines(root: string, path: string): string[] {
   const full = join(root, path);
   const stat = lstatSync(full);
   if (stat.isSymbolicLink()) return [linkLine(root, path, full)];
-  if (stat.isDirectory()) return [`directory\0${path}\n`].concat(readdirSync(full).sort().flatMap(name => treeLines(root, path ? `${path}/${name}` : name)));
+  if (stat.isDirectory()) return [`directory\0${path}\n`].concat(readdirSync(full).toSorted().flatMap(name => treeLines(root, path ? `${path}/${name}` : name)));
   if (!stat.isFile()) throw new IdentityError(`unsupported tree entry: ${full}`);
   const file = fileIdentity(full);
   return [`file\0${path}\0${stat.mode & 0o777}\0${file.bytes}\0${file.sha256}\n`];
@@ -69,7 +69,7 @@ function linkLine(root: string, path: string, full: string): string {
  */
 function treeWalk(path: string, selection?: readonly string[]): string[] {
   if (!isAbsolute(path) || !lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new IdentityError(`expected an absolute directory: ${path}`);
-  return selection ? selection.flatMap(entry => treeLines(path, entry)) : readdirSync(path).sort().flatMap(name => treeLines(path, name));
+  return selection ? selection.flatMap(entry => treeLines(path, entry)) : readdirSync(path).toSorted().flatMap(name => treeLines(path, name));
 }
 function identityOf(path: string, lines: readonly string[]): TreeIdentity {
   const files = lines.filter(line => line.startsWith("file\0") || line.startsWith("link\0")).length;

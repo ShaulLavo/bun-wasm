@@ -14,8 +14,8 @@ function seconds(start: string, end: string): number {
 }
 const [selectedAttempt = "", ...jobs] = view(["--json", "attempt,jobs", "--jq", ".attempt, (.jobs[]|[.name,.startedAt,.completedAt]|@tsv)"]).trim().split("\n");
 if (!jobs.length) throw new Error("Run must have completed jobs");
-const starts = jobs.map(job => job.split("\t")[1] ?? "").sort();
-const ends = jobs.map(job => job.split("\t")[2] ?? "").sort();
+const starts = jobs.map(job => job.split("\t")[1] ?? "").toSorted();
+const ends = jobs.map(job => job.split("\t")[2] ?? "").toSorted();
 const logs = view(["--log"]).split("\n");
 console.log(`Run ${run}, attempt ${selectedAttempt}: ${seconds(starts[0]!, ends.at(-1)!)}s execution wall time, first job start to last job finish; queue time excluded`);
 console.log("| Job | Wall time | Build/cache log evidence |\n| --- | ---: | --- |");

@@ -22,7 +22,7 @@ export function evictionOrder(records: readonly WorkspaceRecord[], stored: reado
   const present = new Set(stored);
   const opened = new Map(records.map(record => [record.template, record.lastOpened]));
   return catalog.filter(template => template !== current && present.has(workspaceName(template)))
-    .sort((a, b) => (opened.get(a) ?? 0) - (opened.get(b) ?? 0) || a.localeCompare(b));
+    .toSorted((a, b) => (opened.get(a) ?? 0) - (opened.get(b) ?? 0) || a.localeCompare(b));
 }
 
 export function isStorageFull(error: unknown): boolean {

@@ -38,7 +38,7 @@ if (import.meta.main) {
   const libc = dlopen("libc.so.6", { execvp: { args: ["ptr", "ptr"], returns: "i32" } });
   const strings = [runtime].concat(args).map(value => Buffer.from(`${value}\0`));
   const pointers = new BigUint64Array(strings.length + 1);
-  strings.forEach((value, index) => { pointers[index] = BigInt(ptr(value)); });
+  for (const [index, value] of strings.entries()) pointers[index] = BigInt(ptr(value));
   libc.symbols.execvp(Buffer.from(`${runtime}\0`), pointers);
   throw new Error(`cannot execute deadline supervisor: ${runtime}`);
 }

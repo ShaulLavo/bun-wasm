@@ -1,12 +1,8 @@
 import { fixtureModule } from "./process-module-fixture.ts";
 import { expect, spyOn, test } from "bun:test";
 import { createRuntime } from "waffle";
-import { FilesystemService, MemoryBackend, type FilesystemConnection } from "waffle/adapter/host";
-import { FilesystemSection } from "waffle/adapter/host";
-import { createWorkerProcessTransport } from "waffle/adapter/host";
-import { DescriptorTable } from "waffle/adapter/worker";
-import { WorkerProcessClient } from "waffle/adapter/worker";
-import { workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
+import { FilesystemService, MemoryBackend, type FilesystemConnection, FilesystemSection, createWorkerProcessTransport, workerProcessState, type WorkerProcessMessage } from "waffle/adapter/host";
+import { DescriptorTable, WorkerProcessClient } from "waffle/adapter/worker";
 import { startRun } from "../src/runner";
 import type { RunRequest, WorkerMessage } from "../src/bun-executor";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest } from "./notification-worker-fixture";

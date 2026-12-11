@@ -698,7 +698,7 @@
         if (!handler) continue;
       }
       const params = {};
-      route.names.forEach((name, i) => (params[name] = decodeURIComponent(m[i + 1])));
+      for (let i = 0; i < route.names.length; i++) params[route.names[i]] = decodeURIComponent(m[i + 1]);
       return { handler, params };
     }
     return null;

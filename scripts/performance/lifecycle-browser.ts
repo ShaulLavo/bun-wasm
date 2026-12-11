@@ -18,7 +18,7 @@ declare const playground: { fs: Runtime["filesystem"] };
 function expression<A, R>(fn: (value: A) => R, value: A): string { return `(${fn.toString()})(${JSON.stringify(value)})`; }
 async function fingerprint(excludes: string[]) {
   const root = "/home/user/";
-  const files = (await playground.fs.listFiles(root)).filter(path => !excludes.some(excluded => path === root + excluded || path.startsWith(root + excluded + "/"))).sort();
+  const files = (await playground.fs.listFiles(root)).filter(path => !excludes.some(excluded => path === root + excluded || path.startsWith(root + excluded + "/"))).toSorted();
   const inventory: { path: string; sha256: string }[] = [];
   for (const path of files) {
     const data = await playground.fs.readFile(path);

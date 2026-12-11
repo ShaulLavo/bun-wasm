@@ -39,7 +39,7 @@ export function parseLoaded(value: unknown): LoadedObservation[] {
     const label = `loaded[${index}]`;
     if (!row || typeof row !== "object" || Array.isArray(row)) fail(`${label} is not an object`);
     const fields = row as Record<string, unknown>;
-    const keys = Object.keys(fields).sort().join(",");
+    const keys = Object.keys(fields).toSorted().join(",");
     if (keys !== "bytes,encoding,method,sha256,status,url") fail(`${label} must have exactly url, method, status, encoding, bytes and sha256`);
     const { url, method, status, encoding, bytes, sha256: digest } = fields;
     if (typeof url !== "string" || method !== "GET" || status !== 200 || typeof encoding !== "string" || !ENCODINGS.includes(encoding)) fail(`${label} is not a successful GET observation`);

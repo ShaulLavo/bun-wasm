@@ -3,9 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { attachPipePublicationRegistry } from "waffle/adapter/worker";
-import { type PipePublicationRegistryHandle } from "waffle/adapter/host";
-import { createWorkerProcessTransport, type WorkerProcessMessage } from "waffle/adapter/host";
-import type { SpawnRequest } from "waffle/adapter/host";
+import { type PipePublicationRegistryHandle, createWorkerProcessTransport, type WorkerProcessMessage, type SpawnRequest } from "waffle/adapter/host";
 import { NodeProcessBroker, type NodeEngineModules } from "../scripts/node-spawn.ts";
 import { createNodeProcess, type NodeWasiImports } from "../scripts/node-process.ts";
 

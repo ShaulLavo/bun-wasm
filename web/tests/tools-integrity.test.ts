@@ -8,7 +8,7 @@ const substituted = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 0, 2, 1, 120]);
 const hash = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 
 test("the loader and ordinary menu register SpiderMonkey alongside the other engines", () => {
-  expect(Object.keys(ENGINES).sort()).toEqual(["browser", "jsc", "quickjs", "spidermonkey"]);
+  expect(Object.keys(ENGINES).toSorted()).toEqual(["browser", "jsc", "quickjs", "spidermonkey"]);
   expect(isEngine("spidermonkey")).toBe(true);
   for (const name of ["hermes", "unknown"]) expect(isEngine(name)).toBe(false);
   expect(Object.keys(copy.engineOptions)).toEqual(["browser", "quickjs", "jsc", "spidermonkey"]);

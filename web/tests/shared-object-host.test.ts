@@ -19,7 +19,7 @@ import { isWasmMemoryBuffer, transferArrayBuffers } from "../src/buffer-transfer
 import { createScriptEvaluation } from "../src/script-evaluation.ts";
 
 const cleanup = new Set<() => void | Promise<void>>();
-afterEach(async () => { for (const close of Array.from(cleanup).reverse()) await close(); cleanup.clear(); });
+afterEach(async () => { for (const close of Array.from(cleanup).toReversed()) await close(); cleanup.clear(); });
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 const source = readFileSync(new URL("../src/engine-host.js", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "").replace("export function startEngineHost", "function startEngineHost");

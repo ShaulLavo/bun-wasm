@@ -293,7 +293,7 @@
       const discard = [false, false];
       let worker: Started["worker"] = null;
       let ipc: Started["ipc"] = null;
-      [spec.meta.stdin, spec.meta.stdout, spec.meta.stderr].forEach((mode, fd) => {
+      const bindStdio = (mode: typeof spec.meta.stdin, fd: number): void => {
         if (mode === "inherit") { bindings.push({ child: fd, parent: fd }); return; }
         const [read, write] = pipe();
         if (fd === 0) {
@@ -308,7 +308,10 @@
         childEnds.push(write);
         outputFds[fd - 1] = read;
         discard[fd - 1] = mode === "ignore";
-      });
+      };
+      bindStdio(spec.meta.stdin, 0);
+      bindStdio(spec.meta.stdout, 1);
+      bindStdio(spec.meta.stderr, 2);
       const { executable, argv, cwd } = spec.meta;
       let env = spec.meta.env;
       if (spec.meta.worker) {
@@ -898,11 +901,11 @@
       supplyInput(sink, () => { initialInput(spec.input, sink); sink.end(); });
       while (!status || states.some((state) => state.fd >= 0)) {
         supplyInput(sink, () => { sink.flush(); });
-        states.forEach((state, i) => readPipe(state, (chunk) => {
+        for (let i = 0; i < states.length; i++) readPipe(states[i], (chunk) => {
           sizes[i] += chunk.length;
           if (sizes[i] > maxBuffer) throw Object.assign(new Error("Child process output exceeds maxBuffer"), { code: "ENOBUFS" });
           chunks[i].push(chunk);
-        }));
+        });
         if (!status) status = waitChild(spec);
         checkTimeout();
         if (!status || states.some((state) => state.fd >= 0)) wait();

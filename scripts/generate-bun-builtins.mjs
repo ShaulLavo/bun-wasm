@@ -62,7 +62,7 @@ function describe(source) {
     if (name === "lazy") nativeHooks.add(Number(node.arguments[0].text));
   }
   visit(tree);
-  return { intrinsics: Array.from(intrinsics).sort(), privateNames: Array.from(privateNames).sort(), dependencies: Array.from(dependencies).sort((a, b) => a - b), hooks: Array.from(nativeHooks).sort((a, b) => a - b) };
+  return { intrinsics: Array.from(intrinsics).toSorted(), privateNames: Array.from(privateNames).toSorted(), dependencies: Array.from(dependencies).toSorted((a, b) => a - b), hooks: Array.from(nativeHooks).toSorted((a, b) => a - b) };
 }
 function upstream(id) {
   const path = fileNames[id].replace(/\.js$/, ".ts");
@@ -149,7 +149,7 @@ function lower(source) {
 
 const output = new Map();
 output.set("LICENSE.md", readFileSync(join(bun, "LICENSE.md"), "utf8"));
-const selectedIds = Array.from(selected).sort((a, b) => a - b);
+const selectedIds = Array.from(selected).toSorted((a, b) => a - b);
 for (const id of selectedIds) {
   output.set(`${id}.js`, `// Generated from Bun ${revision}, src/js/${upstream(id)}.\n${lower(sources.get(names[id]))}`);
 }

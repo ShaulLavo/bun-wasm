@@ -81,7 +81,7 @@ test("a record factory created before bootstrap initializes without a new Hermes
     initMeta() {},
   };
   const loader = factory(native);
-  expect(Object.keys(native).sort()).toEqual(["initMeta", "load", "resolve"]);
+  expect(Object.keys(native).toSorted()).toEqual(["initMeta", "load", "resolve"]);
   const initialize = vm.runInContext(code, context);
   const resolved: string[][] = [];
   initialize({

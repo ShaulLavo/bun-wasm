@@ -32,7 +32,7 @@ async function exercise(prefix: string) {
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  const scopes = () => page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map(value => new URL(value.scope).pathname).sort());
+  const scopes = () => page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map(value => new URL(value.scope).pathname).toSorted());
   try {
     const start = requests.length;
     await navigateTestPage(page, `http://127.0.0.1:${port}${prefix}`);

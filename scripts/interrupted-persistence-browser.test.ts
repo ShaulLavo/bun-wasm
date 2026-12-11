@@ -177,7 +177,7 @@ function startLocalRegistry(packageCount = 16): LocalRegistry {
     });
     packages.set(name, { meta, tgz });
   }
-  for (const [position, name] of Array.from(packages.keys()).sort().entries()) installPosition.set(name, position);
+  for (const [position, name] of Array.from(packages.keys()).toSorted().entries()) installPosition.set(name, position);
   const releaseHeld = () => {
     for (const release of Array.from(heldReleases)) release();
   };

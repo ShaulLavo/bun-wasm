@@ -1,14 +1,8 @@
 import type { Runtime } from "waffle";
-import type { RuntimeSupervisor } from "waffle/adapter/host";
-import type { HostLauncher, HostProcessService } from "waffle/adapter/host";
-import type { ProcessContext, ProcessExit } from "waffle/adapter/host";
-import { ProcessError } from "waffle/adapter/host";
-import { startFailureErrno } from "./package-start-diagnostic.js";
-import { describeStartError, diagnosticBytes, diagnosticText } from "./package-start-diagnostic.js";
+import { type RuntimeSupervisor, type HostLauncher, type HostProcessService, type ProcessContext, type ProcessExit, type FilesystemIdentity, type FilesystemReservation, ProcessError, FilesystemClient } from "waffle/adapter/host";
+import { startFailureErrno, describeStartError, diagnosticBytes, diagnosticText } from "./package-start-diagnostic.js";
 import { normalize } from "waffle/adapter/worker";
 import { ContinuationIO } from "./package-continuation-io.js";
-import { FilesystemClient } from "waffle/adapter/host";
-import type { FilesystemIdentity, FilesystemReservation } from "waffle/adapter/host";
 import { announcement, scriptDiagnostic, startupDiagnostic } from "./package-continuation-diagnostics.js";
 import { PackageChildren } from "./package-continuation-children.js";
 import { parsePackagePlan, type PackagePhase, type PackagePlan } from "./package-continuation-plan.js";

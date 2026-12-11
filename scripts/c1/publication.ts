@@ -75,7 +75,7 @@ export function restage(from: string, to: string): void {
   if (!sameBytes(fileIdentity(to), fileIdentity(from))) fail(`staged copy differs: ${to}`);
 }
 function files(root: string, path = ""): { path: string; bytes: number; sha256: string }[] {
-  return readdirSync(join(root, path)).sort().flatMap(name => {
+  return readdirSync(join(root, path)).toSorted().flatMap(name => {
     const member = path ? `${path}/${name}` : name;
     const stat = lstatSync(join(root, member));
     if (stat.isDirectory()) return files(root, member);
@@ -271,7 +271,7 @@ function verifyGates(delivery: string): void {
   const matrix = json(join(delivery, "inputs/publication-matrix.json"));
   const reports = field(matrix, "reports");
   if (field(matrix, "ok") !== true || field(field(matrix, "cleanup"), "safe") !== true || !Array.isArray(reports)) fail("publication matrix did not pass with safe cleanup");
-  if (reports.map(report => field(report, "browser")).sort().join(",") !== "chromium,firefox,webkit") fail("publication matrix lacks a browser");
+  if (reports.map(report => field(report, "browser")).toSorted().join(",") !== "chromium,firefox,webkit") fail("publication matrix lacks a browser");
   if (reports.some(report => field(report, "ok") !== true || field(field(report, "cleanup"), "safe") !== true)) fail("a publication matrix browser failed");
   const hook = json(join(delivery, "split/hook-cleanup.json"));
   if (field(hook, "serverExited") !== true || field(hook, "browserClosed") !== true) fail("hook smoke cleanup is incomplete");

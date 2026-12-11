@@ -51,12 +51,12 @@ async function collectPaths(repository: string, path: string): Promise<string[]>
   const metadata = await lstat(absolute);
   if (metadata.isFile()) return [path];
   if (!metadata.isDirectory()) return [];
-  const names = (await readdir(absolute)).filter(name => name !== ".git").sort();
+  const names = (await readdir(absolute)).filter(name => name !== ".git").toSorted();
   const nested = await Promise.all(names.map(name => collectPaths(repository, `${path}/${name}`)));
   return nested.flat();
 }
 async function fingerprintPaths(repository: string, paths: readonly string[]) {
-  return Promise.all(Array.from(new Set(paths)).sort().map(async path => {
+  return Promise.all(Array.from(new Set(paths)).toSorted().map(async path => {
     const bytes = await readFile(join(repository, path));
     return { path, sha256: hash(bytes), bytes: bytes.byteLength };
   }));
@@ -97,7 +97,7 @@ function verifyWaffleLibcPins(manifest: SourceManifest, pins: Readonly<Record<st
     if (recorded?.sha256 !== sha256) differences.push(`waffle-libc:${path}`);
   }
   if (differences.length) {
-    throw new Error(`Site guest has stale Waffle libc pins: ${artifact}\n${differences.sort().join("\n")}\nRebuild the guest from this checkout before publishing the site.`);
+    throw new Error(`Site guest has stale Waffle libc pins: ${artifact}\n${differences.toSorted().join("\n")}\nRebuild the guest from this checkout before publishing the site.`);
   }
 }
 function verifyManifestInputs(
@@ -115,7 +115,7 @@ function verifyManifestInputs(
     recorded.delete(file.path);
   }
   differences.push(...recorded.keys());
-  if (differences.length) throw new Error(`Site guest has stale ${label}: ${artifact}\n${differences.sort().join("\n")}\nRebuild the guest from this checkout before publishing the site.`);
+  if (differences.length) throw new Error(`Site guest has stale ${label}: ${artifact}\n${differences.toSorted().join("\n")}\nRebuild the guest from this checkout before publishing the site.`);
 }
 
 export function resolveSiteSpiderMonkey(repository: string, env: NodeJS.ProcessEnv = process.env): string | null {

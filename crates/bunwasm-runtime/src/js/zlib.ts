@@ -337,7 +337,7 @@
       }
     }
     const params: Record<number, number> = {};
-    slots.forEach((value, key) => { if (value !== 0xffffffff) params[key] = value; });
+    for (let key = 0; key < slots.length; key++) if (slots[key] !== 0xffffffff) params[key] = slots[key];
     return params;
   }
 
@@ -373,7 +373,7 @@
   // kind through the write queue.
   const flushiness: number[] = [];
   const kFlushFlagList = [Z_NO_FLUSH, Z_BLOCK, Z_PARTIAL_FLUSH, Z_SYNC_FLUSH, Z_FULL_FLUSH, Z_FINISH];
-  kFlushFlagList.forEach((flag, index) => { flushiness[flag] = index; });
+  for (let index = 0; index < kFlushFlagList.length; index++) flushiness[kFlushFlagList[index]] = index;
   function maxFlush(a: number, b: number) {
     return flushiness[a] > flushiness[b] ? a : b;
   }

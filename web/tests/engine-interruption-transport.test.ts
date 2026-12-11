@@ -1,6 +1,5 @@
-import { controlLoad, controlStore, controlAdd } from "waffle/adapter/host";
+import { controlLoad, controlStore, controlAdd, createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { expect, test } from "bun:test";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
 import { engineInterruptionTransport } from "./engine-interruption-transport";
 
 // Select real generic views, not a replacement of the removed Bun transport.

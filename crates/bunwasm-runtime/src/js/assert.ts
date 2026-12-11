@@ -341,7 +341,7 @@
     }
     reset(tracked?: Function) {
       if (tracked === undefined) {
-        this.#callChecks.forEach(check => check.reset());
+        for (const check of this.#callChecks) check.reset();
         return;
       }
       this.#getTrackedFunction(tracked).reset();

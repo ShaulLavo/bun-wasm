@@ -474,10 +474,11 @@ export function createSharedObjectBroker() {
     if (!pool) return;
     const control = new Int32Array(pool.control);
     Atomics.store(control, poolDisposedWord, 1);
-    pool.lanes.forEach((buffer, index) => {
+    for (let index = 0; index < pool.lanes.length; index++) {
+      const buffer = pool.lanes[index]!;
       const overflow = { control, index, arena: pool!.overflow?.arena ?? null };
       openSharedLane(buffer, 0, overflow).close(); openSharedLane(buffer, 1, overflow).close();
-    });
+    }
   }
   function dispose() {
     beginDisposal();

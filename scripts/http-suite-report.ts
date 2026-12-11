@@ -114,7 +114,7 @@ for (const row of selected) {
   files.push(row.file);
   groups.set(key, files);
 }
-const ordered = Array.from(groups).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+const ordered = Array.from(groups).toSorted((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
 const cell = (value: string) => value.replaceAll("|", "\\|").replaceAll("\n", " ");
 console.log(`${selected.length} selected files. ${selected.filter(row => row.test === "<collection/hook/exit; no named failure>").length} have no named failure in the scoreboard.\n`);
 console.log("| First error | Files | Example |\n| --- | --- | --- |");

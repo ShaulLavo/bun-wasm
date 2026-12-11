@@ -44,7 +44,7 @@ function resolvedCrates() {
     const item: unknown = packages.find((pkg: unknown) => pkg && typeof pkg === "object" && "name" in pkg && pkg.name === lock.name);
     assert(item && typeof item === "object" && "manifest_path" in item && typeof item.manifest_path === "string");
     const root = dirname(item.manifest_path);
-    const entries = readdirSync(root, { recursive: true, encoding: "utf8" }).sort().filter((path) => /\.(?:rs|data)$/.test(path));
+    const entries = readdirSync(root, { recursive: true, encoding: "utf8" }).toSorted().filter((path) => /\.(?:rs|data)$/.test(path));
     const files = entries.map((path) => ({ path, sha256: hash(readFileSync(join(root, path))) }));
     return { ...lock, sourceFileCount: files.length, sourceManifestSha256: hash(JSON.stringify(files)) };
   });

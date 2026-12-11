@@ -71,7 +71,7 @@ Object.assign(globalThis, {
       } finally { descriptor.terminate(); }
     },
     async snapshot() {
-      const files = (await fs!.listFiles()).sort();
+      const files = (await fs!.listFiles()).toSorted();
       return Promise.all(files.map(async path => ({ path, metadata: await fs!.lookup(path), bytes: Array.from((await fs!.readFile(path))!) })));
     },
     direct,

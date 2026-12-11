@@ -4,7 +4,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Worker, MessagePort as NativeMessagePort } from "node:worker_threads";
+import type { MessagePort as NativeMessagePort } from "node:worker_threads";
+import { Worker } from "node:worker_threads";
 import { createSharedObjectBroker } from "../web/src/shared-objects/broker";
 import { createSharedLaneBuffer, openSharedLane, sharedLaneBytes } from "../web/src/shared-objects/lane";
 import { createSharedObjects } from "../web/src/shared-objects/service";

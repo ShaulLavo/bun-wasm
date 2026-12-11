@@ -17,7 +17,7 @@ const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 function tracked(pattern: string): string[] {
   const result = Bun.spawnSync(["git", "-C", ROOT, "grep", "-l", "-E", "-e", pattern, "--", ".", ":!docs", ":!tests/package/max-memory.test.ts"]);
   if (result.exitCode > 1) throw new Error(result.stderr.toString());
-  return result.stdout.toString().split("\n").filter(Boolean).sort();
+  return result.stdout.toString().split("\n").filter(Boolean).toSorted();
 }
 
 test("stage 1: the guest memory maximum is 1 GiB", () => {
@@ -49,7 +49,7 @@ test("browser backing keeps its default with unchanged member allowance and stac
   expect(policy.maximumPages).toBeGreaterThanOrEqual(policy.memberPages);
   expect(policy.memberPages).toBe(sharedGroupMemberPages());
   expect(BUN_MEMORY_GROUP_POLICY.stackBytes).toBe(8 << 20);
-  expect(Object.keys(BUN_MEMORY_GROUP_POLICY).sort()).toEqual(["maximumPages", "memberPages", "stackBytes"]);
+  expect(Object.keys(BUN_MEMORY_GROUP_POLICY).toSorted()).toEqual(["maximumPages", "memberPages", "stackBytes"]);
 });
 
 test("the authority is one line of decimal bytes, a page multiple in (0, 2 GiB]", () => {

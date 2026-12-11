@@ -89,7 +89,7 @@ test("selected cold attempts keep independent contexts; warm attempts reuse one"
     const cleanup = readFileSync(join(run.directory, "cleanup.log"), "utf8").trim().split("\n");
     expect(cleanup.filter(kind => kind === "context").length).toBe(cold ? commands.length + 1 : 1);
     expect(cleanup.filter(kind => kind === "visit").length).toBe(cold ? commands.length + 1 : 1);
-    expect(readdirSync(run.directory).sort()).toEqual(["browser-commands.jsonl", "cleanup.log"]);
+    expect(readdirSync(run.directory).toSorted()).toEqual(["browser-commands.jsonl", "cleanup.log"]);
   }
 });
 
@@ -176,7 +176,7 @@ for (const scenario of ["hidden", "hidden-timeout", "final", "missing", "unexpec
     expect(run.result.exitCode).not.toBe(0);
     expect(run.stdout).not.toContain('"stackPartComplete"');
     expect(() => completeStackParts([run.stdout], host)).toThrow();
-    expect(readdirSync(run.directory).sort()).toEqual(["browser-commands.jsonl", "cleanup.log"]);
+    expect(readdirSync(run.directory).toSorted()).toEqual(["browser-commands.jsonl", "cleanup.log"]);
   });
 }
 
@@ -210,6 +210,6 @@ for (const fixture of ["stack-overflow", "stack-overflow-console"]) {
     expect(run.result.exitCode).not.toBe(0);
     expect(run.stdout).not.toContain('"stackPartComplete"');
     expect(() => completeStackParts([run.stdout], host)).toThrow();
-    expect(readdirSync(run.directory).sort()).toEqual(["browser-commands.jsonl", "cleanup.log"]);
+    expect(readdirSync(run.directory).toSorted()).toEqual(["browser-commands.jsonl", "cleanup.log"]);
   });
 }

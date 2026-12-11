@@ -13,7 +13,7 @@ export const reserveSiteChains = chainModes.filter(mode => /^chain(?:Conditional
  */
 export const iterativeChains = chainModes.filter(mode => /^chain(?:AssignCompile|Block)/.test(mode));
 /** The full parse of an assignment chain stops in the code generator, so the parser reserve does not move it. */
-export const generatorChains = chainModes.filter(mode => /^chainAssignCall/.test(mode));
+export const generatorChains = chainModes.filter(mode => mode.startsWith("chainAssignCall"));
 /** The deepest chain tried: far past any budget's capacity, and small enough to stay a parser test. */
 export const chainMaximum = 4096;
 const stackModes = [

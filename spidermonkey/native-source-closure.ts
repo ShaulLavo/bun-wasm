@@ -65,7 +65,7 @@ function objectSources(root: string) {
 }
 export function checkIrregexpClosure(value: { root: string; sources: readonly string[]; objects: readonly string[]; members: readonly ArchiveMember[] }) {
   const { inputs, owners } = objectSources(value.root);
-  assert.deepEqual(owners.map(entry => entry.source).sort(), value.sources.toSorted(), "source-to-object irregexp closure differs");
+  assert.deepEqual(owners.map(entry => entry.source).toSorted(), value.sources.toSorted(), "source-to-object irregexp closure differs");
   assert.deepEqual(value.sources.toSorted(), requiredIrregexpUnits.toSorted(), "incomplete pinned irregexp source set");
   const recorded = new Set(value.objects);
   const objects = Array.from(new Set(owners.map(entry => entry.object)), path => {

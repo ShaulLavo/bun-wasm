@@ -88,7 +88,7 @@ export function inputProfile(inputs: ProgramInputSnapshot): ProgramProfile {
 type CoreSelection = { readonly features: readonly string[]; readonly profile?: "shared-group" };
 
 function coreSelection(value: unknown): CoreSelection {
-  const keys = record(value) ? Object.keys(value).sort().join() : "";
+  const keys = record(value) ? Object.keys(value).toSorted().join() : "";
   if (!record(value) || (keys !== "features" && keys !== "features,profile") || !Array.isArray(value.features) || !value.features.every(item => typeof item === "string")) throw new Error("Invalid common core profile");
   const features: string[] = value.features;
   const key = features.toSorted().join(",");
@@ -124,7 +124,7 @@ function outputSelection(inputs: ProgramInputSnapshot): string {
   if (shared && ((inputs.scope !== "core" && inputs.scope !== "quickjs" && inputs.scope !== "jsc") || !record(inputs.content.sharedSysroot))) throw new Error("Invalid retained shared-group inputs");
   const selection = inputs.content.selection;
   if (inputs.scope === "core") return selectionKey(coreSelection(selection));
-  if (!record(selection) || Object.keys(selection).sort().join() !== (shared ? "kind,profile" : "kind") || selection.kind !== inputs.scope) throw new Error("Invalid engine input profile");
+  if (!record(selection) || Object.keys(selection).toSorted().join() !== (shared ? "kind,profile" : "kind") || selection.kind !== inputs.scope) throw new Error("Invalid engine input profile");
   return selectionKey({ kind: inputs.scope, profile: shared ? "shared-group" : undefined });
 }
 

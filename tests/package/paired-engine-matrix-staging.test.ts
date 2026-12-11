@@ -42,7 +42,7 @@ for (const kind of ["quickjs", "jsc"] as const) test(`matrix source stages only 
     const pair = quickjsPair(kind);
     const side = programProfile(kind).side;
     expect(staged(root, scratch, [kind])).toEqual({ [kind]: { ...identity(scratch, names[kind], pair.core), side: { name: side, ...identity(scratch, side, pair.side) } } });
-    expect(readdirSync(scratch).sort()).toEqual([names[kind], side].sort());
+    expect(readdirSync(scratch).toSorted()).toEqual([names[kind], side].toSorted());
     expect(existsSync(join(scratch, programProfile(kind === "jsc" ? "quickjs" : "jsc").side))).toBe(false);
   });
 });

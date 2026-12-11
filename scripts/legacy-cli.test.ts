@@ -39,11 +39,11 @@ test("the functional helper executes the exact ordered command matrix with one l
     const records: unknown[] = readFileSync(join(directory, "rows.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
     expect(records).toHaveLength(14);
     const servers = new Set();
-    records.forEach((record, index) => {
+    for (const [index, record] of records.entries()) {
       const row = legacyCliRows[index]!;
       expect(record).toEqual({ args: [join(directory, "dist/bun.wasm"), "-e", `${row.fixture} `], cwd: join(directory, "web"), slots: row.slots, server: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/) });
       if (record && typeof record === "object" && "server" in record) servers.add(record.server);
-    });
+    }
     expect(servers.size).toBe(1);
     const server = Array.from(servers)[0];
     expect(typeof server).toBe("string");

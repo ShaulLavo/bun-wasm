@@ -84,9 +84,9 @@ function sourceApi() {
       const module = modules[id];
       assert.ok(module);
       const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {};
-      host.Module.imports(module).forEach((entry, index) => {
+      for (const [index, entry] of host.Module.imports(module).entries()) {
         (imports[entry.module] ??= {})[entry.name] = entry.kind === "global" ? bindings[index]! : resource(bindings[index]!).memory;
-      });
+      }
       instances.push(new host.Instance(module, imports));
       return instances.length - 1;
     },

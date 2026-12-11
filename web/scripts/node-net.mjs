@@ -357,8 +357,8 @@ export function createNodeNet({ net, http, https, zlib }) {
         h.server.close();
       } else if (h.kind === "conn") {
         h.socket.end();
-      } else {
-        if (h.request) h.request.destroy();
+      } else if (h.request) {
+        h.request.destroy();
       }
       return 0;
     },

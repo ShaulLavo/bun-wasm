@@ -7,7 +7,7 @@ import { startupRuntime } from "./fixtures/shared-objects/startup-runtime";
 import type { Channel } from "./fixtures/shared-objects/runtime-types";
 
 const cleanup = new Set<() => void>();
-afterEach(() => { for (const close of Array.from(cleanup).reverse()) close(); cleanup.clear(); });
+afterEach(() => { for (const close of Array.from(cleanup).toReversed()) close(); cleanup.clear(); });
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 function setup() {
   const broker = createSharedObjectBroker();

@@ -22,7 +22,7 @@ const metrics = {
   "2,000 console writes (wall)": (sample) => sample.fdWrite.wallMs,
   "sandbox first render": (sample) => sample.firstRenderMs,
 };
-const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+const median = (values) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
 console.log("| Browser | Workload | Before median ms | After median ms | Change |\n|---|---|---:|---:|---:|");
 const commits = [];
 for (const previous of before.results) compare(previous);

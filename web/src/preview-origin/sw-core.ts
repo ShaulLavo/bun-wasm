@@ -232,7 +232,7 @@ export function createPreviewOriginServiceWorker(options: OriginWorkerOptions) {
   async function findAttachment(): Promise<Attachment | null> {
     // A port nobody confirmed within the wait belongs to a listener that is gone.
     for (const stale of attachments.filter(item => !item.confirmed && now() - item.lastSeen > attachWaitMs)) retire(stale);
-    for (const attachment of attachments.filter(item => item.confirmed).reverse()) {
+    for (const attachment of attachments.filter(item => item.confirmed).toReversed()) {
       if (await usable(attachment)) return attachment;
       retire(attachment);
     }

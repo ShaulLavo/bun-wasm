@@ -22,7 +22,7 @@ afterEach(async () => {
 
 async function disposeAll(disposers: (() => void | Promise<unknown>)[]) {
   const failures: unknown[] = [];
-  for (const dispose of disposers.reverse()) {
+  for (const dispose of disposers.toReversed()) {
     try { await dispose(); } catch (error) { failures.push(error); }
   }
   if (failures.length) throw new AggregateError(failures, "Replay fixture cleanup failed");

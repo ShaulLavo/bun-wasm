@@ -20,7 +20,7 @@ function steps(value: unknown): Record<string, unknown>[] {
 }
 
 const github = resolve(import.meta.dir, "../.github");
-const files = Array.from(new Bun.Glob("**/*").scanSync({ cwd: github })).filter(file => /^(?:workflows\/[^/]+|actions\/.+\/action)\.ya?ml$/.test(file)).sort();
+const files = Array.from(new Bun.Glob("**/*").scanSync({ cwd: github })).filter(file => /^(?:workflows\/[^/]+|actions\/.+\/action)\.ya?ml$/.test(file)).toSorted();
 const groups = files.flatMap(file => {
   const document = record(Bun.YAML.parse(readFileSync(resolve(github, file), "utf8")));
   if (document.runs) return [{ file, job: "composite", steps: steps(record(document.runs).steps) }];
@@ -133,7 +133,7 @@ test("compiler-object rotation is main-only and waits for a successful changed s
   expect(allows({ ...cleanup, if: String(cleanup.if).replaceAll("steps.publish.outcome", "'failure'") }, "push", "refs/heads/main")).toBe(false);
   const jobs = record(record(Bun.YAML.parse(readFileSync(resolve(github, "workflows/ci.yml"), "utf8"))).jobs);
   const writers = Object.entries(jobs).filter(([, value]) => record(record(value).permissions ?? {}).actions === "write");
-  expect(writers.map(([id]) => id).sort()).toEqual(["native-quality", "ordinary-build", "shared-sysroot"]);
+  expect(writers.map(([id]) => id).toSorted()).toEqual(["native-quality", "ordinary-build", "shared-sysroot"]);
   for (const [, job] of writers) expect(record(record(job).permissions).contents).toBe("read");
 });
 

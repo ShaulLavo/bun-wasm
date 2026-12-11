@@ -39,7 +39,7 @@ export function json(path: string): unknown {
 export function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value !== null && typeof value === "object") {
-    return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
+    return `{${Object.entries(value).toSorted(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
   }
   return JSON.stringify(value);
 }
@@ -58,7 +58,7 @@ export function treeInventory(root: string, mutableRoots: readonly string[] = []
     }
     if (stat.isFile()) { rows.push({ path: relative, kind: "file", sha256: sha256(readFileSync(full)) }); return; }
     if (!stat.isDirectory()) throw new Error(`unsupported input type: ${full}`);
-    for (const entry of readdirSync(full).sort()) visit(join(relative, entry));
+    for (const entry of readdirSync(full).toSorted()) visit(join(relative, entry));
   }
   visit("");
   return rows;

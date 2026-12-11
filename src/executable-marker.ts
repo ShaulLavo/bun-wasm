@@ -28,7 +28,7 @@ export async function createExecutable(filesystem: FilesystemClient, name: strin
 
 export async function rollbackExecutables(filesystem: FilesystemClient, created: string[]): Promise<void> {
   const results = await Promise.allSettled(
-    Array.from(created).reverse().map((name) =>
+    Array.from(created).toReversed().map((name) =>
       filesystem.asyncCall("remove", [name, true], new Uint8Array(executableMarker)),
     ),
   );

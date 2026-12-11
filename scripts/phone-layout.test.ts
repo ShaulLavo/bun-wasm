@@ -30,7 +30,7 @@ test("checks every phone control", async () => {
 test("requires each control group", async () => {
   for (const selector of ["header h1", "header a.nav", "#engine", "#run", "#copy-terminal"]) {
     await page.setContent(markup);
-    await page.locator(selector).evaluateAll(elements => elements.forEach(element => element.remove()));
+    await page.locator(selector).evaluateAll(elements => { for (const element of elements) element.remove(); });
     await assert.rejects(fits(page, "missing"), new RegExp(RegExp.escape(selector)));
   }
 }, 30000);

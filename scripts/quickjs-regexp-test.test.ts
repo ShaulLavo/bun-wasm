@@ -28,10 +28,15 @@ function differingLabels(left: unknown, right: unknown): string[] {
   });
 }
 
+function buildOutputs(build: string): string[] {
+  if (!existsSync(build)) return [];
+  return readdirSync(build).toSorted().map(name => join(build, name, "out"));
+}
+
 function linkInputs(root: string, engine: string): string[] {
   const produced = process.env.BUN_WASM_QUICKJS_OUT_DIR;
   const build = join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "release/build/rquickjs-sys");
-  const candidates = produced ? [produced] : existsSync(build) ? readdirSync(build).sort().map(name => join(build, name, "out")) : [];
+  const candidates = produced ? [produced] : buildOutputs(build);
   const inputs = readdirSync(engine).filter(name => /\.[ch]$/.test(name));
   const matches = (directory: string): boolean => inputs.every(name => existsSync(join(directory, name)) && readFileSync(join(directory, name)).equals(readFileSync(join(engine, name))));
   const output = candidates.find(directory => existsSync(join(directory, "libquickjs.a")) && matches(directory));

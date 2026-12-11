@@ -512,7 +512,7 @@ function runOxlint(): { diagnostics: Diagnostic[]; files: string[] } {
   const oxlint = resolve(root, "node_modules/.bin/oxlint");
   verifyNoDisallowedInlineDirectives(oxlint, files);
   const args = [
-    "--config", resolve(root, ".oxlintrc.json"), "--disable-nested-config", "--no-ignore",
+    "--config", resolve(root, ".oxlintrc.json"), "--disable-nested-config", "--no-ignore", "--type-aware",
     "--deny-warnings", "--format", "json", "--",
   ].concat(files);
   const result = spawnSync(oxlint, args, {
@@ -766,7 +766,7 @@ function writeBaseline(diagnostics: readonly Diagnostic[]): void {
     grouped.set(diagnostic.filename, list);
   }
   const files: Record<string, string[]> = {};
-  for (const name of Array.from(grouped.keys()).sort()) {
+  for (const name of Array.from(grouped.keys()).toSorted()) {
     files[name] = grouped.get(name)!.toSorted();
   }
   const baseline: NestedTernaryBaseline = {

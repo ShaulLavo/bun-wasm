@@ -1,20 +1,11 @@
 import { fixtureReservations } from "../../tests/helpers/process-reservations.ts";
 import { createRuntimeNetwork } from "waffle/adapter/net";
-import { BrowserProcessBroker } from "waffle/adapter/host";
-import { MemoryBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import { createFilesystemConnection, FilesystemError } from "waffle/adapter/host";
+import { BrowserProcessBroker, MemoryBackend, FilesystemService, createFilesystemConnection, FilesystemError, connectFilesystemIdentity, createFilesystemIdentity, type FilesystemIdentity, ExecutableRegistry, ProcessIdentityAllocator, ProcessTable, createProcessIdentity, type RuntimeConsumer } from "waffle/adapter/host";
 import { MemFS } from "waffle/adapter/worker";
-import { connectFilesystemIdentity, createFilesystemIdentity, type FilesystemIdentity } from "waffle/adapter/host";
-import { ExecutableRegistry } from "waffle/adapter/host";
-import { ProcessIdentityAllocator } from "waffle/adapter/host";
-import { ProcessTable } from "waffle/adapter/host";
 import { compileInterruptible } from "waffle/testing/interrupt";
 import { getVfsDescriptor } from "waffle";
-import { createProcessIdentity } from "waffle/adapter/host";
 import type { GuestLauncher } from "waffle/programs";
 import type { ProcessService, RuntimeFilesystem } from "waffle";
-import type { RuntimeConsumer } from "waffle/adapter/host";
 import type { ProcessRuntime } from "../../src/process-runtime.js";
 
 /** Process-service fixture with injected filesystem and activation barriers.

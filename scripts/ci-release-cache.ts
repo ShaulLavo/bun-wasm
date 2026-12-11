@@ -14,7 +14,7 @@ async function entries(directory: string): Promise<Entry[]> {
   for (const name of await readdir(directory)) {
     const path = join(directory, name);
     const stat = await lstat(path);
-    if (stat.isDirectory() && /^\.download-/.test(name)) {
+    if (stat.isDirectory() && name.startsWith(".download-")) {
       await rm(path, { recursive: true });
       continue;
     }

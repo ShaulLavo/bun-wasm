@@ -44,8 +44,8 @@
       }
       for (const [key, item] of node[1]) Object.defineProperty(nodes[i], String(value(key)), { value: value(item), enumerable: true, writable: true, configurable: true });
     }
-    graph.nodes.forEach((node, i) => { if (node[0] === "array") fill(node, i); });
-    graph.nodes.forEach((node, i) => { if (node[0] !== "array") fill(node, i); });
+    for (let i = 0; i < graph.nodes.length; i++) { const node = graph.nodes[i]; if (node[0] === "array") fill(node, i); }
+    for (let i = 0; i < graph.nodes.length; i++) { const node = graph.nodes[i]; if (node[0] !== "array") fill(node, i); }
     return value(graph.root);
   }
 

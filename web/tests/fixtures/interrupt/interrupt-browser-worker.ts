@@ -1,6 +1,5 @@
 import { fatalInterrupt } from "waffle/testing/interrupt";
-import { Wasi } from "waffle/adapter/worker";
-import { MemFS } from "waffle/adapter/worker";
+import { Wasi, MemFS } from "waffle/adapter/worker";
 import type { ControlCells } from "waffle/adapter/worker";
 import type { OutcomeWord } from "waffle/adapter/host";
 import { InterruptWord, type InterruptShape } from "./interrupt-browser-loops";

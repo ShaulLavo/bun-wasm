@@ -1,8 +1,7 @@
 // Bun's registration policy; routing and socket transport are guest-independent.
 import { ResponseParser, serializeRequest } from "waffle/adapter/net";
 import type { PreviewConnection } from "waffle/adapter/net";
-import { PreviewRouter, type PreviewOptions, type PreviewServer } from "waffle/preview";
-import type { PreviewMessage, PreviewReply } from "waffle/preview";
+import { PreviewRouter, type PreviewOptions, type PreviewServer, type PreviewMessage, type PreviewReply } from "waffle/preview";
 import { swScriptUrl } from "./entry-assets.js";
 import { PREVIEW_DIR } from "./preview-protocol.js";
 

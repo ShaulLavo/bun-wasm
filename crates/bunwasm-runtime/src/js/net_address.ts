@@ -83,7 +83,11 @@ function isIP(s: string): 0 | Family {
   }
   class BlockList {
     #entries: BlockEntry[] = [];
-    get rules(): string[] { return this.#entries.map(entry => entry.rule).reverse(); }
+    get rules(): string[] {
+      const rules = this.#entries.map(entry => entry.rule);
+      rules.reverse();
+      return rules;
+    }
     addAddress(address: string, type: unknown = "ipv4"): void {
       const family = familyNumber(type);
       const start = blockNumber(address, family);

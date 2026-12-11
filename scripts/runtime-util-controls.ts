@@ -35,7 +35,7 @@ function rawParserControls(text: string) {
   }
   const endedArgs: unknown[] = ["--"];
   const ended = parseArgs({ args: endedArgs.concat(raws), tokens: true, allowPositionals: true });
-  raws.forEach((value, index) => assert.equal(ended.positionals[index], value));
+  for (const [index, value] of raws.entries()) assert.equal(ended.positionals[index], value);
   for (const value of [true, {}, Symbol("option")]) {
     const result = parseArgs({ args: ["--file", value], options: { file: { type: "string" } }, strict: false, tokens: true });
     assert.equal(result.values.file, value);

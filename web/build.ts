@@ -52,7 +52,7 @@ function reachableChunks(metafile: Metafile, roots: string[]): string[] {
       pending.push(dependency);
     }
   }
-  return Array.from(chunks, chunk => chunk.slice(2)).sort();
+  return Array.from(chunks, chunk => chunk.slice(2)).toSorted();
 }
 
 /**
@@ -62,7 +62,7 @@ function reachableChunks(metafile: Metafile, roots: string[]): string[] {
  */
 function commandChunks(metafile: Metafile): string[] {
   const lazy = (metafile.outputs["./main.js"]?.imports ?? []).filter(imported => imported.kind === "dynamic-import").map(imported => imported.path);
-  return Array.from(new Set(reachableChunks(metafile, ["./worker.js"]).concat(lazy.map(path => path.slice(2)), reachableChunks(metafile, lazy)))).sort();
+  return Array.from(new Set(reachableChunks(metafile, ["./worker.js"]).concat(lazy.map(path => path.slice(2)), reachableChunks(metafile, lazy)))).toSorted();
 }
 
 // Each wasm ships as .br and .gz twins (scripts/stage-guest-wasm.ts). Every pair is checked before

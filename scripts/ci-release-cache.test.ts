@@ -105,7 +105,7 @@ async function bootstrapControl(root: string, host: string): Promise<void> {
     expect(fixtureCommand([join(root, "ci-tools/bun-1.4.4/bun-linux-x64/bunx"), "--version"])).toBe("1.4.4");
     expect(fixtureCommand([join(root, "ci-tools/node-26.13.1/bin/node"), "--version"])).toBe("v26.13.1");
     expect(await readdir(local)).toEqual([]);
-    expect((await readdir(shared)).sort()).toEqual([releaseCacheKey(bunUrl), releaseCacheKey(nodeUrl)].sort());
+    expect((await readdir(shared)).toSorted()).toEqual([releaseCacheKey(bunUrl), releaseCacheKey(nodeUrl)].toSorted());
   }
 }
 
@@ -146,7 +146,7 @@ test.each([process.execPath, "node"])("%s migrates warm bootstrap bytes, shares 
     expect(JSON.parse(stdout)).toEqual({
       calls: 2,
       local: [releaseCacheKey(bunUrl.replace("oven-sh/bun", "owner/project"))],
-      shared: [bunUrl, nodeUrl, bunUrl.replace("1.4.4", "1.4.5")].map(releaseCacheKey).sort(),
+      shared: [bunUrl, nodeUrl, bunUrl.replace("1.4.4", "1.4.5")].map(releaseCacheKey).toSorted(),
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -215,7 +215,7 @@ test("unused local members expire, current reads refresh retention, and Bun-only
       fetch: async () => { throw new Error("Unexpected download"); },
     })).text()).toBe("archive");
     expect(await retainReleaseCaches(local, shared, now)).toEqual({ localBytes: 8, bootstrapBytes: 4 });
-    expect((await readdir(local)).sort()).toEqual(["b".repeat(64), key].sort());
+    expect((await readdir(local)).toSorted()).toEqual(["b".repeat(64), key].toSorted());
     expect(await readdir(shared)).toEqual([nodeKey]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

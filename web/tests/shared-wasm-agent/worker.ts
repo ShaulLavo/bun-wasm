@@ -1,7 +1,6 @@
 import "./spidermonkey-stack-proof";
 import "./lock";
-import { bootstrap, type WorkerExecutor } from "waffle/adapter/worker";
-import { captureProcessObserver } from "waffle/adapter/worker";
+import { bootstrap, type WorkerExecutor, captureProcessObserver } from "waffle/adapter/worker";
 import { createBunExecutor, hasTerminalMetadata, type NestedModule, type TerminalModule } from "../../src/bun-executor";
 import { captureExecutor, CaptureWriter, type CapturedRequest } from "./capture";
 import { qualifyCapture } from "./capture-controls";

@@ -24,7 +24,7 @@ export function oldSelections() {
 }
 
 export function oldWebBatches(): string[][] {
-  return Array.from(before("scripts/test-web-host.sh").matchAll(/^    bun test (.+)$/gm), match => Array.from(match[1]!.matchAll(/\.\.\/(scripts\/[^\s]+\.test\.ts)/g), item => item[1]!)).map(paths => paths.sort());
+  return Array.from(before("scripts/test-web-host.sh").matchAll(/^    bun test (.+)$/gm), match => Array.from(match[1]!.matchAll(/\.\.\/(scripts\/[^\s]+\.test\.ts)/g), item => item[1]!)).map(paths => paths.toSorted());
 }
 
 export function migratedChecks() {

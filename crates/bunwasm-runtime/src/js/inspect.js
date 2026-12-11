@@ -990,7 +990,8 @@
       this.depth += 1;
       try {
         const last = view.fields.length - 1;
-        view.fields.forEach(([key, value], index) => {
+        for (let index = 0; index < view.fields.length; index++) {
+          const [key, value] = view.fields[index];
           this.writeIndent();
           this.write(key + ": ");
           if (key === "headers") this.printHeaderPairs(value);
@@ -998,7 +999,7 @@
           const followed = index < last || view.body !== null;
           if (followed && !(key === "headers" && view.name === "Request")) this.printComma();
           this.write("\n");
-        });
+        }
         if (view.body !== null) {
           this.writeIndent();
           this.printFetchBodyValue(view.body);
@@ -2378,7 +2379,7 @@ function createNodeInspect(internal) {
     },
     set(options) {
       validateObject(options, "options");
-      return Object.assign(inspectDefaultOptions, options);
+      Object.assign(inspectDefaultOptions, options);
     },
   });
 
@@ -3385,7 +3386,8 @@ function createNodeInspect(internal) {
     // Only the trailing key entries are sorted; array entries keep their order.
     if (keysLength > 1) {
       const start = output.length - keysLength;
-      const sorted = output.slice(start).sort(comparator);
+      const sorted = output.slice(start);
+      sorted.sort(comparator);
       output.splice(start, keysLength, ...sorted);
     }
   }

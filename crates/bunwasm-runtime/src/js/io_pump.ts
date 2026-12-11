@@ -44,7 +44,8 @@
       return progressed;
     }
     if (waiters.size === 0) return false;
-    const turn = Array.from(waiters).sort((a, b) => Number(b.watch === true) - Number(a.watch === true));
+    const turn = Array.from(waiters);
+    turn.sort((a, b) => Number(b.watch === true) - Number(a.watch === true));
     const ready = turn[0]?.watch !== true || watchesReady();
     let progressed = false;
     for (const waiter of turn) {

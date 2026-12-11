@@ -208,7 +208,7 @@ function summary(all: Visit[]): string {
     const header = `| Run | ${columns[app].join(" | ")} |\n| --- |${columns[app].map(() => " ---: |").join("")}\n`;
     text += `\n### ${app} medians\n\n${header}`;
     const groups = Map.groupBy(rows, visit => visit.run.replace(/-\d+$/, ""));
-    for (const [group, visits] of Array.from(groups).sort(([a], [b]) => a.localeCompare(b))) {
+    for (const [group, visits] of Array.from(groups).toSorted(([a], [b]) => a.localeCompare(b))) {
       text += `| ${group} (${visits.length}) | ${columns[app].map(column => median(visits.map(visit => Number.parseFloat(stageTime(visit, column))))).join(" | ")} |\n`;
     }
     text += `\n### ${app} runs\n\n${header}`;
@@ -230,7 +230,7 @@ function storageSummary(visit: Visit): string {
   text += `  - ${coverageSummary(visit.storageWorkers)}\n`;
   // Files are named by their size; a file read as ranges shows one manifest read per range.
   for (const phase of phases) {
-    const top = Object.entries(phase.files).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const top = Object.entries(phase.files).toSorted((a, b) => b[1] - a[1]).slice(0, 4);
     if (top.length && top[0]![1] > 20) text += `  - ${phase.phase} most-read files (bytes × manifest reads): ${top.map(([size, count]) => `${size} × ${count}`).join(", ")}\n`;
   }
   return text;
@@ -246,7 +246,7 @@ function coverageSummary(workers: readonly WorkerCoverage[]): string {
 }
 
 function median(values: number[]): string {
-  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  const sorted = values.filter(Number.isFinite).toSorted((a, b) => a - b);
   if (!sorted.length) return "";
   const middle = sorted.length >> 1;
   return (sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2).toFixed(0);

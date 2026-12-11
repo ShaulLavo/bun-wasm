@@ -23,7 +23,7 @@ test("packed source includes private shared-object imports without enabling a pu
     await mkdir(join(scratch, "node_modules"));
     await symlink(join(root, "node_modules/waffle"), join(scratch, "node_modules/waffle"));
     const packed = await import(pathToFileURL(join(scratch, "package/src/index.ts")).href);
-    expect(Object.keys(packed).sort()).toEqual(Object.keys(sourcePackage).sort());
+    expect(Object.keys(packed).toSorted()).toEqual(Object.keys(sourcePackage).toSorted());
     expect(packed.installBunAdapters).toBeFunction();
     expect(packed.installBunSharedObjects).toBeFunction();
     expect("installRuntimeSharedObjects" in packed).toBe(false);

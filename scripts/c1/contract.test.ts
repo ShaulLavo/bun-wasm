@@ -51,13 +51,13 @@ function replaceJson(root: string, member: string, change: (value: Record<string
 test("the executable fixture writes every contract file and each parses strictly", () => {
   const fixture = writeContractFixture(fresh());
   const delivery = parseDelivery(json(join(fixture.delivery, "DELIVERY.json")));
-  expect(delivery.files.map(member => member.path).sort()).toEqual(completePublicationArtifactPaths(fixtureArchives(FIXTURE_TUPLE)).concat(["split/web/worker.js"]).sort());
+  expect(delivery.files.map(member => member.path).toSorted()).toEqual(completePublicationArtifactPaths(fixtureArchives(FIXTURE_TUPLE)).concat(["split/web/worker.js"]).toSorted());
   expect(parseIntake(json(fixture.intake)).members).toBe(delivery.files.length);
   const replay = parseReplayHandoff(json(fixture.handoff));
   const handoff = replay.product;
   expect(handoff).toEqual(parseHandoff(handoff));
-  expect(Object.keys(handoff.artifacts).sort()).toEqual(HANDOFF_ROLES.toSorted());
-  expect(Object.keys(handoff.outputs).sort()).toEqual(["five-owner", "relay", "tls"]);
+  expect(Object.keys(handoff.artifacts).toSorted()).toEqual(HANDOFF_ROLES.toSorted());
+  expect(Object.keys(handoff.outputs).toSorted()).toEqual(["five-owner", "relay", "tls"]);
   expect(parseReplay(json(fixture.replay)).harness).toEqual(replay.harness);
   requireReplayHandoff(replay);
   expect(admitReplayHandoffFile(fixture.handoff, fileIdentity(fixture.handoff).sha256).handoff).toEqual(replay);

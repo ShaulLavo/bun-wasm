@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
 import { createRuntime, type Runtime, type RuntimeOptions } from "waffle";
-import { MemoryBackend } from "waffle/adapter/host";
-import { FilesystemService } from "waffle/adapter/host";
-import type { FilesystemConnection } from "waffle/adapter/host";
-import type { ExecutableRegistry } from "waffle/adapter/host";
+import { MemoryBackend, FilesystemService } from "waffle/adapter/host";
+import type { FilesystemConnection, ExecutableRegistry } from "waffle/adapter/host";
 import { ProcessSupervisor } from "waffle/adapter/node";
 import { installBunAdapters as installReal, type BunAdapterOptions, BunWasmExecutableConflictError } from "../../src/bun-adapter.js";
 const workerUrl = "https://example.test/worker.js";

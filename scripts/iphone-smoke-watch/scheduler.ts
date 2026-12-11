@@ -105,7 +105,7 @@ export async function tick(state: State, adapters: Adapters): Promise<void> {
   try {
     const runs = await adapters.discover();
     const known = new Set(state.jobs.map(job => job.revision));
-    for (const run of runs.sort(compareRuns)) enroll(state, run, known);
+    for (const run of runs.toSorted(compareRuns)) enroll(state, run, known);
     state.polledAt = adapters.now();
     state.error = null;
   } catch (error) {
@@ -118,7 +118,7 @@ export async function tick(state: State, adapters: Adapters): Promise<void> {
     await dispatch(state, active, adapters);
     return;
   }
-  const next = state.jobs.filter(job => job.state.kind === "pending").sort(compareRuns)[0];
+  const next = state.jobs.filter(job => job.state.kind === "pending").toSorted(compareRuns)[0];
   if (!next) return;
   const attempt = next.state.attempt;
   next.state = { kind: "running", attempt, lastGreen: precedingGreen(state, next), startedAt: adapters.now(), dispatch: { kind: "pending" }, claimedAt: null };

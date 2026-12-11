@@ -1,15 +1,6 @@
-import type { ControlCells } from "waffle/adapter/host";
-import { DescriptorTable } from "waffle/adapter/worker";
-import { FilesystemClient, createProcessFilesystemIdentity, type FilesystemIdentity } from "waffle/adapter/host";
-import { ProcessABI } from "waffle/adapter/worker";
-import { readOutcome, type OutcomeWord } from "waffle/adapter/host";
-import { createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
-import { WorkerProcessClient } from "waffle/adapter/worker";
-import { attachPipePublicationRegistry } from "waffle/adapter/worker";
-import { type PipePublicationRegistryHandle } from "waffle/adapter/host";
-import { createRuntimeTerminalCodec } from "waffle/adapter/worker";
+import { type ControlCells, FilesystemClient, createProcessFilesystemIdentity, type FilesystemIdentity, readOutcome, type OutcomeWord, type PipePublicationRegistryHandle, type ProcessExit, createWorkerProcessTransport, workerProcessState } from "waffle/adapter/host";
+import { DescriptorTable, ProcessABI, WorkerProcessClient, attachPipePublicationRegistry, createRuntimeTerminalCodec } from "waffle/adapter/worker";
 import { bunLauncher, preview1Launcher } from "../src/bun-launcher";
-import type { ProcessExit } from "waffle/adapter/host";
 import type { Runtime, ProcessService } from "waffle";
 import type { Engine } from "../src/bun-executor";
 import { trackCall } from "./engine-interruption-inflight";

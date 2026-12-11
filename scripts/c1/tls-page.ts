@@ -35,7 +35,7 @@ export interface TlsPageReceipt {
 }
 
 function files(root: string, path = ""): string[] {
-  return readdirSync(join(root, path)).sort().flatMap(name => {
+  return readdirSync(join(root, path)).toSorted().flatMap(name => {
     const member = path ? `${path}/${name}` : name;
     const stat = lstatSync(join(root, member));
     if (stat.isDirectory()) return files(root, member);
@@ -56,7 +56,7 @@ function requireResolvedRelay(tls: string, rows: readonly Identity[]): void {
   if (unresolved.length) fail(`TLS page still imports "${UNRESOLVED_RELAY}" at run time (${unresolved.map(row => row.path).join(", ")}); its relay import must be static so the sealed page carries it`);
 }
 function inputIdentities(sourceRoot: string, inputs: Record<string, unknown>): Identity[] {
-  return Object.keys(inputs).sort().map(input => {
+  return Object.keys(inputs).toSorted().map(input => {
     const path = resolve(sourceRoot, input);
     if (!inside(sourceRoot, path) || !inside(realpathSync(sourceRoot), realpathSync(path))) fail(`TLS page bundled an input outside the selected source: ${input}`);
     return identity(sourceRoot, relative(sourceRoot, path));
@@ -87,7 +87,7 @@ function identityRows(value: unknown, label: string): Identity[] {
   const rows = value.map((row: unknown) => {
     const fields = row && typeof row === "object" && !Array.isArray(row) ? row as Record<string, unknown> : fail(`TLS page receipt ${label} row is not an object`);
     const { path, bytes, sha256: digest } = fields;
-    if (Object.keys(fields).sort().join(",") !== "bytes,path,sha256" || typeof path !== "string" || path === "" || path.startsWith("/") || path.includes("\\")
+    if (Object.keys(fields).toSorted().join(",") !== "bytes,path,sha256" || typeof path !== "string" || path === "" || path.startsWith("/") || path.includes("\\")
       || path.split("/").some(part => part === "" || part === "." || part === "..") || typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0
       || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) fail(`TLS page receipt ${label} row is malformed`);
     return { path, bytes, sha256: digest };
@@ -98,7 +98,7 @@ function identityRows(value: unknown, label: string): Identity[] {
 function parseReceipt(path: string): TlsPageReceipt {
   const value: unknown = JSON.parse(readFileSync(path, "utf8"));
   const fields = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : fail("TLS page receipt is not an object");
-  if (Object.keys(fields).sort().join(",") !== "entry,inputs,outputs,schema,source,workers" || fields.schema !== "bun-wasm.c1-tls-page/1"
+  if (Object.keys(fields).toSorted().join(",") !== "entry,inputs,outputs,schema,source,workers" || fields.schema !== "bun-wasm.c1-tls-page/1"
     || fields.entry !== TLS_PAGE_ENTRY || JSON.stringify(fields.workers) !== JSON.stringify(TLS_PAGE_WORKERS)) fail("invalid TLS page receipt");
   const source = fields.source as SourceIdentity;
   if (!source || typeof source.head !== "string" || typeof source.tree !== "string") fail("TLS page receipt has no source");

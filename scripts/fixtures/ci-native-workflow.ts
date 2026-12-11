@@ -10,7 +10,7 @@ function expandedSteps(action: string, call: string): string {
   if (!body) throw new Error(`Missing ${action} composite steps`);
   const values = inputs(call);
   let result = body.replace(/^/gm, "  ").trimEnd() + "\n";
-  const ordered = Array.from(values.entries()).sort((a, b) => b[0].length - a[0].length);
+  const ordered = Array.from(values.entries()).toSorted((a, b) => b[0].length - a[0].length);
   for (const [name, value] of ordered) {
     result = result.replaceAll(`\${{ inputs.${name} }}`, value);
     result = result.replaceAll(`inputs.${name}`, value.startsWith("${{") ? value.slice(3, -2).trim() : `'${value}'`);

@@ -314,7 +314,7 @@ function nativeKeyTemplates(namespace: string) {
 function matchingCachePaths(patterns: readonly string[], paths: Iterable<string>): string[] {
   const included = patterns.filter(pattern => !pattern.startsWith("!")).map(pattern => new Bun.Glob(pattern));
   const excluded = patterns.filter(pattern => pattern.startsWith("!")).map(pattern => new Bun.Glob(pattern.slice(1)));
-  return Array.from(paths).sort().filter(path => included.some(pattern => pattern.match(path)) && !excluded.some(pattern => pattern.match(path)));
+  return Array.from(paths).toSorted().filter(path => included.some(pattern => pattern.match(path)) && !excluded.some(pattern => pattern.match(path)));
 }
 
 function fixtureHash(expression: string, files: CacheFiles): string {

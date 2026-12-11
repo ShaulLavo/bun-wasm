@@ -199,7 +199,7 @@ async function control(directory: string, dependencies: string, addon: Addon, ma
     const small = numeric(growth.malloc, 16);
     assert.ok(small > 0, "Small allocation remains possible after refusal");
     growth.free(small);
-    return { addon: addon.addon, maintained, exports: Object.keys(api).sort(), initialPages, declarations, growth: growth.result, behavior, afterWorkerGrowth, napiWorkers: observed.workers.length, workerMemoryLoads: observed.sentMemories.length, atomics, cap,
+    return { addon: addon.addon, maintained, exports: Object.keys(api).toSorted(), initialPages, declarations, growth: growth.result, behavior, afterWorkerGrowth, napiWorkers: observed.workers.length, workerMemoryLoads: observed.sentMemories.length, atomics, cap,
       limits: "Node NAPI controls. Atomics/growth worker is a separate real worker, not an Oxc callback. No framework or browser acceptance." };
   } finally {
     await Promise.all(observed.workers.map(worker => worker.terminate()));

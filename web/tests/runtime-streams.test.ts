@@ -58,7 +58,10 @@ test("every emitted streams token keeps its final TypeScript line and column", (
   expect(emitted.split("\n")).toHaveLength(lines.length);
   function visit(node: ts.Node): void {
     const children = node.getChildren(file);
-    if (children.length) return void children.forEach(visit);
+    if (children.length) {
+      for (const child of children) visit(child);
+      return;
+    }
     const { line, character } = file.getLineAndCharacterOfPosition(node.getStart(file));
     const token = node.getText(file);
     expect(lines[line]?.slice(character, character + token.length)).toBe(token);
