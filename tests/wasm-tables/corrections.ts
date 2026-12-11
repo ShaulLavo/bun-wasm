@@ -211,5 +211,4 @@ async function corrections() {
   if (correctionFailures.length) throw new AggregateError(correctionFailures, 'WebAssembly correction regressions');
   console.log('PASS all review corrections', sourceMemory ? 'real source/native' : 'host oracle');
 }
-// Guest entry point: a failure surfaces as an unhandled rejection and fails the run.
-void corrections();
+corrections();

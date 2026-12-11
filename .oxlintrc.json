@@ -167,6 +167,17 @@
       "rules": {
         "typescript/switch-exhaustiveness-check": "off"
       }
+    },
+    {
+      "files": [
+        "tests/stack-depth.js",
+        "tests/wasm-tables/corrections.ts",
+        "tests/wasm-tables/lifetime.ts",
+        "sandbox/template-qwik/src/main.tsx"
+      ],
+      "rules": {
+        "typescript/no-floating-promises": "off"
+      }
     }
   ],
   "plugins": [
