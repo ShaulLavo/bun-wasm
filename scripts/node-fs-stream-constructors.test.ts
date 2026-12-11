@@ -38,7 +38,7 @@ function productionFilesystem(root: string, options?: { failFsync?: Error; failW
   };
   const streamFactory: unknown = runInNewContext(streamSource, context);
   assert.ok(typeof streamFactory === "function");
-  const core: unknown = streamFactory({ builtin: require, require: () => ({ adapters: {} }) });
+  const core: unknown = streamFactory({ primordials: { Boolean }, builtin: require, require: () => ({ adapters: {} }) });
   assert.ok(core && typeof core === "object" && "Stream" in core);
   const optionsFactory = runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${optionsSource}`));
   const helperFactory = runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${helperSource}`));
@@ -46,6 +46,7 @@ function productionFilesystem(root: string, options?: { failFsync?: Error; failW
   const factory: unknown = runInNewContext(fsSource, context);
   assert.ok(typeof factory === "function");
   const runtime: unknown = factory({
+    primordials: { Boolean },
     native: {
       hostCaps: { proc_spawn: false },
       open(path: string, flags: string | number, mode?: number) {
@@ -80,8 +81,8 @@ function productionFilesystem(root: string, options?: { failFsync?: Error; failW
       if (name === "fs_watch") return () => ({});
       if (name === "fs_buffer_pins") return { pin: () => () => {} };
       if (name === "fs_file_handle") return loadFileHandleModule();
-      if (name === "fs_options") return optionsFactory({});
-      if (name === "fs_stream_constructors") return helperFactory();
+      if (name === "fs_options") return optionsFactory({ primordials: { Boolean } });
+      if (name === "fs_stream_constructors") return helperFactory({ primordials: { Boolean } });
       if (name === "fs_buffers_readdir") return buffersReaddirFactory();
       return require(name);
     },

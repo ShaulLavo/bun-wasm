@@ -22,8 +22,9 @@ function factory(path: string): (internal: unknown) => unknown {
   return internal => value(internal);
 }
 
-const partial = factory(join(runtime, "partial_assert.ts"))({ require: () => util });
+const partial = factory(join(runtime, "partial_assert.ts"))({ primordials: { Boolean }, require: () => util });
 const module: unknown = factory(process.env.ASSERTION_DETAIL_SOURCE ?? join(runtime, "assert.ts"))({
+  primordials: { Boolean },
   require(name: string) {
     if (name === "util") return util;
     if (name === "inspect") return { nodeInspect: util.inspect };

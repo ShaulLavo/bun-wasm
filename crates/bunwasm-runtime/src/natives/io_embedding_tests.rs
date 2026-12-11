@@ -117,6 +117,7 @@ const SETUP: &str = r#"(function(native, file, wholeCopy) {
   const pending = [];
   const modules = new Map();
   const internal = {
+    primordials: { Boolean },
     native, describe: String,
     realTimers: { setImmediate(fn) { pending.push(fn); } },
     require(name) {

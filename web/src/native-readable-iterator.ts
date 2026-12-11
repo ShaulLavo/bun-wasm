@@ -1,3 +1,6 @@
+// Captured before the program can replace the global.
+const { Boolean } = globalThis;
+
 class ReadableStreamIterator implements AsyncIterableIterator<unknown> {
   #reader: ReadableStreamDefaultReader<unknown>;
   #preventCancel: boolean;

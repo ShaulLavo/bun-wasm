@@ -159,6 +159,7 @@ export function adapter() {
     return unsupported(name);
   } }));
   const internal = {
+    primordials: { Boolean },
     pumpIo: () => false, ioPending: () => 0, cancelIoWaiters: () => {},
     runInContext: (_context: unknown, fn: (...args: unknown[]) => unknown, receiver: unknown, args: unknown[]) => fn.apply(receiver, args),
     native, nextTick, web: { Request, Response, Headers }, builtinFactories: {},

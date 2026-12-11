@@ -17,6 +17,7 @@ function watchOptions() {
   const effects = { resolves: 0, stats: 0, opens: 0, closes: 0 };
   const waiters = new Set<unknown>();
   const internal = {
+    primordials: { Boolean },
     native: {
       fsWatchResolve(): [number, string] { effects.resolves++; return [30 + effects.opens, ""]; },
       fsWatchOpenFd() { return 30 + effects.opens++; },

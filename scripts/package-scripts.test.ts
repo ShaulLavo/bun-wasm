@@ -9,7 +9,7 @@ setDefaultTimeout(120_000);
 
 // The runtime module with a recording spawn: what bun run hands the system shell.
 const load = (name: string) => runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync("globalThis.factory = " + readFileSync(new URL(`../crates/bunwasm-runtime/src/js/${name}.ts`, import.meta.url), "utf8")), { Blob, Response, ReadableStream, ArrayBuffer, URL });
-const { escape } = load("bun_shell")({ require: () => ({}), builtin: () => ({}), BunFile: class {} });
+const { escape } = load("bun_shell")({ primordials: { Boolean }, require: () => ({}), builtin: () => ({}), BunFile: class {} });
 const factory = load("package_scripts");
 
 type Exit = { code: number; signal?: string };
@@ -30,6 +30,7 @@ function runtime(cwd: string, name: string, args: string[] = [], options: { exit
     stderr: { isTTY: false, write: (chunk: string) => { stderr += chunk; } },
   };
   const scripts = factory({
+    primordials: { Boolean },
     native: {
       packageScriptsHandoff: options.handoff ?? (() => -58),
       platformInfo: { version: "1.4.4", arch: "wasm32" },

@@ -131,6 +131,7 @@ test("constructor bridge matches actual call, construction, prototype and instal
   const required: string[] = [];
   function AsyncResource() {}
   const { events: EventEmitter } = eventTargetSource({}, {
+    primordials: { Boolean },
     require(name: string) { required.push(name); return AsyncResource; },
   }, emitted);
   expect(required).toEqual([]);

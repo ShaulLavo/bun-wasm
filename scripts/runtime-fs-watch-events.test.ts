@@ -68,6 +68,7 @@ function fixture(options: { resolve?: (path: string) => { dev?: bigint; ino: big
   let openResult: number | undefined;
   let net: unknown;
   const internal: any = {
+    primordials: { Boolean },
     native: {
       hostCaps: {},
       fsWatchResolve(path: string): [number, string] | number {

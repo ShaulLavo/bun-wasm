@@ -9,3 +9,8 @@ export function runtimeSyntax(text: string): string {
   }
   return JSON.stringify(visit(source));
 }
+
+/** Drops a runtime module's captured-builtins line, so pins of older sources compare everything else. */
+export function withoutPrimordials(text: string): string {
+  return text.replace(/\n *const \{ Boolean \} = internal\.primordials;/, "");
+}

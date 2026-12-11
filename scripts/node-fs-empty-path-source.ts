@@ -11,7 +11,7 @@ async function checkSource(): Promise<void> {
   const optionsPath = process.argv[2];
   const buffersPath = process.argv[3];
   if (!optionsPath || !buffersPath) throw new Error("Missing generated filesystem helper factories");
-  const helpers = runInNewContext(fs.readFileSync(optionsPath, "utf8"), { Date })({});
+  const helpers = runInNewContext(fs.readFileSync(optionsPath, "utf8"), { Date })({ primordials: { Boolean } });
   const buffersReaddir = runInNewContext(fs.readFileSync(buffersPath, "utf8"), { Uint8Array, ArrayBuffer, DataView })();
   const native = {
     hostCaps: { proc_spawn: false },
@@ -29,7 +29,7 @@ async function checkSource(): Promise<void> {
     randomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
   };
   const factory = runInNewContext(source, { Uint8Array, ArrayBuffer, URL, Date, FinalizationRegistry });
-  const module = factory({ native, describe: String, realTimers: { setImmediate },
+  const module = factory({ primordials: { Boolean }, native, describe: String, realTimers: { setImmediate },
     require(name: string) {
       if (name === "buffer") return { Buffer };
       if (name === "path") return path;

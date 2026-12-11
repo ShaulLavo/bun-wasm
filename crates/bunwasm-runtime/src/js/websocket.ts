@@ -2,6 +2,7 @@
 // parser; only clients mask outgoing frames and only servers require masks.
 (function (internal: BunWasm.WebSocketInternal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const { Buffer } = internal.require("buffer");
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

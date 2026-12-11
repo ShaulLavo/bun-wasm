@@ -14,11 +14,12 @@ const factory = new Function(`return (${source})`)();
 // stub answers each path, link and descriptor stat with the record under test.
 let record: Record<string, number> = {};
 const { fs } = factory({
+  primordials: { Boolean },
   native: { stat: () => record, fstat: () => record },
   require(name: string) {
     if (name === "buffer") return { Buffer };
     if (name === "fs_watch") return () => ({});
-    if (name === "fs_options") return optionsFactory({});
+    if (name === "fs_options") return optionsFactory({ primordials: { Boolean } });
     throw new Error(`Unexpected Stats fixture dependency: ${name}`);
   },
 });

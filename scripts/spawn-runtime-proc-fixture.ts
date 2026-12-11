@@ -212,6 +212,7 @@ export function load(fake: ReturnType<typeof service>, options: { Error?: new(me
   });
   const modules: Record<string, unknown> = { buffer: { Buffer }, path: nodePath, net: {}, events: EventEmitter, process, package_scripts: { spawnArguments: options.spawnArguments ?? ((argv: string[]) => argv) }, resource_frame: resourceFrames(options.contexts) };
   const internal = {
+    primordials: { Boolean },
     native: fake.native,
     web: { ReadableStream, Response },
     realTimers: options.timers ?? { setTimeout, clearTimeout, setImmediate },
@@ -260,6 +261,7 @@ export function loadExit(fake: ReturnType<typeof service>, options: { workerErro
   const source = bootstrap.slice(bootstrap.indexOf("  function emitExit(code)"), bootstrap.indexOf("  internal.emitExit = emitExit;"));
   Object.assign(loaded.internal, options, { cancelIoWaiters() { cleanup.push("cancelIoWaiters"); } });
   const emitExit: (code: number) => void = runInNewContext(`${source}; emitExit`, {
+    primordials: { Boolean },
     process: loaded.process, internal: loaded.internal,
     native: { tlsDispose() {}, closeAllDirs() { cleanup.push("closeAllDirs"); } },
     printError(error: unknown) { errors.push(error); },

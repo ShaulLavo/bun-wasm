@@ -17,13 +17,14 @@ function factory(name: string) {
 
 test("async asymmetric comparisons through the actual util and expect factories", async () => {
   const support = factory("test_matchers.ts")({
+    primordials: { Boolean },
     realTimers: { setTimeout },
     isPromise: types.isPromise,
     promiseThen: (promise: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (value: unknown) => unknown) =>
       Promise.prototype.then.call(promise, fulfilled, rejected),
   });
-  const intrinsic = { isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected) };
-  const output = factory("pretty_output.ts")({ native: { isatty: () => false } });
+  const intrinsic = { primordials: { Boolean }, isPromise: types.isPromise, promiseThen: (value: Promise<unknown>, fulfilled: (value: unknown) => unknown, rejected?: (error: unknown) => unknown) => Promise.prototype.then.call(value, fulfilled, rejected) };
+  const output = factory("pretty_output.ts")({ primordials: { Boolean }, native: { isatty: () => false } });
   // Plain reports, whatever FORCE_COLOR the harness runs under.
   const pretty = { prettyFmt: output.prettyFmt, markup: output.markup, stdout: false, stderr: false };
   const modules = { inspect: { bunInspect: Bun.inspect, formatError: (error: unknown) => String(error) + "\n" }, test_matchers: support, pretty_output: pretty };
@@ -32,6 +33,7 @@ test("async asymmetric comparisons through the actual util and expect factories"
   const available = { ...modules, util, test_extensions: extensions };
   const diagnostics: string[] = [];
   const { exports } = factory("bun_test.js")({
+    primordials: { Boolean },
     native: {
       writeStderr: (text: string) => diagnostics.push(text),
       promiseState: (promise: Promise<unknown>) => Bun.peek.status(promise),

@@ -18,6 +18,7 @@ function fixture(bytes = "abcdefgh", limit = Infinity, mode: number | null = 0o1
   let cursor = 0;
   const factory = runInNewContext(source, { Uint8Array, ArrayBuffer, DataView, URL });
   const { fs } = factory({
+    primordials: { Boolean },
     native: {
       hostCaps: { proc_spawn: false },
       open: () => 7,
@@ -37,7 +38,7 @@ function fixture(bytes = "abcdefgh", limit = Infinity, mode: number | null = 0o1
       },
     },
     require(name: string) {
-      if (name === "fs_options") return runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${readFileSync(new URL("../crates/bunwasm-runtime/src/js/fs_options.ts", import.meta.url), "utf8")}`))({});
+      if (name === "fs_options") return runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${readFileSync(new URL("../crates/bunwasm-runtime/src/js/fs_options.ts", import.meta.url), "utf8")}`))({ primordials: { Boolean } });
       if (name === "fs_buffers_readdir") return runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${readFileSync(new URL("../crates/bunwasm-runtime/src/js/fs_buffers_readdir.ts", import.meta.url), "utf8")}`), { Uint8Array, ArrayBuffer, DataView })();
       if (name === "buffer") return { Buffer };
       if (name === "fs_watch") return () => ({});

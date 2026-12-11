@@ -80,6 +80,7 @@ export function fixture() {
   modules.net_hostname = load("net_hostname")({ require: (name: string) => modules[name] });
   modules.node_net_socket_state = load("node_net_socket_state")();
   const internal = {
+    primordials: { Boolean },
     native, web: { Request, Response: class extends Response { static _setNetwork() {} }, Headers }, builtinFactories: {}, realTimers: { setImmediate: (fn: () => void) => immediates.push(fn) },
     runInContext: (_context: unknown, fn: (...args: unknown[]) => unknown, receiver: unknown, args: unknown[]) => fn.apply(receiver, args),
     require(name: string): unknown { if (!(name in modules)) throw new Error(`Unexpected module ${name}`); return modules[name]; },

@@ -23,13 +23,13 @@ if (typeof receivedValueFactory !== "function") throw new TypeError("Expected re
 // The originals bootstrap.js captures before user code runs.
 const stringIntrinsics = { slice: Function.prototype.call.bind(String.prototype.slice), indexOf: Function.prototype.call.bind(String.prototype.indexOf) };
 // bootstrap.js resolves the shared received-value formatter onto internal.
-const { describeReceived } = receivedValueFactory({ stringIntrinsics }) as { describeReceived: unknown };
+const { describeReceived } = receivedValueFactory({ primordials: { Boolean }, stringIntrinsics }) as { describeReceived: unknown };
 function require(name: string): unknown {
   throw new Error(`Unexpected util dependency: ${name}`);
 }
 const inputs: string[] = [];
 const result = { VALUE: "literal $OTHER" };
-const util: unknown = factory({ native: { parseEnv(content: string) { inputs.push(content); return Object.entries(result); } }, describeReceived, require });
+const util: unknown = factory({ primordials: { Boolean }, native: { parseEnv(content: string) { inputs.push(content); return Object.entries(result); } }, describeReceived, require });
 if (!util || typeof util !== "object") throw new TypeError("Expected utility module");
 const utility = util;
 
@@ -53,7 +53,7 @@ test.each([undefined, null, 1, true, {}, new String("A=1")])("parseEnv rejects n
 
 test("parseEnv constructs own data properties for prototype-like keys", () => {
   if (typeof factory !== "function") throw new TypeError("Expected utility factory");
-  const module: unknown = factory({ native: { parseEnv: () => [["__proto__", "safe"], ["constructor", "value"]] }, require });
+  const module: unknown = factory({ primordials: { Boolean }, native: { parseEnv: () => [["__proto__", "safe"], ["constructor", "value"]] }, require });
   if (!module || typeof module !== "object") throw new TypeError("Expected utility module");
   const parse: unknown = Reflect.get(module, "parseEnv");
   if (typeof parse !== "function") throw new TypeError("Missing parseEnv export");
@@ -72,7 +72,7 @@ test("the browser's generic builtin wrapper links Vite's published node:util imp
   writeFileSync(probe, `
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-const utility = runInNewContext(readFileSync(${JSON.stringify(output)}, "utf8"))({ native: {} });
+const utility = runInNewContext(readFileSync(${JSON.stringify(output)}, "utf8"))({ primordials: { Boolean }, native: {} });
 const wrapper = runInNewContext(${JSON.stringify(`(() => {\n${host.slice(start)}\nreturn wrapperSource;\n})()`)});
 Reflect.set(globalThis, "__bunwasm_wrap", () => ({ value: utility, default: utility }));
 const builtin = "data:text/javascript," + encodeURIComponent(wrapper("node:util", utility));

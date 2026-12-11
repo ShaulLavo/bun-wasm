@@ -26,6 +26,7 @@ function loadCurrent(): GuestProcess {
   };
   let warnings: unknown;
   const internal = {
+    primordials: { Boolean },
     native,
     describe: String,
     nextTick(callback: () => void) { queueMicrotask(callback); },

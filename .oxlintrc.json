@@ -138,6 +138,43 @@
     },
     {
       "files": [
+        "crates/bunwasm-runtime/src/js/*",
+        "web/src/**/*"
+      ],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "name",
+            "message": "Use a local descriptive name or qualify the intended browser global with globalThis.name."
+          },
+          {
+            "name": "Boolean",
+            "message": "User code can replace this global. Runtime modules declare `const { Boolean } = internal.primordials;`; host modules declare `const { Boolean } = globalThis;` at module scope."
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "web/src/hosted-previews.ts",
+        "web/src/playground/**/*",
+        "web/src/preview-owner-*.ts",
+        "web/src/runner.ts",
+        "web/src/sw-routing.ts"
+      ],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "name",
+            "message": "Use a local descriptive name or qualify the intended browser global with globalThis.name."
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "spidermonkey/emoji-sequences.ts"
       ],
       "rules": {

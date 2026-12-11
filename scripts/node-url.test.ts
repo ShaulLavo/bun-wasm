@@ -20,6 +20,7 @@ interface UrlAdapter {
   domainToUnicode(input: unknown): string;
 }
 const adapter: UrlAdapter = runInNewContext(readFileSync(output, "utf8"), { URL, URLSearchParams, TypeError })({
+  primordials: { Boolean },
   native: { domainToUnicode(domain: string) { calls.push(domain); return "native result"; } },
   web: { URLSearchParams },
   describe: (input: unknown) => `type ${typeof input} (${String(input)})`,

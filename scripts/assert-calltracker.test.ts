@@ -56,8 +56,9 @@ function loadCurrent(): AssertModule {
   // The originals bootstrap.js captures before user code runs.
   const stringIntrinsics = { slice: Function.prototype.call.bind(String.prototype.slice), indexOf: Function.prototype.call.bind(String.prototype.indexOf) };
   // bootstrap.js resolves the shared received-value formatter onto internal.
-  const { describeReceived } = evaluate(new URL("crates/bunwasm-runtime/src/js/received_value.ts", root))({ stringIntrinsics }) as { describeReceived: unknown };
+  const { describeReceived } = evaluate(new URL("crates/bunwasm-runtime/src/js/received_value.ts", root))({ primordials: { Boolean }, stringIntrinsics }) as { describeReceived: unknown };
   const util = evaluate(new URL("crates/bunwasm-runtime/src/js/util.ts", root))({
+    primordials: { Boolean },
     describeReceived,
     require(name: string) {
       if (name === "inspect") return { nodeInspect: inspect };
@@ -65,6 +66,7 @@ function loadCurrent(): AssertModule {
     },
   });
   const candidate = evaluate(new URL("crates/bunwasm-runtime/src/js/assert.ts", root))({
+    primordials: { Boolean },
     describeReceived,
     require(name: string) {
       if (name === "util") return util;

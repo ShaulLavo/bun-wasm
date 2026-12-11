@@ -28,7 +28,7 @@ function adapter() {
 }
 function filesystem() {
   const factory = runInNewContext(readFileSync(new URL("node_fs.js", directory), "utf8"), { URL, Uint8Array, ArrayBuffer });
-  return factory({ native: {}, require(name: string) {
+  return factory({ primordials: { Boolean }, native: {}, require(name: string) {
     if (name === "fs_promises_watch") {
       return adapter();
     }
@@ -210,6 +210,7 @@ function productionBackend() {
   new DataView(root.buffer).setUint32(4, 0xffffffff, true);
   const factory = runInNewContext(backendSource, { AbortSignal });
   const backend = factory({
+    primordials: { Boolean },
     native: {
       fsWatchResolve(): [number, string] { return [7, ""]; },
       fsWatchOpenFd() { open.add(7); return 7; },

@@ -106,7 +106,7 @@ test("package command normalization precedes the shared PATH lookup", () => {
 for (const executable of ["bunx", "/bunx"]) test(`real package normalization expands ${executable} before executable admission`, () => {
   const source = readFileSync(new URL("../crates/bunwasm-runtime/src/js/package_scripts.ts", import.meta.url), "utf8");
   const factory = runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.packageFactory = ${source}`));
-  const packages = factory({ native: {}, require() { return {}; } });
+  const packages = factory({ primordials: { Boolean }, native: {}, require() { return {}; } });
   const fake = service();
   const { module: api } = load(fake, { spawnArguments: packages.spawnArguments });
   api.spawn([executable, "package-name", "argument"]);
@@ -122,6 +122,7 @@ for (const PATH of [undefined, "", "/restricted", "/custom:/bin"]) test(`package
   const process = { env: PATH === undefined ? {} : { PATH }, cwd: () => "/work/project", argv: ["bun", "app.ts"] };
   const path = require("node:path").posix;
   const packages = factory({
+    primordials: { Boolean },
     native: { mainArg: () => "app.ts", exists: () => false, resolve: (file: string) => file, setMainPath() {} },
     require: (name: string) => name === "process" ? process : path,
   });

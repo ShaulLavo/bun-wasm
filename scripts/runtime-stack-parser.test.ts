@@ -16,7 +16,7 @@ function inspector(engine: string, hooks: object = {}, frames?: (error: unknown,
     parseStack(stack: unknown): StackFrame[];
     formatError(error: unknown): string;
   } = runInNewContext('globalThis[Symbol.for("bunwasm.internal.spidermonkey.errorFrames")] = errorFrames;\n' + source, { errorFrames: frames }, { filename: "bun-wasm:inspect" });
-  return factory({ native: { engine, preparedSourceName: () => undefined }, ...hooks });
+  return factory({ primordials: { Boolean }, native: { engine, preparedSourceName: () => undefined }, ...hooks });
 }
 
 // Retained dev failure stack from the 3cd/c276 JSC attempt, not the lost triggering stack.
@@ -76,6 +76,7 @@ for (const generated of [false, true]) {
     const mappings: unknown[][] = [];
     const lookups: unknown[][] = [];
     const parsed = inspector("host", {
+      primordials: { Boolean },
       native: { engine: "host", preparedSourceName: (name: string) => generated && name === rawFile ? file : undefined },
       displayName: () => file,
       mapPosition: (...args: unknown[]) => { mappings.push(args); return [17, 9]; },

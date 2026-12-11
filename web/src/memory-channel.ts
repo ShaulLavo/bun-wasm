@@ -1,6 +1,9 @@
 import type { MemorySnapshot } from "./memory-telemetry.ts";
 import { createNativeSharedBuffer } from "./shared-objects/native.ts";
 
+// Captured before the program can replace the global.
+const { Boolean } = globalThis;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const payloadOffset = 32;

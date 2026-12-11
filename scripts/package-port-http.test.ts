@@ -30,12 +30,13 @@ function fixture(refuse = false, protocol: "http" | "tcp" = "http") {
   }
   const ports = load("net_port")();
   const modules: Record<string, unknown> = {
-    events: EventEmitter, buffer: { Buffer }, net_port: ports, net_address: load("net_address")({ require: () => ports }),
+    events: EventEmitter, buffer: { Buffer }, net_port: ports, net_address: load("net_address")({ primordials: { Boolean }, require: () => ports }),
     http_common: load("http_common")(), http_agent: load("http_agent")(), websocket: { clientClass() {} },
-    net_listener: load("net_listener")({ native, runInContext: (_context: unknown, fn: (...args: unknown[]) => unknown, receiver: unknown, args: unknown[]) => fn.apply(receiver, args) }),
+    net_listener: load("net_listener")({ primordials: { Boolean }, native, runInContext: (_context: unknown, fn: (...args: unknown[]) => unknown, receiver: unknown, args: unknown[]) => fn.apply(receiver, args) }),
   };
-  modules.net_hostname = load("net_hostname")({ require: (name: string) => modules[name] });
+  modules.net_hostname = load("net_hostname")({ primordials: { Boolean }, require: (name: string) => modules[name] });
   const internal = {
+    primordials: { Boolean },
     native, web: {}, builtinFactories: {}, require: (name: string) => modules[name],
     builtin: () => ({ Readable, Writable, Duplex, getDefaultHighWaterMark }), nextTick: (callback: () => void) => ticks.push(callback),
   };

@@ -20,6 +20,7 @@ function runtime(isProxy = types.isProxy) {
   let stderr = "";
   let load = (_file: string) => {};
   const internal = {
+    primordials: { Boolean },
     isPromise: types.isPromise, isProxy,
     promiseState: (value: Promise<unknown>) => Bun.peek.status(value),
     promiseThen: (value: Promise<unknown>, pass: (value: unknown) => unknown, fail?: (error: unknown) => unknown) => Promise.prototype.then.call(value, pass, fail),

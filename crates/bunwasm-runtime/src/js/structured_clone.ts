@@ -13,6 +13,7 @@ type StructuredCloneInternal = BunWasm.Internal & {
 };
 (function (internal: StructuredCloneInternal) {
   "use strict";
+  const { Boolean } = internal.primordials;
 
   interface Callable { apply(receiver: unknown, args: unknown[]): unknown }
   interface CodedError extends Error { code?: string | number }

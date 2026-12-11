@@ -27,6 +27,7 @@
  */
 // Adapted from Bun src/js/node/http2.ts. See docs/bun-patches.md.
 (function (internal: {
+  primordials: BunWasm.Primordials;
   builtin(name: "node:process"): {
     nextTick(callback: (...args: unknown[]) => void, ...args: unknown[]): void;
     emitWarning(message: string, type: string): void;
@@ -41,6 +42,7 @@
     errors: { codes: Record<string, new(...args: unknown[]) => Error> };
   };
 }) {
+  const { Boolean } = internal.primordials;
   const { Stream, validators, errors } = internal.require("node_stream_core");
   const process = internal.builtin("node:process");
   type Headers = Record<string, unknown>;

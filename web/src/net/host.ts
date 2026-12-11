@@ -4,6 +4,9 @@ import { memoryViews, type MemoryViews } from "waffle/adapter/worker";
 import { NetHost as RuntimeNetHost, ERROR, type NetRequest, UNSUPPORTED } from "waffle/adapter/net";
 import { SLOT_NAMES, type SlotImpls } from "./trampoline.js";
 
+// Captured before the program can replace the global.
+const { Boolean } = globalThis;
+
 /** What engine-host.js takes as `net` (see engine-host.d.ts). */
 export interface EngineNet {
   natives: Record<string, (...args: never[]) => unknown>;

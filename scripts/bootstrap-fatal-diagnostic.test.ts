@@ -29,8 +29,9 @@ function fixture() {
     closeAllDirs() { order.push("close-dirs"); },
     exit(code: number) { order.push(`exit ${code}`); },
   };
-  const inspector = inspectFactory({ native });
+  const inspector = inspectFactory({ primordials: { Boolean }, native });
   const internal = {
+    primordials: { Boolean },
     native, require: () => inspector, cancelIoWaiters() {}, traceExit() {},
   };
   const process: { env: Record<string, string>; exitCode: number | undefined; listenerCount(): number; emit(): void; _fatalException(): void } = {
@@ -78,6 +79,7 @@ test("an actual Bun.build rejection retains the native build cause through fatal
   f.context.URL = URL;
   const factory: (internal: object) => { build(config: object): Promise<unknown> } = runInContext(read("bun.js"), f.context);
   const bun = factory({
+    primordials: { Boolean },
     native: { platformInfo: { version: "test", revision: "test" }, hostCaps: {}, isatty: () => false,
       build() { throw new Error("/home/user/entry.ts:7:3: original-build-cause"); } },
     web: { Blob, Response, TextDecoder },

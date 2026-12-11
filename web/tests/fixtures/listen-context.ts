@@ -196,6 +196,7 @@ function hostContext(native: boolean, kind: Kind): Context {
     // Ticks keep their registration frame, as bootstrap.js's nextTick does.
     const ticks = [];
     const internal = {
+      primordials: { Boolean },
       native, builtinFactories: {}, web: {}, require: name => modules[name] ?? {},
       builtin: name => builtins[name] ? builtins[name]() : { Readable, Writable, Duplex, getDefaultHighWaterMark },
       nextTick: (fn, ...args) => ticks.push([fn, args, native.getAsyncContext()]),

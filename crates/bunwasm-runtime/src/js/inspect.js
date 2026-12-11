@@ -21,6 +21,7 @@
 // Rust code exactly, including the places where Bun does NOT count output.
 (function (internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const { native } = internal;
   const savedErrorFrames = native.engine === "spidermonkey"
     ? globalThis[Symbol.for("bunwasm.internal.spidermonkey.errorFrames")] : undefined;

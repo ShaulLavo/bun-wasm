@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import ts from "typescript-api";
+import { withoutPrimordials } from "./runtime-syntax.ts";
 
 function parseRuntime(text: string): ts.SourceFile {
   return ts.createSourceFile("util.js", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -98,7 +99,7 @@ function restoreAdditions(text: string): string {
 
 // Restore the Node migration after excluding separately tested Bun additions.
 export function restoreDestinations(text: string): string {
-  text = restoreAdditions(text);
+  text = restoreAdditions(withoutPrimordials(text));
   text = omitBunComparisonChanges(text);
   const source = parseRuntime(text);
   const capture = declarations(source, "ConstructorSet");

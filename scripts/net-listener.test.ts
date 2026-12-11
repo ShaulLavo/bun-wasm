@@ -56,7 +56,7 @@ function fixture(referenced = true, listenFrame?: string) {
     hostClose: (handle: number) => { closed.push(handle); return 0; },
   };
   frames.slot.current = listenFrame;
-  factory({ native, runInContext: frames.runInContext }).start(server, {
+  factory({ primordials: { Boolean }, native, runInContext: frames.runInContext }).start(server, {
     addWaiter(waiter: Waiter) { waiters.add(waiter); return waiter; },
     accept() { waiters.add(accepting); return accepting; },
     hostError: () => error,
@@ -159,14 +159,15 @@ function httpFixture(protocol: "http" | "tcp" = "http") {
     hostClose(handle: number) { const state = listeners.get(handle); if (state) state.open = false; return 0; },
   };
   const ports = load("net_port.ts")();
-  const addressModules = { net_address: load("net_address.ts")({ require: () => ports }) };
+  const addressModules = { net_address: load("net_address.ts")({ primordials: { Boolean }, require: () => ports }) };
   const modules = {
-    io_pump: load("io_pump.ts")({ native }),
-    events: EventEmitter, buffer: { Buffer }, net_port: ports, net_address: addressModules.net_address, net_listener: factory({ native, runInContext: frames.runInContext }),
-    net_hostname: load("net_hostname.ts")({ require: (name: keyof typeof addressModules) => addressModules[name] }),
+    io_pump: load("io_pump.ts")({ primordials: { Boolean }, native }),
+    events: EventEmitter, buffer: { Buffer }, net_port: ports, net_address: addressModules.net_address, net_listener: factory({ primordials: { Boolean }, native, runInContext: frames.runInContext }),
+    net_hostname: load("net_hostname.ts")({ primordials: { Boolean }, require: (name: keyof typeof addressModules) => addressModules[name] }),
     http_common: load("http_common.ts")(), http_agent: load("http_agent.ts")(), websocket: { clientClass: () => undefined },
   };
   const internal = {
+    primordials: { Boolean },
     native,
     web: {}, builtinFactories: {},
     require: (name: keyof typeof modules) => modules[name],

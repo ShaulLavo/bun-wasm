@@ -20,6 +20,7 @@ function runtimeModules(useRuntimeBuffer = false) {
     Map, Set, Date, RegExp, Number, String, Boolean, TextEncoder, TextDecoder,
   };
   const internal = {
+    primordials: { Boolean },
     native: {
       base64Encode: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"),
       base64Decode: (value: string) => new Uint8Array(Buffer.from(value, "base64")),

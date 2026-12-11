@@ -7,7 +7,7 @@ import { Buffer } from "node:buffer";
 test("a failed close-frame write releases the close-handshake timer", () => {
   // oxlint-disable-next-line no-eval -- Exercise the runtime classic-script factory or engine evaluator.
   const factory = (0, eval)(websocketSource());
-  const api = factory({ require: () => ({ Buffer }), printError: (error) => { throw error; } });
+  const api = factory({ primordials: { Boolean }, require: () => ({ Buffer }), printError: (error) => { throw error; } });
   const timers = [];
   const schedule = globalThis.setTimeout;
   const spy = spyOn(globalThis, "setTimeout").mockImplementation((callback, ms) => {
@@ -38,7 +38,7 @@ test("a failed close-frame write releases the close-handshake timer", () => {
 test("WebSocket bufferedAmount uses its connection byte count", () => {
   // oxlint-disable-next-line no-eval -- Exercise the runtime classic-script factory or engine evaluator.
   const factory = (0, eval)(websocketSource());
-  const api = factory({ require: () => ({ Buffer }), printError: error => { throw error; } });
+  const api = factory({ primordials: { Boolean }, require: () => ({ Buffer }), printError: error => { throw error; } });
   const connection = { closed: false, bufferedAmount: 42, peer: () => ({ address: "127.0.0.1" }) };
   const { socket } = api.serverSocket(connection, () => ({}), {}, () => {}, () => 0);
   expect(socket.bufferedAmount).toBe(42);

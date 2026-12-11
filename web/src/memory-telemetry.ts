@@ -4,6 +4,10 @@ import { isPairedEngine, type Engine } from "../../src/engine-kind.js";
 import type { ProcessService } from "waffle";
 import type { ProcessExit } from "waffle/adapter/host";
 import { copyLaunchFailure, type LaunchFailureFact } from "./launch-failure.js";
+
+// Captured before the program can replace the global.
+const { Boolean } = globalThis;
+
 export type TelemetryEngine = Engine;
 export interface FailedAllocation { bytes: number | null; category: string }
 export type AllocatorGrowth = { kind: "not-attempted" }

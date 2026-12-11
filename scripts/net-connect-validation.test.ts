@@ -31,9 +31,10 @@ function fixture(connect = true) {
     return runInNewContext(text, context);
   }
   const ports = factory("net_port", "ts")();
-  const address = factory("net_address")({ require: () => ports });
+  const address = factory("net_address")({ primordials: { Boolean }, require: () => ports });
   const processStub = { nextTick, env: {}, emitWarning: held };
   const { Stream } = factory("node_stream_core")({
+    primordials: { Boolean },
     builtin(name: string) {
       if (name === "node:process") return processStub;
       if (name === "node:buffer") return { Buffer };
@@ -44,6 +45,7 @@ function fixture(connect = true) {
     require: held,
   });
   const internal = {
+    primordials: { Boolean },
     native, nextTick,
     realTimers: { setImmediate(callback: () => void) { immediates.push(callback); } },
     builtin(name: string) {

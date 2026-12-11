@@ -17,6 +17,7 @@ export async function developmentFixture() {
   let nextToken = 0;
   const modules = new Map<string, unknown>();
   const internal = {
+    primordials: { Boolean },
     native: {
       engine: "quickjs", platformInfo: { version: "test", arch: "x64" }, hostCaps: {},
       utf8Encode: (text: string) => new TextEncoder().encode(text),

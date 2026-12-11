@@ -3,6 +3,7 @@
 // render() and react() call back into JavaScript for every node and are not ported yet.
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   // md::Options::BOOL_FIELD_SETTERS without the compound autolink and heading fields.
   const FLAGS: [string, string][] = [
