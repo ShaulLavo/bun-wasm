@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 const factory = runInNewContext(readFileSync(process.argv[2]!, "utf8"), { Uint8Array, ArrayBuffer, DataView, URL });
 const reads: [number, number][] = [];
 const { fs } = factory({
+  primordials: { Boolean },
   native: {
     hostCaps: { proc_spawn: false },
     fstat: fstatSync,
@@ -18,7 +19,7 @@ const { fs } = factory({
     },
   },
   require(name: string) {
-    if (name === "fs_options") return runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${readFileSync(new URL("../../crates/bunwasm-runtime/src/js/fs_options.ts", import.meta.url), "utf8")}`))({});
+    if (name === "fs_options") return runInNewContext(new Bun.Transpiler({ loader: "ts" }).transformSync(`globalThis.__factory = ${readFileSync(new URL("../../crates/bunwasm-runtime/src/js/fs_options.ts", import.meta.url), "utf8")}`))({ primordials: { Boolean } });
     if (name === "buffer") return { Buffer };
     if (name === "fs_watch") return () => ({});
     if (name === "fs_buffer_pins") return { pin: () => () => {} };

@@ -1,5 +1,6 @@
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   type Graph = BunWasm.WorkerGraph;
   type Node = BunWasm.WorkerNode;
   type WasmNode = Extract<Node, ["wasm-module", string] | ["wasm-memory", string, number]>;

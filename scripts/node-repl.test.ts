@@ -20,6 +20,7 @@ function session(terminal: boolean) {
   const context = createContext({ Bun, Promise, Symbol, Object, Reflect, Error, TextDecoder, TextEncoder, console });
   runInContext(factorySource, context);
   const repl = context.factory({
+    primordials: { Boolean },
     require: (name: string) => name === "process" ? process : EventEmitter,
     builtin: () => fs,
     native: { evalScript: (code: string) => runInContext(code, context) },

@@ -3,6 +3,7 @@
 // (bash-web on Waffle), run as `sh -c` the way `bun run` runs package scripts.
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const process = internal.require("process");
   const path = internal.require("path");
   const { Buffer } = internal.require("buffer");

@@ -18,7 +18,7 @@ function yaml() {
     return runInNewContext(readFileSync(destination, "utf8"), context);
   }
   try {
-    const internal = { native: {}, require: (name: string) => factory(name)(internal) };
+    const internal = { primordials: { Boolean }, native: {}, require: (name: string) => factory(name)(internal) };
     return factory("formats")(internal).YAML;
   } finally {
     rmSync(directory, { recursive: true, force: true });

@@ -28,6 +28,7 @@ function runtime(capabilities = new WeakSet<object>()) {
     Number, String, Boolean, ReadableStream,
   });
   const internal = {
+    primordials: { Boolean },
     isWasmCapability(value: unknown) { return value !== null && typeof value === "object" && capabilities.has(value); },
     native: {
       timeOrigin: () => 0, platformInfo: { version: "test", arch: "test" },

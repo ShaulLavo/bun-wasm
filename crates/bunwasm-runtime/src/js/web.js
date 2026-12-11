@@ -2,6 +2,7 @@
 // performance, crypto, atob/btoa. Returns an installer.
 (function (internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
 
   // --- DOMException -----------------------------------------------------------

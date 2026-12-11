@@ -1,5 +1,6 @@
-(function () {
+(function (internal: Pick<BunWasm.Internal, "primordials">) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const isPrimitive = (value: unknown) => value === null || typeof value !== "object" && typeof value !== "function";
   function primitive(value: object, hint: "string" | "number"): unknown {
     const exotic: unknown = Reflect.get(value, Symbol.toPrimitive);

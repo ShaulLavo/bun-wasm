@@ -22,12 +22,13 @@ const factory: (internal: object) => { stdout: Writer; stderr: Writer; env: Reco
 
 function runtime(tty: boolean) {
   const output: [number, string | Uint8Array, boolean | undefined][] = [];
-  const state: { failure: Error | null; reads: number; ttyReads: number } = { failure: null, reads: 0, ttyReads: 0 };
+  const state: { failure: Error | null; reads: number; ttyReads: number } = { primordials: { Boolean }, failure: null, reads: 0, ttyReads: 0 };
   function write(fd: number, chunk: string | Uint8Array, flush?: boolean) {
     if (state.failure) throw state.failure;
     output.push([fd, chunk, flush]);
   }
   const internal = {
+    primordials: { Boolean },
     native: {
       platformInfo: {}, env: () => ({}), argv: () => [], execArgv: () => [], processIdentity: () => [48, 7], execPath: () => "/bin/bun", hostSignal: () => 0,
       isatty() { state.ttyReads++; return tty; },

@@ -1,10 +1,12 @@
 (function (internal: {
+  primordials: BunWasm.Primordials;
   BunFile?: { readonly prototype: object };
   realTimers: { setTimeout(callback: () => void, delay: number): unknown };
   isPromise(value: unknown): boolean;
   promiseState(value: Promise<unknown>): string;
   promiseThen<T, U>(value: Promise<T>, fulfilled: (value: T) => U | Promise<U>, rejected?: (error: unknown) => U | Promise<U>): Promise<U>;
 }) {
+  const { Boolean } = internal.primordials;
   // The runner's `<tag>` markup (bun_test.js `pf`): colours when the report is coloured.
   type Markup = (strings: TemplateStringsArray, ...values: unknown[]) => string;
   type Context = { not?: boolean; promise?: string; markup?: Markup };

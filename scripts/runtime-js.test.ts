@@ -165,6 +165,7 @@ test("embeds the converted runtime factories under their original names", async 
   expect(globals.Buffer).toBe(Buffer);
   // oxlint-disable-next-line no-eval -- Exercise the runtime classic-script factory or engine evaluator.
   const { Glob } = (0, eval)(readFileSync(join(directory, "runtime-js/glob.js"), "utf8"))({
+    primordials: { Boolean },
     native: {
       globMatch: (pattern: string, path: string) => pattern === path,
       globScan: () => ["fixture.ts"],

@@ -21,6 +21,7 @@ test("shared URLSearchParams and node:url match the native edge fixture", () => 
   const lines: string[] = [];
   const context = { Error, TypeError, RangeError, URIError, console: { log: (...items: unknown[]) => lines.push(items.map(String).join(" ")) } };
   const internal = {
+    primordials: { Boolean },
     native: { timeOrigin: () => 0, platformInfo: { version: "test", arch: "test" } },
     require: (name: string): unknown => {
       if (name === "text_decoder") return TextDecoder;

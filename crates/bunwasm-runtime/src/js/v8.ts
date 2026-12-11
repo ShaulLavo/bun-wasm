@@ -1,5 +1,6 @@
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const { Buffer } = internal.require("buffer");
   const prefix = "bun-wasm:structured\0";
   const decoder = new TextDecoder("utf-8", { fatal: true });

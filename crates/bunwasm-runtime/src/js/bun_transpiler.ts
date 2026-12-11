@@ -1,7 +1,9 @@
 (function (internal: {
+  primordials: BunWasm.Primordials;
   native: { transpilePublic(source: Uint8Array, options: string, action: string, loader: string): string; utf8Encode(source: string): Uint8Array; utf8Decode(source: Uint8Array): string };
   toUint8(source: ArrayBuffer | ArrayBufferView): Uint8Array;
 }) {
+  const { Boolean } = internal.primordials;
   type Options = { loader?: string; target?: string; tsconfig?: unknown; [key: string]: unknown };
   type Action = "validate" | "transform" | "scan" | "scanImports";
   type Position = { file: string; line: number; column: number; lineText: string } | null;

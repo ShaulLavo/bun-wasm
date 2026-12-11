@@ -1,7 +1,9 @@
 (function (internal: {
+  primordials: BunWasm.Primordials;
   builtin(name: "node:stream"): { getDefaultHighWaterMark(): number };
   require(name: "net_address"): { BlockList: { isBlockList(value: unknown): boolean } };
 }) {
+  const { Boolean } = internal.primordials;
   const { getDefaultHighWaterMark } = internal.builtin("node:stream");
   const { BlockList } = internal.require("net_address");
   type Receiver = { on(event: "connection", listener: unknown): unknown };

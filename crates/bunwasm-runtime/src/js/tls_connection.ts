@@ -1,5 +1,6 @@
 (function (internal: BunWasm.Tls.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   type Id = BunWasm.Tls.ConnectionId;
   type Peer = BunWasm.Tls.Peer;
   type Phase = { kind: "waiting" } | { kind: "handshaking" | "open"; id: Id } |

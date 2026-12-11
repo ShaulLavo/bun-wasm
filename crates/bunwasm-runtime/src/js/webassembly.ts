@@ -1,4 +1,5 @@
 (function (internal: BunWasm.WasmInternal) {
+  const { Boolean } = internal.primordials;
   'use strict';
   type MemoryState = { resource: number; generation: bigint | undefined; token?: number } & (
     { kind: 'unshared'; buffer: ArrayBuffer } | { kind: 'shared'; buffer: SharedArrayBuffer; plain?: true }

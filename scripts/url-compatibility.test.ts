@@ -30,6 +30,7 @@ function sourceRuntime() {
   const sets: string[] = [];
   const parts = (url: URL) => [url.href, url.protocol, url.username, url.password, url.hostname, url.port, url.pathname, url.search, url.hash, url.origin];
   const internal = {
+    primordials: { Boolean },
     native: {
       timeOrigin: () => 0,
       platformInfo: { version: "test", arch: "test" },

@@ -4,6 +4,7 @@
 // runs on BoringSSL in node_cipher.rs.
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   type Decoder = { encoding: string; write(bytes: Uint8Array): string; end(bytes?: Uint8Array): string };
   type State = {
     handle: NodeCrypto.CipherHandle | undefined;

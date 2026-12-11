@@ -38,8 +38,9 @@ function fixture() {
     return runInNewContext(text);
   }
   const ports = factory("net_port")();
-  const address = factory("net_address")({ require: () => ports });
+  const address = factory("net_address")({ primordials: { Boolean }, require: () => ports });
   const internal = {
+    primordials: { Boolean },
     native: new Proxy({}, { get: held }),
     builtin(name: string) { if (name !== "node:stream") return held(); return stream; },
     require(name: string) {

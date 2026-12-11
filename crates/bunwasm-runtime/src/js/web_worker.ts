@@ -1,5 +1,6 @@
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const threads = internal.require("worker_threads");
   const process = internal.require("process");
   type Phase = "running" | "terminating" | "closed";

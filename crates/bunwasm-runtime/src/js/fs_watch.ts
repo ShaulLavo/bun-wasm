@@ -17,6 +17,7 @@
   nextTick(callback: () => void): void;
 }) {
   "use strict";
+  const { Boolean } = internal.primordials;
   type StatsRecord = Record<string, unknown>;
   interface FileSystem {
     statSync(path: string, options?: { bigint: boolean; throwIfNoEntry: false }): unknown;

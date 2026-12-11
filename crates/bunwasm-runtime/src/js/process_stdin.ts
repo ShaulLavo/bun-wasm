@@ -1,6 +1,7 @@
 // Node stream behavior over Waffle's nonblocking descriptor reader and readiness waiters.
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   const readErrors: Record<number, readonly [string, number | undefined]> = {
     2: ["EACCES", -13], 4: ["EADDRNOTAVAIL", -99], 8: ["EBADF", -9], 21: ["EFAULT", -14], 27: ["EINTR", -4],

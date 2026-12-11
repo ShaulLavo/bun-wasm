@@ -1,5 +1,6 @@
 (function (internal: BunWasm.Internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   type Kind = BunWasm.HTMLHandlerKind;
   type Callback = (this: object, token: Token) => unknown;

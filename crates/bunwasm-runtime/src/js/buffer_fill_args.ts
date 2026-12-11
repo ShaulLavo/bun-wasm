@@ -1,5 +1,6 @@
-(function () {
+(function (internal: Pick<BunWasm.Internal, "primordials">) {
   "use strict";
+  const { Boolean } = internal.primordials;
 
   const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
   const readTypedArrayTag = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag)!.get!;

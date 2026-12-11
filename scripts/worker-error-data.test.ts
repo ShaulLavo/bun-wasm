@@ -53,7 +53,7 @@ function workerErrorData() {
     structured_clone: { structuredClone },
     worker_codec: {
       create(hooks: WorkerCodecHooks) {
-        const codecRuntime = codecFactoryValue({ native, require: internal.require });
+        const codecRuntime = codecFactoryValue({ primordials: { Boolean }, native, require: internal.require });
         if (!isCodecRuntime(codecRuntime)) throw new Error("Codec runtime was not created");
         implementation = codecRuntime.create(hooks);
         return implementation;
@@ -62,6 +62,7 @@ function workerErrorData() {
     net: {},
   };
   const internal: WorkerInternal = {
+    primordials: { Boolean },
     native,
     realTimers: { setImmediate() {} },
     require(name: string) {

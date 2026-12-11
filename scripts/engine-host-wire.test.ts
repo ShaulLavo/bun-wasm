@@ -68,7 +68,7 @@ function requireDecoder(name: string) {
 const publicSource = sourceSection(web, "  function toUint8(data)", "  // --- base64");
 const publicCodecs = evaluate(`${publicSource}\n({
   decode(input, options, label = "utf-8") { return new TextDecoder(label, options).decode(input); },
-})`, { ...globals, internal: { require: requireDecoder }, native: {} });
+})`, { primordials: { Boolean }, ...globals, internal: { require: requireDecoder }, native: {} });
 const publicDecode = method(publicCodecs, "decode");
 
 for (const count of [1, 2]) {
@@ -181,6 +181,7 @@ const consumerCodecs = evaluate(`${publicSource}\n${blobSource}\n${bodySource}\n
     return calls.map(call => decoder.decode(call.bytes, { stream: call.stream }));
   },
 })`, {
+  primordials: { Boolean },
   ...globals, JSON, URL, URLSearchParams, AbortController, ReadableStream,
   internal: { mimeType: () => "", toUint8: (bytes: Uint8Array) => bytes, require: requireDecoder },
   native: { utf8Encode: (text: string) => new TextEncoder().encode(text) },

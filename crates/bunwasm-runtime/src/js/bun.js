@@ -1,6 +1,7 @@
 // The `Bun` global (also the "bun" module).
 (function (internal) {
   "use strict";
+  const { Boolean } = internal.primordials;
   const native = internal.native;
   const { Blob, Response, Request, TextDecoder } = internal.web;
   const info = native.platformInfo;

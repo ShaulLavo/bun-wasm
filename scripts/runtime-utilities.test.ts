@@ -51,6 +51,7 @@ test.each([
 
 test("emitted JSONL preserves partial parsing and UTF-8 read offsets", () => {
   const parse = factory("jsonl")({
+    primordials: { Boolean },
     native: {
       utf8Encode: (text: string) => new TextEncoder().encode(text),
       utf8Decode: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
@@ -85,7 +86,7 @@ test("emitted node:test adapter preserves registration selection and hook identi
     test: Object.assign(register("test"), { skip: register("skip"), todo: register("todo"), only: register("only") }),
     describe: register("describe"), beforeAll() {}, afterAll() {}, beforeEach() {}, afterEach() {},
   };
-  const adapter = factory("node_test")({ require: () => ({ exports: runner }) });
+  const adapter = factory("node_test")({ primordials: { Boolean }, require: () => ({ exports: runner }) });
   expect(adapter("plain", () => 1)).toBe("test");
   adapter("skip wins", { skip: true, todo: true, timeout: 17 }, () => 2);
   adapter.only("todo wins", { todo: "later" }, () => 3);
@@ -116,7 +117,7 @@ test("emitted node:test normalizes optional names and preserves callback errors"
   const runner = {
     test: Object.assign(register("test"), { skip: register("skip"), todo: register("todo"), only: register("only") }),
   };
-  const adapter = factory("node_test")({ require: () => ({ exports: runner }) });
+  const adapter = factory("node_test")({ primordials: { Boolean }, require: () => ({ exports: runner }) });
   function unnamed() { return 1; }
   adapter(unnamed);
   adapter({ timeout: 100 }, () => 2);

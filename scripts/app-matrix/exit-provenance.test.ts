@@ -14,6 +14,7 @@ function runtimeExitFixture(settings: { writeFails?: boolean; loopFails?: boolea
   let output = settings.output ?? "";
   const exits: number[] = [];
   const internal = {
+    primordials: { Boolean },
     native: {
       platformInfo: {},
       env: () => ({ BUN_WASM_TRACE_EXIT: settings.enabled === false ? "0" : "1" }),

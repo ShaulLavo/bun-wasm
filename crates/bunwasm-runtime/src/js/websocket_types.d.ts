@@ -77,6 +77,7 @@ declare namespace BunWasm {
   }
   interface Native { hostConnect(host: string, port: number): number }
   interface WebSocketInternal {
+    readonly primordials: Primordials;
     require: Internal["require"];
     builtin(name: "node:crypto"): { createHash(algorithm: "sha1"): { update(input: string): { digest(encoding: "base64"): string } } };
     concatBytes: Internal["concatBytes"];

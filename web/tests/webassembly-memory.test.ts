@@ -132,7 +132,7 @@ function sourceApi() {
     handed.add(value.buffer);
     return value.buffer;
   }
-  const api: typeof WebAssembly = factory({ native: { wasm: native, wasmMemoryBuffer, wasmNestedExecute: (action: (token: number) => unknown) => action(0) } });
+  const api: typeof WebAssembly = factory({ primordials: { Boolean }, native: { wasm: native, wasmMemoryBuffer, wasmNestedExecute: (action: (token: number) => unknown) => action(0) } });
   return { api, allocations: () => allocations };
 }
 

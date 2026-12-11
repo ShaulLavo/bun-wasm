@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { runtimeSyntax } from "./runtime-syntax";
+import { runtimeSyntax, withoutPrimordials } from "./runtime-syntax";
 import ts from "typescript-api";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
@@ -24,7 +24,8 @@ for (const [name, hash] of Object.entries(originals)) {
     const output = join(scratch, `${name}.js`);
     const result = Bun.spawnSync(["node", join(root, "scripts/transpile-runtime.ts"), join(root, `crates/bunwasm-runtime/src/js/${name}.ts`), output]);
     expect(result.exitCode).toBe(0);
-    const emitted = readFileSync(output, "utf8");
+    // Cookie ignored its argument before it took the captured builtins from it.
+    const emitted = withoutPrimordials(readFileSync(output, "utf8")).replace("(function (internal", "(function (_internal");
     expect(createHash("sha256").update(runtimeSyntax(emitted)).digest("hex")).toBe(hash);
   });
 }
@@ -35,7 +36,7 @@ function sqliteSource() {
   const output = join(scratch, "sqlite-delta.js");
   const result = Bun.spawnSync(["node", join(root, "scripts/transpile-runtime.ts"), join(root, "crates/bunwasm-runtime/src/js/bun_sqlite.ts"), output]);
   expect(result.exitCode).toBe(0);
-  return readFileSync(output, "utf8");
+  return withoutPrimordials(readFileSync(output, "utf8"));
 }
 
 function sqliteIterators(node: ts.Node, methods: ts.MethodDeclaration[]) {
@@ -90,7 +91,7 @@ function formatsSource() {
   const output = join(scratch, "formats.js");
   const result = Bun.spawnSync(["node", join(root, "scripts/transpile-runtime.ts"), join(root, "crates/bunwasm-runtime/src/js/formats.ts"), output]);
   expect(result.exitCode).toBe(0);
-  return readFileSync(output, "utf8");
+  return withoutPrimordials(readFileSync(output, "utf8"));
 }
 
 function restoreFormatsGuard(source: string) {

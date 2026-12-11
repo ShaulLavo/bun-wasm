@@ -136,6 +136,7 @@ declare namespace BunWasm.Tls {
     createPrivateKey(options: { key: Uint8Array; passphrase: string | Uint8Array }): { export(options: { format: "pem"; type: "pkcs8" }): string | Uint8Array };
   }
   interface Internal {
+    readonly primordials: BunWasm.Primordials;
     native: Native;
     nextTick(callback: () => void): void;
     realTimers: { setImmediate(callback: () => void): unknown; clearImmediate(handle: unknown): void };

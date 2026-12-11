@@ -1,4 +1,5 @@
-(function () {
+(function (internal: Pick<BunWasm.Internal, "primordials">) {
+  const { Boolean } = internal.primordials;
   return function createFsOptions(native: {
     stat(path: string, link: boolean): { mode: number };
     readdir(path: string): [string, string][];
