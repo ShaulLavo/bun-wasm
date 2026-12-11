@@ -118,7 +118,7 @@ async function collect() {
 async function teardownRoots() {
   const weak = (() => {
     const localFactory = runInNewContext(stripTypeScriptTypes(factorySource));
-    const localApi = localFactory({ native: { wasm: native, wasmMemoryBuffer } });
+    const localApi = localFactory({ primordials: { Boolean }, native: { wasm: native, wasmMemoryBuffer } });
     const root = { teardown: true };
     const table = new localApi.Table({ element: 'externref', initial: 1 });
     table.set(0, root);
