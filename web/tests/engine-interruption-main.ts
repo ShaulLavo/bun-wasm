@@ -18,7 +18,7 @@ import { createRuntimeEngineScope, type EngineInterruptionChild as Child, type E
 import { FunctionalCases, selectInterruptionEngines, interruptionCore, nativePollingEngines, nativeMatchesPollingEngines, nativeMatchesStopProofName, nativeStopProofName, stopProofName, assertGuestQuiescence, waitFunctionalCondition, type FunctionalCaseIdentity } from "./engine-interruption-cases";
 import { CooperativeWorkerStop } from "./engine-interruption-stop";
 import { inflightCalls, trackCall } from "./engine-interruption-inflight";
-import { thrownText } from "../../scripts/thrown-text";
+import { thrownText } from "../../scripts/thrown-text.ts";
 
 interface CaseResources {
   workers: Set<ObservedWorker>;

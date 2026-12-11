@@ -5,7 +5,7 @@ import { runPageSuite, writeResult, type DriverCleanup, type RunOptions } from "
 import { PlaywrightDriver } from "waffle/testing/page-runner/playwright";
 import { processAdapter } from "./process-ios-adapter";
 import { checkProcessResult, processCommandId, processFilesystemName } from "./process-page-adapter";
-import { thrownText } from "../../scripts/thrown-text";
+import { thrownText } from "../../scripts/thrown-text.ts";
 
 type Engine = "chromium" | "webkit";
 type Control = "observe" | "assertion" | "late-error" | "delayed-finish";

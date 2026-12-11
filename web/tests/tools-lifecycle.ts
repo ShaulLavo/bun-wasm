@@ -1,5 +1,5 @@
 import { writeSync } from "node:fs";
-import { thrownText } from "../../scripts/thrown-text";
+import { thrownText } from "../../scripts/thrown-text.ts";
 
 /** Diagnostics go straight to the supervised child log before any cleanup await. */
 export class ToolsLifecycle {

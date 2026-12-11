@@ -12,7 +12,7 @@ import { CommandExitError, ownedCommand, withSignals } from "./lifetime";
 import { quote, admission, nativeQueueScript } from "./mac-queue";
 import { settlementFile } from "./safari-causal-capture";
 import { exitSettlementFile } from "./safari-exit-capture";
-import { thrownText } from "../thrown-text";
+import { thrownText } from "../thrown-text.ts";
 class NativeUnavailable extends Error {}
 async function discoverMac(signal: AbortSignal): Promise<string> {
   try {

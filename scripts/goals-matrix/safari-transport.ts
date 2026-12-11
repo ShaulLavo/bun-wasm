@@ -1,5 +1,5 @@
 import type { Transport } from "./transport";
-import { thrownText } from "../thrown-text";
+import { thrownText } from "../thrown-text.ts";
 import { admit, awaitWithin, type Admission } from "./scope";
 import { until } from "./playground";
 import { armNativeClick, observeNativeClick } from "./native-click";
