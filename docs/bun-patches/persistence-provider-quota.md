@@ -2,7 +2,7 @@
 
 Class **Test adapter**, adapted from Waffle's public provider test protocol.
 
-Upstream is `ShaulLavo/waffle` at `c9cc518e12b42d302176c6d29b6111f6b4cfeb4d`,
+Upstream is `waffle-computer/kernel` at `c9cc518e12b42d302176c6d29b6111f6b4cfeb4d`,
 published as 0.0.125. Reference paths are `tests/storage-quota-control.ts`,
 `tests/page-runner/storage-worker.ts`, and `tests/storage-browser-runner.ts`.
 

@@ -724,7 +724,7 @@ test("actual preparation caller restores Bun from the packed archive without edi
     const installed = join(destination, "node_modules/bun-wasm");
     const cached = join(directory, "borrowed-cache");
     await Promise.all([temporary, source, installed, cached].map(path => mkdir(path, { recursive: true })));
-    const waffle = "git+https://github.com/ShaulLavo/waffle.git#" + "a".repeat(40);
+    const waffle = "git+https://github.com/waffle-computer/kernel.git#" + "a".repeat(40);
     const metadata = JSON.stringify({ name: "bun-wasm", waffleHostInterface: release.hostInterface, peerDependencies: { waffle } });
     await writeFile(join(source, "package.json"), metadata);
     await writeFile(join(source, "launcher.ts"), 'export const clean = "packed archive";\n');
@@ -1012,7 +1012,7 @@ test("Waffle host source defaults to the explicit package peer and requires full
   const wafflePeerCommit = "c1cb67c300439af24335d0b2ec481bfb52f79a01";
   const waffleHostCommit = "e177e356cb9c32cac0a7baf3a85ec33849b5c409";
   const environment = { SHELL_PRODUCT_SHELL_COMMIT: shellCommit, SHELL_PRODUCT_WAFFLE_COMMIT: wafflePeerCommit };
-  const wafflePeer = `git+https://github.com/ShaulLavo/waffle.git#${wafflePeerCommit}`;
+  const wafflePeer = `git+https://github.com/waffle-computer/kernel.git#${wafflePeerCommit}`;
   expect(waffleCommits(environment)).toEqual({ wafflePeer, shellCommit, wafflePeerCommit, waffleHostCommit: wafflePeerCommit });
   expect(waffleCommits({ ...environment, SHELL_PRODUCT_WAFFLE_HOST_COMMIT: waffleHostCommit })).toEqual({ wafflePeer, shellCommit, wafflePeerCommit, waffleHostCommit });
   for (const name of ["SHELL_PRODUCT_SHELL_COMMIT", "SHELL_PRODUCT_WAFFLE_COMMIT", "SHELL_PRODUCT_WAFFLE_HOST_COMMIT"] as const) {
@@ -1023,7 +1023,7 @@ test("Waffle host source defaults to the explicit package peer and requires full
 test("Retained Waffle selection checks Shell, peer, host, and network provenance", async () => {
   const directory = await mkdtemp(join(tmpdir(), "bw-sp-selection-"));
   const commits = {
-    wafflePeer: "git+https://github.com/ShaulLavo/waffle.git#c1cb67c300439af24335d0b2ec481bfb52f79a01",
+    wafflePeer: "git+https://github.com/waffle-computer/kernel.git#c1cb67c300439af24335d0b2ec481bfb52f79a01",
     shellCommit: "a".repeat(40),
     wafflePeerCommit: "c1cb67c300439af24335d0b2ec481bfb52f79a01",
     waffleHostCommit: "e177e356cb9c32cac0a7baf3a85ec33849b5c409",

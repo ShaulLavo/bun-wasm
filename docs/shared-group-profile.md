@@ -3,7 +3,7 @@
 A Bun process and its workers can run as one *memory group*: one shared `WebAssembly.Memory`,
 with each member's core and engine at their own relocated base. This page is the build and
 admission contract. The group itself (members, regions, futex, budgets) belongs to
-[Waffle's memory groups](https://github.com/ShaulLavo/waffle/blob/main/docs/memory-groups.md).
+[Waffle's memory groups](https://github.com/waffle-computer/kernel/blob/main/docs/memory-groups.md).
 
 The native lifetime command runs all 200 workers and then checks a fresh group in the same
 launcher. It has a ten-minute hang cap; other native commands keep a two-minute hang cap.

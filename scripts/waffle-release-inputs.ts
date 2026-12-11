@@ -101,7 +101,7 @@ export async function prepareWaffleNativeInputs(
   if (hash(await Bun.file(join(installed, "scripts/build-wasi-libc.sh")).bytes()) !== selected.files["scripts/build-wasi-libc.sh"])
     throw new Error("Installed Waffle builder differs from its released source");
   for (const [path, sha256] of Object.entries(selected.files)) {
-    const url = `https://raw.githubusercontent.com/ShaulLavo/waffle/${selected.sourceCommit}/${selected.packagePath}/${path}`;
+    const url = `https://raw.githubusercontent.com/waffle-computer/kernel/${selected.sourceCommit}/${selected.packagePath}/${path}`;
     await pinnedFile(join(directory, path), url, sha256, download);
   }
   assertExactHostInterface(packageHostInterface(await Bun.file(join(directory, "package.json")).json(), "Waffle source package"), required, "Waffle source package");

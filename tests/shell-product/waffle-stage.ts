@@ -41,13 +41,13 @@ async function installedNetworkHash(installation: string) {
 }
 function wafflePeer(value: unknown): string {
   assert.ok(typeof value === "string", "Set exact Waffle peer");
-  assert.ok(value === waffleRuntimePin || /^git\+https:\/\/github\.com\/ShaulLavo\/waffle\.git#[a-f0-9]{40}$/.test(value), "Waffle peer must be the checked release or an exact historical Git package");
+  assert.ok(value === waffleRuntimePin || /^git\+https:\/\/github\.com\/waffle-computer\/kernel\.git#[a-f0-9]{40}$/.test(value), "Waffle peer must be the checked release or an exact historical Git package");
   return value;
 }
 export function waffleCommits(environment: NodeJS.ProcessEnv, peer?: string): WaffleCommits {
   const shellCommit = fullCommit(environment.SHELL_PRODUCT_SHELL_COMMIT, "SHELL_PRODUCT_SHELL_COMMIT");
   const requested = environment.SHELL_PRODUCT_WAFFLE_COMMIT === undefined ? undefined : fullCommit(environment.SHELL_PRODUCT_WAFFLE_COMMIT, "SHELL_PRODUCT_WAFFLE_COMMIT");
-  const selectedPeer = wafflePeer((peer === "*" ? waffleRuntimePin : peer) ?? (requested ? `git+https://github.com/ShaulLavo/waffle.git#${requested}` : waffleRuntimePin));
+  const selectedPeer = wafflePeer((peer === "*" ? waffleRuntimePin : peer) ?? (requested ? `git+https://github.com/waffle-computer/kernel.git#${requested}` : waffleRuntimePin));
   const wafflePeerCommit = selectedPeer === waffleRuntimePin ? release.sourceCommit : selectedPeer.slice(selectedPeer.lastIndexOf("#") + 1);
   if (requested) assert.equal(requested, wafflePeerCommit, "Requested Waffle commit must match the exact package peer source");
   const waffleHostCommit = fullCommit(environment.SHELL_PRODUCT_WAFFLE_HOST_COMMIT ?? wafflePeerCommit, "SHELL_PRODUCT_WAFFLE_HOST_COMMIT");
@@ -105,7 +105,7 @@ function installedWaffleEntries(lock: unknown, specifier: string): [string, stri
   assert.equal(lock.workspaces[""].dependencies.waffle, specifier, "Installed runtime must retain its exact selected edge");
   const runtime = lock.packages.waffle;
   assert.ok(Array.isArray(runtime) && typeof runtime[0] === "string", "Missing runtime lock entry");
-  const git = /^waffle@github:ShaulLavo\/waffle#([a-f0-9]{7,40})$/.exec(runtime[0]);
+  const git = /^waffle@github:waffle-computer\/kernel#([a-f0-9]{7,40})$/.exec(runtime[0]);
   const exactGit = specifier.startsWith("git+") && git?.[1] && specifier.slice(-40).startsWith(git[1]);
   const exactNpm = specifier === waffleRuntimePin && runtime[0] === `${waffleRuntimeName}@${release.version}`;
   assert.ok(exactNpm || exactGit || (specifier.startsWith("git+") && runtime[0] === `waffle@${specifier}`), "Runtime lock identity must match its exact selected edge");

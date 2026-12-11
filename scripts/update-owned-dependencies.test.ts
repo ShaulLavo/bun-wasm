@@ -14,7 +14,7 @@ const repoRoot = join(import.meta.dir, "..");
 const updater = join(repoRoot, ".github/scripts/update-owned-dependencies.sh");
 const checkManifests = join(repoRoot, ".github/scripts/check-manifests.sh");
 const checkUpdatePaths = join(repoRoot, ".github/scripts/check-update-paths.sh");
-const waffleDownload = "https://github.com/ShaulLavo/waffle/releases/download";
+const waffleDownload = "https://github.com/waffle-computer/kernel/releases/download";
 const npmRegistry = "https://registry.npmjs.org";
 
 function makeTgz(files: Record<string, string>): Uint8Array {
@@ -121,7 +121,7 @@ set -euo pipefail
 path=$2; filter=.; shift 2
 while [[ $# -gt 0 ]]; do case "$1" in --jq) filter=$2; shift 2 ;; *) shift ;; esac; done
 case "$path" in
-  repos/ShaulLavo/waffle/releases*) jq -r "$filter" "$FIXTURE_ROOT/waffle.json" ;;
+  repos/waffle-computer/kernel/releases*) jq -r "$filter" "$FIXTURE_ROOT/waffle.json" ;;
   *) echo "unexpected gh path $path" >&2; exit 2 ;;
 esac
 `;

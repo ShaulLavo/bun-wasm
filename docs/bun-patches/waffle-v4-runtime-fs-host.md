@@ -9,7 +9,7 @@ Class **Host feature**, **original adapter** in `crates/bunwasm-host/src/process
 
 ## Upstream contract reference
 
-- Package: `@waffle-os/runtime@0.0.167` (`ShaulLavo/waffle`).
+- Package: `@waffle-os/runtime@0.0.167` (`waffle-computer/kernel`).
 - Reference modules:
   - `packages/waffle/core/wasi/paths.ts` (`pathOpenCooperative`, `reopenAlias`, `pathPermissions`)
   - `packages/waffle/core/fd-reopen.ts` (`reopenDescriptor`, `openInode`)

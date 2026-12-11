@@ -2,7 +2,7 @@
 
 Class **Host feature**. These are original bun-wasm adapters, not copied Bun, Node or
 WebKit implementations. Waffle is the source-first browser runtime package at
-`https://github.com/ShaulLavo/waffle`, consumed by bun-wasm through the exact Git revision
+`https://github.com/waffle-computer/kernel`, consumed by bun-wasm through the exact Git revision
 recorded in `web/package.json` and `web/bun.lock`. Its `index.ts` / `runtime.ts` composition owns
 the page filesystem, registration, shared process identities and lazy supervision. A stable
 global symbol guards one live owner; consumers borrow capabilities rather than receiving teardown

@@ -1,6 +1,6 @@
 # Embed bun-wasm in a page
 
-Register Bun as a program on a [Waffle](https://github.com/ShaulLavo/waffle) `Runtime` that your page owns. Once installed, `/bin/bun`, `/bin/node` and `/bin/nodejs` resolve to bun-wasm for every process that Runtime spawns. This guide assumes you use Vite and that your page owns the `Runtime`. See [Browser package](../browser-package.md) for the full export, ownership and acceptance reference.
+Register Bun as a program on a [Waffle](https://github.com/waffle-computer/kernel) `Runtime` that your page owns. Once installed, `/bin/bun`, `/bin/node` and `/bin/nodejs` resolve to bun-wasm for every process that Runtime spawns. This guide assumes you use Vite and that your page owns the `Runtime`. See [Browser package](../browser-package.md) for the full export, ownership and acceptance reference.
 
 bun-wasm is not on npm. Install it as a Git dependency.
 

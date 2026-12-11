@@ -130,7 +130,7 @@ test("packageFetch enforces the redirect limit after cancelling each redirect bo
 test("packageFetch rewrites tarball and metadata URLs through a host proxy hook", async () => {
   const seen: Array<{ url: string; kind: string }> = [];
   const { calls, fetcher } = createFetcher(() => new Response("proxied-archive"));
-  const original = "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz";
+  const original = "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz";
   const result = await packageFetch(original, {}, fetcher, {
     kind: "tarball",
     rewriteUrl(request) {
@@ -150,7 +150,7 @@ test("packageFetch resolves same-origin relative proxy paths and passes through 
   Object.defineProperty(globalThis, "location", { configurable: true, value: { href: "https://sprockt.invalid/workspace/1" } });
   try {
     const { calls, fetcher } = createFetcher(() => new Response("ok"));
-    await packageFetch("https://github.com/ShaulLavo/waffle/releases/download/v1/pkg.tgz", {}, fetcher, {
+    await packageFetch("https://github.com/waffle-computer/kernel/releases/download/v1/pkg.tgz", {}, fetcher, {
       kind: "tarball",
       rewriteUrl: ({ url }) => `/api/proxy?url=${encodeURIComponent(url)}`,
     });
@@ -159,7 +159,7 @@ test("packageFetch resolves same-origin relative proxy paths and passes through 
       rewriteUrl: () => undefined,
     });
     expect(required(calls[0]).url).toBe(
-      `https://sprockt.invalid/api/proxy?url=${encodeURIComponent("https://github.com/ShaulLavo/waffle/releases/download/v1/pkg.tgz")}`,
+      `https://sprockt.invalid/api/proxy?url=${encodeURIComponent("https://github.com/waffle-computer/kernel/releases/download/v1/pkg.tgz")}`,
     );
     expect(required(calls[1]).url).toBe("https://registry.invalid/evlog");
   } finally {

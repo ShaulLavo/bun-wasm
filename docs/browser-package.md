@@ -1,6 +1,6 @@
 # Browser package (Git dependency)
 
-The repository root is the `bun-wasm` package. It borrows an existing [Waffle](https://github.com/ShaulLavo/waffle)
+The repository root is the `bun-wasm` package. It borrows an existing [Waffle](https://github.com/waffle-computer/kernel)
 Runtime. Install the exact `@waffle-os/runtime` version from this checkout's
 `package.json` under the `waffle` npm alias. If your app also uses the scoped relay,
 pin the scoped runtime to the same version and use Bun's isolated linker so both
