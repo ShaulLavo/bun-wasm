@@ -116,9 +116,7 @@
     {
       "files": [
         "web/src/hosted-previews.ts",
-        "web/src/net/install-cache.ts",
         "web/src/playground/**/*",
-        "web/src/preview-origin/**/*",
         "web/src/preview-owner-*.ts",
         "web/src/runner.ts",
         "web/src/sw-routing.ts"

@@ -39,6 +39,7 @@ test("host crypto errors retain the DOMException brand", async () => {
       return modules.get(name)!();
     } });
     const internal: {
+      primordials: { Boolean: BooleanConstructor };
       require(name: string): unknown;
       native: typeof native;
       DOMException?: typeof DOMException;

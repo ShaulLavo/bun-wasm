@@ -12,7 +12,7 @@ This is original code. It touches local adapters of Bun and Node sources only by
 adding that binding; no upstream source is copied or updated.
 `scripts/generate-bun-console.mjs` emits the binding into the generated Console
 constructor. `no-restricted-globals` in `.oxlintrc.json` rejects a bare
-`Boolean` in runtime and browser host modules.
+`Boolean` in runtime, browser host and preview page modules.
 
 The prebuilt bundles that oxlint ignores (`intl.js`, `temporal.js`,
 `streams_polyfill.js`, `node_stream_core.js`, `ws_builtin.js`) and Bun's own
