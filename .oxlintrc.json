@@ -159,6 +159,14 @@
       "rules": {
         "no-implicit-coercion": "off"
       }
+    },
+    {
+      "files": [
+        "crates/bunwasm-runtime/src/js/node_stream_web.js"
+      ],
+      "rules": {
+        "typescript/switch-exhaustiveness-check": "off"
+      }
     }
   ],
   "plugins": [

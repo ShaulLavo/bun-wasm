@@ -608,7 +608,7 @@
       const active = pending;
       pending = null;
       if (active) active.receive(request.body, request.trailers);
-      // The chain ends in its own catch handler.
+      // Activation failures are caught below; a throw from the final step stays an unhandled rejection.
       void Promise.resolve()
         .then(() => {
           if (conn.closed) return false;

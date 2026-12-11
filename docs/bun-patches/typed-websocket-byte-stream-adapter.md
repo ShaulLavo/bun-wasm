@@ -84,3 +84,5 @@ only adapts the JavaScript WebSocket API to the existing byte connection.
 `WebSocket.close()` with no code sends a close frame with an empty body, so the server reports 1005, as browsers and native Bun do; a reason without a code sends 1000. The peer's `close(null)` sends that empty frame, and server sockets keep their default of 1000. `scripts/runtime-websocket.test.ts` pins the new syntax hash, and the `server.stop` check of `tests/fixtures/bun-probe-serve` compares the close codes with native Bun.
 
 A handshake response whose header block is complete but holds a field name or value that `Headers` rejects fails with `Invalid WebSocket handshake` and close code 1002, the same as any other invalid response. Before, the `Headers.append` throw escaped the data callback and left the socket in `CONNECTING`. `scripts/runtime-websocket.test.ts` pins the new syntax hash.
+
+For the repository's lint rules, the server error handler's result is discarded with an explicit `void`; a rejection from an async handler stays unhandled, as a synchronous throw does. It does not change behavior.

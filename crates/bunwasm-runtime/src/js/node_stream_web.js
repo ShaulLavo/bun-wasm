@@ -9,7 +9,6 @@ const kDestroyOnSyncError = Symbol('kDestroyOnSyncError');
 const ZLIB_FAILURES = new SafeSet(ArrayPrototypeFilter(ObjectKeys(zlib), (code) => code === 'Z_NEED_DICT' || zlib[code] < 0));
 function handleKnownInternalErrors(cause) {
     const causeCode = cause?.code;
-    // oxlint-disable-next-line typescript/switch-exhaustiveness-check -- Upstream Node's switch (true) idiom; its default returns the cause.
     switch (true) {
         case causeCode === 'ERR_STREAM_PREMATURE_CLOSE': {
             return new AbortError(undefined, { cause });
