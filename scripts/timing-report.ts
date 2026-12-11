@@ -7,6 +7,8 @@ import { TIMING_PREFIX, timingWorkloads, type TimingSample } from "./timing-obse
 
 const repository = "ShaulLavo/bun-wasm";
 const api = `https://api.github.com/repos/${repository}`;
+// The repository is moving to waffle-computer; runs report either owner until the move lands.
+const sameRepository: ReadonlySet<unknown> = new Set([repository, "waffle-computer/bun-wasm"]);
 const metrics = Object.keys(timingWorkloads);
 const jobs = ["Web host unit and types", "Web browser"];
 const maxLogBytes = 8 * 1024 * 1024;
@@ -120,7 +122,7 @@ export function compareSamples(current: readonly TimingSample[], previous: reado
 export function trustedRun(value: unknown): { id: number; run_attempt: number; head_sha: string } {
   const row = record(value);
   if (row.event !== "push" || row.head_branch !== "main" || row.status !== "completed" || row.conclusion !== "success"
-    || record(row.head_repository).full_name !== repository || row.path !== ".github/workflows/ci.yml"
+    || !sameRepository.has(record(row.head_repository).full_name) || row.path !== ".github/workflows/ci.yml"
     || !Number.isSafeInteger(row.id) || Number(row.id) <= 0 || !Number.isSafeInteger(row.run_attempt) || Number(row.run_attempt) <= 0
     || typeof row.head_sha !== "string" || !/^[a-f0-9]{40}$/.test(row.head_sha)) throw new Error("Timing requires successful same-repository main push CI");
   return { id: Number(row.id), run_attempt: Number(row.run_attempt), head_sha: row.head_sha };

@@ -60,6 +60,7 @@ test("body limits cancel real streams, including a dishonest content length", as
 
 test("main success trust excludes forks, PRs, dispatches and failed CI", () => {
   expect(trustedRun(run)).toEqual({ id: 1, run_attempt: 1, head_sha: sha });
+  expect(trustedRun({ ...run, head_repository: { full_name: "waffle-computer/bun-wasm" } })).toEqual({ id: 1, run_attempt: 1, head_sha: sha });
   for (const mutation of [{ event: "pull_request" }, { event: "workflow_dispatch" }, { head_branch: "topic" }, { conclusion: "failure" }, { status: "in_progress" },
     { head_repository: { full_name: "fork/bun-wasm" } }, { path: ".github/workflows/other.yml" }, { run_attempt: 0 }, { head_sha: "bad" }]) {
     expect(() => trustedRun({ ...run, ...mutation })).toThrow();

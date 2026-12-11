@@ -614,7 +614,7 @@ function apiRun(number: number, overrides = {}) {
 
 test("GitHub adapter selects exact successful CI push/main revisions and all pages", async () => {
   const excluded = [apiRun(201, { event: "pull_request" }), apiRun(202, { conclusion: "failure" }), apiRun(203, { workflow_id: 9 }), apiRun(204, { path: ".github/workflows/release.yml" }), apiRun(205, { head_branch: "feature" }), apiRun(206, { status: "in_progress" }), apiRun(207, { head_repository: { full_name: "someone/fork" } }), apiRun(208, { created_at: "2026-11-14T12:00:00Z" })];
-  const records = Array.from({ length: 101 }, (_, index) => apiRun(index + 1)).concat(excluded);
+  const records = Array.from({ length: 101 }, (_, index) => apiRun(index + 1, index % 2 === 0 ? {} : { head_repository: { full_name: "waffle-computer/bun-wasm" } })).concat(excluded);
   const paths: string[] = [];
   const runs = await discover(async path => {
     paths.push(path);
