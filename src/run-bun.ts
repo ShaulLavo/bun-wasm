@@ -97,6 +97,9 @@ export function startBun(runtime: Runtime, args: readonly string[], options: Run
   if (signal?.aborted) stop();
   else signal?.addEventListener("abort", stop, { once: true });
   const result = command.result.then(runResult).finally(() => signal?.removeEventListener("abort", stop));
+  // A caller that never reads `result` must not get an unhandled rejection when the Runtime is
+  // disposed. Awaiting `result` still rejects.
+  void result.catch(() => {});
   return {
     result,
     async kill(sent) {
