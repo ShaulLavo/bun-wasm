@@ -134,7 +134,8 @@
       ],
       "rules": {
         "no-unused-expressions": "off",
-        "typescript/no-base-to-string": "off"
+        "typescript/no-base-to-string": "off",
+        "typescript/prefer-nullish-coalescing": "off"
       }
     },
     {

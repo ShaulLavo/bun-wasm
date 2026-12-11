@@ -218,7 +218,7 @@
       clearTimeout(this.closeTimer ?? undefined);
       this.buffer = new Uint8Array(0);
       this.fragments = [];
-      const info = this.closeInfo ?? { code: 1006, reason: "", clean: false };
+      const info = this.closeInfo || { code: 1006, reason: "", clean: false };
       this.hooks.close?.(info);
     }
     get bufferedAmount() {

@@ -98,7 +98,7 @@
   type Fields = { [Key in keyof Url]: Url[Key] extends string | null ? Url[Key] | undefined : Url[Key] };
 
   function copyFields(target: Fields, source: Fields, except?: string) {
-    for (const key of Object.keys(source)) if (key !== except) Reflect.set(target, key, Reflect.get(source, key));
+    for (const key of Object.keys(source)) if (key !== except) (target as Record<string, unknown>)[key] = (source as Record<string, unknown>)[key];
   }
 
   function finishResolved(result: Fields): Url {
@@ -493,7 +493,7 @@
   function format(obj: string | URL | UrlFields, options?: Partial<Record<"auth" | "fragment" | "search", boolean>>) {
     if (typeof obj === "string") obj = parse(obj);
     if (obj instanceof URL) {
-      const opts = options ?? {};
+      const opts = options || {};
       const url = new URL(obj.href);
       if (opts.auth === false) {
         url.username = "";

@@ -16,7 +16,7 @@
       name = callback?.name || "<anonymous>";
     }
     if (typeof options === "function") { callback = options; options = {}; }
-    options ??= {};
+    options ||= {};
     const run = options.skip ? runner.test.skip : options.todo ? runner.test.todo : kind;
     return run(name, callback && (() => callback()), options.timeout);
   }

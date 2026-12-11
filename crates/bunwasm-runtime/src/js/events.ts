@@ -235,7 +235,7 @@
   }
 
   function unwrapListeners(list: List) {
-    return Array.from(list, (fn) => fn.listener ?? fn);
+    return Array.from(list, (fn) => fn.listener || fn);
   }
 
   proto.setMaxListeners = function setMaxListeners(this: Emitter, n: number) {
@@ -310,7 +310,7 @@
 
     if (list === listener || list.listener === listener) {
       deleteType(this, type);
-      if (events.removeListener !== undefined) this.emit("removeListener", type, list.listener ?? listener);
+      if (events.removeListener !== undefined) this.emit("removeListener", type, list.listener || listener);
       return this;
     }
     if (typeof list === "function") return this;
@@ -321,7 +321,7 @@
     list.splice(index, 1);
     if (list.length === 1) events[type] = list[0];
     if (internal.listenerChanged) internal.listenerChanged(this, type);
-    if (events.removeListener !== undefined) this.emit("removeListener", type, removed.listener ?? listener);
+    if (events.removeListener !== undefined) this.emit("removeListener", type, removed.listener || listener);
     return this;
   };
   proto.off = proto.removeListener;
@@ -374,7 +374,7 @@
     if (events === undefined) return [];
     const listener = events[type];
     if (listener === undefined) return [];
-    if (typeof listener === "function") return unwrap ? [listener.listener ?? listener] : [listener];
+    if (typeof listener === "function") return unwrap ? [listener.listener || listener] : [listener];
     return unwrap ? unwrapListeners(listener) : listener.slice();
   }
 
@@ -588,7 +588,7 @@
     const high = watermark(options.highWaterMark ?? Number.MAX_SAFE_INTEGER, "options.highWaterMark");
     const low = watermark(options.lowWaterMark ?? 1, "options.lowWaterMark");
     const first = Reflect.get(options, Symbol.for("nodejs.kFirstEventParam"));
-    const close = options.close ?? [];
+    const close = options.close || [];
     const queue: Item[] = [];
     const waiters: BunWasm.Events.Waiter[] = [];
     let error: unknown = null;

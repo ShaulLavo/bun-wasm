@@ -1506,7 +1506,7 @@
   });
 
   defineMatcher("toBeOneOf", "expected", (ctx, received, list) => {
-    const items = iterableItems(list) ?? [];
+    const items = iterableItems(list) || [];
     return matcherSupport.settle(matcherSupport.some(items, item => equals(received, item, false)), pass => {
       if (!failed(ctx, pass)) return null;
       const not = ctx.not ? "not " : "";

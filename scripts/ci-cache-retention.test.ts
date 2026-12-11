@@ -33,7 +33,9 @@ const writers = caches.filter(({ step }) => step.uses !== "actions/cache/restore
 
 function allows(step: Record<string, unknown>, event: string, ref: string, hit = "false", changed = "true"): boolean {
   const values: Record<string, string> = { "github.event_name": event, "github.ref": ref, "inputs.cache-hit": hit, "inputs.sysroot": "build", "inputs.shared-native": "true", "inputs.jsc": "true", "inputs.mode": "native", "inputs.cargo-matched": "", "steps.native-seed.outputs.cargo-matched": "", "steps.budget.outputs.fits": "true", "steps.publish.outcome": "success" };
-  const expression = (typeof step.if === "string" ? step.if : "true").replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+  // A YAML boolean such as `if: false` keeps its value; a missing condition always runs.
+  const condition: unknown = step.if ?? "true";
+  const expression = (typeof condition === "string" ? condition : JSON.stringify(condition)).replace(/^\$\{\{\s*|\s*\}\}$/g, "")
     .replace(/success\(\)/g, "true").replace(/cancelled\(\)/g, "false")
     .replace(/(?:github|steps|needs|inputs)\.[\w.-]+/g, name => {
       if (name in values) return JSON.stringify(values[name]);

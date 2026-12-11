@@ -219,7 +219,7 @@ async function clearOwnedWorkspace(input: { template: string; timeoutMs: number 
     const timer = setTimeout(() => reject(new Error(blocked ? `Deleting workspace ${name} stayed blocked` : `Deleting workspace ${name} timed out`)), input.timeoutMs);
     const finish = (error?: unknown) => {
       clearTimeout(timer);
-      if (error) reject(error instanceof Error ? error : new Error(JSON.stringify(error)));
+      if (error) reject(error instanceof Error ? error : new Error(`Deleting workspace ${name} failed`));
       else resolve();
     };
     const request = indexedDB.deleteDatabase(name);

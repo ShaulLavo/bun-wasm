@@ -197,7 +197,7 @@
       options = (cmd || {}) as SpawnOptions;
       cmd = options.cmd;
     }
-    options = options ?? {};
+    options = options || {};
     if (!Array.isArray(cmd) || !cmd.length) throw new TypeError("cmd must be a non-empty array");
     validateCommandLength(cmd);
     if (options.serialization !== undefined && options.serialization !== "json") throw unsupported("Advanced child process serialization");
@@ -208,7 +208,7 @@
     const proc = process as unknown as BunWasm.GuestProcess;
     if (!native.hostCaps.proc_spawn) throw unsupported("Spawning a process without host process support");
     const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(options.env ?? proc.env)) if (value !== undefined) env[key] = String(value);
+    for (const [key, value] of Object.entries(options.env || proc.env)) if (value !== undefined) env[key] = String(value);
     const io = options.stdio;
     const input = Array.isArray(io) ? io[0] : options.stdin;
     const output = Array.isArray(io) ? io[1] : options.stdout;
@@ -693,7 +693,7 @@
     };
     let ipc: BunWasm.ChildIpc | undefined;
     if (spec.ipc) {
-      const target = spec.options._ipcTarget ?? new (internal.require("events"))();
+      const target = spec.options._ipcTarget || new (internal.require("events"))();
       ipc = internal.require("child_ipc").open(target, spec.ipc);
       Object.defineProperty(child, "connected", { get: () => ipc!.connected });
       child.send = ipc.send;

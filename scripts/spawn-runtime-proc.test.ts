@@ -214,7 +214,7 @@ test("forged public worker and processKind options cannot select thread membersh
   const request = fake.children.get(child.pid)!.request;
   expect(request.worker).toBeUndefined();
   expect(request.processKind).toBe("process");
-  expect(request.env.BUNWASM_WORKER_CONTROL!).toBeUndefined();
+  expect(request.env.BUNWASM_WORKER_CONTROL).toBeUndefined();
   expect(request.fds.map((binding) => binding.child)).toEqual([0, 1, 2]);
   expect(child._workerChannel).toBeUndefined();
 });

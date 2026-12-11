@@ -265,7 +265,7 @@
       Object.defineProperty(this, "name", { value: "AssertionError", enumerable: false, writable: true, configurable: true });
       this.code = "ERR_ASSERTION";
       this.diff = "simple";
-      if (typeof Error.captureStackTrace === "function") Error.captureStackTrace(this, stackStartFn ?? undefined);
+      if (typeof Error.captureStackTrace === "function") Error.captureStackTrace(this, stackStartFn || undefined);
     }
 
     toString() {
@@ -529,7 +529,7 @@
       );
     }
     const op = argsLen === 2 ? "!=" : operator === undefined ? "fail" : operator;
-    const err = new AssertionError({ actual, expected, message, operator: op, stackStartFn: stackStartFn ?? fail });
+    const err = new AssertionError({ actual, expected, message, operator: op, stackStartFn: stackStartFn || fail });
     if (argsLen === 2 || message === undefined) err.generatedMessage = true;
     throw err;
   }

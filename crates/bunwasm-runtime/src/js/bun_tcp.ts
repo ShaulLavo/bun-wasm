@@ -112,7 +112,7 @@ declare namespace Tcp {
     const sockets = new Set<object>();
 
     function payload(data: Tcp.Payload, byteOffset = 0, byteLength?: number): Uint8Array {
-      const bytes = typeof data === "string" ? (Buffer as BunWasm.BufferConstructor).from(data) : new Uint8Array(data.buffer ?? data, data.byteOffset || 0, data.byteLength);
+      const bytes = typeof data === "string" ? (Buffer as BunWasm.BufferConstructor).from(data) : new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength);
       return bytes.subarray(byteOffset, byteLength === undefined ? bytes.length : byteOffset + byteLength);
     }
 

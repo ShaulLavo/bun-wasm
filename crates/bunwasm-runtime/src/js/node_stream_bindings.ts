@@ -62,7 +62,7 @@
     }
     if (!(closedKey in Ctor.prototype)) throw new Error("The portable Web Stream completion hooks are missing");
     if (!(errorKey in Ctor.prototype)) Object.defineProperty(Ctor.prototype, errorKey, { get(this: WebStreamState): (reason: unknown) => void {
-      const controller = this._readableStreamController ?? this._writableStreamController;
+      const controller = this._readableStreamController || this._writableStreamController;
       if (!controller) throw unsupportedState();
       return reason => controller.error(reason);
     } });

@@ -195,12 +195,13 @@ private executor is configured.
   tests. Correctness and unused-variable rules are errors, control-flow depth is limited
   to 3, `else` / `else if` after `return` (`no-else-return` with `allowElseIf: false`)
   and nested ternaries (`no-nested-ternary`) are errors, and complexity is limited to 40.
-  Lint runs with `--type-aware`, so rules such as `no-floating-promises` and
-  `no-explicit-any` see the TypeScript types. `prefer-nullish-coalescing` reports only
+  Lint runs with `--type-aware`, so rules such as `prefer-nullish-coalescing` and
+  `no-base-to-string` see the TypeScript types. `prefer-nullish-coalescing` reports only
   `||` on object-typed values; `||` on strings, numbers and booleans, and explicit
-  ternary or `if` null checks, keep their own semantics. `no-base-to-string` is off for
-  `crates/bunwasm-runtime/src/js/*`, where converting a caller's value with JavaScript
-  ToString is the Node and Bun behavior being implemented.
+  ternary or `if` null checks, keep their own semantics. Both rules are off for
+  `crates/bunwasm-runtime/src/js/*`: its parameters are typed, but untyped JavaScript
+  callers can pass `false`, `0` or `""` where Node and Bun fall back with `||`, and
+  converting a caller's value with JavaScript ToString is the behavior being implemented.
   Pre-existing Oxlint `no-nested-ternary` diagnostics are pinned by context-bound SHA-256 hashes (filename,
   enclosing declaration path, and diagnostic span) in
   `.oxlint-nested-ternary-baseline.json`, and `quality:lint` rejects any baseline growth or stale entries

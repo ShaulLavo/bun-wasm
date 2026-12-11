@@ -166,8 +166,8 @@
       if (!listener) return;
       const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
       const once = typeof options === "object" && Boolean(options?.once);
-      const entries = listeners.get(type) ?? new Map<EventListenerOrEventListenerObject, { capture: boolean; wrapped: EventListener }[]>();
-      const registered = entries.get(listener) ?? [];
+      const entries = listeners.get(type) || new Map<EventListenerOrEventListenerObject, { capture: boolean; wrapped: EventListener }[]>();
+      const registered = entries.get(listener) || [];
       if (registered.some(entry => entry.capture === capture)) return;
       if (typeof options === "object" && options?.signal?.aborted) return;
       const wrapped = (event: Event) => {
@@ -183,14 +183,14 @@
       if (!listener) return;
       const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
       const entries = listeners.get(type);
-      const registered = entries?.get(listener) ?? [];
+      const registered = entries?.get(listener) || [];
       for (const entry of registered) if (entry.capture === capture) scope.removeEventListener(type, entry.wrapped, options);
       const remaining = registered.filter(entry => entry.capture !== capture);
       if (remaining.length) entries?.set(listener, remaining); else entries?.delete(listener);
     }
     for (const type of ["message", "messageerror", "error"]) {
       Object.defineProperty(globalThis, "on" + type, {
-        configurable: true, enumerable: true, get: () => handlers.get(type) ?? null,
+        configurable: true, enumerable: true, get: () => handlers.get(type) || null,
         set(value: unknown) { handlers.set(type, typeof value === "function" ? value : null); },
       });
       scope.addEventListener(type, event => handlers.get(type)?.call(globalThis, receive(event)));
