@@ -131,7 +131,7 @@ beforeAll(async () => {
   const nativeTimeout = setTimeout(() => { void baseline.close(); }, 60000);
   try { nativeOrigin = await baseline.ready; } finally { clearTimeout(nativeTimeout); }
   const build = await Bun.build({ entrypoints: [resolve(import.meta.dir, "../../site/worker.ts")], target: "browser", format: "esm", outdir: join(root, "bundle") });
-  if (!build.success || !build.outputs[0]) throw new Error(`Worker fixture bundle failed: ${build.logs.join("\n")}`);
+  if (!build.success || !build.outputs[0]) throw new Error(`Worker fixture bundle failed: ${build.logs.map(log => log.message).join("\n")}`);
   const direct = hosting(config, root, build.outputs[0].path);
   stops.push(direct.close);
   const directTimeout = setTimeout(() => { void direct.close(); }, 60000);

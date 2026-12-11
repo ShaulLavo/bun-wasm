@@ -345,7 +345,7 @@
   function brandCheck(method: Function | undefined, value: unknown, args?: unknown[]) {
     if (typeof method !== "function" || value === null || typeof value !== "object") return false;
     try {
-      method.apply(value, args || []);
+      method.apply(value, args ?? []);
       return true;
     } catch (_) {
       return false;
@@ -803,11 +803,11 @@
     let set: Set<unknown> | null = null;
     for (const val of a) {
       if (isObjectValue(val)) {
-        set = set || new Set();
+        set = set ?? new Set();
         set.add(val);
       } else if (!b.has(val)) {
         if (strict || !setMightHaveLoosePrim(a, b, val)) return false;
-        set = set || new Set();
+        set = set ?? new Set();
         set.add(val);
       }
     }
@@ -836,14 +836,14 @@
     let set: Set<unknown> | null = null;
     for (const [key, item1] of a) {
       if (isObjectValue(key)) {
-        set = set || new Set();
+        set = set ?? new Set();
         set.add(key);
         continue;
       }
       const item2 = b.get(key);
       if ((item2 !== undefined || b.has(key)) && nodeDeepEqual(item1, item2, strict, memo)) continue;
       if (strict || !mapMightHaveLoosePrim(a, b, key, item1, memo)) return false;
-      set = set || new Set();
+      set = set ?? new Set();
       set.add(key);
     }
     if (set === null) return true;
@@ -1728,7 +1728,7 @@
 
   function expectProperties(a: object, b: object, strict: boolean, context: BunWasm.ExpectComparison, provided?: (string | symbol)[], compared?: Map<PropertyKey, { a: unknown; b: unknown }>): BunWasm.EqualityResult {
     const fast = provided !== undefined || isPlainLayout(a) && isPlainLayout(b);
-    const keysA = provided || (fast ? ownEnumerableKeys(a) : forInKeys(a));
+    const keysA = provided ?? (fast ? ownEnumerableKeys(a) : forInKeys(a));
     const keysB = provided ? nonIndexKeys(b, true) : fast ? ownEnumerableKeys(b) : forInKeys(b);
     if (strict && keysA.length !== keysB.length) return false;
     const readB = new Map<PropertyKey, unknown>();

@@ -3544,7 +3544,7 @@ function createNodeInspect(internal) {
     let fallback = "Error";
     if (constructor === null) {
       const start =
-        /^([A-Z][a-z_ A-Z0-9[\]()-]+)(?::|\n {4}at)/.exec(stack) || /^([a-z_A-Z0-9-]*Error)$/.exec(stack);
+        /^([A-Z][a-z_ A-Z0-9[\]()-]+)(?::|\n {4}at)/.exec(stack) ?? /^([a-z_A-Z0-9-]*Error)$/.exec(stack);
       fallback = (start && start[1]) || "";
       len = fallback.length;
       fallback = fallback || "Error";

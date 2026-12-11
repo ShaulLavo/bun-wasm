@@ -12,6 +12,7 @@ import { startRun, type RunOptions } from "../src/runner";
 import type { RunRequest } from "../src/worker";
 import type { SharedFilesystem } from "../src/shared-fs";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
+import { fetchInputUrl } from "../../tests/helpers/fetch-input.ts";
 
 const notifyObserver = createNotifyObserver();
 
@@ -94,7 +95,7 @@ for (const name of ["signal", "interrupted", "default_signal"]) test(`runner sup
 
 test("preview1 roots keep their explicit module and Bun executable paths launch real Bun", async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => String(input).endsWith(".gz") ? new Response(null, { status: 404 }) : new Response(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]), { headers: { "content-type": "application/wasm" } }), { preconnect: originalFetch.preconnect });
+  globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => fetchInputUrl(input).endsWith(".gz") ? new Response(null, { status: 404 }) : new Response(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]), { headers: { "content-type": "application/wasm" } }), { preconnect: originalFetch.preconnect });
   const registrations = new Map<string, Parameters<SubprocessBroker["register"]>[1]>();
   const register = SubprocessBroker.prototype.register;
   SubprocessBroker.prototype.register = function(name, entry) {

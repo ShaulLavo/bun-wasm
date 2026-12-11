@@ -26,7 +26,10 @@ const internal = {
     if (value === undefined) return "undefined";
     if (value === null) return "null";
     if (typeof value === "object") return "an instance of Object";
-    return String(value);
+    if (typeof value === "function") return `function ${value.name}`;
+    if (typeof value === "symbol") return value.toString();
+    // Every other type left is a primitive.
+    return String(value as string | number | bigint | boolean);
   },
   require(name: string) {
     if (name === "net_address") return { isIP(value: unknown) { return value === "127.0.0.1" ? 4 : value === "::1" ? 6 : 0; } };

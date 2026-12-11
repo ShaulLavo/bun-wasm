@@ -10,6 +10,7 @@ import { request, type Route } from "playwright";
 import { registry } from "./registry.mjs";
 import { browserRegistryRoute, registryBrokerResponse } from "./registry-request";
 import { advisoryBodyLimit, advisoryResponseLimit, boundedRegistryBody, registryIdentity } from "./registry-identity";
+import { fetchInputUrl } from "../../tests/helpers/fetch-input.ts";
 
 const path = "/-/npm/v1/security/advisories/bulk";
 const body = '{"next":["16.4.3"]}';
@@ -263,7 +264,7 @@ test("recording forwards exact advisory bytes through the Unix broker and replay
 test("the public broker preserves POST identity and never forwards supplied credentials", async () => {
   const calls: { url: string; method: string | undefined; body: string; headers: Headers }[] = [];
   const upstream = Object.assign(async (input: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]) => {
-    calls.push({ url: String(input), method: options?.method, body: Buffer.from(options?.body instanceof Uint8Array ? options.body : []).toString(), headers: new Headers(options?.headers) });
+    calls.push({ url: fetchInputUrl(input), method: options?.method, body: Buffer.from(options?.body instanceof Uint8Array ? options.body : []).toString(), headers: new Headers(options?.headers) });
     return Response.json({ next: [{ id: 1 }] }, { status: 200 });
   }, { preconnect: globalThis.fetch.preconnect });
   const network = spyOn(globalThis, "fetch").mockImplementation(upstream);

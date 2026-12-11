@@ -6,12 +6,13 @@ import { navigateTestPage } from "./navigate-test-page.ts";
 // Safari is actual desktop Safari via its existing WebDriver permission, not Playwright WebKit.
 // The same page/worker harness runs on the Mac fleet host; do not enable automation settings here.
 import assert from "node:assert/strict";
-import { assertEngineInterruptionResult, runPhasePages } from "./engine-interruption-result";
+import { assertEngineInterruptionResult, runPhasePages, type PageResult } from "./engine-interruption-result";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { tmpdir, availableParallelism, loadavg } from "node:os";
 import { buildBrowserEntries } from "../../scripts/browser-build";
 import type { Browser } from "playwright";
+import type { SafariScriptReply, SafariSession, WebDriverFailure } from "./safari-webdriver";
 import { allocateSafariDriverPort, assertSafariDriverAlive, ownSafariDriver, safariDriverOwnershipDiagnostic, stopSafariDriver, type SafariDriverOwnership } from "./engine-interruption-safari";
 
 export interface RunnerCleanup {
@@ -19,12 +20,20 @@ export interface RunnerCleanup {
   errors?: string[];
   [resource: string]: unknown;
 }
-export interface BrowserGateReport {
+/** One browser's live report: the admitted page result merged over the runner's own fields. */
+export interface BrowserGateReport extends PageResult {
   browser: string;
   ok: boolean;
-  cleanup: { safe: boolean; [key: string]: any };
-  [key: string]: any;
+  cleanup: NonNullable<PageResult["cleanup"]> & { safe: boolean };
+  version?: string;
+  error?: string;
+  browserCleanup?: RunnerCleanup;
+  mainPage?: PageResult;
+  progress?: unknown;
 }
+/** Page globals the interruption harness publishes. */
+type InterruptionPage = typeof globalThis & { engineInterruptionResult?: PageResult; engineInterruptionProgress?: () => unknown };
+
 export interface BrowserGateOutput {
   ok: boolean;
   artifacts: readonly unknown[];
@@ -94,7 +103,7 @@ export async function runBrowserGate(options: {
   engines?: readonly InterruptionEngine[];
   cleanupTimeoutMs?: number;
   prepare?: () => Promise<void>;
-  runBrowser: (name: string, report: BrowserGateReport) => Promise<Record<string, any>>;
+  runBrowser: (name: string, report: BrowserGateReport) => Promise<PageResult>;
   teardownBrowser: (name: string) => Promise<RunnerCleanup>;
   cleanup: () => Promise<RunnerCleanup>;
   writeReport: (report: BrowserGateOutput) => Promise<void>;
@@ -114,7 +123,7 @@ export async function runBrowserGate(options: {
         Object.assign(report, result, { browser: name });
         // Do not replace page diagnostics/outcomes when admission fails.
         if (result.cleanup?.safe === false || (result.unsafeCleanup !== undefined && result.unsafeCleanup !== null)
-          || result.outcomes?.some((outcome: any) => outcome.cleanup?.safe === false)) {
+          || result.outcomes?.some(outcome => outcome.cleanup?.safe === false)) {
           report.cleanup = { ...result.cleanup, safe: false };
           output.unsafeCleanup = `${name}: ${result.unsafeCleanup ?? "page execution quiescence or resource cleanup is unproved"}`;
         }
@@ -176,7 +185,7 @@ async function main(): Promise<boolean> {
   let scratch: string | undefined;
   let scratchCreation: Promise<string> | undefined;
   let preparing: Promise<void> | undefined;
-  let openingSession: Promise<any> | undefined;
+  let openingSession: Promise<SafariSession> | undefined;
   let server: ReturnType<typeof Bun.serve> | undefined;
   let browser: Browser | undefined, launching: Promise<Browser> | undefined;
   let driver: ReturnType<typeof Bun.spawn> | undefined;
@@ -190,17 +199,18 @@ async function main(): Promise<boolean> {
   let state: BrowserGateOutput | undefined;
   const requestedDriverPort = process.env.ENGINE_INTERRUPTION_SAFARI_PORT === undefined ? 0 : Number(process.env.ENGINE_INTERRUPTION_SAFARI_PORT);
   function assertRunning(): void { assert.ok(!stopping, "engine interruption runner is stopping"); }
-  async function webdriver(path: string, method = "GET", body?: unknown): Promise<any> {
+  async function webdriver<T = unknown>(path: string, method = "GET", body?: unknown): Promise<T> {
     assert.ok(driverOwnership, "Safari driver not started");
     assertSafariDriverAlive(driverOwnership.driver);
     const response = await fetch(`http://127.0.0.1:${driverPort}` + path, { method, body: body === undefined ? undefined : JSON.stringify(body),
       headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(stopping ? 3_000 : benchmark ? 540_000 : functionalDriverTimeoutMs) });
-    const result: any = await response.json();
-    if (!response.ok || result.value?.error) throw new Error(`Safari WebDriver ${path}: ${result.value?.message ?? response.status}`);
-    return result.value;
+    const { value } = await response.json() as { value: T };
+    const failure = value as WebDriverFailure;
+    if (!response.ok || failure?.error) throw new Error(`Safari WebDriver ${path}: ${failure?.message ?? response.status}`);
+    return value;
   }
-  async function safariScript(script: string): Promise<any> {
-    const result = await webdriver(`/session/${session}/execute/async`, "POST", {
+  async function safariScript<T>(script: string): Promise<T> {
+    const result = await webdriver<SafariScriptReply<T>>(`/session/${session}/execute/async`, "POST", {
       script: `const done=arguments[arguments.length-1]; Promise.resolve().then(async()=>{${script}}).then(value=>done({ok:true,value}),error=>done({ok:false,error:String(error.stack||error)}));`, args: [],
     });
     if (!result.ok) throw new Error(result.error);
@@ -328,7 +338,7 @@ async function main(): Promise<boolean> {
       teardownBrowser,
       async runBrowser(name, report) {
         assertRunning(); browserCleanupPromise = undefined;
-        let result: any, version: string;
+        let result: PageResult | undefined, version: string;
         if (name === "safari") {
           const runSafariEngine = async () => {
           driverPort = await allocateSafariDriverPort(requestedDriverPort);
@@ -350,13 +360,13 @@ async function main(): Promise<boolean> {
           const diagnostic = await safariDriverOwnershipDiagnostic(driverOwnership, driverPort);
           if (diagnostic) console.log(JSON.stringify({ safariDriverOwnershipDiagnostic: diagnostic }));
           assertRunning();
-          const opened = await (openingSession = webdriver("/session", "POST", { capabilities: { alwaysMatch: { browserName: "safari" } } }));
+          const opened = await (openingSession = webdriver<SafariSession>("/session", "POST", { capabilities: { alwaysMatch: { browserName: "safari" } } }));
           session = opened.sessionId; report.version = opened.capabilities.browserVersion;
           assertRunning();
           await webdriver(`/session/${session}/timeouts`, "POST", { script: benchmark ? 530_000 : functionalDriverTimeoutMs, pageLoad: 30_000, implicit: 0 });
           const runSafariPage = async (target: string) => {
             await webdriver(`/session/${session}/url`, "POST", { url: target });
-            return safariScript(`const end=Date.now()+${benchmark ? 525_000 : functionalPageTimeoutMs}; while(!globalThis.engineInterruptionResult){if(Date.now()>end)throw Error('engine interruption page timed out');await new Promise(r=>setTimeout(r,25));} return globalThis.engineInterruptionResult;`);
+            return safariScript<PageResult>(`const end=Date.now()+${benchmark ? 525_000 : functionalPageTimeoutMs}; while(!globalThis.engineInterruptionResult){if(Date.now()>end)throw Error('engine interruption page timed out');await new Promise(r=>setTimeout(r,25));} return globalThis.engineInterruptionResult;`);
           };
           // Navigating away ends the main page before the busy-guest stops load.
           result = await runPhasePages(url, runSafariPage, assertRunning, main => { report.mainPage = main; });
@@ -381,18 +391,18 @@ async function main(): Promise<boolean> {
               page.on("pageerror", error => pageErrors.push(error.message));
               await navigateTestPage(page, target);
               try {
-                await page.waitForFunction(() => (globalThis as any).engineInterruptionResult, undefined, { timeout: benchmark ? 530_000 : functionalPageTimeoutMs });
+                await page.waitForFunction(() => (globalThis as InterruptionPage).engineInterruptionResult, undefined, { timeout: benchmark ? 530_000 : functionalPageTimeoutMs });
               } catch (error) {
                 // A page that never publishes its result still names the case it was running.
                 let timer: ReturnType<typeof setTimeout> | undefined;
                 report.progress = await Promise.race([
-                  page.evaluate(() => (globalThis as any).engineInterruptionProgress?.() ?? null, undefined).catch(errorText),
+                  page.evaluate(() => (globalThis as InterruptionPage).engineInterruptionProgress?.() ?? null, undefined).catch(errorText),
                   new Promise<string>(resolve => { timer = setTimeout(resolve, 5_000, "progress read did not return within 5 s"); }),
                 ]);
                 clearTimeout(timer);
                 throw error;
               }
-              return await page.evaluate(() => (globalThis as any).engineInterruptionResult);
+              return await page.evaluate(() => (globalThis as InterruptionPage).engineInterruptionResult!);
             } finally { await context.close(); }
           };
           result = await runPhasePages(url, runPage, assertRunning, main => { report.mainPage = main; });

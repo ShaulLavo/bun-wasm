@@ -70,7 +70,7 @@ test("every JSC stamp and sysroot job installs the pinned tools before identifyi
     expect(save.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build-tools-cache.outputs.cache-hit != 'true'");
     expect((save.with as Step).path).toBe(paths);
     expect(steps[install]!.run).toBe("bun scripts/ci-build-tools.ts");
-    const users = steps.flatMap((step, index) => /jsc\/common\.sh|build-wasi-sysroot\.ts|ci-native-handoff\.ts|cargo |id: host-tools/.test(String(step.run ?? "")) || step.id === "host-tools" ? [index] : []);
+    const users = steps.flatMap((step, index) => /jsc\/common\.sh|build-wasi-sysroot\.ts|ci-native-handoff\.ts|cargo |id: host-tools/.test(typeof step.run === "string" ? step.run : "") || step.id === "host-tools" ? [index] : []);
     expect(users.length, id).toBeGreaterThan(0);
     for (const index of users) expect(index, `${id}: ${String(steps[index]!.name)}`).toBeGreaterThan(install);
   }

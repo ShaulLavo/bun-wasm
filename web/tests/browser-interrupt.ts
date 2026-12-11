@@ -12,6 +12,11 @@ import type { Browser, Page } from "playwright";
 import { cleanupInterruptResources, finishInterruptCleanup } from "waffle/testing/interrupt-browser-runner-control";
 import { processBundle } from "../scripts/ci-process-bundles";
 import { navigateTestPage } from "./navigate-test-page.ts";
+import type { InterruptHarness } from "./fixtures/interrupt/interrupt-browser";
+import type { SafariScriptReply, SafariSession, WebDriverFailure } from "./safari-webdriver";
+
+type InterruptPage = typeof globalThis & { interruptHarness?: InterruptHarness };
+type InterruptResult = Awaited<ReturnType<InterruptHarness["run"]>>;
 
 const root = resolve(import.meta.dir, "../..");
 const args = process.argv.slice(2), benchmark = args.includes("--benchmark");
@@ -34,15 +39,16 @@ const previousTmp = process.env.TMPDIR;
 const report: { resources?: unknown; results: unknown[]; error?: string; cleanup?: unknown } = { results: [] };
 const driverPort = Number(process.env.INTERRUPT_SAFARI_PORT ?? 43186), driverOrigin = `http://127.0.0.1:${driverPort}`;
 assert.ok(Number.isInteger(driverPort) && driverPort >= 1024 && driverPort <= 65535, "invalid INTERRUPT_SAFARI_PORT");
-async function webdriver(path: string, method = "GET", body?: unknown): Promise<any> {
+async function webdriver<T = unknown>(path: string, method = "GET", body?: unknown): Promise<T> {
   const response = await fetch(driverOrigin + path, { method, body: body === undefined ? undefined : JSON.stringify(body),
     headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(stopping ? 5000 : 600_000) });
-  const result = await response.json() as any;
-  if (!response.ok || result.value?.error) throw new Error(`Safari ${path}: ${result.value?.message ?? response.status}`);
-  return result.value;
+  const { value } = await response.json() as { value: T };
+  const failure = value as WebDriverFailure;
+  if (!response.ok || failure?.error) throw new Error(`Safari ${path}: ${failure?.message ?? response.status}`);
+  return value;
 }
-async function safariEvaluate(script: string, params: unknown[] = []): Promise<any> {
-  const result = await webdriver(`/session/${session}/execute/async`, "POST", {
+async function safariEvaluate<T = unknown>(script: string, params: unknown[] = []): Promise<T> {
+  const result = await webdriver<SafariScriptReply<T>>(`/session/${session}/execute/async`, "POST", {
     script: `const done=arguments[arguments.length-1]; Promise.resolve().then(async()=>{${script}}).then(value=>done({ok:true,value}),error=>done({ok:false,error:String(error.stack||error)}));`, args: params,
   });
   if (!result.ok) throw new Error(result.error); return result.value;
@@ -53,7 +59,7 @@ async function cleanup(): Promise<void> {
     const rescueAttempted = { page: Boolean(page), safari: Boolean(session) };
     const steps = await cleanupInterruptResources([
       // A wedged page must not block the watchdog before physical browser teardown.
-      { name: "pageRescue", timeoutMs: 2000, async run() { if (page) await page.evaluate(async () => { await (globalThis as any).interruptHarness?.clean(); }); } },
+      { name: "pageRescue", timeoutMs: 2000, async run() { if (page) await page.evaluate(async () => { await (globalThis as InterruptPage).interruptHarness?.clean(); }); } },
       { name: "safariRescue", timeoutMs: 2000, async run() { if (session) await safariEvaluate("await globalThis.interruptHarness?.clean();return true;"); } },
       { name: "safariSessionDeleted", async run() { if (session) { await webdriver(`/session/${session}`, "DELETE"); session = undefined; } } },
       { name: "browserClosed", async run() { await (browser ?? await launching?.catch(() => undefined))?.close(); } },
@@ -136,10 +142,10 @@ try {
         }
       };
       await waitForSafariDriver();
-      const opened = await webdriver("/session", "POST", { capabilities: { alwaysMatch: { browserName: "safari" } } }); session = opened.sessionId;
+      const opened = await webdriver<SafariSession>("/session", "POST", { capabilities: { alwaysMatch: { browserName: "safari" } } }); session = opened.sessionId;
       await webdriver(`/session/${session}/timeouts`, "POST", { script: 600_000, pageLoad: 30_000, implicit: 0 });
       await webdriver(`/session/${session}/url`, "POST", { url });
-      const result = await safariEvaluate("const deadline=Date.now()+15000;while(!globalThis.interruptHarness){if(Date.now()>deadline)throw Error('harness not loaded');await new Promise(r=>setTimeout(r,10));}return await globalThis.interruptHarness.run(arguments[0]);", [{ benchmark, repetitions }]);
+      const result = await safariEvaluate<InterruptResult>("const deadline=Date.now()+15000;while(!globalThis.interruptHarness){if(Date.now()>deadline)throw Error('harness not loaded');await new Promise(r=>setTimeout(r,10));}return await globalThis.interruptHarness.run(arguments[0]);", [{ benchmark, repetitions }]);
       assert.equal(result.ok, true); assert.equal(result.rescues.length, 5); assert.equal(result.cancellations.length, repetitions * 10);
       const row = { browser: "safari", version: opened.capabilities.browserVersion, ...result }; report.results.push(row); console.log(JSON.stringify(row));
       await safariEvaluate("await globalThis.interruptHarness.clean();return true;");
@@ -153,11 +159,11 @@ try {
       page = await browser.newPage(); const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
       await navigateTestPage(page, url);
-      await page.waitForFunction(() => Boolean((globalThis as any).interruptHarness));
-      const result = await page.evaluate(async options => await (globalThis as any).interruptHarness.run(options), { benchmark, repetitions });
+      await page.waitForFunction(() => Boolean((globalThis as InterruptPage).interruptHarness));
+      const result = await page.evaluate(async options => await (globalThis as InterruptPage).interruptHarness!.run(options), { benchmark, repetitions });
       assert.equal(result.ok, true); assert.equal(result.rescues.length, 5); assert.equal(result.cancellations.length, repetitions * 10); assert.deepEqual(errors, []);
       const row = { browser: name, version: browser.version(), ...result }; report.results.push(row); console.log(JSON.stringify(row));
-      await page.evaluate(async () => await (globalThis as any).interruptHarness.clean());
+      await page.evaluate(async () => await (globalThis as InterruptPage).interruptHarness!.clean());
       await browser.close(); browser = undefined; launching = undefined; page = undefined;
     }
 

@@ -18,7 +18,8 @@ interface Watcher extends EventEmitter {
   ref(): Watcher;
   unref(): Watcher;
 }
-type Listener = (...args: any[]) => void;
+/** node:fs watch listener; `filename` follows the requested encoding. */
+type Listener = (eventType: string, filename: string | Buffer | null) => void;
 interface WatchModule {
   watch(path: string, listener: Listener): Watcher;
   watch(path: string, options?: unknown, listener?: Listener): Watcher;
@@ -67,59 +68,69 @@ function fixture(options: { resolve?: (path: string) => { dev?: bigint; ino: big
   let nextFd = 100;
   let openResult: number | undefined;
   let net: unknown;
-  const internal: any = {
-    native: {
-      hostCaps: {},
-      fsWatchResolve(path: string): [number, string] | number {
-        const fd = nextFd++;
-        fdToPath.set(fd, path);
-        if (!options.resolve) return [fd, ""];
-        const resolved = options.resolve(path);
-        if (typeof resolved === "number") {
-          fdToPath.delete(fd);
-          return resolved;
-        }
-        const identity = resolved.ino === 0n ? "" : `${resolved.dev ?? 0n}:${resolved.ino}`;
-        return [fd, identity];
-      },
-      fsWatchOpenFd(fd: number, recursive: boolean) {
-        if (openResult !== undefined) return openResult;
-        const id = nextId++;
-        opened.push({ path: fdToPath.get(fd) ?? "", recursive, id, fd });
-        queued.set(id, []);
-        return id;
-      },
-      fsWatchDropFd(fd: number) {
-        droppedFds.push(fd);
+  const native = {
+    hostCaps: {},
+    fsWatchResolve(path: string): [number, string] | number {
+      const fd = nextFd++;
+      fdToPath.set(fd, path);
+      if (!options.resolve) return [fd, ""];
+      const resolved = options.resolve(path);
+      if (typeof resolved === "number") {
         fdToPath.delete(fd);
-      },
-      fsWatchReady() {
-        traffic.readiness++;
-        return Array.from(queued.values()).some(records => records.length > 0);
-      },
-      fsWatchRead(id: number) {
-        traffic.reads++;
-        if (closed.includes(id)) return -8;
-        return queued.get(id)?.shift() ?? -6;
-      },
-      // Like runtime_fs.watch_next: the first open watch with a result, then rotate it last.
-      fsWatchNext(): [number, Uint8Array | number] | number {
-        traffic.next++;
-        for (const [id, results] of queued) {
-          if (closed.includes(id) || results.length === 0) continue;
-          queued.delete(id);
-          queued.set(id, results);
-          return [id, results.shift()!];
-        }
-        return -6;
-      },
-      fsWatchClose(id: number) {
-        if (closed.includes(id)) return -8;
-        closed.push(id);
-        return 0;
-      },
-      procPoll() { throw new Error("a watch must not sleep in runtime_proc.poll"); },
+        return resolved;
+      }
+      const identity = resolved.ino === 0n ? "" : `${resolved.dev ?? 0n}:${resolved.ino}`;
+      return [fd, identity];
     },
+    fsWatchOpenFd(fd: number, recursive: boolean) {
+      if (openResult !== undefined) return openResult;
+      const id = nextId++;
+      opened.push({ path: fdToPath.get(fd) ?? "", recursive, id, fd });
+      queued.set(id, []);
+      return id;
+    },
+    fsWatchDropFd(fd: number) {
+      droppedFds.push(fd);
+      fdToPath.delete(fd);
+    },
+    fsWatchReady() {
+      traffic.readiness++;
+      return Array.from(queued.values()).some(records => records.length > 0);
+    },
+    fsWatchRead(id: number) {
+      traffic.reads++;
+      if (closed.includes(id)) return -8;
+      return queued.get(id)?.shift() ?? -6;
+    },
+    // Like runtime_fs.watch_next: the first open watch with a result, then rotate it last.
+    fsWatchNext(): [number, Uint8Array | number] | number {
+      traffic.next++;
+      for (const [id, results] of queued) {
+        if (closed.includes(id) || results.length === 0) continue;
+        queued.delete(id);
+        queued.set(id, results);
+        return [id, results.shift()!];
+      }
+      return -6;
+    },
+    fsWatchClose(id: number): number {
+      if (closed.includes(id)) return -8;
+      closed.push(id);
+      return 0;
+    },
+    procPoll() { throw new Error("a watch must not sleep in runtime_proc.poll"); },
+  };
+  /** The internal object fs_watch, net and io_pump share; io_pump installs the I/O hooks on it. */
+  const internal: {
+    native: typeof native;
+    require(name: string): unknown;
+    pumpIo?(): boolean;
+    ioPending?(): number;
+    ioWait?(timeoutMs: number): boolean;
+    addIoWaiter?(waiter: { ref?: boolean; step(): unknown; fail?(error: unknown): void }): unknown;
+    [field: string]: unknown;
+  } = {
+    native,
     nextTick: (callback: () => void) => ticks.push(callback),
     timers: { setInterval() { effects.timers++; return { ref() {}, unref() {} }; }, clearInterval() {} },
     concatBytes: (parts: Uint8Array[]) => Buffer.concat(parts),
@@ -149,8 +160,8 @@ function fixture(options: { resolve?: (path: string) => { dev?: bigint; ino: big
     module, opened, closed, droppedFds, effects, traffic, internal,
     commit(id: number, ...results: (Uint8Array | number)[]) { queued.get(id)!.push(...results); },
     failOpen(errno: number) { openResult = -errno; },
-    pump: (): boolean => internal.pumpIo(),
-    pending: (): number => internal.ioPending(),
+    pump: (): boolean => internal.pumpIo!(),
+    pending: (): number => internal.ioPending!(),
     runTicks() { while (ticks.length) ticks.shift()!(); },
   };
 }
@@ -257,7 +268,7 @@ test("a write committed before the pump reaches change listeners before a socket
   const log: string[] = [];
   // The reload's socket was accepted before the watch, so registration order alone would step it first.
   let reload = true;
-  world.internal.addIoWaiter({ step() { if (!reload) return false; reload = false; log.push("request"); return "progress"; } });
+  world.internal.addIoWaiter!({ step() { if (!reload) return false; reload = false; log.push("request"); return "progress"; } });
   const watcher = world.module.watch("/app", { recursive: true }, (event, name) => log.push(`${event} ${name}`));
   world.commit(world.opened[0]!.id, chunk(record("change", "page.tsx")));
   world.pump();
@@ -273,7 +284,7 @@ test("a write committed while the pump runs is not claimed for that pump; the ne
   const log: string[] = [];
   world.module.watch("/app", (event, name) => log.push(`${event} ${name}`));
   let reload = true;
-  world.internal.addIoWaiter({ step() {
+  world.internal.addIoWaiter!({ step() {
     if (!reload) return false;
     reload = false;
     world.commit(40, chunk(record("change", "late.tsx")));
@@ -289,7 +300,7 @@ test("a write committed while the pump runs is not claimed for that pump; the ne
 test("watch waiters expose no runtime_proc subscriptions, so the loop sleeps in the network host poll", () => {
   const world = fixture();
   world.module.watch("/dir");
-  expect(world.internal.ioWait(25)).toBe(false);
+  expect(world.internal.ioWait!(25)).toBe(false);
 });
 
 test("one step drains every queued record until EAGAIN", () => {
@@ -641,7 +652,7 @@ test("a throwing iterator on the fsWatchResolve tuple still drops the resolved d
 
 test("watch requires fsWatchResolve, fsWatchOpenFd, and fsWatchDropFd instead of falling back to fsWatchOpen", () => {
   const world = fixture({ resolve: () => ({ dev: 1n, ino: 66n }) });
-  delete world.internal.native.fsWatchResolve;
+  delete (world.internal.native as Partial<typeof world.internal.native>).fsWatchResolve;
   expect(() => world.module.watch("/dir")).toThrow();
   expect(world.opened).toHaveLength(0);
 });
@@ -836,7 +847,7 @@ test("a late join during a watch_next pump drains the joined watch's backlog bef
   });
   const watchB = world.module.watch("/b", (_type, name) => seen.push(`b:${String(name)}`));
   let socketRan = false;
-  world.internal.addIoWaiter({
+  world.internal.addIoWaiter!({
     ref: true,
     step() {
       if (socketRan) return true;

@@ -152,7 +152,7 @@
     if (!req.headers.has("user-agent")) headers.push(["user-agent", `Bun/${native.platformInfo.version}`]);
     const meta = JSON.stringify({
       method: req.method,
-      url: target || req.url,
+      url: target ?? req.url,
       headers,
       redirect: init.redirect || req.redirect || "follow",
     });
@@ -1268,7 +1268,7 @@
           if (send) { this._conn.write(this._headBytes); this._headersFlushed = true; }
           return;
         }
-        const headers = this._framingHeaders || this._headers;
+        const headers = this._framingHeaders ?? this._headers;
         this._keepAlive = this._keepAlive && Boolean(this.shouldKeepAlive);
         const connection = headers.get("connection")?.[1];
         if (String(connection || "").toLowerCase().includes("close")) this._keepAlive = false;
@@ -1337,7 +1337,7 @@
           for (const [name, value] of this._trailers) trailers += `${name}: ${value}\r\n`;
           this._conn.write(Buffer.from(`${trailers}\r\n`, "latin1"));
         }
-        const connection = (this._framingHeaders || this._headers).get("connection")?.[1];
+        const connection = (this._framingHeaders ?? this._headers).get("connection")?.[1];
         const connectionText = Array.isArray(connection) ? connection.join(",") : String(connection || "");
         this._conn.write(new Uint8Array(0), error => this._completeBody(callback, connectionText, error));
       }

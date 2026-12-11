@@ -5,6 +5,8 @@ import { startRun } from "../src/runner";
 const runtime = createRuntime({ workers: { fs: new URL("./fs-worker.js", location.href) } });
 const fs = runtime.filesystem;
 const decoder = new TextDecoder();
+/** What filesystem-browser-guest posts back for one action. */
+type GuestReply = { ok?: true; original?: string; detached?: string; error?: string };
 function equal(actual: unknown, expected: unknown, label: string) {
   if (actual !== expected) throw new Error(`${label}: ${actual} !== ${expected}`);
 }
@@ -21,7 +23,7 @@ function fork(): ReturnType<RuntimeFilesystem["fork"]> {
 async function guest(connection: ReturnType<RuntimeFilesystem["fork"]>, action: string) {
   const worker = new Worker("./filesystem-browser-guest.js", { type: "module" });
   try {
-    return await new Promise<any>((resolve, reject) => {
+    return await new Promise<GuestReply>((resolve, reject) => {
       worker.onmessage = event => event.data.error ? reject(new Error(event.data.error)) : resolve(event.data);
       worker.onerror = event => reject(new Error(event.message));
       worker.postMessage({ connection, action }, [connection.port]);

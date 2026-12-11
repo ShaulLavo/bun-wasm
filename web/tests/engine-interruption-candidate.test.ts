@@ -5,6 +5,7 @@ import { linkedFixtureValue } from "../../tests/package/linked-fixture";
 import { programMetadata } from "../../src/assets";
 import { programMemory } from "../../src/program-memory";
 import type { Engine } from "../src/bun-executor";
+import { fetchInputUrl } from "../../tests/helpers/fetch-input.ts";
 
 const source = await readFile(new URL("./engine-interruption-main.ts", import.meta.url), "utf8");
 const begin = source.indexOf("async function loadCandidate(");
@@ -23,8 +24,8 @@ test("candidate artifact block prepares three engines from five files", async ()
   const requests: string[] = [];
   try {
     const fetchCandidate = async (input: Parameters<typeof fetch>[0]) => {
-      requests.push(String(input));
-      const bytes = files.get(String(input));
+      requests.push(fetchInputUrl(input));
+      const bytes = files.get(fetchInputUrl(input));
       return bytes ? new Response(bytes) : new Response(null, { status: 404 });
     };
     Object.defineProperty(globalThis, "fetch", { configurable: true, value: fetchCandidate });
@@ -56,7 +57,7 @@ test("candidate loader uses asynchronous compilation for every engine", async ()
   const originalFetch = globalThis.fetch, Module = WebAssembly.Module;
   try {
     Object.defineProperty(globalThis, "fetch", { configurable: true, value: async (input: Parameters<typeof fetch>[0]) => {
-      const bytes = files.get(String(input));
+      const bytes = files.get(fetchInputUrl(input));
       return bytes ? new Response(bytes) : new Response(null, { status: 404 });
     } });
     WebAssembly.Module = new Proxy(Module, { construct() { throw new Error("synchronous candidate compilation"); } });

@@ -42,7 +42,7 @@
   const LANE_DRAIN = 1024;
   const config = workerConfig(process.env.BUNWASM_WORKER_INIT);
   const controlFds = process.env.BUNWASM_WORKER_CONTROL;
-  const route = config?.route || [];
+  const route = config?.route ?? [];
   const threadId = route.reduce((parent, counter) => (parent + counter) * (parent + counter + 1) / 2 + counter + 1, 0);
   const envGroup = config?.envGroup || "root";
   const routeKey = (path: Route) => JSON.stringify(path);
@@ -147,7 +147,7 @@
     if (previous?.version === snapshot.version && previous.owner !== null && owner === null) return;
     owners.set(snapshot.id, { owner, origin, version: snapshot.version, peer: snapshot.peer, sent: snapshot.sent, ready, lane: lane ?? previous?.lane ?? null });
     if (!owner || !ready) return;
-    const waiting = pending.get(snapshot.id) || [];
+    const waiting = pending.get(snapshot.id) ?? [];
     pending.delete(snapshot.id);
     for (const packet of waiting) routePacket(packet);
   }
@@ -262,7 +262,7 @@
     const endpoint = owners.get(body.id);
     if (!endpoint) return;
     if (!endpoint.owner || !endpoint.ready) {
-      const packets = pending.get(body.id) || [];
+      const packets = pending.get(body.id) ?? [];
       packets.push(body); pending.set(body.id, packets); return;
     }
     if (body.kind === "port-data") claimTransferred(body.graph, endpoint.owner);
@@ -307,7 +307,7 @@
         const path = parseRoute(body.path);
         for (const [key, member] of members) if (hasPrefix(member.route, path)) members.delete(key);
         for (const [id, endpoint] of owners) {
-          if (!hasPrefix(endpoint.owner || endpoint.origin, path)) continue;
+          if (!hasPrefix(endpoint.owner ?? endpoint.origin, path)) continue;
           severOrphan(endpoint, path);
           if (endpoint.peer) routePacket({ kind: "port-close", id: endpoint.peer, sequence: endpoint.sent });
           owners.delete(id); pending.delete(id);
@@ -393,7 +393,7 @@
       return;
     }
     if (body.kind === "broadcast" && typeof body.name === "string") {
-      for (const channel of channels.get(body.name) || []) BroadcastChannel.receive(channel, strictCodec.decode(body.graph));
+      for (const channel of channels.get(body.name) ?? []) BroadcastChannel.receive(channel, strictCodec.decode(body.graph));
       return;
     }
     if (typeof body.child === "number") { children.get(body.child)?.event(body); return; }
@@ -627,7 +627,7 @@
       super();
       if (key !== token) throw Object.assign(new TypeError("Illegal constructor"), { code: "ERR_CONSTRUCT_CALL_INVALID" });
       const id = `${internal.sharedObjects?.routes?.enabled ? internal.sharedObjects.routes.owner : routeKey(route)}:${nextPort++}`;
-      const value = snapshot || { id, peer: null, version: 0, sent: 0, received: 0, queue: [], pending: [], closing: null, closed: false };
+      const value = snapshot ?? { id, peer: null, version: 0, sent: 0, received: 0, queue: [], pending: [], closing: null, closed: false };
       this.#state = { id: value.id, peer: value.peer, version: value.version, sent: value.sent, received: value.received, queue: value.queue,
         pending: new Map(value.pending), peerClosing: value.closing, lane: null, group: null,
         phase: value.closed ? "closed" : "open", batch: null, started: false, scheduled: 0, turn: 0 };
@@ -1300,7 +1300,7 @@
       super();
       if (!arguments.length) throw new TypeError("BroadcastChannel requires a name");
       this.name = String(name);
-      const peers = channels.get(this.name) || new Set<BroadcastChannel>();
+      const peers = channels.get(this.name) ?? new Set<BroadcastChannel>();
       peers.add(this); channels.set(this.name, peers); internal.messagePortRefs.add(this);
     }
     static receive(channel: BroadcastChannel, value: unknown) {
@@ -1311,7 +1311,7 @@
       if (this.#closed) throw new DOMException("BroadcastChannel is closed.", "InvalidStateError");
       if (!arguments.length) throw new TypeError("postMessage requires a message");
       const message = clone(value);
-      for (const peer of channels.get(this.name) || []) if (peer !== this) BroadcastChannel.receive(peer, clone(message));
+      for (const peer of channels.get(this.name) ?? []) if (peer !== this) BroadcastChannel.receive(peer, clone(message));
       if (route.length || children.size) root({ kind: "broadcast", name: this.name, graph: strictCodec.encode(value), source: route });
     }
     #deliver() { if (!this.#closed && this.#queue.length) this.dispatchEvent(messageEvent(this.#queue.shift())); }
@@ -1648,7 +1648,7 @@
   const initialState: { parentPort: MessagePort | null; workerData: unknown } = { parentPort, workerData: null };
   const exports = Object.assign(initialState, {
     isMainThread: !config, threadId,
-    resourceLimits: config?.resourceLimits || {}, SHARE_ENV, MessageChannel: PublicMessageChannel, MessagePort: PublicMessagePort, BroadcastChannel, Worker,
+    resourceLimits: config?.resourceLimits ?? {}, SHARE_ENV, MessageChannel: PublicMessageChannel, MessagePort: PublicMessagePort, BroadcastChannel, Worker,
     markAsUntransferable, isMarkedAsUntransferable, moveMessagePortToContext, receiveMessageOnPort, initialize,
     getEnvironmentData(key: unknown) { return environmentData.get(key); },
     setEnvironmentData(key: unknown, value: unknown) { if (value === undefined) environmentData.delete(key); else environmentData.set(key, value); },

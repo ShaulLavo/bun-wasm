@@ -10,6 +10,7 @@ import { dockerCli, fixtureOpenAt, freeSubnet, hostRoutedSubnets, routedSubnets,
 import { evaluateCleanup, evaluateFinalCanary, evaluateShutdown } from "../web/tests/relay-matrix/matrix.ts";
 import { guestDiagnostics, main, Owner, parseRows, settleCleanup, watchCanary } from "../web/tests/relay-matrix/run.ts";
 import { startServer } from "../web/tests/relay-matrix/server.ts";
+import { fetchInputUrl } from "../tests/helpers/fetch-input.ts";
 
 const scratchRoot = existsSync("/work/tmp") ? "/work/tmp" : "/tmp";
 const scratches: string[] = [];
@@ -270,7 +271,7 @@ describe("relay server supervision", () => {
       const tcpPort = await freePort();
       const server = startServer({ argv: [join(await scratch(), "missing-relay")], env: process.env, tcpPort, udpPort: await freeUdpPort(), secrets: new RunSecrets(), graceMs: 1000 }, owner);
       await expect(server.ready()).rejects.toThrow("before it was ready");
-      const polls = () => fetches.mock.calls.filter(([input]) => String(input).includes(`:${tcpPort}/readyz`)).length;
+      const polls = () => fetches.mock.calls.filter(([input]) => fetchInputUrl(input).includes(`:${tcpPort}/readyz`)).length;
       const reported = polls();
       // Four poll intervals: a live poll asks again in each of them.
       await Bun.sleep(1000);

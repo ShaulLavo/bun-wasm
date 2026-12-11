@@ -24,7 +24,7 @@ async function checkPage(page: Page, url: string, mounted: boolean): Promise<num
   assert.equal(response?.status(), 200, html ?? 'Missing response');
   assert.ok(html?.includes(`href="${new URL(url).pathname}details"`), 'SSR links must use the browser mount');
   assert.equal(response?.fromServiceWorker(), mounted);
-  await page.waitForFunction(() => document.querySelector('#increment:not([disabled])') || document.body.innerText.includes('404 Not Found'));
+  await page.waitForFunction(() => document.querySelector('#increment:not([disabled])') ?? document.body.innerText.includes('404 Not Found'));
   assert.ok(!(await page.locator('body').innerText()).includes('404 Not Found'), await page.locator('body').innerText());
   await page.locator('#increment:not([disabled])').waitFor({ timeout });
   assert.equal(await page.locator('#message').innerText(), 'Hello from react-router');

@@ -57,7 +57,9 @@ for (const method of ["get", "getAll", "openCursor"] as const) {
 }
 let announceCommit = false;
 let storageName: "indexeddb" | "opfs" = "indexeddb";
-let crashBoundary: "payload" | "snapshot" | undefined;
+/** Where an interrupted commit stops: an OPFS payload or snapshot write, or (IndexedDB) the transaction itself. */
+type CrashBoundary = "payload" | "snapshot" | "transaction";
+let crashBoundary: CrashBoundary | undefined;
 let activeHandles = 0, peakHandles = 0, openedHandles = 0, payloadFlushes = 0, snapshotFlushes = 0;
 let nativeTimings: Record<string, { calls: number; ms: number }> = {};
 let persistBatches: { generation: number; payloads: number; bytes: number; upserts: number; ms: number }[] = [];
@@ -79,7 +81,7 @@ function interrupted(name: string): boolean { return announceCommit && crashBoun
 function announceBoundary(name: string): void { self.postMessage({ event: "persist-started", boundary: kind(name), partialWrite: true }); }
 if (typeof FileSystemFileHandle !== "undefined") {
   const prototype = FileSystemFileHandle.prototype as FileSystemFileHandle & {
-    createSyncAccessHandle?: () => Promise<any>;
+    createSyncAccessHandle?: () => Promise<FileSystemSyncAccessHandle>;
   };
   const getFile = prototype.getFile;
   prototype.getFile = async function () {
@@ -163,10 +165,13 @@ function payload(size: number, index: number): Uint8Array {
   for (; offset < size; offset++) bytes[offset] = (word(seed, offset >>> 2) >>> ((offset % 4) * 8)) & 255;
   return bytes;
 }
-async function execute(operation: string, args: unknown[], bytes: Uint8Array = empty): Promise<any> {
+/** The metadata the backend's `lookup` operation reports for one path. */
+type LookupResult = { kind: string; ino: number; mtime: number; ctime: number; target?: string };
+/** Runs one backend filesystem operation; `T` names the result shape that operation returns. */
+async function execute<T = unknown>(operation: string, args: unknown[], bytes: Uint8Array = empty): Promise<T> {
   if (!backend) throw new Error("Open a persistent backend first");
   await backend.prepare(operation, args);
-  return backend.execute(operation, args, bytes);
+  return await backend.execute(operation, args, bytes) as T;
 }
 async function write(path: string, bytes: Uint8Array): Promise<void> { await execute("writeFile", [path, false], bytes); }
 function valid(bytes: Uint8Array, index: number, size: number): boolean {
@@ -178,13 +183,13 @@ function valid(bytes: Uint8Array, index: number, size: number): boolean {
   return true;
 }
 async function snapshotInterrupted() {
-  const files: string[] = (await execute("listFiles", ["/"])).toSorted();
-  const metadata = await Promise.all(files.map(async path => ({ path, ...await execute("lookup", [path]) })));
+  const files = (await execute<string[]>("listFiles", ["/"])).toSorted();
+  const metadata = await Promise.all(files.map(async path => ({ path, ...await execute<LookupResult>("lookup", [path]) })));
   const oldShape = JSON.stringify(files) === JSON.stringify(["/old-only", "/victim"]);
   const newShape = JSON.stringify(files) === JSON.stringify(["/new-only", "/renamed"]);
   if (!oldShape && !newShape) return { state: "partial", files, metadata };
-  const bytes: Uint8Array = await execute("readFile", [oldShape ? "/victim" : "/renamed"]);
-  const sentinel: Uint8Array = await execute("readFile", [oldShape ? "/old-only" : "/new-only"]);
+  const bytes = await execute<Uint8Array>("readFile", [oldShape ? "/victim" : "/renamed"]);
+  const sentinel = await execute<Uint8Array>("readFile", [oldShape ? "/old-only" : "/new-only"]);
   const wanted = oldShape ? 17 : 34, size = oldShape ? 1024 * 1024 : 8 * 1024 * 1024;
   return { state: bytes.length === size && bytes.every(byte => byte === wanted) && sentinel.length === 3 && sentinel.every(byte => byte === wanted) ? oldShape ? "old" : "new" : "partial", files, size: bytes.length, metadata };
 }
@@ -247,7 +252,7 @@ async function stringKeyPayloadControl() {
     await requestResult(indexedDB.deleteDatabase(name));
   }
 }
-const commands: Record<string, (args: any) => Promise<unknown>> = {
+const commands = {
   async quotaControl(action: "cap" | "reset") { return requestQuota(action); },
   async quotaOpen(name: string) {
     const opening = indexedDB.open(name);
@@ -322,11 +327,11 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     await backend!.flush();
     return snapshotInterrupted();
   },
-  async interruptCommit(boundary?: "payload" | "snapshot") {
+  async interruptCommit(boundary?: CrashBoundary) {
     crashBoundary = boundary;
     await write("/victim", new Uint8Array(8 * 1024 * 1024).fill(34));
     const error = await execute("move", ["/victim", "/renamed"]);
-    if (error) throw new Error(`rename failed: ${error}`);
+    if (error) throw new Error(`rename failed: ${JSON.stringify(error)}`);
     await execute("remove", ["/old-only"]);
     await write("/new-only", new Uint8Array(3).fill(34));
     announceCommit = true;
@@ -343,7 +348,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   },
   async readChunkedPayload() {
     const expected = 3 * 64 * 1024 + 17;
-    const data: Uint8Array = await execute("readFile", ["/chunked.bin"]);
+    const data = await execute<Uint8Array>("readFile", ["/chunked.bin"]);
     if (!valid(data, 0, expected)) throw new Error("chunked payload integrity failure");
     return { bytes: data.length, ...counters() };
   },
@@ -379,7 +384,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     const directory = await root.getDirectoryHandle(name, { create: true });
     const data = await directory.getDirectoryHandle("data", { create: true });
     nativeTimings = {}; peakHandles = 0; openedHandles = 0; payloadFlushes = 0; snapshotFlushes = 0;
-    let result: Record<string, unknown>;
+    let result: { files: number; bytes: number; payloadFlushes: number; snapshotFlushes: number; [measurement: string]: unknown };
     try {
       const start = performance.now();
       let next = 0, bytes = 0, payloadPrepareMs = 0;
@@ -389,7 +394,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
           const index = next++, prepare = performance.now(), content = payload(sizes[index]!, index);
           payloadPrepareMs += performance.now() - prepare; bytes += content.length;
           const file = await data.getFileHandle(`p-${index}`, { create: true });
-          const access = await (file as FileSystemFileHandle & { createSyncAccessHandle(): Promise<any> }).createSyncAccessHandle();
+          const access = await (file as FileSystemFileHandle & { createSyncAccessHandle(): Promise<FileSystemSyncAccessHandle> }).createSyncAccessHandle();
           try {
             for (let offset = 0; offset < content.length; ) {
               const writePayloadChunk = () => {
@@ -413,7 +418,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
       const manifest = new TextEncoder().encode(JSON.stringify({ directories: Array.from(directories),
         files: paths.map((path, index) => ({ path, size: sizes[index], payload: `p-${index}` })) }));
       const file = await directory.getFileHandle("snapshot-raw.json", { create: true });
-      const access = await (file as FileSystemFileHandle & { createSyncAccessHandle(): Promise<any> }).createSyncAccessHandle();
+      const access = await (file as FileSystemFileHandle & { createSyncAccessHandle(): Promise<FileSystemSyncAccessHandle> }).createSyncAccessHandle();
       try {
         for (let offset = 0; offset < manifest.length; ) {
           const writeSnapshotChunk = () => {
@@ -435,30 +440,30 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   },
   async metadataCorpus() {
     const start = performance.now();
-    const files: string[] = await execute("listFiles", ["/"]);
+    const files = await execute<string[]>("listFiles", ["/"]);
     const expected = new Map(paths.map((path, i) => [path, sizes[i]]));
     for (const path of files) {
-      const entry = await execute("lookup", [path]);
+      const entry = await execute<LookupResult | undefined>("lookup", [path]);
       if (entry?.kind !== "file") throw new Error(`missing metadata ${path}`);
       const node = backend!.fs.lookup(path)!;
-      const stat = await execute("stat", [backend!.fs.handleForNode(node)]);
+      const stat = await execute<{ size: number }>("stat", [backend!.fs.handleForNode(node)]);
       if (stat.size !== expected.get(path)) throw new Error(`wrong cold file size ${path}`);
     }
     return { ms: performance.now() - start, files: files.length, ...counters(), resources: backend!.resources() };
   },
   async firstData() {
     const index = sizes.findIndex(size => size > 0), start = performance.now();
-    const bytes = await execute("readFile", [paths[index]!]);
+    const bytes = await execute<Uint8Array>("readFile", [paths[index]!]);
     if (!valid(bytes, index, sizes[index]!)) throw new Error("first payload integrity failure");
     return { ms: performance.now() - start, path: paths[index], bytes: bytes.length, ...counters() };
   },
   async cacheChurn() {
     const count = 1_200, before = reads, openedBefore = openedHandles;
     for (let index = 0; index < count; index++) {
-      const data = await execute("readFile", [paths[index]!]);
+      const data = await execute<Uint8Array>("readFile", [paths[index]!]);
       if (!valid(data, index, sizes[index]!)) throw new Error(`cache churn integrity ${index}`);
     }
-    const first = await execute("readFile", [paths[0]!]);
+    const first = await execute<Uint8Array>("readFile", [paths[0]!]);
     if (!valid(first, 0, sizes[0]!)) throw new Error("cache revisit integrity");
     return { distinctFiles: count, additionalReads: reads - before, additionalOpenedHandles: openedHandles - openedBefore, revisitedFirst: true, ...counters(), resources: backend!.resources() };
   },
@@ -466,7 +471,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     const start = performance.now();
     let bytes = 0, bad = 0;
     for (let i = 0; i < paths.length; i++) {
-      const data = await execute("readFile", [paths[i]!]);
+      const data = await execute<Uint8Array>("readFile", [paths[i]!]);
       bytes += data.length;
       if (!valid(data, i, sizes[i]!)) bad++;
       if ((i + 1) % 1000 === 0) self.postMessage({ event: "progress", value: `read ${i + 1}/${paths.length}` });
@@ -474,6 +479,10 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     return { ms: performance.now() - start, bytes, files: paths.length, bad, fullByteValidation: true, ...counters(), resources: backend!.resources() };
   },
 };
+/** Every worker command, keyed by name; the page harness derives argument and reply types from it. */
+export type PersistenceCommands = typeof commands;
+/** Message-dispatch view: wire arguments are trusted to match the command they name. */
+const registry: Readonly<Record<string, ((args: never) => Promise<unknown>) | undefined>> = commands;
 async function persistenceMessage({ data }: MessageEvent<unknown>): Promise<void> {
   if (!data || typeof data !== "object") return;
   if ("kind" in data && data.kind === "idle-quota-result") return;
@@ -481,9 +490,9 @@ async function persistenceMessage({ data }: MessageEvent<unknown>): Promise<void
   const { id, command } = data;
   const args = "args" in data ? data.args : undefined;
   try {
-    const operation = commands[command];
+    const operation = registry[command];
     if (!operation) throw new Error(`Unknown persistence test command ${command}`);
-    self.postMessage({ id, value: await operation(args) });
+    self.postMessage({ id, value: await operation(args as never) });
   } catch (error) { self.postMessage({ id, error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error) }); }
 }
 self.addEventListener("message", persistenceMessage);

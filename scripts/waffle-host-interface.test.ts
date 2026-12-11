@@ -20,7 +20,7 @@ async function withInstallation(run: (root: string, fixture: Awaited<ReturnType<
 }
 
 for (const value of invalid.concat([NaN, Infinity, -Infinity])) {
-  test(`host interface parser rejects ${String(value)} without coercion`, () => {
+  test(`host interface parser rejects ${Bun.inspect(value)} without coercion`, () => {
     expect(() => parseHostInterface(value, "fixture")).toThrow("waffleHostInterface must be a positive safe integer");
   });
 }

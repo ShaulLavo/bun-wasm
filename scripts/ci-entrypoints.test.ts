@@ -19,7 +19,7 @@ async function importBundle(root: string, entrypoint: string, exported: string):
     entrypoints: [entrypoint], outdir: root, target: "bun", format: "esm", naming: "run.js",
     external: ["playwright"], define: { __GOALS_ANGULAR_DIAGNOSTIC__: JSON.stringify("throw new Error('Import smoke must not run a diagnostic')") },
   });
-  expect(result.success, result.logs.join("\n")).toBe(true);
+  expect(result.success, result.logs.map(log => log.message).join("\n")).toBe(true);
   const bundle = join(root, "run.js");
   const script = `globalThis.fetch = () => { throw new Error("Network forbidden in import smoke"); };
     process.argv = [process.execPath, ${JSON.stringify(bundle)}];

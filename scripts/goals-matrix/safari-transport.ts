@@ -1,4 +1,5 @@
 import type { Transport } from "./transport";
+import { thrownText } from "../thrown-text";
 import { admit, awaitWithin, type Admission } from "./scope";
 import { until } from "./playground";
 import { armNativeClick, observeNativeClick } from "./native-click";
@@ -172,7 +173,7 @@ type EvaluationReply = { ok: true; value: unknown } | { ok: false; message: unkn
 // A preview still on the loading document reports that instead of evaluating.
 function evaluationReply(value: unknown): EvaluationReply {
   const result = object(value);
-  if (result.loading === "pending" || result.loading === "failed") return { loading: result.loading, message: String(result.message ?? "") };
+  if (result.loading === "pending" || result.loading === "failed") return { loading: result.loading, message: typeof result.message === "string" ? result.message : "" };
   if (result.ok !== true) return { ok: false, message: result.message, stack: result.stack };
   if (typeof result.json !== "string") throw new Error("Safari evaluation returned no JSON value");
   return { ok: true, value: JSON.parse(result.json) };
@@ -315,7 +316,7 @@ function transport(request: Request, sessionPath: string, host: string, capabili
     const send = () => decodedCommand(admission, "/execute/async", { script: evaluateScript, args }, undefined, evaluationReply);
     const result = await until(send, reply => !("loading" in reply) || reply.loading === "failed", admit(admission));
     if ("loading" in result) throw new Error(`Safari preview loading failed: ${result.message}`);
-    if (!result.ok) throw new Error(`Safari evaluation failed: ${String(result.message)}\n${String(result.stack ?? "")}`);
+    if (!result.ok) throw new Error(`Safari evaluation failed: ${thrownText(result.message)}\n${thrownText(result.stack ?? "")}`);
     return result.value as T;
   }
 

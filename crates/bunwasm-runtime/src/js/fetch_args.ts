@@ -256,8 +256,13 @@
       throw codedTypeError(`The "${name}" argument must be of type string. Received ${received}`, "ERR_INVALID_ARG_TYPE");
     }
     const env = globalThis.process?.env ?? {};
-    const accessKeyId = s3.accessKeyId || env.S3_ACCESS_KEY_ID || env.AWS_ACCESS_KEY_ID;
-    const secretAccessKey = s3.secretAccessKey || env.S3_SECRET_ACCESS_KEY || env.AWS_SECRET_ACCESS_KEY;
+    // The loop above leaves each S3 string option as a string, null or undefined.
+    const s3Text = (name: string) => {
+      const value = s3[name];
+      return typeof value === "string" ? value : undefined;
+    };
+    const accessKeyId = s3Text("accessKeyId") || env.S3_ACCESS_KEY_ID || env.AWS_ACCESS_KEY_ID;
+    const secretAccessKey = s3Text("secretAccessKey") || env.S3_SECRET_ACCESS_KEY || env.AWS_SECRET_ACCESS_KEY;
     if (!accessKeyId || !secretAccessKey) {
       throw Object.assign(new Error("Missing S3 credentials. 'accessKeyId', 'secretAccessKey', 'bucket', and 'endpoint' are required"), { code: "ERR_S3_MISSING_CREDENTIALS" });
     }

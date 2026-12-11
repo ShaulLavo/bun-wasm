@@ -614,9 +614,9 @@
   }
 
   Object.defineProperties(process, {
-    stdout: { get: () => stdout || (guardedStdio() ? (stdout = makeWriter(1)) : undefined), configurable: true, enumerable: true },
-    stderr: { get: () => stderr || (guardedStdio() ? (stderr = makeWriter(2)) : undefined), configurable: true, enumerable: true },
-    stdin: { get: () => stdin || (guardedStdio() ? (stdin = makeReader()) : undefined), configurable: true, enumerable: true },
+    stdout: { get: () => stdout ?? (guardedStdio() ? (stdout = makeWriter(1)) : undefined), configurable: true, enumerable: true },
+    stderr: { get: () => stderr ?? (guardedStdio() ? (stderr = makeWriter(2)) : undefined), configurable: true, enumerable: true },
+    stdin: { get: () => stdin ?? (guardedStdio() ? (stdin = makeReader()) : undefined), configurable: true, enumerable: true },
     mainModule: lazyData("mainModule", () => internal.getMainModule()),
     exitCode: { get: () => exitByte, set: setExitCode, configurable: true, enumerable: true },
     finalization: { get: () => finalization ??= createFinalization(), configurable: true, enumerable: false },

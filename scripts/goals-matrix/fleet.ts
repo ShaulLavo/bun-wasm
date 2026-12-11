@@ -12,6 +12,7 @@ import { CommandExitError, ownedCommand, withSignals } from "./lifetime";
 import { quote, admission, nativeQueueScript } from "./mac-queue";
 import { settlementFile } from "./safari-causal-capture";
 import { exitSettlementFile } from "./safari-exit-capture";
+import { thrownText } from "../thrown-text";
 class NativeUnavailable extends Error {}
 async function discoverMac(signal: AbortSignal): Promise<string> {
   try {
@@ -108,7 +109,7 @@ export async function cleanupLocalStaging(scratch: string, output: string, failu
     await writeFile(receipt, JSON.stringify({ scratch, stagingRemoved: true, at: new Date().toISOString() }, null, 2));
   } catch (error) {
     await writeFile(receipt, JSON.stringify({ scratch, stagingRemoved: false, error: String(error), removalCondition: "Remove only this task-owned local staging directory after its controller has settled" }, null, 2));
-    if (failure !== undefined) throw new AggregateError([failure, error], `${String(failure)}; local cleanup: ${String(error)}`);
+    if (failure !== undefined) throw new AggregateError([failure, error], `${thrownText(failure)}; local cleanup: ${thrownText(error)}`);
     throw error;
   }
 }
@@ -203,7 +204,7 @@ export async function cleanupStaging(remote: string, started: boolean, config: O
   }
   catch (error) {
     await writeFile(join(config.output, "fleet-cleanup.json"), JSON.stringify({ remote, stagingRemoved: false, error: String(error), removalCondition: "Verify the installed queue has settled and its supervised consumers have stopped before removing this staging directory" }, null, 2));
-    if (failure !== undefined) throw new AggregateError([failure, error], `${String(failure)}; cleanup: ${String(error)}`);
+    if (failure !== undefined) throw new AggregateError([failure, error], `${thrownText(failure)}; cleanup: ${thrownText(error)}`);
     throw error;
   }
 }

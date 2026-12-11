@@ -34,9 +34,9 @@
   const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, "size")?.get;
   const setSize = Object.getOwnPropertyDescriptor(Set.prototype, "size")?.get;
   // The web classes are absent from a bare script context.
-  const webPrototype = (name: "URLSearchParams" | "Headers" | "FormData"): any => {
-    const constructor = (globalThis as Record<string, any>)[name];
-    return typeof constructor === "function" ? constructor.prototype : undefined;
+  const webPrototype = (name: "URLSearchParams" | "Headers" | "FormData"): object | undefined => {
+    const constructor: unknown = Reflect.get(globalThis, name);
+    return typeof constructor === "function" ? (constructor.prototype as object) : undefined;
   };
   const searchParamsSize = Object.getOwnPropertyDescriptor(webPrototype("URLSearchParams") ?? {}, "size")?.get;
   const headersCount = Object.getOwnPropertyDescriptor(webPrototype("Headers") ?? {}, "count")?.get;

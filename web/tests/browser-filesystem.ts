@@ -5,6 +5,9 @@ import { chromium, firefox, webkit, type Browser } from "playwright";
 import { buildBrowserEntries } from "../../scripts/browser-build";
 import { navigateTestPage } from "./navigate-test-page.ts";
 
+/** The verdict filesystem-browser-main publishes on the page. */
+type FilesystemPage = typeof globalThis & { filesystemResult?: { ok?: boolean; checks?: number; error?: string } };
+
 let scratch: string | undefined;
 let server: ReturnType<typeof Bun.serve> | undefined;
 let browser: Browser | undefined;
@@ -44,8 +47,8 @@ try {
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await navigateTestPage(page, `http://127.0.0.1:${server.port}/`);
-    await page.waitForFunction(() => (globalThis as any).filesystemResult, undefined, { timeout: 60_000 });
-    const result = await page.evaluate(() => (globalThis as any).filesystemResult);
+    await page.waitForFunction(() => (globalThis as FilesystemPage).filesystemResult, undefined, { timeout: 60_000 });
+    const result = await page.evaluate(() => (globalThis as FilesystemPage).filesystemResult);
     assert.deepEqual(result, { ok: true, checks: 9 });
     assert.deepEqual(errors, []);
     console.log(`${name} ${browser.version()}: shared tree, open identity, concurrent inodes, >8 MiB, production run bootstrap and worker failure passed`);

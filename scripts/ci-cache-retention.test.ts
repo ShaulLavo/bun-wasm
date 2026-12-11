@@ -33,7 +33,7 @@ const writers = caches.filter(({ step }) => step.uses !== "actions/cache/restore
 
 function allows(step: Record<string, unknown>, event: string, ref: string, hit = "false", changed = "true"): boolean {
   const values: Record<string, string> = { "github.event_name": event, "github.ref": ref, "inputs.cache-hit": hit, "inputs.sysroot": "build", "inputs.shared-native": "true", "inputs.jsc": "true", "inputs.mode": "native", "inputs.cargo-matched": "", "steps.native-seed.outputs.cargo-matched": "", "steps.budget.outputs.fits": "true", "steps.publish.outcome": "success" };
-  const expression = String(step.if ?? "true").replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+  const expression = (typeof step.if === "string" ? step.if : "true").replace(/^\$\{\{\s*|\s*\}\}$/g, "")
     .replace(/success\(\)/g, "true").replace(/cancelled\(\)/g, "false")
     .replace(/(?:github|steps|needs|inputs)\.[\w.-]+/g, name => {
       if (name in values) return JSON.stringify(values[name]);
@@ -71,8 +71,9 @@ test.each(writers)("$file $job $label saves only reusable main caches", ({ file,
 
 test("PRs can still restore all shared caches, including compiler objects and tools", () => {
   for (const { step } of caches.filter(({ step }) => step.uses === "actions/cache/restore@v4")) {
-    expect(String(step.if ?? "")).not.toContain("github.event_name");
-    expect(String(step.if ?? "")).not.toContain("github.ref");
+    const condition = typeof step.if === "string" ? step.if : "";
+    expect(condition).not.toContain("github.event_name");
+    expect(condition).not.toContain("github.ref");
   }
   for (const job of ["native-quality", "ordinary-build", "rust"]) {
     const entries = jobSteps(job);

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { collectReport, compareSamples, githubRequest, parseSample, parseTimingLog, readBounded, summary, trustedRun, type Transport } from "./timing-report.ts";
 import { TIMING_PREFIX, timingWorkloads, type TimingSample } from "./timing-observation.ts";
 import { needsJsc, needsRust, needsSharedNative, needsSharedSysroot } from "./ci-changes.ts";
+import { fetchInputUrl } from "../tests/helpers/fetch-input.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -85,7 +86,7 @@ test("trends report slower samples without a speed gate and require matching env
 test("signed redirects never receive credentials and every request is bounded", async () => {
   const requests: { url: string; options: RequestInit | undefined }[] = [];
   const transport: Transport = async (url, options) => {
-    requests.push({ url: String(url), options });
+    requests.push({ url: fetchInputUrl(url), options });
     return requests.length === 1 ? new Response(null, { status: 302, headers: { location: "https://signed.example/log?secret=private" } }) : new Response("done");
   };
   expect(new TextDecoder().decode(await githubRequest("https://api.github.com/test", "private-token", bounded, transport))).toBe("done");
@@ -118,7 +119,7 @@ test("a transient failed GET retries while invalid redirect schemes remain bound
 
 function reportTransport(archive?: Uint8Array, badLog = false, diagnostic = line(sample())): Transport {
   return async url => {
-    const path = new URL(String(url)).pathname;
+    const path = new URL(fetchInputUrl(url)).pathname;
     if (!path.startsWith(`/repos/${repository}/`)) throw new Error("Request left the event repository");
     if (path.endsWith("/actions/runs/1")) return Response.json(run);
     if (path.endsWith("/jobs")) return Response.json({ total_count: 3, jobs: [{ name: "Web host unit and types", id: 11, conclusion: "success" }, { name: "Web browser", id: 12, conclusion: "success" }, { name: "Rust", id: 13, conclusion: "success" }] });
@@ -146,7 +147,7 @@ test("the collector reads only the repository the workflow event names", async (
   expect(unnamed.samples).toEqual([]);
   expect(unnamed.issues).toContain("Timing collection failed; no complete current inventory is available");
   const paths: string[] = [];
-  const recording: Transport = async url => { paths.push(new URL(String(url)).pathname); return Response.json({}); };
+  const recording: Transport = async url => { paths.push(new URL(fetchInputUrl(url)).pathname); return Response.json({}); };
   await collectReport({ repository: { full_name: "elsewhere/bun-wasm" }, workflow_run: { ...run, head_repository: { full_name: "elsewhere/bun-wasm" } } }, "token", 9, recording);
   expect(paths).toEqual(["/repos/elsewhere/bun-wasm/actions/runs/1"]);
 });

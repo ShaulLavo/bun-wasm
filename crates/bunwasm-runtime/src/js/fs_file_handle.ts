@@ -214,7 +214,7 @@
       }
       async read(buffer?: Bytes, offset?: unknown, length?: unknown, position?: unknown) {
         const fd = this.#open("read");
-        const target = buffer || deps.Buffer.allocUnsafe(16384);
+        const target = buffer ?? deps.Buffer.allocUnsafe(16384);
         const bytesRead = deps.readSync(fd, target, offset, length, position);
         return { bytesRead, buffer: target };
       }

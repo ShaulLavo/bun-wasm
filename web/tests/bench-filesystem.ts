@@ -7,6 +7,14 @@ import { chromium, firefox, webkit, type Browser } from "playwright";
 import { browserBuildConfig } from "../../scripts/browser-build";
 import { filesystemBaselinePlugin } from "./filesystem-bench-baseline";
 import { navigateTestPage } from "./navigate-test-page.ts";
+import type { BenchSample } from "./filesystem-bench-worker";
+
+/** Page globals published by filesystem-bench-main. */
+type BenchPage = typeof globalThis & {
+  filesystemBench?: (round: number, smoke?: boolean) => Promise<BenchSample[]>;
+  disposeFilesystemBench?: () => void;
+};
+type BenchRow = BenchSample & { browser: string; version: string; round: number; warmup: boolean };
 let scratch: string | undefined, server: ReturnType<typeof Bun.serve> | undefined, browser: Browser | undefined, launch: Promise<Browser> | undefined;
 let cleanupPromise: Promise<void> | undefined;
 function cleanup(): Promise<void> {
@@ -34,7 +42,7 @@ try {
     if (!file.startsWith(out + sep) || !await Bun.file(file).exists()) return new Response(null, { status: 404 });
     return new Response(Bun.file(file), { headers: { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" } });
   } });
-  let rows: any[] = [];
+  let rows: BenchRow[] = [];
   for (const name of process.argv.slice(2).length ? process.argv.slice(2) : ["chromium", "firefox", "webkit"]) {
     const type = { chromium, firefox, webkit }[name];
     assert.ok(type, `unknown browser ${name}`);
@@ -42,15 +50,15 @@ try {
     browser = await launch;
     const page = await browser.newPage();
     await navigateTestPage(page, `http://127.0.0.1:${server.port}/`);
-    await page.waitForFunction(() => (globalThis as any).filesystemBench);
+    await page.waitForFunction(() => (globalThis as BenchPage).filesystemBench);
     // Smoke every arm/syscall before spending the bounded seven-round measurement window.
-    await page.evaluate(() => (globalThis as any).filesystemBench(0, true));
+    await page.evaluate(() => (globalThis as BenchPage).filesystemBench!(0, true));
     for (let round = 0; round < 7; round++) {
-      const result = await page.evaluate(round => (globalThis as any).filesystemBench(round), round);
-      rows = rows.concat(result.map((row: any) => ({ ...row, browser: name, version: browser!.version(), round, warmup: round === 0 })));
+      const result = await page.evaluate(round => (globalThis as BenchPage).filesystemBench!(round), round);
+      rows = rows.concat(result.map(row => ({ ...row, browser: name, version: browser!.version(), round, warmup: round === 0 })));
       console.log(`${name} round ${round} complete`);
     }
-    await page.evaluate(() => (globalThis as any).disposeFilesystemBench());
+    await page.evaluate(() => (globalThis as BenchPage).disposeFilesystemBench!());
     await browser.close(); browser = undefined; launch = undefined;
   }
   const median = (values: number[]) => { values.sort((a, b) => a - b); return (values[(values.length - 1) >> 1]! + values[values.length >> 1]!) / 2; };

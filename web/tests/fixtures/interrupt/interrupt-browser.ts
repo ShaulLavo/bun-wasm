@@ -249,7 +249,10 @@ async function runInterruptBrowserTests(
     await cleanInterruptWorkers();
   }
 }
-(globalThis as any).interruptHarness = {
+const interruptHarness = {
   run: runInterruptBrowserTests,
   clean: cleanInterruptWorkers,
 };
+/** The page global browser-interrupt drives. */
+export type InterruptHarness = typeof interruptHarness;
+Object.assign(globalThis, { interruptHarness });

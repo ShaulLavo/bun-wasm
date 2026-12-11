@@ -13,6 +13,7 @@ import { browserRegistryRoute, registryAccept, registryBrokerResponse, registryR
 import { nextApps } from "./product-next";
 import { fullstackApps } from "./product-fullstack";
 import { serverCommand } from "./browser.mjs";
+import { fetchInputUrl } from "../../tests/helpers/fetch-input.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -176,7 +177,7 @@ test("browserRegistryRoute tolerates WebKit already-handled race on local contin
 test("the isolate broker rejects query variants instead of silently recording exact dist-tags", async () => {
   const upstream: string[] = [];
   const fixture = Object.assign(async (input: Parameters<typeof globalThis.fetch>[0]) => {
-    upstream.push(String(input));
+    upstream.push(fetchInputUrl(input));
     return Response.json({ latest: "fixture" });
   }, { preconnect: globalThis.fetch.preconnect });
   const fetch = spyOn(globalThis, "fetch").mockImplementation(fixture);

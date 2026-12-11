@@ -40,7 +40,7 @@ function title(id: string): string {
 function groups(key: "error" | "cause") {
   const grouped = new Map<string, typeof rows>();
   for (const row of rows) {
-    const items = grouped.get(row[key]) || [];
+    const items = grouped.get(row[key]) ?? [];
     items.push(row);
     grouped.set(row[key], items);
   }

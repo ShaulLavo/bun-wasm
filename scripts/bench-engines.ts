@@ -282,7 +282,7 @@ export async function bundleLargeWorkload(fixtureDir: string): Promise<{ path: s
     target: "bun",
     format: "esm",
   });
-  assert.ok(result.success, result.logs.map(log => log.toString()).join("\n"));
+  assert.ok(result.success, result.logs.map(log => log.message).join("\n"));
   assert.equal(result.outputs.length, 1, "large benchmark is one self-contained bundle");
   const path = join(fixtureDir, "large-bundle.js");
   await Bun.write(path, result.outputs[0]!);

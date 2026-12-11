@@ -1,8 +1,31 @@
 import assert from "node:assert/strict";
-import { defaultInterruptionEngines, interruptionProofs, nativeStopProofNames, type InterruptionEngine } from "./engine-interruption-cases";
+import { defaultInterruptionEngines, interruptionProofs, nativeStopProofNames, type FunctionalCaseOutcome, type InterruptionEngine } from "./engine-interruption-cases";
 
-type PageResult = Record<string, any>;
-const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+/** One named proof the page reports as run. */
+interface PageCheck { engine: string; route: string; name: string }
+/**
+ * The page's published `engineInterruptionResult` after JSON transport. Every field is optional:
+ * admission must reject a page that omits one rather than trust its shape.
+ */
+export interface PageResult {
+  ok?: boolean;
+  checks?: PageCheck[];
+  outcomes?: Partial<FunctionalCaseOutcome>[];
+  benchmarks?: unknown[];
+  functionalComplete?: boolean;
+  incomplete?: boolean;
+  incompleteReason?: string;
+  error?: string;
+  cleanup?: { safe?: boolean; activeWorkers?: number; errors?: unknown; [resource: string]: unknown };
+  /** WebDriver JSON cloning turns an absent field into null. */
+  unsafeCleanup?: string | null;
+  pageErrors?: unknown;
+  [field: string]: unknown;
+}
+/** A transported list field, or empty when the page omitted or mangled it. */
+function list<T>(value: T[] | undefined): T[];
+function list(value: unknown): unknown[];
+function list(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
 
 /** The URL of the fresh page that runs only the busy-guest stop proofs, after the main page. */
 export function busyPhaseUrl(url: string): string { return `${url}${url.includes("?") ? "&" : "?"}phase=busy`; }
@@ -45,7 +68,7 @@ export function mergePhaseResults(main: PageResult, busy: PageResult): PageResul
 }
 
 export function assertEngineInterruptionResult(
-  result: Record<string, any>,
+  result: PageResult,
   benchmark: boolean,
   engines: readonly InterruptionEngine[] = defaultInterruptionEngines,
   pm = false,
@@ -55,16 +78,17 @@ export function assertEngineInterruptionResult(
   // WebDriver JSON cloning represents an absent undefined page field as null.
   assert.equal(result.unsafeCleanup ?? undefined, undefined, "page unsafe cleanup");
   assert.ok(Array.isArray(result.outcomes) && result.outcomes.length > 0, "page functional outcomes");
-  assert.ok(result.outcomes.every((outcome: any) => outcome.ok === true && outcome.cleanup?.safe === true), "all page functional cases passed safely");
+  assert.ok(result.outcomes.every(outcome => outcome.ok === true && outcome.cleanup?.safe === true), "all page functional cases passed safely");
   assert.deepEqual(result.pageErrors ?? [], [], "page errors");
   const expected = interruptionProofs(engines, pm);
   const identity = (check: { engine: string; route: string; name: string }) => JSON.stringify([check.engine, check.route, check.name]);
-  assert.equal(result.checks.length, expected.length, "all selected paired and Browser/Preview1 proofs");
+  const checks = result.checks ?? [];
+  assert.equal(checks.length, expected.length, "all selected paired and Browser/Preview1 proofs");
   const nativeStops = engines.reduce((sum, engine) => sum + nativeStopProofNames(engine).length, 0);
-  assert.equal(result.checks.filter((check: { route: string }) => check.route === "runtimeProcess").length, 8 * engines.length + nativeStops + 1, "selected new-route proofs");
-  assert.deepEqual(result.checks.map(identity).toSorted(), expected.map(identity).toSorted(), "exact selected named proofs");
-  assert.equal(new Set(result.checks.map(identity)).size, expected.length, "all named proofs are distinct");
-  assert.equal(result.cleanup.activeWorkers, 0, "worker cleanup");
-  if (benchmark) assert.equal(result.benchmarks.length, engines.length, "per-engine overhead measurements");
+  assert.equal(checks.filter(check => check.route === "runtimeProcess").length, 8 * engines.length + nativeStops + 1, "selected new-route proofs");
+  assert.deepEqual(checks.map(identity).toSorted(), expected.map(identity).toSorted(), "exact selected named proofs");
+  assert.equal(new Set(checks.map(identity)).size, expected.length, "all named proofs are distinct");
+  assert.equal(result.cleanup?.activeWorkers, 0, "worker cleanup");
+  if (benchmark) assert.equal(result.benchmarks?.length, engines.length, "per-engine overhead measurements");
 }
 

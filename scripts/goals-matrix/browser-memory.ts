@@ -99,7 +99,7 @@ function processRow(value: unknown): value is MemoryProcessRow {
 }
 function worker(value: unknown): boolean {
   return record(value) && [value.pid, value.parentPid, value.rootPid, value.job].every(counter) && opaqueId(value.directory)
-    && nullableCounter(value.bytes) && (value.engine === null || ["quickjs", "jsc", "browser", "spidermonkey"].includes(String(value.engine)));
+    && nullableCounter(value.bytes) && (value.engine === null || (typeof value.engine === "string" && ["quickjs", "jsc", "browser", "spidermonkey"].includes(value.engine)));
 }
 function census(value: unknown): value is MemoryCensus {
   return record(value) && opaqueId(value.runtimeId) && [value.time, value.sequence, value.truncated, value.unknownBytes].every(counter)

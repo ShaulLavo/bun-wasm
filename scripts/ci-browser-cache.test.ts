@@ -54,7 +54,7 @@ test("every browser dependency install goes through the HTTPS-selecting action",
   for (const [id, value] of Object.entries(jobs)) {
     const steps = record(value).steps;
     if (!Array.isArray(steps)) continue;
-    const direct = steps.map(record).filter(step => String(step.run ?? "").includes("ci-browser-deps.ts"));
+    const direct = steps.map(record).filter(step => typeof step.run === "string" && step.run.includes("ci-browser-deps.ts"));
     expect({ id, direct }).toEqual({ id, direct: [] });
   }
   const steps = record(jobs["shared-consumers"]).steps;

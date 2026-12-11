@@ -26,7 +26,7 @@ try {
     build.onResolve({ filter: /(?:bun-terminal|nested\/host)\.js$/ }, () => ({ path: new URL("./worker-entry-import.ts", import.meta.url).pathname }));
   } }]);
   const build = await Bun.build(config);
-  assert.equal(build.success, true, String(build.logs));
+  assert.equal(build.success, true, build.logs.map(log => log.message).join("\n"));
   const service = await runtime.processes();
   const plan = mode?.startsWith("nested")
     ? (await engineLinkPlan(initializationPair("quickjs", true), prepareLinkPlan)).plan

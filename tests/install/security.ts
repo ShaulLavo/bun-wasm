@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { join, resolve } from "node:path";
 import { packageFixture } from "./registry.mjs";
 import { packageFetch } from "../../web/src/net/package-fetch";
+import { fetchInputUrl } from "../helpers/fetch-input.ts";
 
 type CapturedRequest = { url: string; authorization: string | null };
 type Result = { code: number | null; stdout: string; stderr: string };
@@ -316,7 +317,7 @@ async function schemeRedirect() {
   const headers = new Headers({ authorization: `Bearer ${configuredSecret}` });
   const adapterRequests: CapturedRequest[] = [];
   const adapterFetcher = Object.assign(async (input: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]) => {
-    adapterRequests.push({ url: String(input), authorization: new Headers(init?.headers).get("authorization") });
+    adapterRequests.push({ url: fetchInputUrl(input), authorization: new Headers(init?.headers).get("authorization") });
     if (adapterRequests.length === 1) return new Response("redirect body", { status: 302, headers: { location: "http://registry.invalid:443/archive" } });
     return new Response("adapter response");
   }, { preconnect: fetch.preconnect });

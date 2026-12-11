@@ -110,7 +110,7 @@ for (const row of selected) {
   const result = measured?.get(row.file);
   if (measured && !result) throw new Error(`Report is missing ${row.file}`);
   const key = signature(row, result);
-  const files = groups.get(key) || [];
+  const files = groups.get(key) ?? [];
   files.push(row.file);
   groups.set(key, files);
 }

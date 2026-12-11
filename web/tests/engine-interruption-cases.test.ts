@@ -26,7 +26,7 @@ test("safe failed legacy/default retains full context and later independent nati
   const failed = cases.outcomes[0]!;
   expect(failed.error).toContain("injected checkpoint assertion");
   expect(failed.context).toEqual({ evidence: snapshotProbe(probe), stdout: "out", stderr: "ready\n", requestedSignal: 15, ordinaryStatus: 143 });
-  expect(Object.keys((failed.context as any).evidence)).toHaveLength(Object.keys(probeCell).length);
+  expect(Object.keys((failed.context as { evidence: object }).evidence)).toHaveLength(Object.keys(probeCell).length);
   expect(failed.cleanup.safe).toBe(true);
 });
 

@@ -7,6 +7,15 @@ import { navigateTestPage } from "../web/tests/navigate-test-page.ts";
 import { installHmrConnection } from "../sandbox/tests/hmr-connection.ts";
 import { isCancelledLoadingStatusPoll } from "./preview-loading-noise";
 
+/** The Playground page handle the cross-tab editor sync check drives (web/src/playground/playground.ts). */
+type PlaygroundSync = {
+  fs: { ownershipLost: boolean };
+  editor: {
+    save(): Promise<void>;
+    view: { state: { doc: { length: number; toString(): string } }; dispatch(spec: { changes: { from: number; to: number; insert: string } }): void };
+  };
+};
+
 // Tests here start real processes and browsers. The limit only catches a hang.
 setDefaultTimeout(240_000);
 
@@ -534,17 +543,17 @@ for (const browserName of browsers) {
       ]);
       await Promise.all([waitForPlaygroundReady(tab1, { tab1, tab2 }), waitForPlaygroundReady(tab2, { tab1, tab2 })]);
 
-      expect(await tab1.evaluate(() => (Reflect.get(globalThis, "playground") as any).fs.ownershipLost)).toBe(false);
-      expect(await tab2.evaluate(() => (Reflect.get(globalThis, "playground") as any).fs.ownershipLost)).toBe(false);
+      expect(await tab1.evaluate(() => (Reflect.get(globalThis, "playground") as unknown as PlaygroundSync).fs.ownershipLost)).toBe(false);
+      expect(await tab2.evaluate(() => (Reflect.get(globalThis, "playground") as unknown as PlaygroundSync).fs.ownershipLost)).toBe(false);
 
       const content = `console.log("pg-sync-${browserName}-${Date.now()}");`;
       await tab1.evaluate(async (text) => {
-        const editor = (Reflect.get(globalThis, "playground") as any).editor;
+        const editor = (Reflect.get(globalThis, "playground") as unknown as PlaygroundSync).editor;
         editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: text } });
         await editor.save();
       }, content);
       await tab2.waitForFunction(
-        (expected) => (Reflect.get(globalThis, "playground") as any)?.editor?.view?.state?.doc?.toString() === expected,
+        (expected) => (Reflect.get(globalThis, "playground") as unknown as PlaygroundSync | undefined)?.editor?.view?.state?.doc?.toString() === expected,
         content,
         { timeout: 30_000 },
       );

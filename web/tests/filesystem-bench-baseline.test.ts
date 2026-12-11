@@ -4,6 +4,9 @@ import { join, resolve } from "node:path";
 import { browserBuildConfig } from "../../scripts/browser-build";
 import { filesystemBaselinePlugin } from "./filesystem-bench-baseline";
 
+/** The value the bundled fixture publishes on the global object. */
+type FixtureGlobal = typeof globalThis & { __filesystemBaselineFixture?: unknown };
+
 test("a baseline reexport resolves its own runtime, never the head consumer package", async () => {
   const root = await mkdtemp(resolve(import.meta.dir, "../node_modules/.baseline-resolution-"));
   try {
@@ -25,12 +28,12 @@ test("a baseline reexport resolves its own runtime, never the head consumer pack
       expect(result.success).toBe(true);
       const text = await result.outputs.find(output => output.path.endsWith("main.js"))!.text();
       new Function(text)();
-      return (globalThis as any).__filesystemBaselineFixture;
+      return (globalThis as FixtureGlobal).__filesystemBaselineFixture;
     }
     expect(await run(false)).toEqual(["head", "head"]); // Reproduces the former contaminated direct arm.
     expect(await run(true)).toEqual(["baseline", "head"]);
   } finally {
-    delete (globalThis as any).__filesystemBaselineFixture;
+    delete (globalThis as FixtureGlobal).__filesystemBaselineFixture;
     await rm(root, { recursive: true, force: true });
   }
 });

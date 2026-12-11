@@ -229,7 +229,7 @@ test("Node spawn waits for entry, then allows stdin from its spawn listener with
   const admitted = Array.from(fake.children.values())[0]!;
   pumpTurn(); await Promise.resolve();
   expect(events).toEqual([]);
-  const subscriptions = new DataView(waiters[0].subscriptions().buffer);
+  const subscriptions = new DataView(waiters[0]!.subscriptions!().buffer);
   const kinds = Array.from({ length: subscriptions.byteLength / 16 }, (_, index) => subscriptions.getUint32(index * 16, true));
   expect(kinds).toContain(6);
   admitted.started = true;
@@ -237,7 +237,7 @@ test("Node spawn waits for entry, then allows stdin from its spawn listener with
   expect(events).toEqual(["spawn"]);
   expect(fake.childRead(admitted, 0)).toBe("from-spawn");
   expect(admitted.status).toBeNull();
-  const afterStart = waiters[0].subscriptions();
+  const afterStart = waiters[0]!.subscriptions!();
   expect(Array.from({ length: afterStart.length / 16 }, (_, index) => new DataView(afterStart.buffer).getUint32(index * 16, true))).not.toContain(6);
   fake.exit(admitted, 0);
   await pump(); await closed;

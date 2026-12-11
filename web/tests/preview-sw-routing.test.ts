@@ -2,10 +2,15 @@ import { expect, test } from "bun:test";
 import { createRoutedPreviewServiceWorker, UNROUTED_KEY, type RoutedPreviewClient } from "../src/sw-routing";
 import { Previews } from "../src/preview";
 
+/** The `type` tag of a posted message, if it has one. */
+function messageType(data: unknown): unknown {
+  return typeof data === "object" && data !== null && "type" in data ? data.type : undefined;
+}
+
 function makeClient(
   id: string,
   url: string,
-  onMessage: (data: any, ports: MessagePort[]) => void,
+  onMessage: (data: unknown, ports: MessagePort[]) => void,
 ): RoutedPreviewClient {
   return {
     id,
@@ -32,8 +37,8 @@ test("sw-routing isolates routes fail-closed, acks registrations, and injects ro
     claimTimeoutMs: 150,
   });
 
-  const makeResponder = (label: string) => (data: any, ports: MessagePort[]) => {
-    if (data?.type !== "preview-request") return;
+  const makeResponder = (label: string) => (data: unknown, ports: MessagePort[]) => {
+    if (messageType(data) !== "preview-request") return;
     const port = ports[0]!;
     port.postMessage({ type: "accepted" });
     port.postMessage({ type: "head", status: 200, statusText: "OK", headers: [["content-type", "text/html"]] });
@@ -51,13 +56,13 @@ test("sw-routing isolates routes fail-closed, acks registrations, and injects ro
 
   // Register tab-a on ws-a:5173 and tab-b on pg-b:5173, verifying ack on MessagePort.
   const ackA = new MessageChannel();
-  const ackAPromise = new Promise<any>((resolve) => { ackA.port1.onmessage = (e) => resolve(e.data); });
+  const ackAPromise = new Promise<{ type: string }>((resolve) => { ackA.port1.onmessage = (e) => resolve(e.data); });
   sw.message({ data: { type: "preview-register", route: "ws-a", port: 5173 }, source: clientA, ports: [ackA.port2] });
   expect((await ackAPromise).type).toBe("preview-register-ack");
   ackA.port1.close();
 
   const ackB = new MessageChannel();
-  const ackBPromise = new Promise<any>((resolve) => { ackB.port1.onmessage = (e) => resolve(e.data); });
+  const ackBPromise = new Promise<{ type: string }>((resolve) => { ackB.port1.onmessage = (e) => resolve(e.data); });
   sw.message({ data: { type: "preview-register", route: "pg-b", port: 5173 }, source: clientB, ports: [ackB.port2] });
   expect((await ackBPromise).type).toBe("preview-register-ack");
   ackB.port1.close();
@@ -86,7 +91,7 @@ test("sw-routing translates pre-head end and headTimer expiry into 502 and sends
   let cancelCount = 0;
   let mode: "pre-head-end" | "hang-after-accepted" = "pre-head-end";
   const client = makeClient("tab-1", "https://example.test/", (data, ports) => {
-    if (data?.type !== "preview-request") return;
+    if (messageType(data) !== "preview-request") return;
     const port = ports[0]!;
     port.onmessage = (e) => {
       if (e.data?.type === "cancel") cancelCount++;
@@ -134,11 +139,11 @@ test("sw-routing translates pre-head end and headTimer expiry into 502 and sends
 
 test("sw-routing recovers registrations via bounded ensureHydrated preview-sync after SW restart", async () => {
   const client = makeClient("tab-sync", "https://example.test/", (data, ports) => {
-    if (data?.type === "preview-sync") {
+    if (messageType(data) === "preview-sync") {
       ports[0]?.postMessage({ type: "preview-sync-reply", route: "ws-restarted", ports: [5173] });
       return;
     }
-    if (data?.type === "preview-request") {
+    if (messageType(data) === "preview-request") {
       const port = ports[0]!;
       port.postMessage({ type: "accepted" });
       port.postMessage({ type: "head", status: 200, statusText: "OK", headers: [["content-type", "text/plain"]] });

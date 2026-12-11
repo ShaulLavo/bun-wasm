@@ -68,7 +68,7 @@ type StructuredCloneInternal = BunWasm.Internal & {
   function brand(method: Callable | undefined, value: unknown, args?: unknown[]): boolean {
     if (typeof method !== "function") return false;
     try {
-      method.apply(value, args || []);
+      method.apply(value, args ?? []);
       return true;
     } catch (_) {
       return false;

@@ -13,6 +13,9 @@ import { processBundle } from "../scripts/ci-process-bundles";
 import { checkRuntimeProcResult, type RuntimeProcResult } from "./runtime-proc-result";
 import { runtimeProcFailure } from "./runtime-proc-browser-diagnostics";
 
+/** Page globals published by runtime-proc-browser-main. */
+type RuntimeProcPage = typeof globalThis & { runtimeProcResult?: RuntimeProcResult; runtimeProcDiagnostics?: () => Record<string, unknown> | undefined };
+
 if (process.argv[2] === "ios-safari") {
   const startedAt = performance.now();
   for (const key of ["RUNTIME_PROC_ITERATIONS", "RUNTIME_PROC_MODE", "RUNTIME_PROC_SCENARIO"]) {
@@ -97,8 +100,8 @@ try {
         // slots=off also lets the pre-wiring baseline fail on missing ABI imports, rather than
         // on unrelated Bun slot setup; the production preview1 adapter independently skips slots.
         await navigateTestPage(page, `http://127.0.0.1:${server.port}/?slots=off${mode === "explicit" ? "&explicit=1" : ""}${scenario === "job-wait" ? "&job-wait=1" : ""}`);
-        await page.waitForFunction(() => (globalThis as any).runtimeProcResult, undefined, { timeout: 40_000 });
-        const completed: RuntimeProcResult = await page.evaluate(() => (globalThis as any).runtimeProcResult);
+        await page.waitForFunction(() => (globalThis as RuntimeProcPage).runtimeProcResult, undefined, { timeout: 40_000 });
+        const completed: RuntimeProcResult = await page.evaluate(() => (globalThis as RuntimeProcPage).runtimeProcResult!);
         result = completed;
         checkRuntimeProcResult(completed, scenario, errors);
         console.log(JSON.stringify({ browser: name, version: browser.version(), iteration, mode, scenario, ok: true,
@@ -106,7 +109,7 @@ try {
       } catch (error) {
         failed = true;
         console.error(await runtimeProcFailure({ browser: name, version: browser.version(), iteration, mode, scenario, pageErrors: errors }, error, result,
-          () => page.evaluate(() => (globalThis as any).runtimeProcDiagnostics?.())));
+          () => page.evaluate(() => (globalThis as RuntimeProcPage).runtimeProcDiagnostics?.())));
         console.error(error);
 
       } finally { await page.close(); }

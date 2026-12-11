@@ -5,6 +5,7 @@ import { runPageSuite, writeResult, type DriverCleanup, type RunOptions } from "
 import { PlaywrightDriver } from "waffle/testing/page-runner/playwright";
 import { processAdapter } from "./process-ios-adapter";
 import { checkProcessResult, processCommandId, processFilesystemName } from "./process-page-adapter";
+import { thrownText } from "../../scripts/thrown-text";
 
 type Engine = "chromium" | "webkit";
 type Control = "observe" | "assertion" | "late-error" | "delayed-finish";
@@ -72,7 +73,7 @@ class ObservedProcessDriver extends PlaywrightDriver {
       const state = await super.script("return window.__bunProcessControl", signal);
       if (!record(state)) throw new Error("Control state missing");
       if (state.done === true) {
-        if (state.error !== null) throw new Error(String(state.error));
+        if (state.error !== null) throw new Error(thrownText(state.error));
         return state;
       }
       if (performance.now() >= deadline) throw new Error("Bun process control timed out");

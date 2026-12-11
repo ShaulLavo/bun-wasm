@@ -7,6 +7,7 @@ import { SubprocessBroker, type ExecutableRegistration } from "../src/subprocess
 import { fixtureFilesystemConnection } from "./process-runtime-fixture";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest } from "./notification-worker-fixture";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
+import { fetchInputUrl } from "../../tests/helpers/fetch-input.ts";
 
 interface Posted { worker: RootWorker; request: RunRequest; transfer: Transferable[] }
 class RootWorker {
@@ -145,7 +146,7 @@ test("a Preview1-first runtime does not register its guest as the immutable Bun 
     registrations.set(name, entry); return register.call(this, name, entry);
   });
   const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof globalThis.fetch>[0]) =>
-    String(input).endsWith(".gz") ? new Response(null, { status: 404 })
+    fetchInputUrl(input).endsWith(".gz") ? new Response(null, { status: 404 })
       : new Response(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]), { headers: { "content-type": "application/wasm" } }),
   { preconnect: globalThis.fetch.preconnect }));
   globalThis.Worker = class { postMessage() {} terminate() {} } as unknown as typeof Worker;
@@ -169,7 +170,7 @@ test("a Preview1-first runtime does not register its guest as the immutable Bun 
     expect(first).not.toBe(module);
     expect(second).toBe(first);
     // The host serves the logical URL, so the loader never needs the `.gz` twin, and the second call reuses the module.
-    expect(fetch.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(["/bun-browser.wasm"]);
+    expect(fetch.mock.calls.map(([input]) => new URL(fetchInputUrl(input)).pathname)).toEqual(["/bun-browser.wasm"]);
   } finally {
     for (const run of runs) run.kill(9);
     await Promise.all(runs.map(run => run.done));

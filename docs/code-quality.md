@@ -190,11 +190,17 @@ private executor is configured.
 
 ## Coverage and versions
 
-- Oxlint 1.88.0 (`quality:lint` via `scripts/quality-lint.ts`) checks owned JavaScript
+- Oxlint 1.96.0 (`quality:lint` via `scripts/quality-lint.ts`) checks owned JavaScript
   and TypeScript, including runtime polyfills, package code, web, sandbox, scripts and
   tests. Correctness and unused-variable rules are errors, control-flow depth is limited
   to 3, `else` / `else if` after `return` (`no-else-return` with `allowElseIf: false`)
   and nested ternaries (`no-nested-ternary`) are errors, and complexity is limited to 40.
+  Lint runs with `--type-aware`, so rules such as `no-floating-promises` and
+  `no-explicit-any` see the TypeScript types. `prefer-nullish-coalescing` reports only
+  `||` on object-typed values; `||` on strings, numbers and booleans, and explicit
+  ternary or `if` null checks, keep their own semantics. `no-base-to-string` is off for
+  `crates/bunwasm-runtime/src/js/*`, where converting a caller's value with JavaScript
+  ToString is the Node and Bun behavior being implemented.
   Pre-existing Oxlint `no-nested-ternary` diagnostics are pinned by context-bound SHA-256 hashes (filename,
   enclosing declaration path, and diagnostic span) in
   `.oxlint-nested-ternary-baseline.json`, and `quality:lint` rejects any baseline growth or stale entries

@@ -120,7 +120,7 @@ test("pipes bind to child descriptors and the parent drops its child ends", asyn
   const record = fake.children.get(child.pid)!;
   expect(record.request).toMatchObject({ executable: "/bin/bun", argv: ["bun", "-e", "1"], env: { A: "1" }, cwd: "/tmp", job: 3 });
   const bindings = record.request.fds;
-  expect(bindings.map((b: any) => b.child)).toEqual([0, 1, 2]);
+  expect(bindings.map((b) => b.child)).toEqual([0, 1, 2]);
   expect(bindings[2]).toEqual({ child: 2, parent: 2 });
   // Stdin/stdout ends held by the parent (write, read) plus the child's references: nothing else.
   expect(Array.from(record.held.keys())).toEqual([0, 1]);
@@ -191,10 +191,10 @@ test("worker children get two bound control pipes announced through the environm
   const { module } = load(fake);
   const child = module.spawnWorker(["bun", "w"], { stdout: "pipe", stderr: "pipe", env: { K: "v" } }, { memoryLimitMb: 64 });
   const request = fake.children.get(child.pid)!.request;
-  const control = JSON.parse(request.env.BUNWASM_WORKER_CONTROL);
-  const extra = request.fds.filter((binding: any) => binding.child > 2);
-  expect(extra.map((binding: any) => binding.child)).toEqual([control.input, control.output]);
-  expect(extra.every((binding: any) => binding.child === binding.parent)).toBe(true);
+  const control = JSON.parse(request.env.BUNWASM_WORKER_CONTROL!);
+  const extra = request.fds.filter((binding) => binding.child > 2);
+  expect(extra.map((binding) => binding.child)).toEqual([control.input, control.output]);
+  expect(extra.every((binding) => binding.child === binding.parent)).toBe(true);
   expect(request.worker).toEqual({ memoryLimitMb: 64 });
   expect(request.processKind).toBe("thread");
   expect(request.env.K).toBe("v");
@@ -214,8 +214,8 @@ test("forged public worker and processKind options cannot select thread membersh
   const request = fake.children.get(child.pid)!.request;
   expect(request.worker).toBeUndefined();
   expect(request.processKind).toBe("process");
-  expect(request.env.BUNWASM_WORKER_CONTROL).toBeUndefined();
-  expect(request.fds.map((binding: any) => binding.child)).toEqual([0, 1, 2]);
+  expect(request.env.BUNWASM_WORKER_CONTROL!).toBeUndefined();
+  expect(request.fds.map((binding) => binding.child)).toEqual([0, 1, 2]);
   expect(child._workerChannel).toBeUndefined();
 });
 
@@ -368,16 +368,16 @@ test("the idle loop sleeps on exactly the descriptors and child the waiter watch
   const { module, waiters } = load(fake);
   const child = module.spawn(["bun", "s"], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
   const record = fake.children.get(child.pid)!;
-  const kinds = () => decode(waiters[0].subscriptions());
+  const kinds = () => decode(waiters[0]!.subscriptions!());
   // stdout readable and the child exit; stdin has nothing queued to write.
   expect(kinds().map(([kind]) => kind)).toEqual([0, 2]);
   expect(kinds()[1]![1]).toBe(child.pid);
   fake.childWrite(record, 1, "tail");
   fake.exit(record, 0);
-  waiters[0].step();
+  waiters[0]!.step();
   // Exited with no downstream demand: keep the pipe open without reading ahead.
   expect(kinds()).toEqual([]);
-  waiters[0].step();
+  waiters[0]!.step();
   expect(kinds()).toEqual([]);
 });
 
@@ -527,8 +527,8 @@ for (const timeout of [0, 1]) {
     const record = fake.children.get(result.pid)!;
     expect(record.reaped).toBe(false);
     expect(waiters).toHaveLength(1);
-    expect(waiters[0].ref).toBe(false);
-    expect(decode(waiters[0].subscriptions())).toEqual([[4, record.job]]);
+    expect(waiters[0]!.ref).toBe(false);
+    expect(decode(waiters[0]!.subscriptions!())).toEqual([[4, record.job]]);
     expect(fake.calls.filter((call) => call.startsWith("killJob:"))).toEqual([]);
     record.liveDescendants = 0;
     await pump();
@@ -548,8 +548,8 @@ test("async detached completion hands surviving descendants to an unref'd reaper
   pumpTurn();
   expect(await child.exited).toBe(0);
   expect(waiters).toHaveLength(1);
-  expect(waiters[0].ref).toBe(false);
-  expect(decode(waiters[0].subscriptions())).toEqual([[4, record.job]]);
+  expect(waiters[0]!.ref).toBe(false);
+  expect(decode(waiters[0]!.subscriptions!())).toEqual([[4, record.job]]);
   expect(record.reaped).toBe(false);
   expect(fake.open()).toBe(0);
   expect(fake.calls.filter((call) => call.startsWith("kill"))).toEqual([]);
@@ -636,8 +636,8 @@ for (const detached of [false, true]) for (const failure of ["read", "write"]) {
     expect(fake.calls.filter((call) => call.startsWith("kill"))).toEqual([detached ? "killJob:9" : "kill:9"]);
     expect(fake.open()).toBe(0);
     expect(waiters).toHaveLength(1);
-    expect(waiters[0].ref).toBe(false);
-    expect(decode(waiters[0].subscriptions())).toEqual([[2, child.pid]]);
+    expect(waiters[0]!.ref).toBe(false);
+    expect(decode(waiters[0]!.subscriptions!())).toEqual([[2, child.pid]]);
     fake.publish(record);
     await pump();
     expect(onExit).toBe(0); // Cleanup must not report a second, successful public completion.
@@ -712,7 +712,7 @@ test("async SIGKILL cannot overwrite ordinary exit 143 while publication is dela
   let resolved = false;
   child.exited.then(() => { resolved = true; });
   child.kill("SIGKILL");
-  for (let turn = 0; turn < 3; turn++) waiters[0].step();
+  for (let turn = 0; turn < 3; turn++) waiters[0]!.step();
   await Promise.resolve();
   expect(record.selected).toEqual([0, 143]);
   expect(record.status).toBeNull();
@@ -721,7 +721,7 @@ test("async SIGKILL cannot overwrite ordinary exit 143 while publication is dela
   expect(resolved).toBe(false);
   expect(exits).toEqual([]);
   expect(fake.open()).toBe(3); // Teardown is not complete: every parent pipe is still open.
-  expect(decode(waiters[0].subscriptions())).toContainEqual([2, child.pid]);
+  expect(decode(waiters[0]!.subscriptions!())).toContainEqual([2, child.pid]);
   expect(fake.calls.filter((call) => call.startsWith("kill:"))).toEqual(["kill:9"]);
 
   fake.publish(record);
@@ -829,7 +829,7 @@ test("a missing or non-directory cwd is the spawn error and starts nothing", asy
   for (const [cwd, code, errno] of [["/does-not-exist", "ENOENT", -2], ["/work/file.txt", "ENOTDIR", -20]] as const) {
     const node = module.nodeChildProcess();
     const child = node.spawn("bun", ["x"], { cwd, stdio: "pipe" });
-    const emitted: any = await new Promise((resolve) => child.once("error", resolve));
+    const emitted: unknown = await new Promise((resolve) => child.once("error", resolve));
     expect(emitted).toMatchObject({ code, errno, syscall: "spawn bun", path: "bun", message: `spawn bun ${code}` });
     expect(() => module.spawn(["bun", "x"], { cwd })).toThrow(`spawn bun ${code}`);
     expect(() => module.spawnSync(["bun", "x"], { cwd, stdin: new Uint8Array(1) })).toThrow(`spawn bun ${code}`);
@@ -850,7 +850,7 @@ test("a supported signal name the process service rejects as unsupported is an E
   const { module } = load(fake);
   const child = module.spawn(["bun", "stop"], { stdout: "pipe" });
   fake.native.procKill = () => -58;
-  try { child.kill("SIGSTOP"); throw new Error("kill should fail"); } catch (error: any) {
+  try { child.kill("SIGSTOP"); throw new Error("kill should fail"); } catch (error) {
     expect(error).toMatchObject({ code: "ENOTSUP", errno: -95, syscall: "kill", message: "kill ENOTSUP" });
   }
   expect(child.killed).toBe(false);
@@ -974,10 +974,10 @@ test("Node stdin completion waits for bounded pipe drain", async () => {
   const record = fake.children.get(child.pid)!;
   const events: string[] = [];
   child.stdin.on("finish", () => events.push("finish"));
-  child.stdin.on("error", (error: any) => events.push(`error:${error.code}`));
-  child.stdin.write(Buffer.from("01234567"), (error: any) => events.push(error ? `write1-error:${error.code}` : "write1"));
-  child.stdin.write(Buffer.from("89abcdef"), (error: any) => events.push(error ? `write2-error:${error.code}` : "write2"));
-  child.stdin.end((error: any) => events.push(error ? `end-error:${error.code}` : "end"));
+  child.stdin.on("error", (error: NodeJS.ErrnoException) => events.push(`error:${error.code}`));
+  child.stdin.write(Buffer.from("01234567"), (error?: NodeJS.ErrnoException | null) => events.push(error ? `write1-error:${error.code}` : "write1"));
+  child.stdin.write(Buffer.from("89abcdef"), (error?: NodeJS.ErrnoException | null) => events.push(error ? `write2-error:${error.code}` : "write2"));
+  child.stdin.end((error?: NodeJS.ErrnoException | null) => events.push(error ? `end-error:${error.code}` : "end"));
   await Promise.resolve();
   expect(events).toEqual(["write1"]);
   expect(fake.childRead(record, 0)).toBe("01234567");
@@ -998,9 +998,9 @@ test("Node stdin destroy settles a queued write with an error", async () => {
   const { module, pump, pumpTurn } = load(fake);
   const child = module.nodeChildProcess().spawn("bun", ["cancel-input"]);
   const record = fake.children.get(child.pid)!;
-  let writeError: any;
+  let writeError: unknown;
   child.stdin.on("error", () => {});
-  child.stdin.write(Buffer.from("queued"), (error: any) => { writeError = error; });
+  child.stdin.write(Buffer.from("queued"), (error?: NodeJS.ErrnoException | null) => { writeError = error; });
   child.stdin.destroy(Object.assign(new Error("cancelled"), { code: "ECANCELED" }));
   await Promise.resolve();
   expect(writeError).toMatchObject({ code: "ECANCELED" });
@@ -1158,7 +1158,7 @@ test("explicit spawn unref survives I/O turns and ref restores it", async () => 
   const { module, waiters, pumpTurn, pump } = load(fake);
   const child = module.spawn(["bun", "unref-turns"], { stdout: "pipe", stderr: "ignore" });
   const record = fake.children.get(child.pid)!;
-  const waiter = waiters[0];
+  const waiter = waiters[0]!;
   child.unref();
   expect(waiter.ref).toBe(false);
   fake.childWrite(record, 1, "output");
@@ -1182,7 +1182,7 @@ test("new Web output demand references a dormant settled waiter", async () => {
   const { module, waiters, pump } = load(fake);
   const child = module.spawn(["bun", "late-reader"], { stdout: "pipe", stderr: "ignore" });
   const record = fake.children.get(child.pid)!;
-  const waiter = waiters[0];
+  const waiter = waiters[0]!;
   fake.childWrite(record, 1, "first");
   fake.childWrite(record, 1, "second");
   fake.exit(record, 0);
@@ -1227,8 +1227,8 @@ test("synchronous native stream pull cannot observe an uninitialized child waite
   expect(pulls).toBe(2);
   expect(earlyWake).toBe(0);
   expect(fixture.waiters).toHaveLength(1);
-  child.unref(); expect(fixture.waiters[0].ref).toBe(false);
-  child.ref(); expect(fixture.waiters[0].ref).toBe(true);
+  child.unref(); expect(fixture.waiters[0]!.ref).toBe(false);
+  child.ref(); expect(fixture.waiters[0]!.ref).toBe(true);
   const stdout = child.stdout.text(), stderr = child.stderr.text();
   const record = fake.children.get(child.pid)!;
   fake.childWrite(record, 1, "ready"); fake.childWrite(record, 2, "diagnostic"); fake.exit(record, 0);

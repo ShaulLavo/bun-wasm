@@ -4,6 +4,7 @@ import { loadWasm } from "../src/engine-loader";
 import { programMetadata } from "../../src/assets";
 import { quickjsPair } from "../../tests/package/quickjs-plan-fixture";
 import { linkedFixtureValue } from "../../tests/package/linked-fixture";
+import { fetchInputUrl } from "../../tests/helpers/fetch-input.ts";
 
 const digest = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 
@@ -57,7 +58,7 @@ async function customPair(filename: string, manifest: Record<string, string> | u
     Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://app.test/") });
     Object.defineProperty(globalThis, "__bunwasmBuilds", { configurable: true, value: manifest });
     Object.defineProperty(globalThis, "fetch", { configurable: true, value: async (input: Parameters<typeof fetch>[0]) => {
-      const url = String(input);
+      const url = fetchInputUrl(input);
       requested.push(url);
       return hosted(url, new URL(url).pathname.endsWith(`/${profile.side}`) ? side : core);
     } });

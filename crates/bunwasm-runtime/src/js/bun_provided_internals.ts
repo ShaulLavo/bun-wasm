@@ -133,7 +133,7 @@
       err.code = outerError.code;
       return err;
     }
-    return innerError || outerError;
+    return innerError ?? outerError;
   }
 
   function inspectArg(value: unknown): string {

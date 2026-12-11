@@ -7,6 +7,24 @@ import { join, resolve, sep } from "node:path";
 import { chromium, firefox, webkit, type Browser, type BrowserContext, type Page } from "playwright";
 import { browserBuildConfig } from "../../scripts/browser-build";
 import { installQuotaControl } from "./persistence-quota-host";
+import type {
+  PersistenceCommand, PersistenceCommandArgs, PersistenceCommandResult, PersistenceHarness, PersistenceHarnessMethod as HarnessMethod,
+  PersistenceHarnessResult as HarnessResult, PersistenceMeasurements,
+} from "./persistence-browser-main";
+
+type HarnessPage = typeof globalThis & { persistenceHarness?: PersistenceHarness };
+/** One browser's report row; each optional field is filled by the gate that measured it. */
+interface BrowserRow extends PersistenceMeasurements {
+  browser: string;
+  version: string;
+  reload: boolean;
+  checks: string[];
+  quotaControl?: Awaited<ReturnType<typeof checkQuotaControl>>;
+  payloadAccounting?: Awaited<ReturnType<typeof checkPayloadAccounting>>;
+  storageInventory?: Awaited<ReturnType<typeof runStorageCases>>;
+  storageTests?: string[];
+  cleanup?: { contextClosed: boolean; databaseNames: string[] };
+}
 
 let scratch: string | undefined, server: ReturnType<typeof Bun.serve> | undefined;
 let browser: Browser | undefined, launch: Promise<Browser> | undefined;
@@ -28,22 +46,29 @@ const deadline = setTimeout(() => { console.error("persistence gate timed out");
 const pageOnly = process.argv.includes("--page-only");
 const storageOnly = process.argv.includes("--storage-only");
 const engines = process.argv.slice(2).filter(value => !value.startsWith("--"));
-const report: { method: string; platform: string; arch: string; storage: string; browsers: any[]; error?: string } = {
+const report: { method: string; platform: string; arch: string; storage: string; browsers: BrowserRow[]; error?: string } = {
   method: "Headless real-browser selected-storage durability, page termination, exclusive-writer and lazy-data gates. Original spike 3 corpus geometry: 10,000 package-sized files plus three 8 MiB files; synthetic deterministic contents, no upstream code/content. One corpus sample per engine, timings diagnostic not performance thresholds. Browser profiles, workers, server and build scratch owned by this process.",
   platform: process.platform, arch: process.arch, storage, browsers: [],
 };
 async function ready(context: BrowserContext): Promise<Page> {
   const page = await context.newPage();
   await navigateTestPage(page, `http://127.0.0.1:${server!.port}/`);
-  await page.waitForFunction(() => (globalThis as any).persistenceHarness);
+  await page.waitForFunction(() => (globalThis as HarnessPage).persistenceHarness);
   return page;
 }
-async function call(page: Page, method: string, ...args: unknown[]): Promise<any> {
-  return page.evaluate(({ method, args }) => (globalThis as any).persistenceHarness[method](...args), { method, args });
+async function call<M extends HarnessMethod>(page: Page, method: M, ...args: Parameters<PersistenceHarness[M]>): Promise<HarnessResult<M>> {
+  const reply: unknown = await page.evaluate(({ method, args }) => {
+    const harness = (globalThis as HarnessPage).persistenceHarness!;
+    return Reflect.apply(harness[method], harness, args) as unknown;
+  }, { method, args });
+  return reply as HarnessResult<M>;
 }
-async function direct(page: Page, command: string, args?: unknown): Promise<any> { return call(page, "direct", command, args); }
+async function direct<C extends PersistenceCommand>(page: Page, command: C, args?: PersistenceCommandArgs<C>): Promise<PersistenceCommandResult<C>> {
+  const reply: unknown = await page.evaluate(({ command, args }) => (globalThis as HarnessPage).persistenceHarness!.direct(command, args), { command, args });
+  return reply as PersistenceCommandResult<C>;
+}
 async function runStorageCases(browser: Browser, listing: Page) {
-  const registered: string[] = await direct(listing, "storageTestNames", { storage });
+  const registered = await direct(listing, "storageTestNames", { storage });
   const filter = process.env.PERSIST_STORAGE_FILTER;
   const selected = registered.filter(label => !filter || label.includes(filter));
   assert.ok(selected.length > 0, "selected storage contract suite must execute cases");
@@ -102,7 +127,7 @@ async function checkPayloadAccounting(page: Page, prefix: string, databases: str
   assert.equal(stringKey.cursor.delta.nativePayloadBytes, 6, "cursor control must count every later payload byte");
   await direct(page, "close");
   await page.reload();
-  await page.waitForFunction(() => (globalThis as any).persistenceHarness);
+  await page.waitForFunction(() => (globalThis as HarnessPage).persistenceHarness);
   const reopened = await direct(page, "open", { name: database, storage });
   assert.equal(reopened.reads, 0, "index reopen must not issue logical payload reads");
   assert.equal(reopened.readBytes, 0, "index reopen must not load logical payload bytes");
@@ -149,7 +174,7 @@ try {
         const page = await ready(context);
         const prefix = `bunwasm-step3c-${storage}-${name}-${crypto.randomUUID()}`;
         const databases = [prefix];
-        const row: any = { browser: name, version: browser.version(), reload: false, checks: [] };
+        const row: BrowserRow = { browser: name, version: browser.version(), reload: false, checks: [] };
         report.browsers.push(row);
 
         try {
@@ -183,7 +208,7 @@ try {
               const before = await call(page, "snapshot");
               assert.equal(before.length, 1);
               await page.reload();
-              await page.waitForFunction(() => (globalThis as any).persistenceHarness);
+              await page.waitForFunction(() => (globalThis as HarnessPage).persistenceHarness);
               await call(page, "open", prefix, true, storage);
               assert.deepEqual(await call(page, "snapshot"), before, "immediate reload after durable flush must preserve bytes, inode, mtime, rename and unlink");
               row.reload = true; row.checks.push("durable-page-reload-bytes-inode-mtime-rename-unlink");
@@ -192,15 +217,15 @@ try {
                   const contender = await ready(context);
                   if (storage === "opfs") {
         const opening = call(contender, "open", prefix, true, storage);
-        await contender.waitForFunction(() => (globalThis as any).persistenceHarness.storageState() === "waiting");
+        await contender.waitForFunction(() => (globalThis as HarnessPage).persistenceHarness!.storageState() === "waiting");
                     await call(page, "destroy");
         await opening;
         assert.equal(await call(contender, "storageState"), "ready");
         row.checks.push("opfs-second-tab-waits-then-opens-without-reload-after-owner-close");
                   } else {
                     await call(contender, "open", prefix, true, storage);
-                    await page.waitForFunction(() => (globalThis as any).persistenceHarness.state.ownershipLost);
-                    const message = await page.evaluate(() => (globalThis as any).persistenceHarness.state.ownershipMessage);
+                    await page.waitForFunction(() => (globalThis as HarnessPage).persistenceHarness!.state.ownershipLost);
+                    const message = await page.evaluate(() => (globalThis as HarnessPage).persistenceHarness!.state.ownershipMessage);
                     assert.match(message, /This workspace was opened in another tab. Reload to continue here./);
                     assert.match(message, /Unsaved changes in this tab weren't kept./);
                     await assert.rejects(call(page, "write", "/stale.bin", [1]), /opened in another tab/);
@@ -214,15 +239,15 @@ try {
                   // A committed new generation and an aborted old generation are both correct; partial
                   // namespace/data or an empty recovered tree are never accepted.
                   row.interrupted = [];
-                  for (const boundary of storage === "opfs" ? ["payload", "snapshot"] : ["transaction", "transaction", "transaction"]) {
+                  for (const boundary of storage === "opfs" ? ["payload", "snapshot"] as const : ["transaction", "transaction", "transaction"] as const) {
                     const db = `${prefix}-interrupt-${row.interrupted.length}`; databases.push(db);
                     const victim = await ready(context);
                     await direct(victim, "open", { name: db, storage });
                     const old = await direct(victim, "seedInterrupted");
-                    await victim.evaluate(boundary => { void (globalThis as any).persistenceHarness.direct("interruptCommit", boundary).catch(() => {}); }, boundary);
-                    await victim.waitForFunction(() => (globalThis as any).persistenceHarness.state.commitStarted);
+                    await victim.evaluate(boundary => { void (globalThis as HarnessPage).persistenceHarness!.direct("interruptCommit", boundary).catch(() => {}); }, boundary);
+                    await victim.waitForFunction(() => (globalThis as HarnessPage).persistenceHarness!.state.commitStarted);
                     if (storage === "opfs") assert.deepEqual(await victim.evaluate(() => {
-                      const state = (globalThis as any).persistenceHarness.state;
+                      const state = (globalThis as HarnessPage).persistenceHarness!.state;
                       return { boundary: state.boundary, partialWrite: state.partialWrite };
                     }), { boundary, partialWrite: true });
                     await victim.close();
@@ -249,7 +274,7 @@ try {
                       }
                       await call(bench, "destroy");
                       // A new document/worker eliminates any memory cache and measures index-only startup.
-                      await bench.reload(); await bench.waitForFunction(() => (globalThis as any).persistenceHarness);
+                      await bench.reload(); await bench.waitForFunction(() => (globalThis as HarnessPage).persistenceHarness);
                       row.indexReload = await direct(bench, "open", { name: db, storage });
                       assert.equal(row.indexReload.reads, 0, "opening the durable index must not read payloads");
                       assert.equal(row.indexReload.nativePayloadRequests, 0, "index open must not issue native payload get/getAll/cursor requests");

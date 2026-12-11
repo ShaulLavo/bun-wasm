@@ -13,7 +13,7 @@ import { retainedMemorySnapshots } from "../src/memory-telemetry";
 import * as memoryTelemetry from "../src/memory-telemetry";
 
 // Only the launch request is under test; the real service and ABI are covered elsewhere.
-interface Launch { worker: string; memoryGroup?: unknown; request: Record<string, any>; network?: { connection: Record<string, unknown>; dispose(): void }; cleanup?(): void | Promise<void>; executableName?(name: string): string }
+interface Launch { worker: string; memoryGroup?: unknown; request: Partial<RunRequest>; network?: { connection: Record<string, unknown>; dispose(): void }; cleanup?(): void | Promise<void>; executableName?(name: string): string }
 const activeCleanups: Array<() => void | Promise<void>> = [];
 function service(launches: Launch[]): ProcessService {
   return { networkPathScope: networkPathScopeFixture, launchWorker(_context: unknown, options: Launch) { launches.push(options); if (options.cleanup) activeCleanups.push(options.cleanup); return { terminate() {} }; } } as unknown as ProcessService;
@@ -190,8 +190,8 @@ test("launchers do not add hidden executable rewriting", async () => {
   await bunLauncher("jsc", { runtime, workerUrl: "./worker.js", notificationWorkerUrl: "./notification-worker.js" })(context, service(launches));
   await preview1Launcher({ workerUrl: "./worker.js" })(context, service(launches));
   expect(launches.every(launch => launch.executableName === undefined)).toBe(true);
-  expect(launches[0]!.request.args[0]).toBe("bun");
-  expect(launches[0]!.request.env.BUNWASM_EXEC_PATH).toBe("/bin/bun");
+  expect(launches[0]!.request.args?.[0]).toBe("bun");
+  expect(launches[0]!.request.env?.BUNWASM_EXEC_PATH).toBe("/bin/bun");
 });
 
 for (const engine of ["quickjs", "jsc", "browser"] as const) test(`${engine} lint/fmt selects tools without changing its process context or engine`, async () => {
@@ -256,8 +256,8 @@ for (const executable of ["./bun", "../bin/bun", "/bin/../bin/bun"]) test(`admit
   const launches: Launch[] = [];
   const admitted = { ...context, request: { ...context.request, executable, cwd: "/bin", argv: [executable, "-e", "0"] } };
   await bunLauncher("browser", { runtime, workerUrl: "./worker.js", notificationWorkerUrl: "./notification-worker.js" })(admitted, service(launches));
-  expect(launches[0]!.request.env.BUNWASM_EXEC_PATH).toBe("/bin/bun");
-  expect(launches[0]!.request.args[0]).toBe(executable);
+  expect(launches[0]!.request.env?.BUNWASM_EXEC_PATH).toBe("/bin/bun");
+  expect(launches[0]!.request.args?.[0]).toBe(executable);
 });
 
 test("the ordinary launcher forwards the prepared pair but keeps tools single-module", async () => {
@@ -484,7 +484,7 @@ for (const child of [false, true]) test(`Safari page observations reach the ${ch
     expect(launched.request.stackHost).toEqual(pageHost);
     Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: safariAgent, platform: "MacIntel" } });
     const request: RunRequest = {
-      engine: "quickjs", module: launched.request.module, args: launched.request.args, env: launched.request.env,
+      engine: "quickjs", module: launched.request.module!, args: launched.request.args!, env: launched.request.env!,
       trace: false, net: null, stackHost: launched.request.stackHost,
       controlGrant: control.grant, filesystem: connection.client,
     };

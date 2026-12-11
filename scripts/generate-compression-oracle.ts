@@ -22,14 +22,25 @@ const specs = [
   ["brotliCompress", "BrotliCompress", "brotliDecompress", "BrotliDecompress"],
   ["zstdCompress", "ZstdCompress", "zstdDecompress", "ZstdDecompress"],
 ] as const;
-const z = zlib as unknown as Record<string, any>;
+/** zlib entry points looked up by name (`gzipSync`, `createInflateRaw`, ...). */
+const codecs = zlib as unknown as Record<string, ((...args: unknown[]) => unknown) | undefined>;
+function codecSync(name: string, input: Buffer, options?: object): Buffer {
+  return codecs[`${name}Sync`]!(input, options) as Buffer;
+}
+/** Every zlib, Brotli and zstd stream shares the Gzip stream surface used here. */
+function codecStream(name: string, options?: object): zlib.Gzip {
+  return codecs[`create${name}`]!(options) as zlib.Gzip;
+}
 
-function errorShape(error: any) {
-  return { class: error?.constructor?.name, message: error?.message, code: error?.code, errno: error?.errno };
+/** The error fields the oracle records; any thrown value is read through them. */
+type ErrorFields = { constructor?: { name?: string }; message?: unknown; code?: unknown; errno?: unknown };
+function errorShape(error: unknown) {
+  const fields = error as ErrorFields | null | undefined;
+  return { class: fields?.constructor?.name, message: fields?.message, code: fields?.code, errno: fields?.errno };
 }
 
 async function streamCase(create: string, options: object, writes: (Buffer | number)[]) {
-  const stream = z["create" + create](options);
+  const stream = codecStream(create, options);
   const pieces: Buffer[] = [];
   stream.on("data", (piece: Buffer) => pieces.push(piece));
   const done = new Promise((resolve, reject) => { stream.on("end", resolve); stream.on("error", reject); });
@@ -48,9 +59,9 @@ async function record() {
   const cases: Case[] = [];
   for (const [compress, Create, decompress] of specs) {
     const brotliOrZstd = compress.startsWith("brotli") || compress.startsWith("zstd");
-    cases.push({ name: `${compress} sync`, kind: "sync", fn: compress, input: hex(input), hex: hex(z[compress + "Sync"](input)), decode: decompress });
+    cases.push({ name: `${compress} sync`, kind: "sync", fn: compress, input: hex(input), hex: hex(codecSync(compress, input)), decode: decompress });
     if (compress !== "gzip") {
-      cases.push({ name: `${compress} sync dictionary`, kind: "sync", fn: compress, input: hex(dictInput), dictionary: hex(dictionary), hex: hex(z[compress + "Sync"](dictInput, { dictionary })), decode: decompress });
+      cases.push({ name: `${compress} sync dictionary`, kind: "sync", fn: compress, input: hex(dictInput), dictionary: hex(dictionary), hex: hex(codecSync(compress, dictInput, { dictionary })), decode: decompress });
       const streamed = await streamCase(Create, { dictionary, chunkSize: 64 }, [dictInput.subarray(0, 7), dictInput.subarray(7)]);
       cases.push({ name: `${compress} stream dictionary`, kind: "stream", create: Create, input: hex(dictInput), dictionary: hex(dictionary), flushes: [], ...streamed, decode: decompress });
     }
@@ -68,7 +79,7 @@ async function record() {
 
   const corrupt: Case[] = [];
   for (const [compress, , decompress, Decompress] of specs) {
-    const good = z[compress + "Sync"](input) as Buffer;
+    const good = codecSync(compress, input);
     const inputs: [string, Buffer][] = [
       ["garbage", Buffer.from([255, 255, 255, 255, 255])],
       ["truncated", good.subarray(0, 4)],
@@ -76,8 +87,8 @@ async function record() {
     ];
     for (const [label, data] of inputs) {
       let sync: unknown = null;
-      try { z[decompress + "Sync"](data); } catch (error) { sync = errorShape(error); }
-      const stream = z["create" + Decompress]();
+      try { codecSync(decompress, data); } catch (error) { sync = errorShape(error); }
+      const stream = codecStream(Decompress);
       const streamError = await new Promise(resolve => {
         stream.on("error", (error: unknown) => resolve(errorShape(error)));
         stream.on("end", () => resolve(null));
@@ -100,11 +111,11 @@ async function record() {
   const limits: Case[] = [];
   const shape = (fn: () => unknown) => { try { fn(); return null; } catch (error) { return errorShape(error); } };
   limits.push({ name: "gunzipSync maxOutputLength", error: shape(() => zlib.gunzipSync(bomb, { maxOutputLength: 1024 })) });
-  limits.push({ name: "_processChunk maxOutputLength", error: shape(() => (new zlib.Gunzip({ maxOutputLength: 1024 }) as any)._processChunk(bomb, zlib.constants.Z_NO_FLUSH)) });
+  limits.push({ name: "_processChunk maxOutputLength", error: shape(() => (new zlib.Gunzip({ maxOutputLength: 1024 }) as zlib.Gunzip & { _processChunk(chunk: Buffer, flush: number): unknown })._processChunk(bomb, zlib.constants.Z_NO_FLUSH)) });
   limits.push({ name: "gunzip callback maxOutputLength", error: await new Promise(resolve => zlib.gunzip(bomb, { maxOutputLength: 1024 }, error => resolve(error ? errorShape(error) : null))) });
 
   const bun: Case[] = [];
-  const B = (globalThis as any).Bun;
+  const B = (globalThis as { Bun?: typeof Bun }).Bun;
   if (B) {
     bun.push({ name: "Bun.gzipSync", hex: hex(B.gzipSync(input)) });
     bun.push({ name: "Bun.deflateSync", hex: hex(B.deflateSync(input)) });

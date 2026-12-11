@@ -123,7 +123,7 @@ test("readv validates all views before a syscall, with Bun fd-first argument pre
 });
 
 for (const position of [null, undefined, -1, -2, 0.5, NaN, Infinity, "1", 1n, true, {}, 2 ** 53]) {
-  test(`Bun readv position ${String(position)} selects the current cursor`, () => {
+  test(`Bun readv position ${Bun.inspect(position)} selects the current cursor`, () => {
     const runtime = fixture();
     const target = Buffer.alloc(1);
     expect(runtime.fs.readvSync(7, [target], position)).toBe(1);

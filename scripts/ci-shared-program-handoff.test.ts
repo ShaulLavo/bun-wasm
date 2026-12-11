@@ -160,7 +160,7 @@ test("two consumer runners verify same-source inputs inline and cover all six sh
   expect(job.if).toContain(selection);
   expect(record(job.strategy)).toEqual({ "fail-fast": false, matrix: { group: ["quickjs-jsc", "spidermonkey"] } });
   const body = steps(job);
-  const commands = body.map(step => String(step.run ?? "")).join("\n");
+  const commands = body.map(step => typeof step.run === "string" ? step.run : "").join("\n");
   expect(commands).toContain('bun scripts/ci-shared-proof-inputs.ts prepare "$RUNNER_TEMP/shared-proof-inputs" "$programs" "$RUNNER_TEMP/shared-playground-site"');
   expect(commands).toContain('bun scripts/ci-shared-proof-inputs.ts verify "$RUNNER_TEMP/shared-proof-inputs"');
   expect(commands).toContain('bun scripts/ci-shared-consumer-run.ts "${{ matrix.group }}"');

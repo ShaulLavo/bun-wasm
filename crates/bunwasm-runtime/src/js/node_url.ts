@@ -87,17 +87,18 @@
   }
 
   const SLASHED_PROTOCOLS = new Set<string | null>(["http:", "https:", "ftp:", "gopher:", "file:", "ws:", "wss:"]);
-  const UNSAFE_PROTOCOLS = new Set<string | null>(["javascript:"]);
+  const UNSAFE_PROTOCOLS = new Set<string | null | undefined>(["javascript:"]);
   // Bun's slashedProtocol table names each protocol with and without its colon.
-  function isSlashedProtocol(protocol: string | null) {
-    return protocol !== null && (SLASHED_PROTOCOLS.has(protocol) || SLASHED_PROTOCOLS.has(protocol + ":"));
+  function isSlashedProtocol(protocol: string | null | undefined) {
+    return protocol != null && (SLASHED_PROTOCOLS.has(protocol) || SLASHED_PROTOCOLS.has(protocol + ":"));
   }
 
   // The legacy resolver reads and writes any field, including ones a caller added.
-  type Fields = Record<string, any>;
+  // Url's text fields; Array.prototype.shift can also leave them undefined, as in Node.
+  type Fields = { [Key in keyof Url]: Url[Key] extends string | null ? Url[Key] | undefined : Url[Key] };
 
   function copyFields(target: Fields, source: Fields, except?: string) {
-    for (const key of Object.keys(source)) if (key !== except) target[key] = source[key];
+    for (const key of Object.keys(source)) if (key !== except) Reflect.set(target, key, Reflect.get(source, key));
   }
 
   function finishResolved(result: Fields): Url {
@@ -178,7 +179,10 @@
   }
 
   // A non-slashed url's relative links like ../.. can crawl up to the hostname too.
-  function crawlToHost(result: Fields, relative: Fields, srcPath: string[], relPath: string[], mustEndAbs: unknown) {
+  // Node keeps the operand of its && / || chain rather than a strict boolean.
+  type EndsAbsolute = string | boolean | null | undefined;
+
+  function crawlToHost(result: Fields, relative: Fields, srcPath: string[], relPath: string[], mustEndAbs: EndsAbsolute) {
     result.hostname = "";
     result.port = null;
     if (result.host) prependHost(srcPath, result.host);
@@ -220,7 +224,7 @@
   function resolvePath(result: Fields, relative: Fields): Url {
     const isSourceAbs = result.pathname && result.pathname.charAt(0) === "/";
     const isRelAbs = relative.host || (relative.pathname && relative.pathname.charAt(0) === "/");
-    let mustEndAbs = isRelAbs || isSourceAbs || (result.host && relative.pathname);
+    let mustEndAbs: EndsAbsolute = isRelAbs || isSourceAbs || (result.host && relative.pathname);
     const removeAllDots = mustEndAbs;
     let srcPath: string[] = (result.pathname && result.pathname.split("/")) || [];
     const relPath: string[] = (relative.pathname && relative.pathname.split("/")) || [];
@@ -489,7 +493,7 @@
   function format(obj: string | URL | UrlFields, options?: Partial<Record<"auth" | "fragment" | "search", boolean>>) {
     if (typeof obj === "string") obj = parse(obj);
     if (obj instanceof URL) {
-      const opts = options || {};
+      const opts = options ?? {};
       const url = new URL(obj.href);
       if (opts.auth === false) {
         url.username = "";
