@@ -11,7 +11,9 @@ import { needsJsc, needsRust, needsSharedNative, needsSharedSysroot } from "./ci
 setDefaultTimeout(120_000);
 
 const sha = "a".repeat(40);
-const run = { id: 1, run_attempt: 1, event: "push", head_branch: "main", status: "completed", conclusion: "success", head_repository: { full_name: "ShaulLavo/bun-wasm" }, head_sha: sha, path: ".github/workflows/ci.yml" };
+const repository = "example/bun-wasm";
+const event = { repository: { full_name: repository } };
+const run = { id: 1, run_attempt: 1, event: "push", head_branch: "main", status: "completed", conclusion: "success", head_repository: { full_name: repository }, head_sha: sha, path: ".github/workflows/ci.yml" };
 function sample(metric: TimingSample["metric"] = "diagnostic-controller-progress", elapsedMs = 4): TimingSample {
   return { schema: 1, metric, workload: timingWorkloads[metric], sourceSha: sha, elapsedMs, outcome: "pass",
     environment: { os: "linux", arch: "x64", kernel: "6.8", cpu: "fixture CPU", cores: 4, runner: "github-hosted", image: "ubuntu24", imageVersion: "20261114.1", runtime: "Bun 1.4.4; Node 24", browser: metric === "http-stream-cancel" ? "Chromium 150" : "none" } };
@@ -59,11 +61,10 @@ test("body limits cancel real streams, including a dishonest content length", as
 });
 
 test("main success trust excludes forks, PRs, dispatches and failed CI", () => {
-  expect(trustedRun(run)).toEqual({ id: 1, run_attempt: 1, head_sha: sha });
-  expect(trustedRun({ ...run, head_repository: { full_name: "waffle-computer/bun-wasm" } })).toEqual({ id: 1, run_attempt: 1, head_sha: sha });
+  expect(trustedRun(run, repository)).toEqual({ id: 1, run_attempt: 1, head_sha: sha });
   for (const mutation of [{ event: "pull_request" }, { event: "workflow_dispatch" }, { head_branch: "topic" }, { conclusion: "failure" }, { status: "in_progress" },
     { head_repository: { full_name: "fork/bun-wasm" } }, { path: ".github/workflows/other.yml" }, { run_attempt: 0 }, { head_sha: "bad" }]) {
-    expect(() => trustedRun({ ...run, ...mutation })).toThrow();
+    expect(() => trustedRun({ ...run, ...mutation }, repository)).toThrow();
   }
 });
 
@@ -118,6 +119,7 @@ test("a transient failed GET retries while invalid redirect schemes remain bound
 function reportTransport(archive?: Uint8Array, badLog = false, diagnostic = line(sample())): Transport {
   return async url => {
     const path = new URL(String(url)).pathname;
+    if (!path.startsWith(`/repos/${repository}/`)) throw new Error("Request left the event repository");
     if (path.endsWith("/actions/runs/1")) return Response.json(run);
     if (path.endsWith("/jobs")) return Response.json({ total_count: 3, jobs: [{ name: "Web host unit and types", id: 11, conclusion: "success" }, { name: "Web browser", id: 12, conclusion: "success" }, { name: "Rust", id: 13, conclusion: "success" }] });
     if (path.endsWith("/jobs/11/logs")) return new Response(badLog ? TIMING_PREFIX + "broken" : diagnostic);
@@ -130,13 +132,21 @@ function reportTransport(archive?: Uint8Array, badLog = false, diagnostic = line
 }
 
 test("the collector reuses only known Web logs and explicitly reports missing rows", async () => {
-  const first = await collectReport({ workflow_run: run }, "token", 9, reportTransport());
+  const first = await collectReport({ ...event, workflow_run: run }, "token", 9, reportTransport());
   expect(first.samples).toEqual([sample(), sample("http-stream-cancel", 260)]);
   expect(first.trends.every(row => row.status === "first observation")).toBe(true);
   expect(first.issues).toContain("No previous successful report in the last ten reports");
-  const broken = await collectReport({ workflow_run: run }, "token", 9, reportTransport(undefined, true));
+  const broken = await collectReport({ ...event, workflow_run: run }, "token", 9, reportTransport(undefined, true));
   expect(broken.trends[0]?.status).toBe("missing");
   expect(broken.issues).toContain("Could not read valid bounded timing rows: Web host unit and types");
+});
+
+test("the collector reads only the repository the workflow event names", async () => {
+  const unnamed = await collectReport({ workflow_run: run }, "token", 9, reportTransport());
+  expect(unnamed.samples).toEqual([]);
+  expect(unnamed.issues).toContain("Timing collection failed; no complete current inventory is available");
+  const moved = await collectReport({ repository: { full_name: "elsewhere/bun-wasm" }, workflow_run: { ...run, head_repository: { full_name: "elsewhere/bun-wasm" } } }, "token", 9, reportTransport());
+  expect(moved.samples).toEqual([]);
 });
 
 test("the previous compact artifact is decompressed with bounds and compares real raw samples", async () => {
@@ -144,7 +154,7 @@ test("the previous compact artifact is decompressed with bounds and compares rea
   try {
     writeFileSync(join(scratch, "timing-report.json"), JSON.stringify({ schema: 1, samples: [sample(undefined, 2), sample("http-stream-cancel", 250)] }));
     execFileSync("zip", ["-q", "report.zip", "timing-report.json"], { cwd: scratch, timeout: 5_000 });
-    const result = await collectReport({ workflow_run: run }, "token", 9, reportTransport(readFileSync(join(scratch, "report.zip"))));
+    const result = await collectReport({ ...event, workflow_run: run }, "token", 9, reportTransport(readFileSync(join(scratch, "report.zip"))));
     expect(result.issues).toEqual([]);
     expect(result.trends.map(row => row.changeMs)).toEqual([2, 10]);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
@@ -156,7 +166,7 @@ test("the complete report retains only metric fields from current logs and previ
   try {
     writeFileSync(join(scratch, "timing-report.json"), JSON.stringify({ schema: 1, samples: [extra, sample("http-stream-cancel", 250)] }));
     execFileSync("zip", ["-q", "report.zip", "timing-report.json"], { cwd: scratch, timeout: 5_000 });
-    const result = await collectReport({ workflow_run: run }, "token", 9, reportTransport(readFileSync(join(scratch, "report.zip")), false, line(extra)));
+    const result = await collectReport({ ...event, workflow_run: run }, "token", 9, reportTransport(readFileSync(join(scratch, "report.zip")), false, line(extra)));
     expect(result.issues).toEqual([]);
     expect(result.samples).toEqual([sample(), sample("http-stream-cancel", 260)]);
     expect(result.previousSamples).toEqual([sample(), sample("http-stream-cancel", 250)]);
