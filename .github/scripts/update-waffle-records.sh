@@ -27,7 +27,7 @@ read_npm_release() {
   url="$registry/$name/-/$kind-$version.tgz"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected an exact npm version for $name" >&2; return 1; }
   curl -fsSL --max-time 120 "$registry/@waffle-os%2f$kind/$version" -o "$scratch/$kind-npm.json" || return 1
-  tags=$(git ls-remote https://github.com/ShaulLavo/waffle.git "$tag" "$tag^{}") || return 1
+  tags=$(git ls-remote https://github.com/waffle-computer/kernel.git "$tag" "$tag^{}") || return 1
   revision=$(awk -v tag="$tag" '$2 == tag { plain = $1 } $2 == tag "^{}" { peeled = $1 } END { print (peeled ? peeled : plain) }' <<< "$tags")
   [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "Missing source tag for $name@$version" >&2; return 1; }
   if ! integrity=$(jq -er --arg name "$name" --arg version "$version" --arg revision "$revision" --arg url "$url" '
@@ -61,7 +61,7 @@ jq --arg url "$runtime_url" --arg version "$version" --arg revision "$revision" 
   '.hostInterface = $interface | .url = $url | .sha256 = $sha256 | .bytes = $bytes | .version = $version | .sourceCommit = $revision | .packageManifestSha256 = $manifestHash' \
   "$record" > "$scratch/record.json"
 for file in package.json scripts/build-wasi-libc.sh patches/wasi-libc/preopen-scan.patch patches/wasi-libc/command-cwd-startup.patch; do
-  curl -fsSL --max-time 120 "https://raw.githubusercontent.com/ShaulLavo/waffle/${revision}/packages/waffle/${file}" -o "$scratch/input"
+  curl -fsSL --max-time 120 "https://raw.githubusercontent.com/waffle-computer/kernel/${revision}/packages/waffle/${file}" -o "$scratch/input"
   if [[ "$file" == package.json ]]; then
     require_interface "$scratch/input" "Runtime source"
     jq -e --arg version "$version" '.name == "@waffle-os/runtime" and .version == $version' "$scratch/input" > /dev/null
@@ -95,7 +95,7 @@ base_version=$(jq -er '.peerDependencies["@waffle-os/base"]' package.json)
 [[ "$base_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected an exact npm version for @waffle-os/base" >&2; exit 1; }
 program_tag="programs-v${base_version}"
 base_url="${registry}/@waffle-os/base/-/base-${base_version}.tgz"
-manifest_url="https://github.com/ShaulLavo/waffle/releases/download/${program_tag}/program-release-manifest.json"
+manifest_url="https://github.com/waffle-computer/kernel/releases/download/${program_tag}/program-release-manifest.json"
 bun scripts/ci-release-download.ts "$manifest_url" "$scratch/programs.json" 120000
 # The record keeps the release schema and the commit of the tools that packed it. A normal release
 # is packed by the tools at its own source commit; a peer rebind names its separate tool commit.

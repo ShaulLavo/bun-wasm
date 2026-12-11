@@ -40,7 +40,7 @@ async function fixture() {
   await writeFile(join(installed, "scripts/build-wasi-libc.sh"), files["scripts/build-wasi-libc.sh"]);
   const downloads = new Map<string, Uint8Array<ArrayBuffer>>([[selected.url, archive]]);
   for (const [path, bytes] of Object.entries(files))
-    downloads.set(`https://raw.githubusercontent.com/ShaulLavo/waffle/${selected.sourceCommit}/${selected.packagePath}/${path}`, bytes);
+    downloads.set(`https://raw.githubusercontent.com/waffle-computer/kernel/${selected.sourceCommit}/${selected.packagePath}/${path}`, bytes);
   const requests: string[] = [];
   const download = async (url: string) => {
     requests.push(url);
@@ -68,7 +68,7 @@ test("a different archive or source file cannot satisfy the release binding", as
   for (const member of ["archive", "patch"]) {
     const f = await fixture();
     try {
-      const url = member === "archive" ? f.selected.url : `https://raw.githubusercontent.com/ShaulLavo/waffle/${f.selected.sourceCommit}/${f.selected.packagePath}/patches/wasi-libc/preopen-scan.patch`;
+      const url = member === "archive" ? f.selected.url : `https://raw.githubusercontent.com/waffle-computer/kernel/${f.selected.sourceCommit}/${f.selected.packagePath}/patches/wasi-libc/preopen-scan.patch`;
       f.downloads.set(url, encode("unselected bytes"));
       await expect(prepareWaffleNativeInputs(f.repository, f.directory, f.download, f.selected)).rejects.toThrow("checksum mismatch");
       expect(await Bun.file(join(f.directory, "patches/wasi-libc/preopen-scan.patch")).exists()).toBe(false);
@@ -79,7 +79,7 @@ test("a different archive or source file cannot satisfy the release binding", as
 test("an unselected dependency or installed builder fails before source preparation", async () => {
   const f = await fixture();
   try {
-    await writeFile(join(f.repository, "package.json"), JSON.stringify({ waffleHostInterface: 1, devDependencies: { waffle: "git+https://github.com/ShaulLavo/waffle.git#unselected" } }));
+    await writeFile(join(f.repository, "package.json"), JSON.stringify({ waffleHostInterface: 1, devDependencies: { waffle: "git+https://github.com/waffle-computer/kernel.git#unselected" } }));
     await expect(prepareWaffleNativeInputs(f.repository, f.directory, f.download, f.selected)).rejects.toThrow("release pin");
     expect(f.requests).toEqual([]);
     await writeFile(join(f.repository, "package.json"), JSON.stringify({ waffleHostInterface: 1, devDependencies: { [waffleRuntimeName]: f.selected.version, waffle: waffleRuntimePin } }));

@@ -14,7 +14,7 @@ import { stageWaffle, waffleCommits, waffleSourceRoot } from "../tests/shell-pro
 setDefaultTimeout(120_000);
 
 const shellCommit = "a".repeat(40);
-const gitPeer = (commit: string) => `git+https://github.com/ShaulLavo/waffle.git#${commit}`;
+const gitPeer = (commit: string) => `git+https://github.com/waffle-computer/kernel.git#${commit}`;
 
 test("the ordinary Shell producer, public product selection and both apps pin the same Bash source", async () => {
   const root = resolve(import.meta.dir, "..");

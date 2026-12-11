@@ -8,7 +8,7 @@ import { assertExactHostInterface, packageHostInterface, parseHostInterface } fr
 
 const shellCommit = "c92bd41da9ccc3fdc48b4d11a20288ce9969e2d5";
 const waffleCommit = "c1cb67c300439af24335d0b2ec481bfb52f79a01";
-const waffle = `git+https://github.com/ShaulLavo/waffle.git#${waffleCommit}`;
+const waffle = `git+https://github.com/waffle-computer/kernel.git#${waffleCommit}`;
 export type Execute = (command: string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<void>;
 async function manifest(directory: string) {
   const value: unknown = await Bun.file(join(directory, "package.json")).json();

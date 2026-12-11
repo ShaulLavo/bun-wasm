@@ -16,7 +16,7 @@
     "tag": "programs-v0.0.25",
     "sourceCommit": "6b27558d10a1870b9ae76fad99dbafd69222c62b",
     "manifest": {
-      "url": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.25/program-release-manifest.json",
+      "url": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.25/program-release-manifest.json",
       "bytes": 9135231,
       "sha256": "5821bef92d10ceb7d7368c90e23587c0d7c1ccfa63478ee832137ab94259b21f"
     },

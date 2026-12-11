@@ -169,7 +169,7 @@ These are original caller adaptations to
 `557d0f2502ad2e2d2dd9042486e1b25c101cbcda`, host interface 2. No upstream
 implementation is copied or patched, and this migration adds no Node exec path.
 
-The published runtime source reference is `ShaulLavo/waffle`,
+The published runtime source reference is `waffle-computer/kernel`,
 `packages/waffle/proc/{observation,worker-client}.ts` and
 `packages/waffle/browser/{worker,process-broker}.ts` at
 `6e0608451a3f89c1fa0e4f17dacdc6edc5cbc900`, runtime 0.0.118 with host interface 2.

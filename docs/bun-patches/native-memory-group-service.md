@@ -3,7 +3,7 @@
 Class **Host feature**, **original adapter** in
 `crates/bunwasm-host/src/shm.rs` and its Rust tests. No Bun, Node, WebKit or Waffle
 implementation is copied. The matching contract is Waffle PR
-[207](https://github.com/ShaulLavo/waffle/pull/207) at
+[207](https://github.com/waffle-computer/kernel/pull/207) at
 `6a815cb2a5e7d48e01475e4d00be0b55237bfc43`, specifically
 `packages/waffle/group/{protocol,state,member}.ts` and `docs/host-abi.md`.
 
@@ -24,7 +24,7 @@ while preserving zeroed reuse and the contents of neighboring regions.
 
 `GroupPolicy::member_pages` is an original cumulative member cap matching the
 reviewed Waffle contract (Waffle PR
-[478](https://github.com/ShaulLavo/waffle/pull/478) at
+[478](https://github.com/waffle-computer/kernel/pull/478) at
 `a4dfa854a3b180ba268160ff75225dab6da63fa8`, `packages/waffle/group/state.ts`; no code
 is copied). It counts every chunk granted through `group_grow` to any reserved,
 launched or retained member and never a region. An omitted cap is the configured

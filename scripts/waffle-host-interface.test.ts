@@ -11,7 +11,7 @@ import { bundleConsumer, installConsumer } from "../web/tests/shell-consumer-ins
 const invalid = [undefined, null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", String(release.hostInterface), true, [], {}];
 const required = parseHostInterface(release.hostInterface, "fixture inputs");
 const incompatible = [1, release.hostInterface + 1].filter(value => value !== release.hostInterface);
-const historical = "git+https://github.com/ShaulLavo/waffle.git#c1cb67c300439af24335d0b2ec481bfb52f79a01";
+const historical = "git+https://github.com/waffle-computer/kernel.git#c1cb67c300439af24335d0b2ec481bfb52f79a01";
 
 async function withInstallation(run: (root: string, fixture: Awaited<ReturnType<typeof writeInstalledWaffleFixture>>) => Promise<void>, selected = waffleRuntimePin) {
   const root = await mkdtemp(join(tmpdir(), "bun-wasm-host-interface-"));
@@ -114,10 +114,10 @@ test("a matching interface cannot substitute a different Git lock edge", async (
     await Bun.write(join(root, "bun.lock"), JSON.stringify(fixture.lock));
     await expect(assertInstalledWaffle(root, historical)).rejects.toThrow("exact selected edge");
     fixture.lock.workspaces[""].dependencies.waffle = historical;
-    fixture.packages.waffle = ["waffle@github:ShaulLavo/waffle#ddddddd", {}];
+    fixture.packages.waffle = ["waffle@github:waffle-computer/kernel#ddddddd", {}];
     await Bun.write(join(root, "bun.lock"), JSON.stringify(fixture.lock));
     await expect(assertInstalledWaffle(root, historical)).rejects.toThrow("exact selected edge");
-    fixture.packages.waffle = ["waffle@github:ShaulLavo/waffle#c1cb67c", {}];
+    fixture.packages.waffle = ["waffle@github:waffle-computer/kernel#c1cb67c", {}];
     await Bun.write(join(root, "bun.lock"), JSON.stringify(fixture.lock));
     expect(await assertInstalledWaffle(root, historical)).toBe(required);
     expect(before.toString()).toContain(historical);

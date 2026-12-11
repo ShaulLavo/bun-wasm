@@ -12,7 +12,7 @@ automatically in the same document when the owner closes. Browser fixtures obser
 await disposal before reopening and retain acknowledged saved bytes without reload. The
 adapted SLICC retry and quota behavior stay unchanged. The measured OPFS corpus and browser
 evidence are maintained with Waffle in
-[`docs/benchmarks/filesystem-persistence-opfs-2026-10-17.json`](https://github.com/ShaulLavo/waffle/blob/main/docs/benchmarks/filesystem-persistence-opfs-2026-10-17.json).
+[`docs/benchmarks/filesystem-persistence-opfs-2026-10-17.json`](https://github.com/waffle-computer/kernel/blob/main/docs/benchmarks/filesystem-persistence-opfs-2026-10-17.json).
 
 
 ## Classification

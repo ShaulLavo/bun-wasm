@@ -133,11 +133,11 @@ async function fixture(manifest: Manifest, interfaces: Record<keyof typeof match
   const tags = new Map([[`@waffle-os/runtime@${record.version}`, record.sourceCommit], [`@waffle-os/relay@${relayRelease.version}`, relayRelease.sourceCommit]]);
   await writeFile(join(root, "tags"), Array.from(tags, ([tag, revision]) => `${tag}\t${revision}\n`).join(""));
   await serve(root, routes, baseUrl(tagged), base);
-  const manifestUrl = `https://github.com/ShaulLavo/waffle/releases/download/programs-v${originalBase.version}/program-release-manifest.json`;
+  const manifestUrl = `https://github.com/waffle-computer/kernel/releases/download/programs-v${originalBase.version}/program-release-manifest.json`;
   await serve(root, routes, manifestUrl, manifestBytes);
   const sourcePaths = new Map<string, string>();
   for (const file of runtimeFiles) sourcePaths.set(file, await serve(root, routes,
-    `https://raw.githubusercontent.com/ShaulLavo/waffle/${record.sourceCommit}/packages/waffle/${file}`, runtimeContents[file]));
+    `https://raw.githubusercontent.com/waffle-computer/kernel/${record.sourceCommit}/packages/waffle/${file}`, runtimeContents[file]));
   await writeFile(join(root, "routes"), `${routes.join("\n")}\n`);
   await writeFile(join(root, "bin/curl"), fakeCurl);
   await writeFile(join(root, "bin/git"), fakeGit);

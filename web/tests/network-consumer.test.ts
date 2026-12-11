@@ -312,7 +312,7 @@ test("rewritePackageUrl only intercepts package-policy requests and ignores ordi
   const ring = createRing();
   const seen: Array<{ url: string; kind: string }> = [];
   const fetched: Array<{ url: string; headers: Headers }> = [];
-  const tarball = "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz";
+  const tarball = "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz";
   const proxy = `https://sprockt.invalid/api/tarball-proxy?url=${encodeURIComponent(tarball)}`;
   const helper = createBunNetworkHelper(await runtime.network(), ring, {
     rewritePackageUrl(request) {
@@ -404,7 +404,7 @@ test("rewritePackageUrl resolves the route before Cache Storage lookup and isola
   const stored = new Map<string, string>();
   const fetched: string[] = [];
   const rewriteCalls: string[] = [];
-  const tarball = "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz";
+  const tarball = "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz";
   const proxyA = `https://proxy-a.invalid/api/tarball-proxy?url=${encodeURIComponent(tarball)}`;
   const proxyB = `https://proxy-b.invalid/api/tarball-proxy?url=${encodeURIComponent(tarball)}`;
   const cache = {

@@ -5,7 +5,7 @@
   "version": "0.0.15",
   "dirty": false,
   "tagState": "tagged",
-  "assetBase": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15",
+  "assetBase": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15",
   "sourceCommit": "3050f69d810fe7c851e487135517698b5dfd93e5",
   "runtime": {
     "name": "waffle",
@@ -14,7 +14,7 @@
     "input": {
       "kind": "published-release"
     },
-    "url": "https://github.com/ShaulLavo/waffle/releases/download/waffle-v0.0.107/waffle-0.0.107.tgz",
+    "url": "https://github.com/waffle-computer/kernel/releases/download/waffle-v0.0.107/waffle-0.0.107.tgz",
     "bytes": 2280858,
     "sha256": "2da9ad3a055369e7ba2922ca127e1bb802b7d9e5f8b358852c0934f2951be5d0"
   },
@@ -24,13 +24,13 @@
       "schema": "waffle-program-release/1",
       "tag": "programs-v0.0.13",
       "version": "0.0.13",
-      "manifestUrl": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.13/program-release.json",
+      "manifestUrl": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.13/program-release.json",
       "manifestSha256": "420216c117f9b7443c3eec70ee5c1095ea23bc05c6e25ae612bb95844e83fb72",
       "sourceCommit": "3050f69d810fe7c851e487135517698b5dfd93e5",
       "runtime": {
         "name": "waffle",
         "version": "0.0.105",
-        "url": "https://github.com/ShaulLavo/waffle/releases/download/waffle-v0.0.105/waffle-0.0.105.tgz",
+        "url": "https://github.com/waffle-computer/kernel/releases/download/waffle-v0.0.105/waffle-0.0.105.tgz",
         "bytes": 2186915,
         "sha256": "914400ac1a8268f151ffed30fca7b983c9e368925e48cc124e1624fdac62f510"
       }
@@ -72,16 +72,16 @@
       "sourceVersion": "0.0.0",
       "version": "0.0.15",
       "filename": "waffle-base-0.0.15.tgz",
-      "url": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-base-0.0.15.tgz",
+      "url": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-base-0.0.15.tgz",
       "bytes": 1662,
       "sha256": "4284136b1271b35757943ae2d493afa4d14e2da58e7b933a56b1292e4037984e",
       "waffleHostInterface": 1,
       "closureDependencies": {
-        "waffle-coreutils": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-coreutils-0.0.15.tgz",
-        "waffle-findutils": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-findutils-0.0.15.tgz",
-        "waffle-grep": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-grep-0.0.15.tgz",
-        "waffle-ripgrep": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-ripgrep-0.0.15.tgz",
-        "waffle-sed": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-sed-0.0.15.tgz"
+        "waffle-coreutils": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-coreutils-0.0.15.tgz",
+        "waffle-findutils": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-findutils-0.0.15.tgz",
+        "waffle-grep": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-grep-0.0.15.tgz",
+        "waffle-ripgrep": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-ripgrep-0.0.15.tgz",
+        "waffle-sed": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-sed-0.0.15.tgz"
       },
       "registryDependencies": {},
       "strippedFields": [
@@ -96,7 +96,7 @@
       "original": {
         "version": "0.0.13",
         "filename": "waffle-base-0.0.13.tgz",
-        "url": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.13/waffle-base-0.0.13.tgz",
+        "url": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.13/waffle-base-0.0.13.tgz",
         "bytes": 1658,
         "sha256": "2c014679bfdb19f16834a2766ae0129429410f2ee038a2e55ac519589e91b3a1"
       },
@@ -116,37 +116,37 @@
         },
         {
           "path": "dependencies.waffle",
-          "from": "https://github.com/ShaulLavo/waffle/releases/download/waffle-v0.0.105/waffle-0.0.105.tgz",
+          "from": "https://github.com/waffle-computer/kernel/releases/download/waffle-v0.0.105/waffle-0.0.105.tgz",
           "to": "<missing>"
         },
         {
           "path": "dependencies.waffle-coreutils",
-          "from": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.13/waffle-coreutils-0.0.13.tgz",
-          "to": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-coreutils-0.0.15.tgz"
+          "from": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.13/waffle-coreutils-0.0.13.tgz",
+          "to": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-coreutils-0.0.15.tgz"
         },
         {
           "path": "dependencies.waffle-findutils",
-          "from": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.13/waffle-findutils-0.0.13.tgz",
-          "to": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-findutils-0.0.15.tgz"
+          "from": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.13/waffle-findutils-0.0.13.tgz",
+          "to": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-findutils-0.0.15.tgz"
         },
         {
           "path": "dependencies.waffle-grep",
-          "from": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.13/waffle-grep-0.0.13.tgz",
-          "to": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-grep-0.0.15.tgz"
+          "from": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.13/waffle-grep-0.0.13.tgz",
+          "to": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-grep-0.0.15.tgz"
         },
         {
           "path": "dependencies.waffle-ripgrep",
-          "from": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.13/waffle-ripgrep-0.0.13.tgz",
-          "to": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-ripgrep-0.0.15.tgz"
+          "from": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.13/waffle-ripgrep-0.0.13.tgz",
+          "to": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-ripgrep-0.0.15.tgz"
         },
         {
           "path": "dependencies.waffle-sed",
-          "from": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.13/waffle-sed-0.0.13.tgz",
-          "to": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.15/waffle-sed-0.0.15.tgz"
+          "from": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.13/waffle-sed-0.0.13.tgz",
+          "to": "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.15/waffle-sed-0.0.15.tgz"
         },
         {
           "path": "peerDependencies.waffle",
-          "from": "https://github.com/ShaulLavo/waffle/releases/download/waffle-v0.0.105/waffle-0.0.105.tgz",
+          "from": "https://github.com/waffle-computer/kernel/releases/download/waffle-v0.0.105/waffle-0.0.105.tgz",
           "to": "*"
         }
       ],

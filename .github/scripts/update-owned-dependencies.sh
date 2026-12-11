@@ -112,7 +112,7 @@ update_waffle_npm_pins() {
 
 update_bash_web_npm_pins
 update_waffle_npm_pins
-update_release_pins ShaulLavo/waffle programs-v
+update_release_pins waffle-computer/kernel programs-v
 
 bash .github/scripts/update-waffle-records.sh
 
