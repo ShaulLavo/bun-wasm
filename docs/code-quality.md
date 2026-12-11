@@ -32,9 +32,8 @@ and `quality:types` checks it. `tsconfig.guest.json` gives type information to
 lint, but `tsc` does not check it. It covers programs that run inside the guest
 or against injected harness globals, the dormant Hermes tools, sandbox template
 sources whose framework packages are not installed at the root, the frozen
-benchmark baseline, and three scripts that do not type-check against the current
-tree: `tests/linker/quickjs/ordinary-main.ts`, `spidermonkey/check-smoke.ts` and
-`spidermonkey/unicode-c2-receipt.ts`.
+benchmark baseline, and `tests/linker/quickjs/ordinary-main.ts`, which does not
+type-check against the current package API.
 The quality negative controls still rerun individual gates with invalid input.
 Those are required failure checks, not duplicate successful coverage.
 
