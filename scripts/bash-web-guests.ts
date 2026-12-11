@@ -49,7 +49,7 @@ export function pinnedBashWeb(consumer: string): string {
   const manifest = JSON.parse(readFileSync(join(consumer, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
   const pin = manifest.dependencies?.["bash-web"] ?? "";
   if (pin === release.url) return release.sourceCommit;
-  const commit = /^git\+https:\/\/github\.com\/ShaulLavo\/bash-web\.git#([0-9a-f]{40})$/.exec(pin)?.[1];
+  const commit = /^git\+https:\/\/github\.com\/waffle-computer\/bash-web\.git#([0-9a-f]{40})$/.exec(pin)?.[1];
   if (!commit) throw new Error(`${consumer}/package.json does not pin bash-web to a full commit`);
   return commit;
 }

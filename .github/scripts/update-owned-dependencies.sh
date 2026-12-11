@@ -3,7 +3,7 @@ set -euo pipefail
 
 files=(package.json web/package.json sandbox/package.json)
 npm_registry="${NPM_REGISTRY:-https://registry.npmjs.org}"
-bash_web_git_url="${BASH_WEB_GIT_URL:-https://github.com/ShaulLavo/bash-web.git}"
+bash_web_git_url="${BASH_WEB_GIT_URL:-https://github.com/waffle-computer/bash-web.git}"
 
 # The releases API orders by tag creation date, which is not the version order when a
 # release reuses an older tagged commit. Pick the highest version instead.
@@ -72,7 +72,7 @@ update_bash_web_npm_pins() {
   for file in "${files[@]}"; do
     [[ -f "$file" ]] || continue
     sed -E -i \
-      -e "s|https://github\.com/ShaulLavo/bash-web/releases/download/bash-web-v[0-9]+\.[0-9]+\.[0-9]+/bash-web-[0-9]+\.[0-9]+\.[0-9]+\.tgz|${expected_tarball}|g" \
+      -e "s|https://github\.com/waffle-computer/bash-web/releases/download/bash-web-v[0-9]+\.[0-9]+\.[0-9]+/bash-web-[0-9]+\.[0-9]+\.[0-9]+\.tgz|${expected_tarball}|g" \
       -e "s|https://registry\.npmjs\.org/bash-web/-/bash-web-[0-9]+\.[0-9]+\.[0-9]+\.tgz|${expected_tarball}|g" \
       "$file"
   done

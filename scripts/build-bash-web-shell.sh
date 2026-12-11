@@ -15,7 +15,7 @@ if [[ "$(git -C "$source_dir" rev-parse HEAD 2>/dev/null)" != "$commit" ]]; then
   fi
   rm -rf "$source_dir"
   git init -q "$source_dir"
-  git -C "$source_dir" fetch -q --depth 1 https://github.com/ShaulLavo/bash-web.git "$commit"
+  git -C "$source_dir" fetch -q --depth 1 https://github.com/waffle-computer/bash-web.git "$commit"
   git -C "$source_dir" checkout -q FETCH_HEAD
 fi
 bun "$root/scripts/build-wasi-sysroot.ts"

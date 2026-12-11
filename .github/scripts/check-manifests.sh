@@ -6,7 +6,7 @@ normalize() {
     def pins:
       with_entries(
         if (.value | type) == "string" and (
-          (.value | test("^(github:ShaulLavo/(tree-sitter-x|tree-sitter-md)#|git\\+https://github.com/(ShaulLavo/bash-web|waffle-computer/kernel)\\.git#|https://github.com/(waffle-computer/kernel|ShaulLavo/(bash-web|ghostty-webgpu|singapore|hotkeys|fregat|bubli))/releases/download/|https://registry\\.npmjs\\.org/bash-web/-/bash-web-[0-9]+\\.[0-9]+\\.[0-9]+\\.tgz$|npm:@waffle-os/runtime@[0-9]+\\.[0-9]+\\.[0-9]+$)"))
+          (.value | test("^(github:ShaulLavo/(tree-sitter-x|tree-sitter-md)#|git\\+https://github.com/waffle-computer/(bash-web|kernel)\\.git#|https://github.com/(waffle-computer/(kernel|bash-web)|ShaulLavo/(ghostty-webgpu|singapore|hotkeys|fregat|bubli))/releases/download/|https://registry\\.npmjs\\.org/bash-web/-/bash-web-[0-9]+\\.[0-9]+\\.[0-9]+\\.tgz$|npm:@waffle-os/runtime@[0-9]+\\.[0-9]+\\.[0-9]+$)"))
           or ((.key == "@waffle-os/runtime" or .key == "@waffle-os/relay" or .key == "@waffle-os/base") and (.value | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")))
         )
         then .value = "<owned-package-pin>" else . end);

@@ -56,7 +56,7 @@ async function prepareConsumer() {
   assert.ok(archive, "Public Bun package archive");
   await cp(join(temporary, archive), join(destination, archive));
   if (gitPeer) waffleSourceRoot(directory("SHELL_PRODUCT_WAFFLE_REPOSITORY"), commits.wafflePeerCommit, true);
-  await Bun.write(join(destination, "package.json"), JSON.stringify({ private: true, type: "module", dependencies: { "bun-wasm": `file:./${archive}`, "bash-web": `git+https://github.com/ShaulLavo/bash-web.git#${shellCommit}`, waffle, esbuild: "0.28.2", playwright: "1.64.1", typescript: "7.0.2", "@types/bun": "1.4.3" } }, null, 2));
+  await Bun.write(join(destination, "package.json"), JSON.stringify({ private: true, type: "module", dependencies: { "bun-wasm": `file:./${archive}`, "bash-web": `git+https://github.com/waffle-computer/bash-web.git#${shellCommit}`, waffle, esbuild: "0.28.2", playwright: "1.64.1", typescript: "7.0.2", "@types/bun": "1.4.3" } }, null, 2));
   await flow.execute([process.execPath, "install", "--ignore-scripts"], destination);
   const installedWaffle = join(destination, "node_modules/waffle");
   const shell = join(destination, "node_modules/bash-web");
