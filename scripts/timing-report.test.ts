@@ -145,8 +145,10 @@ test("the collector reads only the repository the workflow event names", async (
   const unnamed = await collectReport({ workflow_run: run }, "token", 9, reportTransport());
   expect(unnamed.samples).toEqual([]);
   expect(unnamed.issues).toContain("Timing collection failed; no complete current inventory is available");
-  const moved = await collectReport({ repository: { full_name: "elsewhere/bun-wasm" }, workflow_run: { ...run, head_repository: { full_name: "elsewhere/bun-wasm" } } }, "token", 9, reportTransport());
-  expect(moved.samples).toEqual([]);
+  const paths: string[] = [];
+  const recording: Transport = async url => { paths.push(new URL(String(url)).pathname); return Response.json({}); };
+  await collectReport({ repository: { full_name: "elsewhere/bun-wasm" }, workflow_run: { ...run, head_repository: { full_name: "elsewhere/bun-wasm" } } }, "token", 9, recording);
+  expect(paths).toEqual(["/repos/elsewhere/bun-wasm/actions/runs/1"]);
 });
 
 test("the previous compact artifact is decompressed with bounds and compares real raw samples", async () => {
