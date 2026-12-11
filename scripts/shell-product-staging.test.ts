@@ -34,7 +34,7 @@ test("the ordinary Shell producer, public product selection and both apps pin th
 test("Bash source identity accepts only the selected archive or a full explicit source pin", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "bw-shell-pin-"));
   try {
-    for (const pin of [bashRelease.url, `git+https://github.com/ShaulLavo/bash-web.git#${bashRelease.sourceCommit}`]) {
+    for (const pin of [bashRelease.url, `git+https://github.com/waffle-computer/bash-web.git#${bashRelease.sourceCommit}`]) {
       await Bun.write(join(scratch, "package.json"), JSON.stringify({ dependencies: { "bash-web": pin } }));
       expect(pinnedBashWeb(scratch)).toBe(bashRelease.sourceCommit);
     }

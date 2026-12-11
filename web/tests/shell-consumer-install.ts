@@ -26,7 +26,7 @@ export async function installConsumer(root: string, directory: string, execute: 
   const archives = (await readdir(directory)).filter(file => /^bun-wasm-.*\.tgz$/.test(file));
   assert.equal(archives.length, 1, "one newly packed public Bun package");
   await Bun.write(join(directory, "package.json"), JSON.stringify({ private: true, type: "module", dependencies: {
-    "bun-wasm": `file:./${archives[0]}`, "bash-web": `git+https://github.com/ShaulLavo/bash-web.git#${shellCommit}`, waffle,
+    "bun-wasm": `file:./${archives[0]}`, "bash-web": `git+https://github.com/waffle-computer/bash-web.git#${shellCommit}`, waffle,
     esbuild: "0.28.2", playwright: "1.64.1", typescript: "7.0.2", "@types/bun": "1.4.3",
   }, trustedDependencies: ["bun-wasm", "bash-web", "waffle", "esbuild"] }, null, 2));
   await execute([process.execPath, "install", "--ignore-scripts"], directory);
