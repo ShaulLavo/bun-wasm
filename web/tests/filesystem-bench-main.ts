@@ -19,5 +19,5 @@ Object.assign(globalThis, {
     for (const arm of round % 2 ? ["head", "main"] : ["main", "head"]) for (const name of calls) rows.push(await run(arm, name, smoke));
     return rows;
   },
-  disposeFilesystemBench() { fs.dispose(); },
+  disposeFilesystemBench() { return fs.dispose(); },
 });

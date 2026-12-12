@@ -40,7 +40,7 @@ async function run(arm: Arm, name: Name, round: number, iterations: number): Pro
     }
   }
   async function resume(): Promise<void> {
-    child.stdin.write("x");
+    await child.stdin.write("x");
     await child.stdin.flush();
   }
   try {

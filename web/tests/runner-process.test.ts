@@ -4,7 +4,8 @@ import { quickjsPair } from "../../tests/package/quickjs-plan-fixture.ts";
 import { initializationPair } from "../../tests/package/engine-initialization-fixture.ts";
 import { programProfile } from "../../src/engine-kind";
 import { TaggedCells, controlLoad, claimOutcome, readOutcome, setSignalDisposition, takeSignal, workerProcessState, createFilesystemIdentity } from "waffle/adapter/host";
-import type { RootProcessOptions } from "waffle/adapter/host";
+// Workers are driven through ProcessHandle, whose terminate() may return a promise.
+import type { ProcessHandle, RootProcessOptions } from "waffle/adapter/host";
 import { fixtureFilesystemConnection } from "./process-runtime-fixture";
 import { socketRuntimeFixture as processRuntimeFixture } from "./socket-runtime-fixture";
 import { expect, spyOn, test } from "bun:test";
@@ -854,7 +855,7 @@ test("run.done confirms after the filesystem fence without awaiting physical wor
   await state.ready;
   let release!: () => void;
   const physicalTermination = new Promise<void>(resolve => { release = resolve; });
-  const terminate = spyOn(state.worker, "terminate").mockImplementation(() => physicalTermination);
+  const terminate = spyOn(state.worker as ProcessHandle, "terminate").mockImplementation(() => physicalTermination);
   try {
     const waiting = runConfirmation(state.run);
     state.run.kill(9);
@@ -1033,7 +1034,7 @@ test("manual roots declare the posted module and keep their grant through physic
       const receipt = capture.call(this);
       return { terminating: receipt.terminating, stopped: () => { receipt.stopped(); physicalStops++; received.resolve(); } };
     });
-    const terminate = spyOn(state.worker, "terminate").mockImplementation(() => stopped.promise);
+    const terminate = spyOn(state.worker as ProcessHandle, "terminate").mockImplementation(() => stopped.promise);
     try {
       const allocate = createSharedControlAllocator(grant, buffer => state.worker.onmessage?.(new MessageEvent("message", { data: { type: "shared-control-allocation", buffer } })));
       const buffer = allocate(24);
@@ -1070,7 +1071,7 @@ for (const owner of ["embedder", "controller"] as const) test(`${owner} root sto
   let disposal: Promise<void> | undefined;
   try {
     await state.ready;
-    const terminate = spyOn(state.worker, "terminate").mockImplementation(() => { events.push("native"); return joined.promise; });
+    const terminate = spyOn(state.worker as ProcessHandle, "terminate").mockImplementation(() => { events.push("native"); return joined.promise; });
     try {
       state.release();
       if (owner === "controller") disposal = state.runtime.dispose();

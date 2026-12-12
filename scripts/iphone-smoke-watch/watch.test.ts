@@ -777,8 +777,9 @@ test("CLI timeout after delivery releases the lock for a waiting claim without r
   const env = { PATH: `${bin}:${process.env.PATH}`, T3_CLI: join(bin, "t3"), SEND_LOG: join(path, "messages.jsonl"), SEND_READY: join(path, "delivered"), SEND_GATE: join(path, "send-gate") };
   const holder = await holdLock(env.SEND_GATE);
   try {
-    await timeoutClaim(path, env, () => holder.stdin.end());
-  } finally { holder.stdin.end(); holder.kill(); await holder.exited; }
+    // Closing stdin only lets the holder exit; the finally block awaits that exit.
+    await timeoutClaim(path, env, () => { void holder.stdin.end(); });
+  } finally { await holder.stdin.end(); holder.kill(); await holder.exited; }
   const messages = (await readFile(env.SEND_LOG, "utf8")).trim().split("\n");
   expect(messages).toHaveLength(1);
   expect(messages[0]).not.toContain("smoke RED");
@@ -872,14 +873,14 @@ async function contendedCli(path: string, args: string[]) {
     const result = await cli(path, args);
     await release;
     return result;
-  } finally { holder.stdin.end(); holder.kill(); await holder.exited; }
+  } finally { await holder.stdin.end(); holder.kill(); await holder.exited; }
 }
 
 async function holdLock(path: string) {
   const holder = Bun.spawn(["flock", path, process.execPath, "--eval", 'process.stdout.write("held\\n"); await new Response(Bun.stdin).text();'], { stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   const reader = holder.stdout.getReader();
   try { expect((await reader.read()).done).toBe(false); }
-  catch (error) { holder.stdin.end(); holder.kill(); await holder.exited; throw error; }
+  catch (error) { await holder.stdin.end(); holder.kill(); await holder.exited; throw error; }
   finally { reader.releaseLock(); }
   return holder;
 }

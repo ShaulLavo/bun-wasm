@@ -34,7 +34,7 @@ function cleanup(): Promise<void> {
   return cleanupPromise ??= (async () => {
     try { await (browser ?? await launch?.catch(() => undefined))?.close(); }
     finally {
-      server?.stop(true); if (scratch) await rm(scratch, { recursive: true, force: true });
+      await server?.stop(true); if (scratch) await rm(scratch, { recursive: true, force: true });
       if (previousTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previousTmp;
     }
   })();

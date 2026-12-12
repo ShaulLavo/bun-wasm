@@ -91,7 +91,8 @@ test("promise observers retain original promises and never assimilate fulfilled 
   expect(thenableReads).toBe(0);
   let constructorReads = 0;
   const constructorGetterPromise = Promise.resolve("constructor-value");
-  Object.defineProperty(constructorGetterPromise, "constructor", { configurable: true, get() { constructorReads++; return Promise; } });
+  // defineProperty returns the same fulfilled promise, which observeCall receives below.
+  void Object.defineProperty(constructorGetterPromise, "constructor", { configurable: true, get() { constructorReads++; return Promise; } });
   expect(observeCall(() => constructorGetterPromise, () => {})()).toBe(constructorGetterPromise);
   expect(constructorReads).toBe(0);
   const speciesDescriptor = Object.getOwnPropertyDescriptor(Promise, Symbol.species);

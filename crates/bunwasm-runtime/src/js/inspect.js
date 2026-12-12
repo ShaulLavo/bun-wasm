@@ -187,6 +187,10 @@
         return { tag: "Symbol" };
       case "bigint":
         return { tag: "BigInt" };
+      case "function":
+      case "object":
+      case "undefined":
+        break;
     }
     if (isAccessor(value)) return { tag: "GetterSetter" };
     if (value === globalThis && hideGlobal) return { tag: "GlobalObject" };

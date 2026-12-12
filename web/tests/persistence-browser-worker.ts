@@ -495,4 +495,5 @@ async function persistenceMessage({ data }: MessageEvent<unknown>): Promise<void
     self.postMessage({ id, value: await operation(args as never) });
   } catch (error) { self.postMessage({ id, error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error) }); }
 }
-self.addEventListener("message", persistenceMessage);
+// persistenceMessage reports every failure back to the page.
+self.addEventListener("message", event => { void persistenceMessage(event); });

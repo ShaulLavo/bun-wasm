@@ -199,7 +199,8 @@ async function channelOrder(syncReceive: boolean, appendFromPromise: boolean) {
     order.push(String(value));
     if (value !== 0) return;
     if (syncReceive) order.push(`sync:${runtime.receiveMessageOnPort(port2)?.message}`);
-    if (appendFromPromise) Promise.resolve().then(postNew);
+    // Posting from a promise job is the ordering case under test; it must not be awaited here.
+    if (appendFromPromise) void Promise.resolve().then(postNew);
     else postNew();
   });
   try {

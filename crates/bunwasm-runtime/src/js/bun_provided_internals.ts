@@ -19,7 +19,8 @@
   const then = Promise.prototype.then;
 
   function settle(promise: Promise<unknown>, callback: (error?: unknown) => void, error: unknown) {
-    then.call(promise, () => callback(error), (cancelError: unknown) => callback(error ?? cancelError));
+    // Both reactions are attached here; the derived promise is unused.
+    void then.call(promise, () => callback(error), (cancelError: unknown) => callback(error ?? cancelError));
   }
 
   class ReadableFromWeb extends Readable {
@@ -79,7 +80,8 @@
       if (this.#closed) return;
       const reader = this.#open();
       if (!reader) return;
-      then.call(
+      // Both reactions are attached here; the derived promise is unused.
+      void then.call(
         reader.read(),
         (chunk: ReadableStreamReadResult<unknown>) => {
           if (this.#closed) return;

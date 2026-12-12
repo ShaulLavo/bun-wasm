@@ -55,7 +55,8 @@ const stubbed = ["fs", "child_process", "module"];
 const fixture = mode !== "record" ? JSON.parse(readText(fixturePath)) : { modules: {}, stubUse: {}, fsCalls: {}, readFile: {}, readlink: {}, stat: {} };
 const root = mode !== "record" ? fixture.root : process.cwd();
 
-const microtask = (fn, args) => { Promise.resolve().then(() => fn(...args)); };
+// Replays process.nextTick as a fire-and-forget job; a throw stays an unhandled rejection.
+const microtask = (fn, args) => { void Promise.resolve().then(() => fn(...args)); };
 const shimProcess = {
   env: {}, platform: "linux", arch: "wasm32", version: "v24.0.0", versions: { node: "24.0.0" }, argv: [], config: {},
   cwd: () => root, nextTick: (fn, ...args) => microtask(fn, args), emitWarning() {}, on() {}, once() {}, off() {},

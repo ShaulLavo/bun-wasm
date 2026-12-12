@@ -25,8 +25,9 @@ function fixture(extra: { transientRetryMs?: number; retryDelaysMs?: readonly nu
     const loading = result.headers.get("location");
     if (!loading) throw new Error("Missing loading URL");
     clients.set(loading, { url: loading });
-    router.fetch(navigation(loading), "", loading);
-    router.fetch(request(loading + "/status", loading), loading);
+    // Opens the loading page and its status stream as a browser would; later reads observe the outcome.
+    void router.fetch(navigation(loading), "", loading);
+    void router.fetch(request(loading + "/status", loading), loading);
     return loading;
   };
   return { router, response, responses, requests, clients, begin };
@@ -41,6 +42,19 @@ async function until(accept: () => boolean | Promise<boolean>): Promise<void> {
 }
 async function ready(router: ReturnType<typeof previewNavigations>, loading: string): Promise<void> {
   await until(async () => (await (await status(router, loading)).json()).state === "ready");
+}
+
+// Redirects a navigation to its loading page, then opens that page and its status stream as a
+// browser would; later reads observe the outcome.
+async function openLoadingPage(router: ReturnType<typeof previewNavigations>, clients: Map<string, { url: string }>): Promise<string> {
+  const redirect = router.fetch(navigation(url), "owner");
+  if (!(redirect instanceof Response)) throw new Error("Expected redirect");
+  const loading = redirect.headers.get("location")!;
+  clients.set(loading, { url: loading });
+  void router.fetch(navigation(loading), "", loading);
+  void router.fetch(request(loading + "/status", loading), loading);
+  await ready(router, loading);
+  return loading;
 }
 
 test("loading navigation hands back the original status, headers and stream without another guest request", async () => {
@@ -551,13 +565,7 @@ test("transient preview-SW 502 stops retrying after the budget expires and deliv
     retryDelaysMs: [10],
     async fetch() { calls++; return new Response("No bun.wasm server is listening on port 5173.\n", { status: 502, headers: { "x-bun-preview-transient": "1" } }); },
   });
-  const redirect = router.fetch(navigation(url), "owner");
-  if (!(redirect instanceof Response)) throw new Error("Expected redirect");
-  const loading = redirect.headers.get("location")!;
-  clients.set(loading, { url: loading });
-  router.fetch(navigation(loading), "", loading);
-  router.fetch(request(loading + "/status", loading), loading);
-  await ready(router, loading);
+  const loading = await openLoadingPage(router, clients);
   expect(calls).toBeGreaterThanOrEqual(2);
   const delivered = await router.fetch(navigation(url, loading), "loading-client");
   expect(delivered?.status).toBe(502);
@@ -607,8 +615,9 @@ test("cancelling during the post-backoff client lookup prevents dispatching anot
   if (!(redirect instanceof Response)) throw new Error("Expected redirect");
   const loading = redirect.headers.get("location")!;
   clients.set(loading, { url: loading });
-  router.fetch(navigation(loading), "", loading);
-  router.fetch(request(loading + "/status", loading), loading);
+  // Opens the loading page and its status stream as a browser would; later reads observe the outcome.
+  void router.fetch(navigation(loading), "", loading);
+  void router.fetch(request(loading + "/status", loading), loading);
   await secondLookup.promise;
   expect((await router.fetch(request(loading + "/cancel/1", loading, "POST"), loading))?.status).toBe(204);
   releaseSecondLookup.resolve();
@@ -630,13 +639,7 @@ test("budget expiring during backoff delivers the held 502 without dispatching a
       return new Response(`transient-${fetches}`, { status: 502, headers: { "x-bun-preview-transient": "1" } });
     },
   });
-  const redirect = router.fetch(navigation(url), "owner");
-  if (!(redirect instanceof Response)) throw new Error("Expected redirect");
-  const loading = redirect.headers.get("location")!;
-  clients.set(loading, { url: loading });
-  router.fetch(navigation(loading), "", loading);
-  router.fetch(request(loading + "/status", loading), loading);
-  await ready(router, loading);
+  const loading = await openLoadingPage(router, clients);
   expect(fetches).toBe(1);
   const delivered = await router.fetch(navigation(url, loading), "loading-client");
   expect(delivered?.status).toBe(502);

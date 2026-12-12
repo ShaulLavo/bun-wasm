@@ -465,8 +465,9 @@ for (const type of ["reserved", "bound"] as const) test(`unknown ${type} replies
   let peer: import("bun").ServerWebSocket<OwnerSession> | undefined;
   const server = Bun.serve<OwnerSession>({ hostname: "127.0.0.2", port: 0,
     websocket: { ...host.websocket,
-      open(socket) { peer = socket; host.websocket.open?.(socket); },
-      close(socket, code, reason) { host.websocket.close?.(socket, code, reason); closed.resolve(); },
+      // Bun ignores handler results; the host's own handlers settle their work internally.
+      open(socket) { peer = socket; void host.websocket.open?.(socket); },
+      close(socket, code, reason) { void host.websocket.close?.(socket, code, reason); closed.resolve(); },
     },
     fetch: (request, server) => host.fetch(request, server),
   });

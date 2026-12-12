@@ -8,9 +8,9 @@ import type { BunExecutorHost, RunRequest, WorkerMessage } from "../src/bun-exec
 // Keep the bootstrap and Bun's signal policy real; only replace the browser engine boundary.
 const actualEngineHost = { ...await import("../src/engine-host.js") };
 const startEngineHost = mock(async (_options: Record<string, unknown>): Promise<number> => 0);
-mock.module("../src/engine-host.js", () => ({ startEngineHost }));
+await mock.module("../src/engine-host.js", () => ({ startEngineHost }));
 const { createBunExecutor } = await import("../src/bun-executor");
-afterAll(() => { mock.module("../src/engine-host.js", () => actualEngineHost); });
+afterAll(async () => { await mock.module("../src/engine-host.js", () => actualEngineHost); });
 
 // Original guest: memory, an empty _start and bunwasm_ready returning 1.
 const name = (value: string) => [value.length].concat(Array.from(new TextEncoder().encode(value)));

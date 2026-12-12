@@ -147,7 +147,7 @@ async function main(wasm: string, mode: Mode): Promise<void> {
   } finally {
     if (timeout) clearTimeout(timeout);
     await guest?.terminate();
-    broker?.dispose();
+    await broker?.dispose();
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
     rmSync(dir, { recursive: true, force: true });

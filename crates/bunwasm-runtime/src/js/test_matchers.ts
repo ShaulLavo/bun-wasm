@@ -154,7 +154,8 @@
     } catch (value) {
       // Bun captures a rejection that happens while `received` runs as the thrown value and
       // marks that promise handled. A pending promise that rejects later is still reported.
-      if (isPromise(value) && internal.promiseState(value) === "rejected") react(value, ignore, ignore);
+      // Both reactions are attached here; the derived promise is unused.
+      if (isPromise(value) && internal.promiseState(value) === "rejected") void react(value, ignore, ignore);
       return { threw: true, value };
     }
     if (!isPromise(result)) return { threw: false, value: result };
@@ -310,7 +311,8 @@
     function consumeRemaining() {
       for (const [promise, rejection] of records) {
         if (rejection.kind === "unhandled") continue;
-        react(promise, () => undefined, () => undefined);
+        // Both reactions are attached here; the derived promise is unused.
+        void react(promise, () => undefined, () => undefined);
       }
     }
     function tick(): Promise<void> {

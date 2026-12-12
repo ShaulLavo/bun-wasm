@@ -60,6 +60,7 @@ function serve(port: number): void {
 }
 
 function unserve(port: number): void {
-  servers.get(port)?.stop(true);
+  // Forced stop at teardown; nothing waits on it.
+  void servers.get(port)?.stop(true);
   servers.delete(port);
 }

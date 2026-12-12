@@ -251,7 +251,8 @@
     };
     const invokeError = (err: unknown) => {
       // The second lookup can disappear or throw. Do not cache or silently skip it.
-      if (handlers().error) (handlers().error as NonNullable<BunWasm.WebSocketHandlers["error"]>)(socket, err);
+      // The error handler's result is not awaited by the socket protocol.
+      if (handlers().error) void (handlers().error as NonNullable<BunWasm.WebSocketHandlers["error"]>)(socket, err);
       else internal.printError(err);
     };
     const peer = new Peer(conn, false, {

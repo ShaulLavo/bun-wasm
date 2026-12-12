@@ -152,5 +152,5 @@ async function observe(engine: string, mode: string, directory: string) {
     assert.equal(live.size, 0);
   }
   nodeProcess.stdout.write(`PASS directory descriptors ${engine} ${mode}: ${opened} opens, ${opened} closes, retained instance\n`);
-  } finally { processHost.dispose(); broker.dispose(); }
+  } finally { processHost.dispose(); await broker.dispose(); }
 }

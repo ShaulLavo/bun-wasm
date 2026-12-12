@@ -42,7 +42,8 @@ async function control(mode: Mode, observed: boolean) {
       if (mode === "server-false") return false;
       const finish = () => {
         sink.head({ status: 201, statusText: "Created", headers: [["x-control", "yes"]] });
-        sink.data(new TextEncoder().encode("native-port-body"));
+        // One small chunk: its backpressure promise is irrelevant before end().
+        void sink.data(new TextEncoder().encode("native-port-body"));
         sink.end();
       };
       if (mode === "sync-success") finish();

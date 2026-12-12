@@ -21,7 +21,7 @@ let cleanupPromise: Promise<void> | undefined;
 function cleanup() {
   return cleanupPromise ??= (async () => {
     try { await browser?.close(); }
-    finally { server?.stop(true); await rm(scratch, { recursive: true, force: true }); }
+    finally { await server?.stop(true); await rm(scratch, { recursive: true, force: true }); }
   })();
 }
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void cleanup().finally(() => process.exit(1)); });

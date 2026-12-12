@@ -510,7 +510,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
             this.runtimeRetiredCleanly = true;
           }
         });
-        this.trackUnsettled(partialCleanup);
+        // trackUnsettled already records the failure.
+        void this.trackUnsettled(partialCleanup);
       }
       throw error;
     }
@@ -1860,7 +1861,8 @@ export class Sandbox extends TypedEventTarget<{ change: Event }> {
       (options.shouldReopen && !options.shouldReopen())
     ) {
       this.provisionalReopen = null;
-      this.disposeWorkspaceBundle(provisional, { releaseDevClaim: false, rollbackFailed: false });
+      // trackUnsettled already records the failure.
+      void this.disposeWorkspaceBundle(provisional, { releaseDevClaim: false, rollbackFailed: false });
       return { ok: false, reason: "other" };
     }
 

@@ -198,7 +198,7 @@ test("a second SIGINT during a pending launch still closes the launcher, removes
     child.kill("SIGINT");
     expect((await output.next()).value).toBe("first signal");
     child.kill("SIGINT");
-    child.stdin.write("launched\n");
+    await child.stdin.write("launched\n");
     await child.stdin.flush();
     expect(await child.exited).toBe(130);
     expect(child.signalCode).toBeNull();

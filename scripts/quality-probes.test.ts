@@ -23,16 +23,28 @@ const tree = disposableCheckout(checkout);
 const root = tree.path;
 const env = disposableEnv(checkout);
 afterAll(() => tree.remove());
-function withProbe(file: string, source: string, check: () => void): void {
-  const path = resolve(root, file);
-  if (existsSync(path)) throw new Error(`Refusing to overwrite ${path}`);
+
+type Probe = { file: string; source: string };
+
+function withProbes(probes: readonly Probe[], check: () => void): void {
+  const created: string[] = [];
   try {
-    writeFileSync(path, source);
+    for (const { file, source } of probes) {
+      const path = resolve(root, file);
+      if (existsSync(path)) throw new Error(`Refusing to overwrite ${path}`);
+      created.push(path);
+      writeFileSync(path, source);
+    }
     check();
   } finally {
-    rmSync(path, { force: true });
+    for (const path of created) rmSync(path, { force: true });
   }
 }
+
+function withProbe(file: string, source: string, check: () => void): void {
+  withProbes([{ file, source }], check);
+}
+
 beforeAll(() => {
   const result = spawnSync("bun", ["run", "quality:duplicates"], { cwd: root, encoding: "utf8", env });
   if (result.status !== 0) throw new Error(`Duplicate baseline must pass before failure probes:\n${result.stdout}${result.stderr}`);
@@ -40,15 +52,55 @@ beforeAll(() => {
 
 function rejectsGate(gate: string, diagnostic: string, args: string[] = []): string {
   const result = spawnSync("bun", ["run", `quality:${gate}`].concat(args), { cwd: root, encoding: "utf8", env });
-  expect(result.status).not.toBe(0);
+  if (result.error) throw result.error;
   const output = result.stdout + result.stderr;
+  expect(result.signal, output).toBeNull();
+  expect(result.status, output).not.toBe(0);
   expect(output).toContain(diagnostic);
   return output;
 }
 
-test("lint rejects an unused authored variable", () => {
-  withProbe("scripts/quality-lint-probe.ts", "const unusedQualityProbe = 17;\n", () => rejectsGate("lint", "unusedQualityProbe"));
+function acceptsLint(): void {
+  const result = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8", env });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}
+
+// Only ordinary source diagnostics accumulate in one lint run. Config and directive
+// checks can stop the gate before it visits the other files, so run those separately.
+const ternaryProbe = { file: "src/quality-ternary-probe.ts", source: "export const pick = (a: number) => a === 1 ? 1 : a === 2 ? 2 : 3;\n" };
+const lintFailures = [
+  { file: "scripts/quality-lint-probe.ts", source: "const unusedQualityProbe = 17;\n", rule: "no-unused-vars" },
+  { file: "web/src/quality-global-probe.ts", source: "export const qualityAmbientName = () => name;\n", rule: "no-restricted-globals" },
+  { ...ternaryProbe, rule: "no-nested-ternary" },
+  {
+    file: "sandbox/template-vite-vue/src/QualityVueProbe.vue",
+    source: "<script setup lang=\"ts\">if (true) globalThis.console.log(name);</script>\n",
+    rule: "no-restricted-globals",
+  },
+  {
+    file: "sandbox/template-vite-vue/src/QualityVueTernaryProbe.vue",
+    source: '<script setup lang="ts">const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3; globalThis.console.log(pick(true, false));</script>\n',
+    rule: "no-nested-ternary",
+  },
+  {
+    file: "src/quality-else-probe.ts",
+    source: "export function sign(a: number) { if (a > 0) return 1; else if (a < 0) return -1; return 0; }\n",
+    rule: "no-else-return",
+  },
+];
+
+function checkSourceDiagnostics(): void {
+  const diagnostics = rejectsGate("lint", "unusedQualityProbe").split("\n");
+  for (const { file, rule } of lintFailures) {
+    const matches = diagnostics.filter(line => line.startsWith(`${file}:`));
+    expect(matches.join("\n"), file).toContain(`(${rule})`);
+  }
+}
+
+test("lint reports every broken TypeScript and Vue source at its own path", () => {
+  withProbes(lintFailures, checkSourceDiagnostics);
 });
+
 test("lint rejects a Playwright waitForFunction predicate that can return a Promise, however the call reaches it", () => {
   const source = [
     "import type { Page } from \"playwright\";",
@@ -80,188 +132,176 @@ test("lint rejects a Playwright waitForFunction predicate that can return a Prom
     for (const line of [18, 19, 20, 21]) expect(output).not.toContain(`scripts/quality-wait-probe.ts:${line}:`);
   });
 });
-test("lint rejects accidental ambient browser name capture", () => {
-  withProbe("web/src/quality-global-probe.ts", "export const qualityAmbientName = () => name;\n", () => rejectsGate("lint", "no-restricted-globals"));
+
+test("lint rejects a nested config that disables the ternary rule", () => {
+  withProbes([
+    ternaryProbe,
+    { file: "src/.oxlintrc.json", source: '{"rules":{"no-nested-ternary":"off"}}\n' },
+  ], () => rejectsGate("lint", "nested oxlint config: src/.oxlintrc.json"));
 });
-test("lint rejects new nested ternaries, component violations, ignore overrides, and else-if after return", () => {
-  withProbe("src/quality-ternary-probe.ts", "export const pick = (a: number) => a === 1 ? 1 : a === 2 ? 2 : 3;\n", () => {
-    rejectsGate("lint", "no-nested-ternary");
-    withProbe("src/.oxlintrc.json", '{"rules":{"no-nested-ternary":"off"}}\n', () => rejectsGate("lint", "nested oxlint config: src/.oxlintrc.json"));
-  });
-  withProbe(
-    "sandbox/template-vite-vue/src/QualityVueProbe.vue",
-    "<script setup lang=\"ts\">if (true) globalThis.console.log(name);</script>\n",
-    () => rejectsGate("lint", "no-restricted-globals"),
-  );
-  withProbe(
-    "sandbox/template-vite-vue/src/QualityVueTernaryProbe.vue",
-    '<script setup lang="ts">const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3; globalThis.console.log(pick(true, false));</script>\n',
-    () => rejectsGate("lint", "no-nested-ternary"),
-  );
+test("lint rejects an extra ignore file", () => {
   withProbe(".eslintignore", "src/**\n", () => rejectsGate("lint", "unexpected oxlint config or ignore file: .eslintignore"));
+});
+test("lint rejects a suppression file", () => {
   withProbe("oxlint-suppressions.json", "{}\n", () => rejectsGate("lint", "unexpected oxlint config or ignore file: oxlint-suppressions.json"));
-  withProbe(
-    "src/quality-inline-disable-probe.ts",
-    "/* oxlint-disable no-nested-ternary */\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n/* oxlint-enable no-nested-ternary */\n",
-    () => rejectsGate("lint", "disallowed inline lint suppression"),
-  );
-  withProbe(
-    "sandbox/template-vite-vue/src/QualityVueDisableProbe.vue",
-    '<script setup lang="ts">\nconst quote = `"`; /* oxlint-disable no-nested-ternary */ const otherQuote = `"`;\nconst pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\nglobalThis.console.log(quote, otherQuote, pick(true, false));\n</script>\n',
-    () => rejectsGate("lint", "disallowed inline lint suppression"),
-  );
+});
+
+const forbiddenDirectives = [
+  {
+    file: "src/quality-inline-disable-probe.ts",
+    source: "/* oxlint-disable no-nested-ternary */\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n/* oxlint-enable no-nested-ternary */\n",
+  },
+  {
+    file: "sandbox/template-vite-vue/src/QualityVueDisableProbe.vue",
+    source: '<script setup lang="ts">\nconst quote = `"`; /* oxlint-disable no-nested-ternary */ const otherQuote = `"`;\nconst pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\nglobalThis.console.log(quote, otherQuote, pick(true, false));\n</script>\n',
+  },
+  {
+    file: "src/quality-inline-blanket-probe.ts",
+    source: "// oxlint-disable-next-line\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+  },
+  {
+    file: "src/quality-inline-desc-blanket-probe.ts",
+    source: "// oxlint-disable-next-line --keep\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+  },
+  {
+    file: "src/quality-inline-comma-blanket-probe.ts",
+    source: "// oxlint-disable-next-line ,,\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+  },
+  {
+    file: "src/quality-inline-trailing-space-blanket-probe.ts",
+    source: "/* oxlint-disable - */\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+  },
+  {
+    file: "src/quality-inline-hyphen-word-probe.ts",
+    source: "// oxlint-disable-next-line no-unused-vars -reason no-nested-ternary\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+  },
+  {
+    file: "src/quality-inline-bom-probe.ts",
+    source: "/* oxlint-disable no-irregular-whitespace */\n// oxlint-disable-next-line no-unused-vars -\uFEFF no-nested-ternary\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
+  },
+];
+for (const { file, source } of forbiddenDirectives) {
+  test(`lint rejects inline suppression in ${file}`, () => {
+    withProbe(file, source, () => rejectsGate("lint", `${file}: disallowed inline lint suppression`));
+  });
+}
+
+test("lint accepts a directive inside Vue template text", () => {
   withProbe(
     "sandbox/template-vite-vue/src/QualityVueSafeTemplateProbe.vue",
     '<script setup lang="ts">\nconst s = `/* oxlint-disable no-nested-ternary */`;\nglobalThis.console.log(s);\n</script>\n',
-    () => {
-      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8", env });
-      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
-    },
+    acceptsLint,
   );
-  withProbe(
-    "src/quality-inline-blanket-probe.ts",
-    "// oxlint-disable-next-line\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
-    () => rejectsGate("lint", "disallowed inline lint suppression"),
-  );
-  withProbe(
-    "src/quality-inline-desc-blanket-probe.ts",
-    "// oxlint-disable-next-line --keep\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
-    () => rejectsGate("lint", "disallowed inline lint suppression"),
-  );
-  withProbe(
-    "src/quality-inline-comma-blanket-probe.ts",
-    "// oxlint-disable-next-line ,,\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
-    () => rejectsGate("lint", "disallowed inline lint suppression"),
-  );
+});
+test("lint accepts unprotected rules and directive descriptions", () => {
   withProbe(
     "src/quality-inline-single-hyphen-probe.ts",
     "// oxlint-disable-next-line no-unused-vars - fixture rationale\nconst reviewUnused = 1;\n// oxlint-disable-next-line no-unused-vars-- The text no-nested-ternary is in the description.\nconst reviewUnused2 = 2;\n/* eslint-disable no-unused-vars */\nconst reviewUnused3 = 3;\n/* eslint-enable no-unused-vars, no-console, no-nested-ternary */\nexport const reviewUsed = 4;\n",
-    () => {
-      const ok = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8", env });
-      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
-    },
+    acceptsLint,
   );
-  const escapedFixture = resolve(root, "tests/async-context-runtime/escaped-callsite.mjs");
-  const originalEscaped = readFileSync(escapedFixture, "utf8");
-  try {
-    writeFileSync(
-      escapedFixture,
-      originalEscaped.replace(
-        "// oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.",
-        "/* oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression. */ globalThis.console.log(als ? 1 : code ? 2 : 3);",
-      ),
-    );
-    rejectsGate("lint", "disallowed inline lint suppression");
-  } finally {
-    writeFileSync(escapedFixture, originalEscaped);
-  }
-  withProbe(
-    "src/quality-inline-trailing-space-blanket-probe.ts",
-    "/* oxlint-disable - */\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
-    () => rejectsGate("lint", "disallowed inline lint suppression"),
-  );
+});
+test("lint rejects a changed escaped callsite exception", () => {
+  lintEdit("tests/async-context-runtime/escaped-callsite.mjs", original => original.replace(
+    "// oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression.",
+    "/* oxlint-disable-next-line -- Keep the intrinsic identifier escaped for this grammar regression. */ globalThis.console.log(als ? 1 : code ? 2 : 3);",
+  ), "disallowed inline lint suppression");
+});
+test("lint fails when oxlint silently skips a lintable file", () => {
   withProbe(
     "src/quality-heap-min.ts",
     "export const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
     () => rejectsGate("lint", "oxlint skipped lintable file(s)"),
   );
-  withProbe(
-    "src/quality-inline-hyphen-word-probe.ts",
-    "// oxlint-disable-next-line no-unused-vars -reason no-nested-ternary\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
-    () => rejectsGate("lint", "disallowed inline lint suppression"),
-  );
-  withProbe(
-    "src/quality-inline-bom-probe.ts",
-    "/* oxlint-disable no-irregular-whitespace */\n// oxlint-disable-next-line no-unused-vars -\uFEFF no-nested-ternary\nexport const pick = (a: boolean, b: boolean) => a ? 1 : b ? 2 : 3;\n",
-    () => rejectsGate("lint", "disallowed inline lint suppression"),
-  );
-  withProbe("src/quality-else-probe.ts", "export function sign(a: number) { if (a > 0) return 1; else if (a < 0) return -1; return 0; }\n", () => rejectsGate("lint", "no-else-return"));
 });
-test("lint pins grandfathered nested ternaries against moves, wrappers, stale entries, and baseline growth", () => {
-  const baselineFile = resolve(root, "src/engine-kind.ts");
-  const original = readFileSync(baselineFile, "utf8");
-  const grandfatheredBody = [
-    "  const module: Cursor = { bytes, at: 8 };",
-    "  while (module.at < bytes.length) {",
-    "    const id = bytes[module.at++];",
-    "    const size = readUnsigned(module);",
-    "    const section: Cursor = { bytes: bytes.subarray(module.at, module.at + size), at: 0 };",
-    "    module.at += size;",
-    "    const limits = id === 2 ? memoryImport(section) : id === 5 && readUnsigned(section) > 0 ? readLimits(section) : undefined;",
-    "    if (limits) return limits.maximum === undefined ? undefined : limits.maximum * 65536;",
-    "  }",
-    "  return undefined;",
-  ].join("\n");
-  expect(original).toContain(grandfatheredBody);
+
+const grandfatheredBody = [
+  "  const module: Cursor = { bytes, at: 8 };",
+  "  while (module.at < bytes.length) {",
+  "    const id = bytes[module.at++];",
+  "    const size = readUnsigned(module);",
+  "    const section: Cursor = { bytes: bytes.subarray(module.at, module.at + size), at: 0 };",
+  "    module.at += size;",
+  "    const limits = id === 2 ? memoryImport(section) : id === 5 && readUnsigned(section) > 0 ? readLimits(section) : undefined;",
+  "    if (limits) return limits.maximum === undefined ? undefined : limits.maximum * 65536;",
+  "  }",
+  "  return undefined;",
+].join("\n");
+
+function lintEdit(file: string, edit: (original: string) => string, diagnostic?: string): void {
+  const path = resolve(root, file);
+  const original = readFileSync(path, "utf8");
+  const changed = edit(original);
+  expect(changed).not.toBe(original);
   try {
-    writeFileSync(baselineFile, `${original}\nexport const qualityAddedTernary = (n: number) => n === 1 ? "a" : n === 2 ? "b" : "c";\n`);
-    rejectsGate("lint", "no-nested-ternary");
-    const movedBody = original.replace(grandfatheredBody, "  return qualityExtractedMemoryMax(bytes);")
-      + `\nfunction qualityExtractedMemoryMax(bytes: Uint8Array): number | undefined {\n${grandfatheredBody}\n}\n`;
-    writeFileSync(baselineFile, movedBody);
-    rejectsGate("lint", "no-nested-ternary");
-    // Wrapping a grandfathered ternary inside a new anonymous function must also invalidate its baseline hash.
-    const wrappedBody = original.replace(
-      grandfatheredBody,
-      `    const limits = (() => {\n${grandfatheredBody}\n      return limits;\n    })();`,
-    );
-    writeFileSync(baselineFile, wrappedBody);
-    rejectsGate("lint", "no-nested-ternary");
-    // Removing a grandfathered nested ternary without shrinking the baseline must fail.
-    writeFileSync(baselineFile, original.replace(grandfatheredBody, "    let limits = undefined;\n    if (flags & 1) { limits = readVarUint(bytes, offset); }"));
-    rejectsGate("lint", "stale nested-ternary baseline entry src/engine-kind.ts:");
-    // Adding multi-byte UTF-8 text or an adjacent statement before an unchanged baseline ternary must not invalidate it.
-    writeFileSync(baselineFile, `// Café 🚀 non-ASCII comment\n${original.replace("    const limits =", "    void size;\n    const limits =")}`);
-    const unicodeResult = spawnSync("bun", ["run", "quality:lint"], { cwd: root, encoding: "utf8", env });
-    expect(unicodeResult.status, unicodeResult.stdout + unicodeResult.stderr).toBe(0);
+    writeFileSync(path, changed);
+    if (diagnostic === undefined) return acceptsLint();
+    rejectsGate("lint", diagnostic);
   } finally {
-    writeFileSync(baselineFile, original);
+    writeFileSync(path, original);
   }
-  const baselineJsonPath = resolve(root, ".oxlint-nested-ternary-baseline.json");
-  const originalBaseline = readFileSync(baselineJsonPath, "utf8");
-  try {
-    const mutated = JSON.parse(originalBaseline) as { reason: string; files: Record<string, string[]> };
-    mutated.files["src/engine-kind.ts"] = mutated.files["src/engine-kind.ts"]!.concat(["0123456789abcdef"]);
-    writeFileSync(baselineJsonPath, `${JSON.stringify(mutated, null, 2)}\n`);
-    rejectsGate("lint", "nested-ternary baseline adds allowance");
-  } finally {
-    writeFileSync(baselineJsonPath, originalBaseline);
-  }
+}
+
+const engineFile = "src/engine-kind.ts";
+function editEngine(edit: (original: string) => string, diagnostic?: string): void {
+  lintEdit(engineFile, original => {
+    expect(original).toContain(grandfatheredBody);
+    return edit(original);
+  }, diagnostic);
+}
+
+test("lint rejects a new ternary alongside a grandfathered one", () => {
+  editEngine(original => `${original}\nexport const qualityAddedTernary = (n: number) => n === 1 ? "a" : n === 2 ? "b" : "c";\n`, "no-nested-ternary");
 });
-test("lint rejects weakened .oxlintrc.json rules and expanded ignorePatterns", () => {
-  const oxlintRcPath = resolve(root, ".oxlintrc.json");
-  const originalOxlintRc = readFileSync(oxlintRcPath, "utf8");
-  try {
-    writeFileSync(oxlintRcPath, originalOxlintRc.replace('"import/no-cycle": "error"', '"import/no-cycle": "off"'));
-    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
-    writeFileSync(
-      oxlintRcPath,
-      originalOxlintRc.replace('"import/no-cycle": "error"', '"import/no-cycle": ["error", { "maxDepth": 1 }]'),
-    );
-    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
-    const withExclude = JSON.parse(originalOxlintRc) as { overrides: Record<string, unknown>[] };
+test("lint rejects a grandfathered ternary moved to another function", () => {
+  editEngine(original => original.replace(grandfatheredBody, "  return qualityExtractedMemoryMax(bytes);")
+    + `\nfunction qualityExtractedMemoryMax(bytes: Uint8Array): number | undefined {\n${grandfatheredBody}\n}\n`, "no-nested-ternary");
+});
+test("lint rejects a grandfathered ternary wrapped in an anonymous function", () => {
+  editEngine(original => original.replace(
+    grandfatheredBody,
+    `    const limits = (() => {\n${grandfatheredBody}\n      return limits;\n    })();`,
+  ), "no-nested-ternary");
+});
+test("lint rejects stale entries when a grandfathered ternary is removed", () => {
+  editEngine(original => original.replace(grandfatheredBody, "    let limits = undefined;\n    if (flags & 1) { limits = readVarUint(bytes, offset); }"),
+    `stale nested-ternary baseline entry ${engineFile}:`);
+});
+test("lint allows UTF-8 and an adjacent statement before an unchanged ternary", () => {
+  editEngine(original => `// Café 🚀 non-ASCII comment\n${original.replace("    const limits =", "    void size;\n    const limits =")}`);
+});
+test("lint rejects nested ternary baseline growth", () => {
+  lintEdit(".oxlint-nested-ternary-baseline.json", original => {
+    const mutated = JSON.parse(original) as { reason: string; files: Record<string, string[]> };
+    mutated.files[engineFile] = mutated.files[engineFile]!.concat(["0123456789abcdef"]);
+    return `${JSON.stringify(mutated, null, 2)}\n`;
+  }, "nested-ternary baseline adds allowance");
+});
+
+const configFile = ".oxlintrc.json";
+const weakCycleRule = "oxlint config weakens required rule: import/no-cycle";
+test("lint rejects disabling cycle checks", () => {
+  lintEdit(configFile, original => original.replace('"import/no-cycle": "error"', '"import/no-cycle": "off"'), weakCycleRule);
+});
+test("lint rejects limiting cycle depth", () => {
+  lintEdit(configFile, original => original.replace('"import/no-cycle": "error"', '"import/no-cycle": ["error", { "maxDepth": 1 }]'), weakCycleRule);
+});
+test("lint rejects excluding paths from cycle checks", () => {
+  lintEdit(configFile, original => {
+    const withExclude = JSON.parse(original) as { overrides: Record<string, unknown>[] };
     withExclude.overrides[0]!.excludeFiles = ["src/review-cycle-a.ts", "web/src/review-cycle-b.ts"];
-    writeFileSync(oxlintRcPath, JSON.stringify(withExclude, null, 2));
-    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
-    writeFileSync(
-      oxlintRcPath,
-      originalOxlintRc.replace('"web/src/**/*"', '"web/src/**/*", "!src/review-cycle-a.ts"'),
-    );
-    rejectsGate("lint", "oxlint config weakens required rule: import/no-cycle");
-    writeFileSync(
-      oxlintRcPath,
-      originalOxlintRc.replace('"**/node_modules/**",', '"**/node_modules/**",\n    "src/quality-ignore-probe.ts",'),
-    );
-    rejectsGate("lint", "oxlint config adds ignorePatterns entry: src/quality-ignore-probe.ts");
-    writeFileSync(
-      oxlintRcPath,
-      originalOxlintRc.replace('"no-nested-ternary": "error",', '"no-nested-ternary": "error",\n    "eslint/max-depth": "off",'),
-    );
-    rejectsGate("lint", "oxlint config weakens required rule: max-depth");
-  } finally {
-    writeFileSync(oxlintRcPath, originalOxlintRc);
-  }
+    return JSON.stringify(withExclude, null, 2);
+  }, weakCycleRule);
 });
+test("lint rejects negated cycle paths", () => {
+  lintEdit(configFile, original => original.replace('"web/src/**/*"', '"web/src/**/*", "!src/review-cycle-a.ts"'), weakCycleRule);
+});
+test("lint rejects expanded ignore patterns", () => {
+  lintEdit(configFile, original => original.replace('"**/node_modules/**",', '"**/node_modules/**",\n    "src/quality-ignore-probe.ts",'), "oxlint config adds ignorePatterns entry: src/quality-ignore-probe.ts");
+});
+test("lint rejects a max-depth override", () => {
+  lintEdit(configFile, original => original.replace('"no-nested-ternary": "error",', '"no-nested-ternary": "error",\n    "eslint/max-depth": "off",'), "oxlint config weakens required rule: max-depth");
+});
+
 function probeStructurePolicyTampering(): void {
   const allowPath = resolve(root, ".unknot.allow");
   const originalAllow = readFileSync(allowPath, "utf8");
@@ -303,16 +343,20 @@ function probeStructurePolicyTampering(): void {
   }
 }
 
-test("structure and lint gates reject import cycles and allowlist growth", () => {
+test("structure rejects import cycles and nested configuration", () => {
   withProbe("src/quality-cycle-a.ts", 'import { b } from "./quality-cycle-b"; export const a = () => b();\n', () => {
     withProbe("src/quality-cycle-b.ts", 'import { a } from "./quality-cycle-a"; export const b = () => a();\n', () => {
       rejectsGate("structure", "import-cycle");
       withProbe("src/.unknot.json", '{"ignore":["**"]}\n', () => rejectsGate("structure", "nested unknot config: src/.unknot.json"));
     });
   });
+});
+test("lint rejects imports that cycle across projects", () => {
   withProbe("src/quality-cross-a.ts", 'import { b } from "../web/src/quality-cross-b"; export const a = () => b();\n', () => {
     withProbe("web/src/quality-cross-b.ts", 'import { a } from "../../src/quality-cross-a"; export const b = () => a();\n', () => rejectsGate("lint", "no-cycle"));
   });
+});
+test("structure rejects module cycles and attempts to weaken the policy", () => {
   withProbe("src/quality-cross-net-a.ts", 'import { b } from "../web/src/net/quality-cross-net-b"; export const a = () => b();\n', () => {
     withProbe("web/src/net/quality-cross-net-b.ts", 'import { a } from "../../../src/quality-cross-net-a"; export const b = () => a();\n', () => {
       rejectsGate("structure", "module-cycle");

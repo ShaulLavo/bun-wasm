@@ -54,7 +54,7 @@ function cleanup(): Promise<void> {
   return cleanupPromise ??= (async () => {
     try { await (browser ?? await launch?.catch(() => undefined))?.close(); }
     finally {
-      server?.stop(true);
+      await server?.stop(true);
       for (const child of commands) child.kill("SIGTERM");
       await Promise.all(Array.from(commands, child => child.exited));
       try { const directory = scratch ?? await scratchCreation?.catch(() => undefined); if (directory) await rm(directory, { recursive: true, force: true }); }

@@ -101,7 +101,8 @@ for (const cancel of ["kill", "dispose"] as const) test(`${cancel} during networ
   const activation = Promise.withResolvers<RuntimeNetwork>();
   const activating = Promise.withResolvers<void>();
   let allocations = 0, posts = 0;
-  state.posted.promise.then(() => { posts++; });
+  // Counts a late post if one ever happens; the test asserts it never does, so this may stay pending.
+  void state.posted.promise.then(() => { posts++; });
   state.runtime.network = () => { activating.resolve(); return activation.promise; };
   try {
     const run = state.start();

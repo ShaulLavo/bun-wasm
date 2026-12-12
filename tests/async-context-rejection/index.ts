@@ -166,7 +166,8 @@ async function semantics(log: (key: string, value: unknown) => void) {
   }
   const p = Promise.resolve(1);
   let ctorReads = 0;
-  Object.defineProperty(p, "constructor", { get() { ctorReads++; return Promise; } });
+  // defineProperty returns the same promise, which is awaited below.
+  void Object.defineProperty(p, "constructor", { get() { ctorReads++; return Promise; } });
   log("value", await p);
   log("ctorReads", ctorReads);
   let thenReads = 0;
@@ -186,12 +187,14 @@ async function semantics(log: (key: string, value: unknown) => void) {
   const s = Sub.resolve(3);
   let subThen = 0;
   const subThenFn = s.then;
-  Object.defineProperty(s, "then", { get() { subThen++; return subThenFn; } });
+  // defineProperty returns the same promise, which is awaited below.
+  void Object.defineProperty(s, "then", { get() { subThen++; return subThenFn; } });
   log("sub", await s);
   log("subThenReads", subThen);
   const rejected = Promise.reject(reason);
   let rejCtor = 0;
-  Object.defineProperty(rejected, "constructor", { get() { rejCtor++; return Promise; } });
+  // defineProperty returns the same promise, which is awaited below.
+  void Object.defineProperty(rejected, "constructor", { get() { rejCtor++; return Promise; } });
   try {
     await rejected;
   } catch (error) {

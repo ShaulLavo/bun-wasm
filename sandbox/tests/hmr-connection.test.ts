@@ -41,6 +41,6 @@ test("HMR readiness belongs to the target document across tabs and navigation", 
     await waitForHmrConnection(owner, "#preview");
   } finally {
     try { await browser?.close(); }
-    finally { server.stop(true); }
+    finally { await server.stop(true); }
   }
 }, 30_000);

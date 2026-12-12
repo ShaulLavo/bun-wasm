@@ -86,7 +86,7 @@ function cleanup(): Promise<void> {
       session = undefined;
     }
     if (driver) { driver.kill(); await driver.exited; driver = undefined; }
-    server?.stop(true);
+    await server?.stop(true);
     if (scratch) await rm(scratch, { recursive: true, force: true });
     report.cleanup = { driverStopped: true, listenerClosed: true, buildScratchRemoved: true, databaseDeleted: !report.databaseCleanupError };
   })();

@@ -14,7 +14,7 @@ function writtenPath(target: Parameters<typeof original.writeFile>[0]): string |
   if (Buffer.isBuffer(target)) return target.toString();
   return undefined;
 }
-mock.module("node:fs/promises", () => ({
+await mock.module("node:fs/promises", () => ({
   ...original,
   writeFile: async (...args: Parameters<typeof original.writeFile>) => {
     if (!writtenPath(args[0])?.startsWith(directory)) return original.writeFile(...args);

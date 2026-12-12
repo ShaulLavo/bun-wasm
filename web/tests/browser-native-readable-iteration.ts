@@ -7,7 +7,8 @@ const task = session("bun-wasm-native-iteration-");
 let server: ReturnType<typeof Bun.serve> | undefined;
 const deadline = setTimeout(() => {
   const forced = setTimeout(() => process.exit(124), 5_000);
-  server?.stop(true);
+  // The deadline exits regardless; the forced stop only closes the listener first.
+  void server?.stop(true);
   void task.cleanup().finally(() => { clearTimeout(forced); process.exit(124); });
 }, 75_000);
 
@@ -35,6 +36,6 @@ try {
     await browser.close();
   }
 } finally {
-  server?.stop(true);
+  await server?.stop(true);
   try { await task.cleanup(); } finally { clearTimeout(deadline); }
 }

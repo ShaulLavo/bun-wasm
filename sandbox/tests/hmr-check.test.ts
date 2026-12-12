@@ -47,6 +47,6 @@ test("template navigation waits for the new document even when a subresource sta
     await expect(selectAndNavigate(page, "#template", "missing", { navigationTimeout: 1_000, actionTimeout: 150 })).rejects.toThrow("selectOption");
   } finally {
     try { await browser?.close(); }
-    finally { server.stop(true); }
+    finally { await server.stop(true); }
   }
 }, 10_000);

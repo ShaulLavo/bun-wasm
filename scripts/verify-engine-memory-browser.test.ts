@@ -201,7 +201,7 @@ async function installStartupControls(playwrightModule: string): Promise<void> {
     isConnected: () => connected,
   };
   const launch = async () => browser;
-  mock.module(playwrightModule, () => ({ chromium: { launch } }));
+  await mock.module(playwrightModule, () => ({ chromium: { launch } }));
   expect((await import(playwrightModule)).chromium.launch).toBe(launch);
 }
 

@@ -29,7 +29,7 @@ function cleanup() {
     finally {
       try { await browser?.close(); }
       finally {
-        server?.stop(true);
+        await server?.stop(true);
         if (scratch) await rm(scratch, { recursive: true, force: true });
       }
     }
