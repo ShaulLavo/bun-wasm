@@ -4,6 +4,29 @@ import { strict as assert } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { browserBuildConfig } from "../../scripts/browser-build";
+import type {
+  PersistenceCommand, PersistenceCommandArgs, PersistenceCommandResult, PersistenceHarness, PersistenceHarnessMethod as HarnessMethod,
+  PersistenceHarnessResult as HarnessResult, PersistenceMeasurements,
+} from "./persistence-browser-main";
+import type { SafariScriptReply, SafariSession, WebDriverFailure } from "./safari-webdriver";
+
+/** The Safari report; each optional field is filled by the gate that measured it. */
+interface SafariReport extends PersistenceMeasurements {
+  browser: string;
+  platform: string;
+  arch: string;
+  storage: string;
+  method: string;
+  version?: string;
+  storageTests?: PersistenceCommandResult<"storageTests">;
+  reload?: boolean;
+  writerGate?: boolean;
+  ok?: boolean;
+  error?: string;
+  databaseCleanupError?: string;
+  sessionCleanupError?: string;
+  cleanup?: { driverStopped: boolean; listenerClosed: boolean; buildScratchRemoved: boolean; databaseDeleted: boolean };
+}
 
 assert.equal(process.platform, "darwin", "Run this optional gate on the Mac fleet host");
 let scratch: string | undefined, server: ReturnType<typeof Bun.serve> | undefined;
@@ -15,26 +38,27 @@ const smoke = process.env.PERSIST_SMOKE === "1";
 let stopping = false;
 const driverPort = Number(process.env.SAFARI_DRIVER_PORT ?? 43184);
 const origin = `http://127.0.0.1:${driverPort}`;
-const report: Record<string, any> = { browser: "Safari", platform: process.platform, arch: process.arch, storage,
+const report: SafariReport = { browser: "Safari", platform: process.platform, arch: process.arch, storage,
   method: "Existing Safari WebDriver permission, task-owned automation session and driver. Same bundled storage/corpus worker as the three-engine gate. Storage contracts, page reload and exclusive writer, partial native payload/snapshot write termination, bounded handle cache, native payload-read counters and all-byte corpus validation. Fresh automation context; no normal owner profiles." };
-async function request(path: string, method = "GET", body?: unknown): Promise<any> {
+async function request<T = unknown>(path: string, method = "GET", body?: unknown): Promise<T> {
   const response = await fetch(origin + path, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(stopping ? 5_000 : 130_000) });
-  const value: any = await response.json();
-  if (!response.ok || (value.value?.error && value.value?.ok === undefined)) throw new Error(`Safari WebDriver ${path}: ${value.value?.message ?? response.status}`);
-  return value.value;
+  const { value } = await response.json() as { value: T };
+  const failure = value as WebDriverFailure;
+  if (!response.ok || (failure?.error && failure.ok === undefined)) throw new Error(`Safari WebDriver ${path}: ${failure?.message ?? response.status}`);
+  return value;
 }
-async function evaluate(script: string, args: unknown[] = []): Promise<any> {
-  const result = await request(`/session/${session}/execute/async`, "POST", {
+async function evaluate<T = unknown>(script: string, args: unknown[] = []): Promise<T> {
+  const result = await request<SafariScriptReply<T>>(`/session/${session}/execute/async`, "POST", {
     script: `const done = arguments[arguments.length - 1]; Promise.resolve().then(async () => { ${script} }).then(value => done({ok:true,value}), error => done({ok:false,error:String(error) + (error?.stack ? "\\n" + error.stack : "")}));`, args,
   });
   if (!result.ok) throw new Error(result.error);
   return result.value;
 }
-async function call(command: string, args?: unknown): Promise<any> {
-  return evaluate("return globalThis.persistenceHarness.direct(arguments[0], arguments[1]);", [command, args ?? null]);
+async function call<C extends PersistenceCommand>(command: C, args?: PersistenceCommandArgs<C>): Promise<PersistenceCommandResult<C>> {
+  return evaluate<PersistenceCommandResult<C>>("return globalThis.persistenceHarness.direct(arguments[0], arguments[1]);", [command, args ?? null]);
 }
-async function harness(method: string, ...args: unknown[]): Promise<any> {
-  return evaluate("return globalThis.persistenceHarness[arguments[0]](...arguments[1]);", [method, args]);
+async function harness<M extends HarnessMethod>(method: M, ...args: Parameters<PersistenceHarness[M]>): Promise<HarnessResult<M>> {
+  return evaluate<HarnessResult<M>>("return globalThis.persistenceHarness[arguments[0]](...arguments[1]);", [method, args]);
 }
 async function navigate(): Promise<void> {
   await request(`/session/${session}/url`, "POST", { url: `http://127.0.0.1:${server!.port}/` });
@@ -42,7 +66,7 @@ async function navigate(): Promise<void> {
 }
 async function switchWindow(handle: string): Promise<void> { await request(`/session/${session}/window`, "POST", { handle }); }
 async function newWindow(): Promise<string> {
-  const opened = await request(`/session/${session}/window/new`, "POST", { type: "tab" });
+  const opened = await request<{ handle: string }>(`/session/${session}/window/new`, "POST", { type: "tab" });
   await switchWindow(opened.handle); await navigate(); return opened.handle;
 }
 async function ready(): Promise<void> {
@@ -90,11 +114,11 @@ try {
     try { await request("/status"); break; }
     catch (error) { if (attempts === 30) throw error; await Bun.sleep(100); }
   }
-  const opened = await request("/session", "POST", { capabilities: { alwaysMatch: { browserName: "safari" } } });
+  const opened = await request<SafariSession>("/session", "POST", { capabilities: { alwaysMatch: { browserName: "safari" } } });
   session = opened.sessionId; report.version = opened.capabilities.browserVersion;
   await request(`/session/${session}/timeouts`, "POST", { script: 120_000, pageLoad: 30_000, implicit: 0 });
   await navigate();
-  const owner = await request(`/session/${session}/window`);
+  const owner = await request<string>(`/session/${session}/window`);
   report.storageTests = await call("storageTests", { storage, filter: process.env.PERSIST_STORAGE_FILTER });
   assert.ok(report.storageTests.length > 0);
   assert.deepEqual(report.storageTests, await call("storageTestNames", { storage, filter: process.env.PERSIST_STORAGE_FILTER }), "execute every registered storage case");
@@ -118,7 +142,7 @@ try {
   } else {
     await harness("open", database, true, storage);
     await switchWindow(owner);
-    const message = await evaluate("const end=Date.now()+15000;while(!persistenceHarness.state.ownershipLost){if(Date.now()>end)throw Error('ownership loss was not reported');await new Promise(r=>setTimeout(r,25));}return persistenceHarness.state.ownershipMessage;");
+    const message = await evaluate<string>("const end=Date.now()+15000;while(!persistenceHarness.state.ownershipLost){if(Date.now()>end)throw Error('ownership loss was not reported');await new Promise(r=>setTimeout(r,25));}return persistenceHarness.state.ownershipMessage;");
     assert.match(message, /This workspace was opened in another tab. Reload to continue here./);
     assert.match(message, /Unsaved changes in this tab weren't kept./);
     await assert.rejects(harness("write", "/stale.bin", [1]), /opened in another tab/);
@@ -129,7 +153,7 @@ try {
   await harness("destroy"); await request(`/session/${session}/window`, "DELETE"); await switchWindow(owner);
   report.writerGate = true;
   report.interrupted = [];
-  for (const boundary of storage === "opfs" ? ["payload", "snapshot"] : ["transaction", "transaction", "transaction"]) {
+  for (const boundary of storage === "opfs" ? ["payload", "snapshot"] as const : ["transaction", "transaction", "transaction"] as const) {
     const name = `${database}-interrupt-${report.interrupted.length}`; databases.push(name);
     await newWindow(); await call("open", { name, storage });
     const old = await call("seedInterrupted");

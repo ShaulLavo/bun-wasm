@@ -16,7 +16,7 @@ beforeAll(async () => {
 afterAll(async () => { if (directory) await rm(directory, { recursive: true, force: true }); });
 
 function worker(base: string, mount: string, contentType = "text/html", encoding?: string, upstream: Record<string, string> = {}) {
-  const handlers = new Map<string, (event: any) => void>();
+  const handlers = new Map<string, (event: unknown) => void>();
   const cached = new Map<string, Response>();
   const requests: string[] = [];
   const cacheWrites: string[] = [];
@@ -36,7 +36,7 @@ function worker(base: string, mount: string, contentType = "text/html", encoding
   };
   const clients = { async matchAll() { return [page]; }, async get(id: string) { return id === page.id ? page : undefined; }, async claim() {} };
   runInNewContext(source, {
-    self: { registration: { scope }, clients, async skipWaiting() {}, addEventListener(type: string, handler: (event: any) => void) { handlers.set(type, handler); } },
+    self: { registration: { scope }, clients, async skipWaiting() {}, addEventListener(type: string, handler: (event: unknown) => void) { handlers.set(type, handler); } },
     location: { origin: new URL(base).origin },
     caches: {
       async match(request: Request) { return cached.get(request.url); },

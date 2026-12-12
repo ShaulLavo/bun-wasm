@@ -9,18 +9,27 @@ const sources = join(import.meta.dir, "../crates/bunwasm-runtime/src/js");
 function runtime(pending: number[], reject: Record<number, number> = {}, guestEvents = false) {
   let dequeues = 0;
   const signals: [number, number][] = [];
-  const internal: any = {
-    primordials: { Boolean },
-    native: {
-      platformInfo: {}, env: () => ({}), argv: () => [], execArgv: () => [], processIdentity: () => [47, 7], execPath: () => "/bin/bun",
-      hostSignal(signal: number, mode: number) {
-        signals.push([signal, mode]);
-        if (signal in reject) return reject[signal];
-        if (signal !== 0 || mode !== 0) return 0;
-        dequeues++;
-        return pending.shift() ?? 0;
-      },
+  const native = {
+    platformInfo: {}, env: () => ({}), argv: () => [], execArgv: () => [], processIdentity: () => [47, 7], execPath: () => "/bin/bun",
+    hostSignal(signal: number, mode: number) {
+      signals.push([signal, mode]);
+      if (signal in reject) return reject[signal];
+      if (signal !== 0 || mode !== 0) return 0;
+      dequeues++;
+      return pending.shift() ?? 0;
     },
+  };
+  /** The internal object the process module receives; it installs the signal pump and listener hook. */
+  const internal: {
+    primordials: { Boolean: BooleanConstructor };
+    native: typeof native;
+    /** A runtime module factory's product, untyped as node:vm returns it. */
+    require(name: string): ReturnType<typeof runInNewContext>;
+    pumpSignals?(): boolean;
+    listenerChanged?(target: unknown, name?: string): unknown;
+  } = {
+    primordials: { Boolean },
+    native,
     require(name: string) {
       if (name === "events" && !guestEvents) return EventEmitter;
       const ts = join(sources, `${name}.ts`);
@@ -39,11 +48,11 @@ test("every signal pump serializes handlers, including a nested broken-pipe pump
   const calls: string[] = [];
   process.on("SIGINT", () => {
     calls.push("first-start");
-    expect(internal.pumpSignals()).toBe(false);
+    expect(internal.pumpSignals!()).toBe(false);
     calls.push("first-end");
   });
   process.on("SIGTERM", () => calls.push("second-handler"));
-  expect(internal.pumpSignals()).toBe(true);
+  expect(internal.pumpSignals!()).toBe(true);
   expect(calls).toEqual(["first-start", "first-end", "second-handler"]);
   expect(dequeues()).toBe(3);
 });
@@ -55,8 +64,8 @@ test("ordinary event-loop pump still dequeues and consumes once before callback"
     expect(process.listenerCount("SIGINT")).toBe(0);
     calls.push("handled");
   });
-  expect(internal.pumpSignals()).toBe(true);
-  expect(internal.pumpSignals()).toBe(false);
+  expect(internal.pumpSignals!()).toBe(true);
+  expect(internal.pumpSignals!()).toBe(false);
   expect(calls).toEqual(["handled"]);
   // The first pump drains the queue; once its handler is gone, the second never asks the host.
   expect(dequeues()).toBe(2);
@@ -68,16 +77,16 @@ test("throwing handler propagates to the runtime's ordinary uncaught-error path"
   process.on("SIGINT", () => { throw expected; });
   const calls: string[] = [];
   process.on("SIGTERM", () => calls.push("after-error"));
-  expect(() => internal.pumpSignals()).toThrow(expected);
-  expect(internal.pumpSignals()).toBe(true);
+  expect(() => internal.pumpSignals!()).toThrow(expected);
+  expect(internal.pumpSignals!()).toBe(true);
   expect(calls).toEqual(["after-error"]);
 });
 
 test("registration and self-kill failures carry the canonical WASI errno as Node errors", () => {
   const { internal, process } = runtime([], { 1: -58, 2: -28, 19: -58, 32: -28, 15: -5 });
   const failure = (run: () => void) => { try { run(); } catch (error) { return error; } };
-  expect(failure(() => { process.on("SIGHUP", () => {}); internal.listenerChanged(process, "SIGHUP"); })).toMatchObject({ code: "ENOTSUP", errno: -95, syscall: "uv_signal_start", message: "uv_signal_start ENOTSUP" });
-  expect(failure(() => { process.on("SIGINT", () => {}); internal.listenerChanged(process, "SIGINT"); })).toMatchObject({ code: "EINVAL", errno: -22, syscall: "uv_signal_start" });
+  expect(failure(() => { process.on("SIGHUP", () => {}); internal.listenerChanged!(process, "SIGHUP"); })).toMatchObject({ code: "ENOTSUP", errno: -95, syscall: "uv_signal_start", message: "uv_signal_start ENOTSUP" });
+  expect(failure(() => { process.on("SIGINT", () => {}); internal.listenerChanged!(process, "SIGINT"); })).toMatchObject({ code: "EINVAL", errno: -22, syscall: "uv_signal_start" });
   expect(failure(() => process.kill(process.pid, 32))).toMatchObject({ code: "EINVAL", errno: -22, syscall: "kill", message: "kill EINVAL" });
   expect(failure(() => process.kill(process.pid, 19))).toMatchObject({ code: "ENOTSUP", errno: -95, syscall: "kill" });
   // Any other negative result is an I/O failure, never a generic message.
@@ -120,7 +129,7 @@ test("a failing publication restores single and multiple listener states exactly
   const publish = internal.listenerChanged;
   internal.listenerChanged = (target: unknown, name?: string) => {
     if (reject && name === "boom") throw new Error("rejected");
-    return publish(target, name);
+    return publish!(target, name);
   };
   const first = () => {}, second = () => {}, third = () => {};
   const adders = [
@@ -178,7 +187,7 @@ test("all supported named listeners publish handlers and dispatch their own even
     const calls: string[] = [];
     process.on(name, (signal: string) => calls.push(signal));
     expect(signals).toContainEqual([number, 2]);
-    expect(internal.pumpSignals()).toBe(true);
+    expect(internal.pumpSignals!()).toBe(true);
     expect(calls).toEqual([name]);
     process.removeAllListeners(name);
     expect(signals.at(-1)).toEqual([number, 0]);
@@ -192,7 +201,7 @@ test("default-ignored and fatal signals use the registered guest handlers", () =
     process.once(name, (signal: string) => calls.push(signal));
   }
   expect(signals).toEqual([[13, 1], [17, 2], [28, 2], [11, 2]]);
-  expect(internal.pumpSignals()).toBe(true);
+  expect(internal.pumpSignals!()).toBe(true);
   expect(calls).toEqual(["SIGCHLD", "SIGWINCH", "SIGSEGV"]);
   expect(process.eventNames()).toEqual([]);
   for (const number of [17, 28, 11]) expect(signals).toContainEqual([number, 0]);
@@ -206,7 +215,7 @@ test("alias listeners share one disposition without losing or duplicating events
     process.on(canonical, first);
     process.once(alias, (name: string) => calls.push(name));
     expect(signals).toEqual([[13, 1], [number, 2]]);
-    expect(internal.pumpSignals()).toBe(true);
+    expect(internal.pumpSignals!()).toBe(true);
     expect(calls).toEqual([canonical, alias]);
     expect(signals.filter(([signal, mode]) => signal === number && mode === 0)).toEqual([]);
     expect(process.listenerCount(canonical)).toBe(1);
@@ -276,7 +285,7 @@ test("a prepended once alias keeps handling after its canonical listener is remo
     process.prependOnceListener(alias, listener);
     process.removeListener(canonical, listener);
     expect(signals).toEqual([[13, 1], [number, 2]]);
-    expect(internal.pumpSignals()).toBe(true);
+    expect(internal.pumpSignals!()).toBe(true);
     expect(calls).toEqual([alias]);
     expect(process.eventNames()).toEqual([]);
     expect(signals.filter(([signal, mode]) => signal === number && mode === 0)).toEqual([[number, 0]]);

@@ -1,4 +1,5 @@
 import { writeSync } from "node:fs";
+import { thrownText } from "../../scripts/thrown-text.ts";
 
 /** Diagnostics go straight to the supervised child log before any cleanup await. */
 export class ToolsLifecycle {
@@ -15,7 +16,7 @@ export class ToolsLifecycle {
   private record(event: string, error?: unknown): void {
     this.emit(JSON.stringify({ diagnostic: "tools-lifecycle", ...this.fields, event, elapsedMs: performance.now() - this.started,
       pending: this.pending, completed: this.completed,
-      ...(error === undefined ? {} : { error: error instanceof Error ? error.stack ?? String(error) : String(error) }) }));
+      ...(error === undefined ? {} : { error: error instanceof Error ? error.stack ?? error.toString() : thrownText(error) }) }));
   }
 
   async step<T>(operation: string, body: () => Promise<T>): Promise<T> {

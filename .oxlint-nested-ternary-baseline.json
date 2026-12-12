@@ -677,9 +677,6 @@
     "web/tests/node-signals.test.ts": [
       "a6dbefd8d53f0541"
     ],
-    "web/tests/persistence-browser-main.ts": [
-      "e2d7abf42a084d2e"
-    ],
     "web/tests/persistence-browser-worker.ts": [
       "219e392fd99079ef",
       "97741d9ab7744aea"

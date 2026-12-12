@@ -7,10 +7,17 @@ const original = { ...filesystem };
 const directory = process.env.BUN_WASM_BROWSER_REPORT_DIR;
 assert.ok(directory);
 let writes = 0;
+/** The path a `writeFile` target names; a FileHandle names none. */
+function writtenPath(target: Parameters<typeof original.writeFile>[0]): string | undefined {
+  if (typeof target === "string") return target;
+  if (target instanceof URL) return target.href;
+  if (Buffer.isBuffer(target)) return target.toString();
+  return undefined;
+}
 await mock.module("node:fs/promises", () => ({
   ...original,
   writeFile: async (...args: Parameters<typeof original.writeFile>) => {
-    if (!String(args[0]).startsWith(directory)) return original.writeFile(...args);
+    if (!writtenPath(args[0])?.startsWith(directory)) return original.writeFile(...args);
     writes++;
     console.log("STALLED_REPORT_WRITE");
     await new Promise<never>(() => {});

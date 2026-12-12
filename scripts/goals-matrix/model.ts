@@ -108,10 +108,12 @@ function validateResource(value: unknown): void {
   if (resource.kind !== "asset-server" || typeof resource.pid !== "number" || !Number.isSafeInteger(resource.pid) || resource.pid < 1 || typeof resource.stopped !== "boolean") throw new Error("Invalid owned resource");
 }
 
+/** A capability's text; WebDriver reports these as strings, and anything else names nothing. */
+function capabilityText(value: unknown): string { return typeof value === "string" ? value : ""; }
 function assertBrowser(box: RecordedBox, capabilities: Record<string, unknown>): void {
-  const name = String(capabilities.browserName ?? "").toLowerCase();
+  const name = capabilityText(capabilities.browserName).toLowerCase();
   const expected = box.browser === "iphone-safari" ? "safari" : box.browser;
   if (name !== expected) throw new Error(`Wrong browser label: ${name} cannot report ${box.browser}`);
-  if (box.browser === "iphone-safari" && (String(capabilities.platformName).toLowerCase() !== "ios" || capabilities["safari:useSimulator"] !== true)) throw new Error("iPhone Safari requires native iOS simulator capabilities");
-  if (box.browser === "safari" && !["mac", "macos"].includes(String(capabilities.platformName).toLowerCase())) throw new Error("Desktop Safari requires native macOS capabilities");
+  if (box.browser === "iphone-safari" && (capabilityText(capabilities.platformName).toLowerCase() !== "ios" || capabilities["safari:useSimulator"] !== true)) throw new Error("iPhone Safari requires native iOS simulator capabilities");
+  if (box.browser === "safari" && !["mac", "macos"].includes(capabilityText(capabilities.platformName).toLowerCase())) throw new Error("Desktop Safari requires native macOS capabilities");
 }

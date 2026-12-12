@@ -9,6 +9,18 @@ import { chromium, firefox, webkit, type Page } from "playwright";
 import { terminalText } from "./playground.mjs";
 import { browserBuildConfig } from "../../scripts/browser-build";
 import { navigateTestPage } from "./navigate-test-page.ts";
+import type { Editor as PlaygroundEditor } from "../src/playground/editor";
+import type { SharedFilesystem } from "../src/shared-fs";
+import type { Editor as SandboxEditor } from "../../sandbox/src/editor";
+
+type EditorApp = "playground" | "sandbox";
+/** The page globals this gate drives: the apps' debug handles and the startup filesystem fixture. */
+type EditorPage = typeof globalThis & {
+  playground?: { editor: PlaygroundEditor; fs: SharedFilesystem };
+  sandbox?: { editor: SandboxEditor; fs: SharedFilesystem };
+  startupFilesystem?: { paused: boolean; resume(): void; failWriteAfter(count: number): void };
+  queuedDocument?: string;
+};
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const engine = process.argv[2] ?? "chromium";
@@ -81,10 +93,10 @@ async function fastWaitCheck(base: string) {
   try {
     const owner = await context.newPage();
     await navigateTestPage(owner, `${base}/playground/?mode=fast&wait-startup=1`);
-    await owner.waitForFunction(() => Boolean((globalThis as any).playground?.editor) || document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
-    assert.equal(await owner.evaluate(() => Boolean((globalThis as any).playground?.editor)), true, await owner.locator("#status").innerText());
+    await owner.waitForFunction(() => Boolean((globalThis as EditorPage).playground?.editor) || document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
+    assert.equal(await owner.evaluate(() => Boolean((globalThis as EditorPage).playground?.editor)), true, await owner.locator("#status").innerText());
     await owner.evaluate(async () => {
-      const fs = (globalThis as any).playground.fs;
+      const fs = (globalThis as EditorPage).playground!.fs;
       await fs.writeFile("/home/user/index.ts", "console.log('queued owner save');");
       await fs.flush();
     });
@@ -100,12 +112,12 @@ async function fastWaitCheck(base: string) {
     for (const selector of ["#run", "#new-file", "#engine", "#file-select"]) {
       assert.equal(await waiting.locator(selector).isDisabled(), true);
     }
-    await waiting.evaluate(() => { (globalThis as any).queuedDocument = crypto.randomUUID(); });
-    const documentId = await waiting.evaluate(() => (globalThis as any).queuedDocument);
+    await waiting.evaluate(() => { (globalThis as EditorPage).queuedDocument = crypto.randomUUID(); });
+    const documentId = await waiting.evaluate(() => (globalThis as EditorPage).queuedDocument);
     await owner.close();
-    await waiting.waitForFunction(() => Boolean((globalThis as any).playground?.editor));
-    assert.equal(await waiting.evaluate(() => (globalThis as any).queuedDocument), documentId);
-    assert.equal(await waiting.evaluate(async () => new TextDecoder().decode(await (globalThis as any).playground.fs.readFile("/home/user/index.ts"))), "console.log('queued owner save');");
+    await waiting.waitForFunction(() => Boolean((globalThis as EditorPage).playground?.editor));
+    assert.equal(await waiting.evaluate(() => (globalThis as EditorPage).queuedDocument), documentId);
+    assert.equal(await waiting.evaluate(async () => new TextDecoder().decode(await (globalThis as EditorPage).playground!.fs.readFile("/home/user/index.ts"))), "console.log('queued owner save');");
     for (const selector of ["#run", "#new-file", "#engine", "#file-select"]) {
       assert.equal(await waiting.locator(selector).isEnabled(), true);
     }
@@ -145,7 +157,7 @@ async function startupFailureCheck(base: string) {
     await page.waitForFunction(() => document.querySelector<HTMLElement>("#status")?.dataset.kind === "error");
     assert.match(await page.locator("#status").innerText(), /injected filesystem startup failure/);
     assert.doesNotMatch(await page.locator("#status").innerText(), /opened in another tab/);
-    assert.equal(await page.evaluate(() => Boolean((globalThis as any).playground?.editor)), false);
+    assert.equal(await page.evaluate(() => Boolean((globalThis as EditorPage).playground?.editor)), false);
     const reload = page.locator("#run");
     assert.equal(await reload.innerText(), "Reload");
     assert.equal(await reload.isEnabled(), true);
@@ -153,7 +165,7 @@ async function startupFailureCheck(base: string) {
       assert.equal(await page.locator(selector).isDisabled(), true);
     }
     await Promise.all([page.waitForNavigation({ timeout: 4_000 }), reload.click()]);
-    await page.waitForFunction(() => Boolean((globalThis as any).playground?.editor));
+    await page.waitForFunction(() => Boolean((globalThis as EditorPage).playground?.editor));
     assert.equal(await page.locator("#run").isEnabled(), true);
     assert.deepEqual(errors, []);
     console.log(`ok ${engine} playground: ordinary filesystem startup failure has a working Reload and recovers`);
@@ -161,28 +173,28 @@ async function startupFailureCheck(base: string) {
 }
 
 async function startupStealChecks(base: string) {
-  for (const app of ["sandbox", "playground"]) {
+  for (const app of ["sandbox", "playground"] as const) {
     for (const rejectPending of [false, true]) await startupSteal(base, app, rejectPending);
   }
 }
-async function startupSteal(base: string, app: string, rejectPending: boolean) {
+async function startupSteal(base: string, app: EditorApp, rejectPending: boolean) {
   const context = await browser!.newContext();
   const owner = await context.newPage();
   const errors: string[] = [];
   owner.on("pageerror", error => errors.push(error.message));
   try {
     await navigateTestPage(owner, `${base}/${app}/?pause-startup=1`);
-    await owner.waitForFunction(() => (globalThis as any).startupFilesystem?.paused);
+    await owner.waitForFunction(() => (globalThis as EditorPage).startupFilesystem?.paused);
     const contender = await context.newPage();
     await navigateTestPage(contender, `${base}/${app}/?takeover-startup=1`);
-    await contender.waitForFunction(app => Boolean((globalThis as any)[app]?.editor), app);
+    await contender.waitForFunction(app => Boolean((globalThis as EditorPage)[app]?.editor), app);
     await contender.evaluate(async app => {
-      const fs = (globalThis as any)[app].fs;
+      const fs = (globalThis as EditorPage)[app]!.fs;
       await fs.writeFile("/startup-saved", "saved during takeover"); await fs.flush();
     }, app);
     await owner.bringToFront();
     await owner.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("This workspace was opened in another tab."));
-    if (rejectPending) await owner.evaluate(() => (globalThis as any).startupFilesystem.resume());
+    if (rejectPending) await owner.evaluate(() => (globalThis as EditorPage).startupFilesystem!.resume());
     const button = owner.locator(app === "sandbox" ? "#restart" : "#run");
     await button.waitFor();
     assert.equal(await button.innerText(), "Reload");
@@ -190,8 +202,8 @@ async function startupSteal(base: string, app: string, rejectPending: boolean) {
     if (process.env.STARTUP_ERROR_SCREENSHOT) await owner.screenshot({ path: `${process.env.STARTUP_ERROR_SCREENSHOT}-${app}-${rejectPending ? "rejected" : "pending"}.png` });
     await contender.close();
     await Promise.all([owner.waitForNavigation({ timeout: 4_000 }), button.click()]);
-    await owner.waitForFunction(app => Boolean((globalThis as any)[app]?.editor), app);
-    assert.equal(await owner.evaluate(async app => new TextDecoder().decode(await (globalThis as any)[app].fs.readFile("/startup-saved")), app), "saved during takeover");
+    await owner.waitForFunction(app => Boolean((globalThis as EditorPage)[app]?.editor), app);
+    assert.equal(await owner.evaluate(async app => new TextDecoder().decode(await (globalThis as EditorPage)[app]!.fs.readFile("/startup-saved")), app), "saved during takeover");
     assert.deepEqual(errors, []);
     console.log(`ok ${engine} ${app}: startup steal ${rejectPending ? "rejection" : "pending request"}, complete error and working Reload`);
   } finally { await context.close(); }
@@ -347,9 +359,9 @@ try {
   await fastWaitCheck(base);
   if (process.env.STARTUP_STEAL_ONLY !== "1") {
   await navigateTestPage(page, `${base}/sandbox/`);
-  await page.waitForFunction(() => (globalThis as any).sandbox?.editor.path === "src/App.tsx");
+  await page.waitForFunction(() => (globalThis as EditorPage).sandbox?.editor.path === "src/App.tsx");
   await page.evaluate(async () => {
-    const { editor, fs } = (globalThis as any).sandbox;
+    const { editor, fs } = (globalThis as EditorPage).sandbox!;
     editor.setText("export default 'saved edit';");
     await editor.flush("src/App.tsx");
     await fs.remove("/home/user/app/deleted.ts");
@@ -359,9 +371,9 @@ try {
   assert.equal(await page.locator("#save-state").innerText(), "saved");
   // No delay: the page is discarded immediately after its durable save resolves.
   await page.reload();
-  await page.waitForFunction(() => (globalThis as any).sandbox?.editor.path === "src/App.tsx");
+  await page.waitForFunction(() => (globalThis as EditorPage).sandbox?.editor.path === "src/App.tsx");
   assert.deepEqual(await page.evaluate(async () => {
-    const { fs } = (globalThis as any).sandbox;
+    const { fs } = (globalThis as EditorPage).sandbox!;
     return {
       text: new TextDecoder().decode(await fs.readFile("/home/user/app/src/App.tsx")),
       deleted: await fs.lookup("/home/user/app/deleted.ts"),
@@ -370,28 +382,28 @@ try {
   }), { text: "export default 'saved edit';", deleted: undefined, custom: "custom file" });
   // Fail an actual reset after the first seed write, persist that prefix, then discard
   // the page. The next startup must finish the reset, not accept APP as a complete seed.
-  await page.evaluate(() => (globalThis as any).startupFilesystem.failWriteAfter(2));
+  await page.evaluate(() => (globalThis as EditorPage).startupFilesystem!.failWriteAfter(2));
   page.once("dialog", dialog => { void dialog.accept(); });
   await page.locator("#reset").click();
   await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("interrupted reset"));
   await page.evaluate(async () => {
-    const { fs } = (globalThis as any).sandbox;
+    const { fs } = (globalThis as EditorPage).sandbox!;
     await fs.flush();
     if (await fs.lookup("/home/user/app/.bunwasm-initialized")) throw new Error("Partial reset published its completion marker");
   });
   await page.reload();
-  await page.waitForFunction(() => (globalThis as any).sandbox?.editor.path === "src/App.tsx");
-  assert.equal(await page.evaluate(async () => new TextDecoder().decode(await (globalThis as any).sandbox.fs.readFile("/home/user/app/src/App.tsx"))), "export default 'original template';");
+  await page.waitForFunction(() => (globalThis as EditorPage).sandbox?.editor.path === "src/App.tsx");
+  assert.equal(await page.evaluate(async () => new TextDecoder().decode(await (globalThis as EditorPage).sandbox!.fs.readFile("/home/user/app/src/App.tsx"))), "export default 'original template';");
   await page.evaluate(async () => {
-    const { fs } = (globalThis as any).sandbox;
+    const { fs } = (globalThis as EditorPage).sandbox!;
     await fs.writeFile("/home/user/app/custom.ts", "reset removes me");
     await fs.flush();
   });
   page.once("dialog", dialog => { void dialog.accept(); });
   await Promise.all([page.waitForEvent("load"), page.locator("#reset").click()]);
-  await page.waitForFunction(() => (globalThis as any).sandbox?.editor.path === "src/App.tsx");
+  await page.waitForFunction(() => (globalThis as EditorPage).sandbox?.editor.path === "src/App.tsx");
   assert.deepEqual(await page.evaluate(async () => {
-    const { fs } = (globalThis as any).sandbox;
+    const { fs } = (globalThis as EditorPage).sandbox!;
     return {
       text: new TextDecoder().decode(await fs.readFile("/home/user/app/src/App.tsx")),
       deletedRestored: Boolean(await fs.lookup("/home/user/app/deleted.ts")),
@@ -404,29 +416,29 @@ try {
   if (process.env.EDITOR_SCREENSHOT) await page.screenshot({ path: process.env.EDITOR_SCREENSHOT });
 
   await navigateTestPage(page, `${base}/playground/`);
-  await page.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
+  await page.waitForFunction(() => (globalThis as EditorPage).playground?.editor.path === "/home/user/index.ts");
   // Simulate the durable image left if background persistence ran halfway through seed.
   await page.evaluate(async () => {
-    const { fs } = (globalThis as any).playground;
+    const { fs } = (globalThis as EditorPage).playground!;
     await fs.remove("/home/user");
     await fs.mkdirp("/home/user");
     await fs.writeFile("/home/user/index.ts", "partial seed");
     await fs.flush();
   });
   await page.reload();
-  await page.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
-  assert.equal(await page.evaluate(async () => Boolean(await (globalThis as any).playground.fs.lookup("/home/user/math.test.ts"))), true);
+  await page.waitForFunction(() => (globalThis as EditorPage).playground?.editor.path === "/home/user/index.ts");
+  assert.equal(await page.evaluate(async () => Boolean(await (globalThis as EditorPage).playground!.fs.lookup("/home/user/math.test.ts"))), true);
   await page.evaluate(async () => {
-    const { editor, fs } = (globalThis as any).playground;
+    const { editor, fs } = (globalThis as EditorPage).playground!;
     editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "console.log('saved playground');" } });
     await editor.save();
     await fs.remove("/home/user/math.test.ts");
     await fs.flush();
   });
   await page.reload();
-  await page.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
+  await page.waitForFunction(() => (globalThis as EditorPage).playground?.editor.path === "/home/user/index.ts");
   assert.deepEqual(await page.evaluate(async () => {
-    const { fs } = (globalThis as any).playground;
+    const { fs } = (globalThis as EditorPage).playground!;
     return { text: new TextDecoder().decode(await fs.readFile("/home/user/index.ts")), deleted: await fs.lookup("/home/user/math.test.ts") };
   }), { text: "console.log('saved playground');", deleted: undefined });
 
@@ -435,39 +447,39 @@ try {
   const peerErrors: string[] = [];
   peer.on("pageerror", error => peerErrors.push(error.message));
   await navigateTestPage(peer, `${base}/playground/`);
-  await peer.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
-  assert.equal(await page.evaluate(() => (globalThis as any).playground.fs.ownershipLost), false);
-  assert.equal(await peer.evaluate(() => (globalThis as any).playground.fs.ownershipLost), false);
+  await peer.waitForFunction(() => (globalThis as EditorPage).playground?.editor.path === "/home/user/index.ts");
+  assert.equal(await page.evaluate(() => (globalThis as EditorPage).playground!.fs.ownershipLost), false);
+  assert.equal(await peer.evaluate(() => (globalThis as EditorPage).playground!.fs.ownershipLost), false);
   await peer.evaluate(async () => {
-    const editor = (globalThis as any).playground.editor;
+    const editor = (globalThis as EditorPage).playground!.editor;
     editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "console.log('synced across tabs');" } });
     await editor.save();
   });
-  await page.waitForFunction(() => (globalThis as any).playground.editor.view.state.doc.toString() === "console.log('synced across tabs');");
+  await page.waitForFunction(() => (globalThis as EditorPage).playground!.editor.view.state.doc.toString() === "console.log('synced across tabs');");
   assert.deepEqual(peerErrors, []);
   await peer.close();
   await page.evaluate(async () => {
-    const editor = (globalThis as any).playground.editor;
+    const editor = (globalThis as EditorPage).playground!.editor;
     editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "console.log('saved playground');" } });
     await editor.save();
   });
 
   await page.evaluate(() => {
-    const editor = (globalThis as any).playground.editor;
+    const editor = (globalThis as EditorPage).playground!.editor;
     editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "unsaved older tab" } });
   });
   const contender = await context.newPage();
   const startupErrors: string[] = [];
   contender.on("pageerror", error => startupErrors.push(error.message));
   await navigateTestPage(contender, `${base}/playground/?takeover-startup=1`);
-  await contender.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
-  assert.equal(await contender.evaluate(async () => new TextDecoder().decode(await (globalThis as any).playground.fs.readFile("/home/user/index.ts"))), "console.log('saved playground');");
+  await contender.waitForFunction(() => (globalThis as EditorPage).playground?.editor.path === "/home/user/index.ts");
+  assert.equal(await contender.evaluate(async () => new TextDecoder().decode(await (globalThis as EditorPage).playground!.fs.readFile("/home/user/index.ts"))), "console.log('saved playground');");
   await page.bringToFront();
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForFunction(() => (globalThis as any).playground.fs.ownershipLost);
+  await page.waitForFunction(() => (globalThis as EditorPage).playground!.fs.ownershipLost);
   assert.match(await page.locator("#status").innerText(), /This workspace was opened in another tab. Reload to continue here./);
   assert.match(await page.locator("#status").innerText(), /Unsaved changes in this tab weren't kept./);
-  assert.equal(await page.evaluate(() => (globalThis as any).playground.editor.view.state.doc.toString()), "unsaved older tab");
+  assert.equal(await page.evaluate(() => (globalThis as EditorPage).playground!.editor.view.state.doc.toString()), "unsaved older tab");
   assert.deepEqual(await page.locator("#status").evaluate(element => ({
     wrapping: getComputedStyle(element).whiteSpace,
     clipped: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
@@ -481,8 +493,8 @@ try {
   if (process.env.STARTUP_ERROR_SCREENSHOT) await page.screenshot({ path: process.env.STARTUP_ERROR_SCREENSHOT });
   await contender.close();
   await page.locator("#run").click();
-  await page.waitForFunction(() => (globalThis as any).playground?.editor.path === "/home/user/index.ts");
-  assert.equal(await page.evaluate(async () => new TextDecoder().decode(await (globalThis as any).playground.fs.readFile("/home/user/index.ts"))), "console.log('saved playground');");
+  await page.waitForFunction(() => (globalThis as EditorPage).playground?.editor.path === "/home/user/index.ts");
+  assert.equal(await page.evaluate(async () => new TextDecoder().decode(await (globalThis as EditorPage).playground!.fs.readFile("/home/user/index.ts"))), "console.log('saved playground');");
   assert.deepEqual(errors, []);
   console.log(`${engine} ${browser.version()}: durable saves, reload, seed/reset recovery, complete mobile startup errors, newest writer wins and displaced edits remain visible passed`);
   }

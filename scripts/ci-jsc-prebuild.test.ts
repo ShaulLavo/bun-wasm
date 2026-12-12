@@ -24,6 +24,12 @@ const checkpoint = record(jobs["native-quality"]);
 const runtime = record(jobs.rust);
 const jscPrebuildAction = record(record(Bun.YAML.parse(readFileSync(new URL("../.github/actions/jsc-prebuild/action.yml", import.meta.url), "utf8"))).runs);
 
+/** A step's display name, or the action it uses when it has none. */
+function stepLabel(item: Job): string {
+  if (typeof item.name === "string") return item.name;
+  return typeof item.uses === "string" ? item.uses : "";
+}
+
 function steps(job: Job): Job[] {
   if (!Array.isArray(job.steps)) throw new Error("Expected job steps");
   return job.steps.map(record);
@@ -70,7 +76,7 @@ test("ordinary-build owns the sysroot and JSC prebuild cache inline and verifies
   expect(step(producer, "name", "Save the JSC prebuild cache once per input revision").if)
     .toBe("${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.jsc-producer.outputs.jsc-ready == 'true' && steps.jsc-prebuild-cache.outputs.cache-hit != 'true' }}");
   expect(step(producer, "id", "jsc-producer").env).toEqual({ CI_JSC_PREBUILD_HIT: "${{ steps.jsc-prebuild-cache.outputs.cache-matched-key != '' }}" });
-  const names = steps(producer).map(item => String(item.name ?? item.uses ?? ""));
+  const names = steps(producer).map(stepLabel);
   const prebuildIndex = names.indexOf("Build or verify the JSC prebuild");
   expect(prebuildIndex).toBeGreaterThan(names.indexOf("Build patched WASI sysroot"));
   expect(prebuildIndex).toBeGreaterThan(names.indexOf("Configure private JSC build paths"));

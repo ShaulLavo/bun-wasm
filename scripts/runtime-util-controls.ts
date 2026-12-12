@@ -60,6 +60,8 @@ function shortControls(text: string) {
     if (token?.kind !== "option") throw new Error("Expected option");
     assert.equal(token.name, name);
     assert.equal(token.rawName, raw);
+    // parseArgs stores the option under ToPropertyKey(name), so {} really is "[object Object]".
+    // oxlint-disable-next-line typescript/no-base-to-string -- the default stringification is the property key under test
     assert.equal(result.values[typeof name === "symbol" ? name : String(name)], true);
     return { name: typeof name, events };
   });

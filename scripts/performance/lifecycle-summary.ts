@@ -16,7 +16,7 @@ export async function summarizeLifecycle(output: string, sources: ReadonlyMap<st
     const verificationPath = typeof timing?.hostVerification === "string" ? timing.hostVerification : join(dirname(dirname(file)), "host-verification.json");
     const verification = await readFile(verificationPath, "utf8").then(text => object(JSON.parse(text))).catch(() => null);
     const valid = timing?.valid === true && verification?.valid === true && outcome.status === "pass" && result !== null && object(result.inputs).valid === true && object(run.observation).kind === "timing";
-    rows.push({ id: cell.id, status: outcome.status, milliseconds: result?.wallMs ?? null, timingValid: valid, headlineEligible: false, reason: outcome.reason ?? null,
+    rows.push({ id: cell.id, status: outcome.status, milliseconds: typeof result?.wallMs === "number" ? result.wallMs : null, timingValid: valid, headlineEligible: false, reason: outcome.reason ?? null,
       hostVerification: verification?.valid ?? null, verificationReason: verification?.reason ?? (verification === null ? "Host verification unavailable" : null), file });
   }
   await writeFile(join(output, "summary.json"), JSON.stringify({ schema: 1, scope: "One nonquiet experimental sweep; no paired or headline claim", rows }, null, 2) + "\n");

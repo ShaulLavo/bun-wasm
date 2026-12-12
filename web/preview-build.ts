@@ -16,7 +16,7 @@ async function runtimeWebsocketBundle(entry: string): Promise<string> {
       },
     }],
   });
-  if (!result.success) throw new Error(`Preview WebSocket build failed: ${result.logs.join("\n")}`);
+  if (!result.success) throw new Error(`Preview WebSocket build failed: ${result.logs.map(log => log.message).join("\n")}`);
   return result.outputs[0]!.text();
 }
 

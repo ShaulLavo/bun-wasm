@@ -16,10 +16,46 @@ const EAGAIN = -6;
 interface FakePipe { chunks: Uint8Array[]; queuedBytes: number; readers: number; writers: number; capacity: number }
 // Canonical runtime_proc.wait results, not shell-style 128 + signal exit statuses.
 export type ProcessExit = [kind: 0, code: number] | [kind: 1, signal: number] | [kind: 2, wasiErrno: number];
+/** The runtime_proc spawn request spawn.ts serializes (crates/bunwasm-runtime/src/js/spawn.ts). */
+interface SpawnRequest {
+  executable: string;
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
+  job: number;
+  fds: { child: number; parent: number }[];
+  processKind: "process" | "thread";
+  worker?: unknown;
+}
 interface FakeChild {
-  pid: number; job: number; request: Record<string, any>;
+  pid: number; job: number; request: SpawnRequest;
   started: boolean; selected: ProcessExit | null; status: ProcessExit | null;
   held: Map<number, { pipe: FakePipe; write: boolean }>; reaped: boolean; waited?: boolean; liveDescendants: number;
+}
+/**
+ * The runtime_proc host calls spawn.ts makes, as this fake serves them. Results are values or a
+ * negative WASI errno, which is why tests may substitute any of these with a failing variant.
+ */
+interface FakeNative {
+  hostCaps: { proc_spawn: boolean };
+  cwd(): string;
+  now(): number;
+  stat(path: string): { mode: number };
+  procAccess(path: string, cwd: string): number;
+  procPipe(): [number, number] | number;
+  procClose(fd: number): number;
+  procSpawn(json: string): number;
+  procSpawnError(id: number): string | number;
+  ownJob: number;
+  procJobOf(id: number): number;
+  procRead(fd: number, capacity?: number): Uint8Array | number;
+  procWrite(fd: number, bytes: Uint8Array): number;
+  procStartStatus(id: number): number;
+  procWait(id: number): ProcessExit | number;
+  procWaitJob(job: number): ProcessExit | number;
+  procKill(id: number, signal: number): number;
+  procKillJob(job: number, signal: number): number;
+  procPoll(subscriptions: Uint8Array): Uint8Array;
 }
 interface ServiceOptions {
   failSpawn?: number;
@@ -54,7 +90,7 @@ export function service(options: ServiceOptions = {}) {
     select(child, outcome);
     publish(child);
   };
-  const native: Record<string, any> = {
+  const native: FakeNative = {
     hostCaps: { proc_spawn: true }, cwd: () => "/work", now: options.now ?? (() => Date.now()),
     stat(path: string) {
       if (["/", "/work", "/tmp"].includes(path)) return { mode: 0o040755 };
@@ -79,7 +115,7 @@ export function service(options: ServiceOptions = {}) {
     procSpawn(json: string) {
       calls.push("spawn");
       if (options.failSpawn) return options.failSpawn;
-      const request = JSON.parse(json);
+      const request = JSON.parse(json) as SpawnRequest;
       const child: FakeChild = { pid: pid++, job: 7 + children.size, request, started: false, selected: null, status: null, held: new Map(), reaped: false, liveDescendants: 0 };
       for (const { child: number, parent } of request.fds) {
         const entry = pipes.get(parent);
@@ -197,6 +233,9 @@ export function service(options: ServiceOptions = {}) {
   };
 }
 
+/** A waiter spawn.ts registers with the I/O pump: `step` returns true once it is done. */
+export interface IoWaiter { ref?: boolean; step(): unknown; fail?(error: unknown): void; subscriptions?(): Uint8Array }
+
 interface TestTimers {
   setTimeout(callback: () => void, delay: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -204,7 +243,7 @@ interface TestTimers {
 }
 
 export function load(fake: ReturnType<typeof service>, options: { Error?: new(message?: string) => Error; execArgv?: string[]; timers?: TestTimers; spawnArguments?: (argv: string[], cwd: unknown) => string[]; contexts?: ContextSlot } = {}) {
-  const waiters: any[] = [];
+  const waiters: IoWaiter[] = [];
   const process = Object.assign(new EventEmitter(), { env: { HOME: "/home", PATH: "/bin:/usr/bin" }, execArgv: options.execArgv ?? [], execPath: "bun", exitCode: 0, cwd: () => "/work" });
   const factory = runInNewContext(source, {
     ReadableStream, Response, URL, TextEncoder, TextDecoder, Promise, process,
@@ -220,7 +259,7 @@ export function load(fake: ReturnType<typeof service>, options: { Error?: new(me
     concatBytes: (chunks: Uint8Array[]) => Buffer.concat(chunks),
     nextTick: (callback: () => void) => queueMicrotask(callback),
     builtin: (name: string) => name === "node:stream" ? nodeStream : (() => { throw new Error(`Unexpected builtin ${name}`); })(),
-    addIoWaiter(waiter: any) { waiters.push(waiter); return waiter; },
+    addIoWaiter(waiter: IoWaiter) { waiters.push(waiter); return waiter; },
     require(name: string) {
       if (!(name in modules)) throw new Error(`Unexpected module ${name}`);
       return modules[name];

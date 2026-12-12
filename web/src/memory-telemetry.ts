@@ -145,7 +145,7 @@ export function createMemoryReader(engine: TelemetryEngine, core: WebAssembly.In
       const allocatorFailure = allocator ? failure(allocator[4], allocator[5], allocatorCategories) : null;
       const frozenRecord = read(memory, core.exports, "bun_memory_failure_telemetry", 104, 2n);
       const frozenAllocatorFailure = readFrozenAllocatorFailure(frozenRecord);
-      failed ||= Boolean(allocatorFailure || frozenAllocatorFailure || data?.failure);
+      failed ||= Boolean(allocatorFailure ?? frozenAllocatorFailure ?? data?.failure);
       if (refresh && !terminal && !failed && data !== null) {
         const getter = side?.exports[`${engine}_memory_telemetry_refresh`];
         if (typeof getter === "function") {

@@ -7,16 +7,26 @@ const names = Array.from({ length: 300 }, (_, i) => `file${String(i).padStart(3,
 const line = encoder.encode("sample text line\n");
 const rights = (1n << 29n) - 1n;
 function assert(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
-function micro(arm: string, name: string, n: number, connection: any) {
+/** One wrapped WASI import as the guest calls it: numeric arguments in, errno out. */
+type WasiImport = (...args: (number | bigint)[]) => number;
+type TimedCall = "path_open" | "fd_write" | "fd_read" | "fd_readdir" | "path_filestat_get" | "fd_close" | "fd_seek";
+/** The (private) import-wrapper surface spike 4 timed; both host generations have it at runtime. */
+interface TimedHost {
+  functions(): Record<string, unknown>;
+  wrap(name: string, fn: unknown): WasiImport;
+  start(instance: { exports: { memory: WebAssembly.Memory; _start(): void } }): void;
+  descriptors: { dispose(): void };
+}
+function micro(arm: string, name: string, n: number, connection: ConstructorParameters<typeof FilesystemClient>[0]) {
   const fs = arm === "main" ? new BaselineMemFS() : new FilesystemClient(connection);
   fs.preopen("/home/guest"); fs.preopen("/tmp"); fs.preopen("/data");
   for (const name of names) fs.writeFile(`/data/${name}`, line);
   fs.writeFile("/data/blob", new Uint8Array(4 * 1024 * 1024).fill(65));
   const Host = arm === "main" ? BaselineWasi : Wasi;
-  const core: any = new Host({ args: [], env: { HOME: "/home/guest", TERM: "xterm-256color", USER: "guest", PATH: "/bin", LANG: "C.UTF-8", PWD: "/" }, fs, preopens: { "/": "/" }, stdin: () => new Uint8Array(), stdout() {}, stderr() {}, sleep() {} });
+  const core = new Host({ args: [], env: { HOME: "/home/guest", TERM: "xterm-256color", USER: "guest", PATH: "/bin", LANG: "C.UTF-8", PWD: "/" }, fs, preopens: { "/": "/" }, stdin: () => new Uint8Array(), stdout() {}, stderr() {}, sleep() {} }) as unknown as TimedHost;
   // Exactly the public import wrappers timed in spike 4, including their errno handling.
   const functions = core.functions();
-  const api: any = Object.fromEntries(Object.entries(functions).map(([key, fn]) => [key, core.wrap(key, fn)]));
+  const api = Object.fromEntries(Object.entries(functions).map(([key, fn]) => [key, core.wrap(key, fn)])) as Record<TimedCall, WasiImport>;
   const memory = new WebAssembly.Memory({ initial: 128, maximum: 1024 });
   core.start({ exports: { memory, _start() {} } });
   const bytes = new Uint8Array(memory.buffer), view = new DataView(memory.buffer);
@@ -52,6 +62,8 @@ function micro(arm: string, name: string, n: number, connection: any) {
   if ("dispose" in fs) fs.dispose();
   return { arm, syscall: name, calls: n, ms, nsPerCall: ms * 1e6 / n };
 }
+/** One timed workload sample, as the worker posts it back. */
+export type BenchSample = ReturnType<typeof micro>;
 self.onmessage = ({ data }) => {
   try { self.postMessage({ result: micro(data.arm, data.name, data.n, data.connection) }); }
   catch (error) { self.postMessage({ error: error instanceof Error ? error.stack : String(error) }); }

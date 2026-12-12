@@ -197,7 +197,7 @@ function fixture(options: FixtureOptions = {}) {
 }
 
 function selectedCalls(calls: readonly Call[]): string[] {
-  return calls.map(call => `${call.method} ${call.path}${call.body.handle ? ` ${call.body.handle}` : ""}`);
+  return calls.map(call => `${call.method} ${call.path}${typeof call.body.handle === "string" && call.body.handle ? ` ${call.body.handle}` : ""}`);
 }
 
 async function capturedFailure(action: Promise<unknown>): Promise<Error> {

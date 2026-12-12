@@ -18,6 +18,7 @@ import { isEngine, loadWasm, WasmMissing } from "../web/src/engine-loader.ts";
 import { stageSharedPrograms } from "./stage-program-profiles";
 import { stageGuestWasm } from "./stage-guest-wasm";
 import { settleAll } from "./stage-wasm-sidecars";
+import { fetchInputUrl } from "../tests/helpers/fetch-input.ts";
 
 // Tests here start real processes or browsers. The limit only catches a hang.
 setDefaultTimeout(120_000);
@@ -103,7 +104,7 @@ async function withBrowserPair(run: (requests: string[]) => Promise<void>, optio
   if (options.corrupt) files.set(options.corrupt === "core" ? "/bun-spidermonkey.wasm" : "/spidermonkey-engine.wasm", Uint8Array.of(0));
   if (options.missingFingerprint) delete builds[options.missingFingerprint === "core" ? "bun-spidermonkey.wasm" : "spidermonkey-engine.wasm"];
   const fetchFile = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
-    const path = new URL(String(input)).pathname;
+    const path = new URL(fetchInputUrl(input)).pathname;
     requests.push(path);
     const bytes = files.get(path);
     return bytes ? new Response(bytes, { headers: { "content-type": "application/wasm" } }) : new Response(null, { status: 404 });

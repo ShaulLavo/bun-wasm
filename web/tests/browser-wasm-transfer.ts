@@ -32,7 +32,7 @@ try {
   await buildBrowserEntries([join(root, "web/tests/wasm-transfer-page.ts"), join(root, "web/src/worker.ts"), join(root, "web/src/fs-worker.ts"), join(root, "web/src/notification-worker.ts")], out, { runtimeWorker: true });
   await Bun.write(join(out, "index.html"), '<!doctype html><script type="module" src="./wasm-transfer-page.js"></script>');
   const worker = await Bun.build({ entrypoints: [join(fixture, "worker.ts")], target: "browser", format: "esm", external: ["node:*"], minify: false });
-  assert.ok(worker.success, String(worker.logs));
+  assert.ok(worker.success, worker.logs.map(log => log.message).join("\n"));
   const files = await Promise.all(["index.ts", "atomic-module.ts"].map(async path => ({ path, source: await Bun.file(join(fixture, path)).text() })));
   files.push({ path: "worker.ts", source: await worker.outputs[0]!.text() });
   await Bun.write(join(out, "fixture.json"), JSON.stringify(files));

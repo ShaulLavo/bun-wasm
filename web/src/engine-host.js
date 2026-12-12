@@ -1148,7 +1148,7 @@ class EngineHost {
         stop();
       }
     };
-    const scheduleRejectionFlush = nativeProcessNextTick || nativeQueueMicrotask;
+    const scheduleRejectionFlush = nativeProcessNextTick ?? nativeQueueMicrotask;
     const runRejection = fn => (this.ticks ? this.ticks.runRejectionCallback(fn, scheduleRejectionFlush) : fn());
     const onRejection = (reason, promise) => {
       if (this.exited || reason instanceof ExitSignal) return;

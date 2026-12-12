@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { assertSafariCaseRows, selectSafariCaseNames } from "./browser-safari";
 import { interruptionProofs, nativeMatchesStopProofName, nativeStopProofName, stopProofName } from "./engine-interruption-cases";
-import { assertEngineInterruptionResult, busyPhaseUrl, mergePhaseResults, runPhasePages } from "./engine-interruption-result";
-import { collectRunnerCleanup, finishRunnerCleanup, runBrowserGate, type RunnerCleanup } from "./browser-engine-interruption";
+import { assertEngineInterruptionResult, busyPhaseUrl, mergePhaseResults, runPhasePages, type PageResult } from "./engine-interruption-result";
+import { collectRunnerCleanup, finishRunnerCleanup, runBrowserGate, type BrowserGateOutput, type RunnerCleanup } from "./browser-engine-interruption";
 
+type GreenResult = ReturnType<typeof green>;
 function green() {
   const checks = interruptionProofs(["quickjs", "jsc"]);
-  return { ok: true, checks, outcomes: [{ ok: true, cleanup: { safe: true } }], pageErrors: [],
+  return { ok: true, checks, outcomes: [{ ok: true, cleanup: { safe: true } }], pageErrors: [] as string[],
     cleanup: { safe: true, activeWorkers: 0 }, benchmarks: [{ engine: "quickjs" }, { engine: "jsc" }] };
 }
 
@@ -55,13 +56,13 @@ test("Safari and Playwright share the exact interruption coverage validator", ()
 });
 
 function fixture(overrides: Record<string, unknown> = {}) {
-  const events: string[] = [], written: any[] = [];
+  const events: string[] = [], written: unknown[] = [];
   return { events, written, options: {
     names: ["chromium", "firefox", "webkit", "safari"], artifacts: [],
     runBrowser: async (name: string) => { events.push(`run:${name}`); return green(); },
     teardownBrowser: async (name: string) => { events.push(`close:${name}`); return { safe: true }; },
     cleanup: async () => { events.push("cleanup"); return { safe: true }; },
-    writeReport: async (report: unknown) => { events.push("write"); written.push(report); },
+    writeReport: async (report: BrowserGateOutput) => { events.push("write"); written.push(report); },
     ...overrides,
   } };
 }
@@ -116,7 +117,7 @@ test("safe functional RED retains all page outcomes and continues only after bro
   const report = await runBrowserGate(f.options);
   expect(report.ok).toBe(false); expect(report.cleanup.safe).toBe(true);
   expect(report.reports).toHaveLength(4);
-  expect(report.reports[0]!.outcomes[0].context).toEqual({ evidence: 42 });
+  expect(report.reports[0]!.outcomes?.[0]?.context).toEqual({ evidence: 42 });
   expect(report.reports[0]!.error).toContain("failed page proof");
   expect(report.reports.map(result => result.cleanup.safe)).toEqual([true, true, true, true]);
   expect(f.events).toEqual(["run:chromium", "close:chromium", "run:firefox", "close:firefox", "run:webkit", "close:webkit", "run:safari", "close:safari", "cleanup", "write"]);
@@ -229,7 +230,7 @@ test("a red or unsafe busy-stop page makes the merged result red or unsafe", () 
   const { main, busy } = phases();
   expect(mergePhaseResults(main, { ...busy, ok: false }).ok).toBe(false);
   const unsafe = mergePhaseResults(main, { ...busy, cleanup: { safe: false, activeWorkers: 1 }, unsafeCleanup: "busy guest still running" });
-  expect(unsafe.cleanup.safe).toBe(false); expect(unsafe.cleanup.activeWorkers).toBe(1);
+  expect(unsafe.cleanup?.safe).toBe(false); expect(unsafe.cleanup?.activeWorkers).toBe(1);
   expect(unsafe.unsafeCleanup).toBe("busy guest still running");
 });
 
@@ -260,7 +261,7 @@ test("a runner stop between pages is not turned into a page result", async () =>
 });
 test("the main result reaches the live report while the busy-stop page is still pending", async () => {
   const { main } = phases(), report: Record<string, unknown> = {};
-  const busy = Promise.withResolvers<Record<string, any>>();
+  const busy = Promise.withResolvers<PageResult>();
   const running = runPhasePages("http://127.0.0.1:1/", async target => target.includes("phase=busy") ? busy.promise : main, () => {}, received => { report.mainPage = received; });
   await Bun.sleep(0);
   expect(report.mainPage).toBe(main);
@@ -281,13 +282,13 @@ test("failed admission marks nominally green result RED and still closes before 
 
 test("the retained output is written after cleanup failure with explicit unsafe top-level state", async () => {
   const f = fixture({ cleanup: async () => { throw new Error("listener close failed"); } });
-  let observed: any;
+  let observed: BrowserGateOutput | undefined;
   f.options.writeReport = async report => { observed = structuredClone(report); f.events.push("write"); f.written.push(report); };
   const report = await runBrowserGate(f.options);
   expect(observed).toEqual(report);
-  expect(observed.ok).toBe(false); expect(observed.cleanup.safe).toBe(false);
-  expect(observed.unsafeCleanup).toContain("listener close failed");
-  expect(observed.reports).toHaveLength(4); expect(f.events.at(-1)).toBe("write");
+  expect(observed?.ok).toBe(false); expect(observed?.cleanup.safe).toBe(false);
+  expect(observed?.unsafeCleanup).toContain("listener close failed");
+  expect(observed?.reports).toHaveLength(4); expect(f.events.at(-1)).toBe("write");
 });
 
 for (const failed of ["browsersClosed", "sessionClosed", "driverStopped", "listenerClosed"]) {
@@ -384,13 +385,13 @@ test("all strict green admissions and benchmark measurements are preserved", asy
 });
 
 for (const [label, mutate, benchmark] of [
-  ["missing check", (r: any) => r.checks.pop(), false],
-  ["per-engine checks", (r: any) => { r.checks[0].engine = "browser"; }, false],
-  ["generic-route checks", (r: any) => { r.checks[7].route = "legacy"; }, false],
-  ["distinct proofs", (r: any) => { r.checks[1].name = r.checks[0].name; }, false],
-  ["page errors", (r: any) => { r.pageErrors.push("uncaught"); }, false],
-  ["no workers", (r: any) => { r.cleanup.activeWorkers = 1; }, false],
-  ["benchmark pair", (r: any) => r.benchmarks.pop(), true],
+  ["missing check", (r: GreenResult) => r.checks.pop(), false],
+  ["per-engine checks", (r: GreenResult) => { r.checks[0]!.engine = "browser"; }, false],
+  ["generic-route checks", (r: GreenResult) => { r.checks[7]!.route = "legacy"; }, false],
+  ["distinct proofs", (r: GreenResult) => { r.checks[1]!.name = r.checks[0]!.name; }, false],
+  ["page errors", (r: GreenResult) => { r.pageErrors.push("uncaught"); }, false],
+  ["no workers", (r: GreenResult) => { r.cleanup.activeWorkers = 1; }, false],
+  ["benchmark pair", (r: GreenResult) => r.benchmarks.pop(), true],
 ] as const) {
   test(`nominally green page still rejects invalid ${label}`, async () => {
     const f = fixture({ names: ["chromium"], benchmark, runBrowser: async () => { const result = green(); mutate(result); return result; } });

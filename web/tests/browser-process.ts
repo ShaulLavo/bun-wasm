@@ -13,6 +13,10 @@ import { buildBrowserEntries } from "../../scripts/browser-build";
 import { processBundle } from "../scripts/ci-process-bundles";
 import { prepareBaselineSource } from "./process-baseline-source";
 
+/** The verdict the process pages publish; `benchmark` is present only in benchmark mode. */
+type ProcessPageResult = { ok?: boolean; checks: unknown[]; benchmark: { wasmSha256: string } };
+type ProcessPage = typeof globalThis & { processResult?: ProcessPageResult; processBaselineResult?: ProcessPageResult };
+
 if (process.argv[2] === "ios-safari") {
   const startedAt = performance.now();
   const port = Number(process.env.PROCESS_SMOKE_PORT ?? 4186);
@@ -113,16 +117,16 @@ try {
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await navigateTestPage(page, `http://127.0.0.1:${port}/current/${artifact ? `?artifact=1${benchmark ? "&benchmark=1" : ""}` : ""}`);
-    await page.waitForFunction(() => (globalThis as any).processResult, undefined, { timeout: 90_000 });
-    const result = await page.evaluate(() => (globalThis as any).processResult);
+    await page.waitForFunction(() => (globalThis as ProcessPage).processResult, undefined, { timeout: 90_000 });
+    const result = await page.evaluate(() => (globalThis as ProcessPage).processResult!);
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.checks.length, artifact ? 24 : 23, "process gate unexpectedly changed coverage");
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ browser: name, version: browser.version(), revision: "working-tree", ...result }));
     if (benchmark) {
       await navigateTestPage(page, `http://127.0.0.1:${port}/baseline/`);
-      await page.waitForFunction(() => (globalThis as any).processBaselineResult, undefined, { timeout: 90_000 });
-      const baseline = await page.evaluate(() => (globalThis as any).processBaselineResult);
+      await page.waitForFunction(() => (globalThis as ProcessPage).processBaselineResult, undefined, { timeout: 90_000 });
+      const baseline = await page.evaluate(() => (globalThis as ProcessPage).processBaselineResult!);
       assert.equal(baseline.ok, true, JSON.stringify(baseline));
       assert.equal(baseline.benchmark.wasmSha256, result.benchmark.wasmSha256, "baseline and candidate must use identical existing WASM bytes");
       assert.deepEqual(errors, []);

@@ -7,6 +7,13 @@ export function object(value: unknown): Record<string, unknown> {
   return value;
 }
 
+/** A W3C WebDriver error body; a successful reply carries the command's value in its place. */
+export type WebDriverFailure = { error?: string; ok?: unknown; message?: string } | null;
+/** The completion value an async script hands to WebDriver's `done` callback. */
+export type SafariScriptReply<T> = { ok: true; value: T } | { ok: false; error: string };
+/** The new-session reply fields the gates read. */
+export type SafariSession = { sessionId: string; capabilities: { browserVersion: string } };
+
 type WebDriverRequest = (path: string, body?: unknown, method?: string) => Promise<unknown>;
 async function waitForDriver(request: WebDriverRequest, driver: ReturnType<typeof Bun.spawn>) {
   for (let attempt = 0; ; attempt++) {

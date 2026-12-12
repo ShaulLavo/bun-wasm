@@ -13,6 +13,7 @@ import type { SharedObjectService } from "../src/shared-objects/service";
 import { installLookupServer } from "../src/net/lookup";
 import { createMemoryChannel, memoryChannelReady, requestMemoryChannel } from "../src/memory-channel";
 import { beginMemorySnapshot, endMemorySnapshot } from "../src/memory-telemetry.ts";
+import { fetchInputUrl } from "../../tests/helpers/fetch-input.ts";
 
 // The Bun executor is Waffle's bootstrap plus Bun policy. These tests run the real bootstrap with
 // an injected host and a hand-assembled guest; only the browser engine host is replaced.
@@ -67,7 +68,7 @@ async function run(options: Partial<Pick<RunRequest, "engine" | "adapter" | "slo
     crossOriginIsolated: true,
     location: { href: "https://example.test/worker.js" },
     postMessage(message: WorkerMessage) { if (message.type === "shared-control-allocation") control.allocated(message.buffer); messages.push(message); },
-    async fetch(input) { fetched.push(String(input)); return new Response("ok"); },
+    async fetch(input) { fetched.push(fetchInputUrl(input)); return new Response("ok"); },
   };
   const request: RunRequest = { controlGrant: control.grant,
     engine: options.engine ?? "browser", adapter: options.adapter, module: guest(options.ready ?? 1),
@@ -337,7 +338,7 @@ for (const kind of ["exited", "signaled"] as const) test(`engine host fetch pres
     async fetch(input) {
       // oxlint-disable-next-line typescript/no-this-alias -- Capture the actual fake worker or receiver for assertions outside this callback.
       receiver = this;
-      fetched.push(String(input));
+      fetched.push(fetchInputUrl(input));
       return new Response("ok");
     },
   };

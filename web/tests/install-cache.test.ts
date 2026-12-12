@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { clearInstallCache, createInstallFetch, installFetch, markPackageFetchHeaders } from "../src/net/install-cache.js";
+import { fetchInputUrl } from "../../tests/helpers/fetch-input.ts";
 
 const TARBALL = "application/vnd.bun.install-tarball";
 const CACHE_LIMIT = 4 * 1024 * 1024;
@@ -627,7 +628,7 @@ test("cold misses skip cache.match once cache.keys loads and reuse the opened ca
   let networkCalls = 0;
   await withStorage(env.storage, async (input) => {
     networkCalls++;
-    return new Response(`body:${String(input)}`);
+    return new Response(`body:${fetchInputUrl(input)}`);
   }, async () => {
     const urls = Array.from({ length: 12 }, (_, index) => `https://registry.invalid/pkg-${index}.tgz`);
     const bodies = await Promise.all(urls.map(async url => (await installFetch(url, requestOptions())).text()));
@@ -751,7 +752,7 @@ test("background cache.put writes stay serialized at concurrency 1 and survive f
       }
     },
   });
-  await withStorage(env.storage, async (input) => new Response(`payload:${String(input)}`), async () => {
+  await withStorage(env.storage, async (input) => new Response(`payload:${fetchInputUrl(input)}`), async () => {
     const urls = gates.map((_, index) => `https://registry.invalid/serial-${index}.tgz`);
     for (const url of urls) {
       expect(await (await installFetch(url, requestOptions())).text()).toBe(`payload:${url}`);
@@ -830,7 +831,7 @@ test("clearInstallCache drops queued puts, resets the key index, and deletes the
   let networkCalls = 0;
   await withStorage(env.storage, async (input) => {
     networkCalls++;
-    return new Response(`fresh:${String(input)}`);
+    return new Response(`fresh:${fetchInputUrl(input)}`);
   }, async () => {
     const firstUrl = "https://registry.invalid/clear-0.tgz";
     const secondUrl = "https://registry.invalid/clear-1.tgz";
@@ -871,7 +872,7 @@ test("slow streaming body finishing after an idle session refresh still updates 
   try {
     await withStorage(env.storage, async (input) => {
       networkCalls++;
-      const url = String(input);
+      const url = fetchInputUrl(input);
       if (url.endsWith("/slow.tgz") && networkCalls === 1) {
         const stream = new ReadableStream<Uint8Array>({
           async start(controller) {
@@ -996,7 +997,7 @@ test("responses with Cache-Control: no-store are not persisted in Cache Storage"
     rewritePackageUrl: ({ url }) => `https://proxy.invalid/tarball?url=${encodeURIComponent(url)}`,
   });
   await withStorage(env.storage, async input => {
-    seenUrls.push(String(input));
+    seenUrls.push(fetchInputUrl(input));
     version++;
     return new Response(`proxy-bytes-${version}`, {
       status: 200,
@@ -1104,7 +1105,7 @@ test("same-origin proxies bypass cache by default, opt into caching with credent
     });
 
     await withStorage(env.storage, async input => {
-      const url = String(input);
+      const url = fetchInputUrl(input);
       count++;
       if (url.startsWith("https://proxy.invalid/")) {
         return new Response(`private-${count}`, { status: 200, headers: { "cache-control": "private, max-age=60" } });

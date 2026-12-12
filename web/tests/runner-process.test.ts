@@ -20,6 +20,7 @@ import { WorkerProcessClient, DescriptorTable } from "waffle/adapter/worker";
 import { installRuntimeSharedObjects } from "../src/shared-objects/runtime";
 import { createSharedObjects } from "../src/shared-objects/service";
 import { answerNotificationRelayDrop, isNotificationBridgeRequest, isNotificationWorkerUrl } from "./notification-worker-fixture";
+import { fetchInputUrl } from "../../tests/helpers/fetch-input.ts";
 
 /** The shared signal words of the process a request roots. */
 const signalsOf = (request: RunRequest) => workerProcessState(request.runtimeProcess!).signals;
@@ -312,7 +313,7 @@ for (const engine of engines) {
     const register = spyOn(SubprocessBroker.prototype, "register");
     const urls: string[] = [];
     const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof globalThis.fetch>[0]) => {
-      const url = String(input);
+      const url = fetchInputUrl(input);
       urls.push(url);
       const name = new URL(url).pathname.slice(1);
       if (name.endsWith(".gz")) return new Response(null, { status: 404 });
@@ -365,7 +366,7 @@ test("concurrent roots on one runtime inherit independent engine PATHs without r
   const clients: ReturnType<typeof rootClient>[] = [];
   const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
   const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof globalThis.fetch>[0]) =>
-    String(input).endsWith(".gz") ? new Response(null, { status: 404 })
+    fetchInputUrl(input).endsWith(".gz") ? new Response(null, { status: 404 })
       : new Response(wasm, { headers: { "content-type": "application/wasm" } }), { preconnect: globalThis.fetch.preconnect }));
   function connect(identity = createFilesystemIdentity()) {
     const channel = new MessageChannel(); channel.port2.close(); ports.push(channel.port1);

@@ -8,7 +8,7 @@ test("fork creates its implicit JSON IPC channel before the child starts", async
   expect(child.connected).toBe(true);
   expect(typeof child.send).toBe("function");
   const request = fake.children.get(child.pid)!.request;
-  expect(JSON.parse(request.env.BUNWASM_IPC_CHANNEL)).toMatchObject({ input: expect.any(Number), output: expect.any(Number) });
+  expect(JSON.parse(request.env.BUNWASM_IPC_CHANNEL!)).toMatchObject({ input: expect.any(Number), output: expect.any(Number) });
   child.kill("SIGKILL");
   await pump();
   expect(fake.open()).toBe(0);
@@ -19,7 +19,7 @@ function setup() {
   const loaded = load(fake);
   const child = loaded.module.nodeChildProcess().fork("child.ts", [], { silent: true });
   const record = fake.children.get(child.pid)!;
-  const descriptors = JSON.parse(record.request.env.BUNWASM_IPC_CHANNEL);
+  const descriptors = JSON.parse(record.request.env.BUNWASM_IPC_CHANNEL!);
   return { fake, ...loaded, child, record, descriptors };
 }
 
@@ -205,22 +205,22 @@ test("child listener-held liveness follows actual message/disconnect listener co
   const { EventEmitter } = await import("node:events");
   const fake = service();
   const { ipc, waiters, pump } = load(fake);
-  const input = fake.native.procPipe();
-  const output = fake.native.procPipe();
+  const input = fake.native.procPipe() as [number, number];
+  const output = fake.native.procPipe() as [number, number];
   const target = new EventEmitter();
   const channel = ipc.open(target, { input: input[0], output: output[1] }, true);
-  expect(waiters[0].ref).toBe(false);
+  expect(waiters[0]!.ref).toBe(false);
   const listener = () => {};
   target.on("message", listener);
-  expect(waiters[0].ref).toBe(true);
+  expect(waiters[0]!.ref).toBe(true);
   target.removeListener("message", listener);
-  expect(waiters[0].ref).toBe(false);
+  expect(waiters[0]!.ref).toBe(false);
   target.once("disconnect", listener);
-  expect(waiters[0].ref).toBe(true);
+  expect(waiters[0]!.ref).toBe(true);
   channel.unref();
-  expect(waiters[0].ref).toBe(false);
+  expect(waiters[0]!.ref).toBe(false);
   channel.ref();
-  expect(waiters[0].ref).toBe(true);
+  expect(waiters[0]!.ref).toBe(true);
   channel.close();
   fake.native.procClose(input[1]);
   fake.native.procClose(output[0]);
@@ -232,7 +232,7 @@ test("incremental JSON decoder preserves split UTF8, and independent forks never
   const first = setup();
   const second = first.module.nodeChildProcess().fork("other.ts", [], { silent: true });
   const secondRecord = first.fake.children.get(second.pid)!;
-  const secondFds = JSON.parse(secondRecord.request.env.BUNWASM_IPC_CHANNEL);
+  const secondFds = JSON.parse(secondRecord.request.env.BUNWASM_IPC_CHANNEL!);
   const got: unknown[] = [];
   first.child.on("message", (value: unknown) => got.push([1, value]));
   second.on("message", (value: unknown) => got.push([2, value]));

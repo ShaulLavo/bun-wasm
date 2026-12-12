@@ -73,8 +73,9 @@ test.each(saves)("$name reserves heavy writes for main pushes", step => {
 
 test("PRs retain all heavy restore paths and native/JSC checks remain blocking", () => {
   for (const step of heavy.filter(step => step.uses === "actions/cache/restore@v4")) {
-    expect(String(step.if ?? "")).not.toContain("github.event_name");
-    expect(String(step.if ?? "")).not.toContain("github.ref");
+    const condition = typeof step.if === "string" ? step.if : "";
+    expect(condition).not.toContain("github.event_name");
+    expect(condition).not.toContain("github.ref");
   }
   expect(source).toContain("if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.selection.outputs.rust == 'true' || needs.selection.outputs.browser_guest == 'true') }}");
   expect(source).toContain("name: Blocking native quality checks");

@@ -16,6 +16,7 @@ import { loadBunWasm, programMetadata } from "../../src/assets";
 import { appendCustomSection } from "../../src/engine-kind";
 import { quickjsPair } from "./quickjs-plan-fixture";
 import { linkedFixtureValue } from "./linked-fixture";
+import { fetchInputUrl } from "../helpers/fetch-input.ts";
 
 const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
 const artifact = prepareGuest({ kind: "single", core: wasm });
@@ -85,7 +86,7 @@ test("publication uploads and verifies bundled bun-pm.wasm alongside the core gu
     async fetch(input) {
       if (input === withPm.descriptor.pm!.url) return new Response(pmBytes, { headers: publicHeaders });
       if (input === withPm.descriptor.core.url) return new Response(wasm, { headers: publicHeaders });
-      throw new Error(`Unexpected fetch ${String(input)}`);
+      throw new Error(`Unexpected fetch ${fetchInputUrl(input)}`);
     },
   };
   expect(await publishGuest(withPm, store)).toEqual(withPm.descriptor);

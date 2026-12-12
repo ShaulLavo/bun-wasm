@@ -178,7 +178,7 @@ function makeTab(
       h.stopReasons.push(opts.stopReason);
       // Like Sandbox.retireRuntime, ask again after stopping the run, before disposing.
       if (opts.mode === "reopen" && opts.shouldBegin && !opts.shouldBegin()) return { ok: false, reason: "other" };
-      if (h.workspace) (h.workspace.runtime as any).disposed = true;
+      if (h.workspace) (h.workspace.runtime as { disposed: boolean }).disposed = true;
       h.workspace = null;
       if (opts.mode === "reopen") {
         if (opts.shouldReopen && !opts.shouldReopen()) return { ok: false, reason: "other" };

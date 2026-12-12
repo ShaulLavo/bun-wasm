@@ -5,7 +5,7 @@ export type ProgramMemoryProfile = "split" | "shared-group";
 export function parseMemoryProfile(value: unknown): ProgramMemoryProfile {
   if (value === null || value === undefined || value === "split") return "split";
   if (value === "shared-group") return value;
-  throw new TypeError(`Unknown Bun program memory profile: ${String(value)}`);
+  throw new TypeError(`Unknown Bun program memory profile: ${typeof value === "string" ? value : typeof value}`);
 }
 
 export function requireProfileEngine(engine: Engine, profile: ProgramMemoryProfile): void {

@@ -172,7 +172,7 @@ const server = Bun.serve({hostname:"127.0.0.1",port:5173,fetch(request) {
       };
       const fetch = window.fetch;
       window.fetch = Object.assign(async function(input: RequestInfo | URL, init?: RequestInit) {
-        if (new Headers(init?.headers).get("x-bun-wasm-dev-raw") === "1") observed.push({ kind: "GET", value: String(input), time: performance.now() });
+        if (new Headers(init?.headers).get("x-bun-wasm-dev-raw") === "1") observed.push({ kind: "GET", value: input instanceof Request ? input.url : String(input), time: performance.now() });
         const response = await fetch(input, init);
         const stamp = response.headers.get("x-bun-wasm-dev-stamp");
         if (stamp) observed.push({ kind: "response", value: { stamp, pid: response.headers.get("x-dev-pid"), run: response.headers.get("x-dev-run"), same: response.headers.get("x-dev-same-server") }, time: performance.now() });

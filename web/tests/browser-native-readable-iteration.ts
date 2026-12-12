@@ -14,7 +14,7 @@ const deadline = setTimeout(() => {
 
 try {
   const build = await Bun.build({ entrypoints: [new URL("./native-readable-iteration-page.ts", import.meta.url).pathname], target: "browser" });
-  assert.equal(build.success, true, String(build.logs));
+  assert.equal(build.success, true, build.logs.map(log => log.message).join("\n"));
   const artifact = build.outputs[0];
   assert.ok(artifact);
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {

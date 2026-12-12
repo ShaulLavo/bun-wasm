@@ -18,6 +18,7 @@ import { createRuntimeEngineScope, type EngineInterruptionChild as Child, type E
 import { FunctionalCases, selectInterruptionEngines, interruptionCore, nativePollingEngines, nativeMatchesPollingEngines, nativeMatchesStopProofName, nativeStopProofName, stopProofName, assertGuestQuiescence, waitFunctionalCondition, type FunctionalCaseIdentity } from "./engine-interruption-cases";
 import { CooperativeWorkerStop } from "./engine-interruption-stop";
 import { inflightCalls, trackCall } from "./engine-interruption-inflight";
+import { thrownText } from "../../scripts/thrown-text.ts";
 
 interface CaseResources {
   workers: Set<ObservedWorker>;
@@ -136,7 +137,7 @@ const teardownBoundMs = 20_000;
 /** WebKit's Error.stack omits the message; keep both. */
 function errorWithStack(error: unknown): string | undefined {
   if (!error) return undefined;
-  if (!(error instanceof Error)) return String(error);
+  if (!(error instanceof Error)) return thrownText(error);
   const stack = error.stack ?? "";
   return stack.includes(error.message) ? stack : `${String(error)}\n${stack}`;
 }

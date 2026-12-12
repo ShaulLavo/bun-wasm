@@ -87,7 +87,7 @@ for (const control of [new RuntimeWorkerSignal(9), new DefaultSignal(15)]) {
 }
 
 for (const error of [new Error("native failed"), { message: "process image replaced" }, 143]) {
-  test(`ordinary throw ${String(error)} still reaches the guest error handler and exit 1`, async () => {
+  test(`ordinary throw ${Bun.inspect(error)} still reaches the guest error handler and exit 1`, async () => {
     const f = fixture(() => Promise.reject(error));
     f.host.runEntry();
     expect(await f.result).toEqual({ code: 1 });

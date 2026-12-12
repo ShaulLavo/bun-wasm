@@ -81,7 +81,7 @@
         "disallowTypeAnnotations": false
       }
     ],
-    "typescript/no-explicit-any": "off",
+    "typescript/no-explicit-any": "error",
     "import/no-duplicates": "error",
     "unicorn/no-array-sort": [
       "error",
@@ -116,8 +116,8 @@
     ],
     "typescript/no-misused-promises": "error",
     "typescript/switch-exhaustiveness-check": "error",
-    "typescript/prefer-nullish-coalescing": "off",
-    "typescript/no-base-to-string": "off",
+    "typescript/prefer-nullish-coalescing": ["error", { "ignorePrimitives": { "string": true, "number": true, "boolean": true, "bigint": true }, "ignoreTernaryTests": true, "ignoreIfStatements": true, "ignoreMixedLogicalExpressions": true, "ignoreBooleanCoercion": true }],
+    "typescript/no-base-to-string": "error",
     "typescript/await-thenable": "off",
     "typescript/no-array-delete": "off",
     "typescript/no-duplicate-type-constituents": "off",
@@ -148,7 +148,9 @@
         "crates/bunwasm-runtime/src/js/*"
       ],
       "rules": {
-        "no-unused-expressions": "off"
+        "no-unused-expressions": "off",
+        "typescript/no-base-to-string": "off",
+        "typescript/prefer-nullish-coalescing": "off"
       }
     },
     {
@@ -213,6 +215,14 @@
       ],
       "rules": {
         "typescript/no-floating-promises": "off"
+      }
+    },
+    {
+      "files": [
+        "scripts/fixtures/magic-string/magic-string.d.mts"
+      ],
+      "rules": {
+        "typescript/no-explicit-any": "off"
       }
     }
   ],

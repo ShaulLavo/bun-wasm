@@ -5,6 +5,16 @@ import { runInNewContext } from "node:vm";
 import { loadFileHandleModule } from "./fs-file-handle-source";
 
 type Completion = [error: unknown, count: number, buffer: Uint8Array];
+/** The runtime internal object node_fs and io_pump receive; io_pump installs the I/O hooks on it. */
+type FsInternal = Record<string, unknown> & { ioPending?: () => number; pumpIo?: () => boolean; ioWait?: (timeoutMs: number) => unknown };
+/** The loaded node:fs surface the empty-I/O table drives; the rows test its argument validation. */
+type LooseFs = {
+  readSync(fd: number, ...args: unknown[]): unknown;
+  read(fd: number, ...args: unknown[]): void;
+  writeSync(fd: number, ...args: unknown[]): unknown;
+  writevSync(fd: number, buffers: unknown[]): unknown;
+  promises: { open(path: string, flags: string): Promise<{ close(): Promise<void>; read(...args: unknown[]): Promise<{ bytesRead: number }> }> };
+};
 
 // Evaluate the shipped fs implementation and the real net.js waiter scheduler. The only
 // fake is the native boundary: runtime_proc reads return bytes, zero, or -WASI errno.
@@ -22,7 +32,7 @@ function fixture(results: (Uint8Array | number)[], processAbi = true, networking
   let networkReads = 0;
   let context = "registration";
   let net: unknown;
-  const internal: any = {
+  const internal: FsInternal = {
     primordials: { Boolean },
     native: {
       hostCaps: { proc_spawn: processAbi, read: networkingRead },
@@ -101,8 +111,8 @@ function fixture(results: (Uint8Array | number)[], processAbi = true, networking
     networkReads: () => networkReads,
     setContext: (value: string) => { context = value; },
     pending: () => internal.ioPending?.() ?? 0,
-    pump: () => internal.pumpIo(),
-    wait: () => internal.ioWait(10),
+    pump: () => internal.pumpIo!(),
+    wait: () => internal.ioWait!(10),
     flush,
   };
 }
@@ -262,8 +272,8 @@ test("non-stdin callback, readSync and FileHandle promise reads retain the synch
 });
 
 test("public empty-length I/O matches native Node and Bun on closed descriptors", async () => {
-  type Row = { name: string; expected: number | string; run(fs: any, fd: number): unknown };
-  const readAsync = (fs: any, fd: number, buffer: Buffer, length: number) => new Promise((resolve, reject) => {
+  type Row = { name: string; expected: number | string; run(fs: LooseFs, fd: number): unknown };
+  const readAsync = (fs: LooseFs, fd: number, buffer: Buffer, length: number) => new Promise((resolve, reject) => {
     fs.read(fd, buffer, 0, length, null, (error: unknown, count: number) => error ? reject(error) : resolve(count));
   });
   // Node 26.7.0 and Bun 1.4.2 agree on every row. The readv [] disagreement
