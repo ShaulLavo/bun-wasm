@@ -75,7 +75,7 @@ const browser = {
   async close() {},
 };
 
-mock.module("../../web/tests/playground.mjs", () => ({
+await mock.module("../../web/tests/playground.mjs", () => ({
   playwright: { webkit: {} },
   session: () => ({ scratch, launch: async () => browser, serve: async () => "https://stack.test/", cleanup: async () => { cleanups++; } }),
   ready: async (_page: unknown, timeout: number) => { assert.equal(timeout, 90_000); },

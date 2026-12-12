@@ -7,7 +7,7 @@ const original = { ...filesystem };
 const directory = process.env.BUN_WASM_BROWSER_REPORT_DIR;
 assert.ok(directory);
 let writes = 0;
-mock.module("node:fs/promises", () => ({
+await mock.module("node:fs/promises", () => ({
   ...original,
   writeFile: async (...args: Parameters<typeof original.writeFile>) => {
     if (!String(args[0]).startsWith(directory)) return original.writeFile(...args);

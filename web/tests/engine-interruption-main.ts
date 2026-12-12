@@ -93,6 +93,7 @@ class ObservedWorker extends NativeWorker {
     if (Array.isArray(options)) super.postMessage(message, options);
     else super.postMessage(message, options);
   }
+  // oxlint-disable-next-line typescript/no-misused-promises -- models Waffle's ProcessHandle.terminate(), which may return a promise.
   override terminate(): void | Promise<void> {
     controlAdd(this.probe, probeCell.terminateRequests, 1);
     if (this.deferStop) return this.stop.request();

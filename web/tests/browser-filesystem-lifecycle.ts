@@ -45,7 +45,7 @@ function cleanup() {
   return cleaning ??= (async () => {
     try { await stop?.(); }
     finally {
-      server?.stop(true);
+      await server?.stop(true);
       if (scratch) await import("node:fs/promises").then(fs => fs.rm(scratch!, { recursive: true, force: true }));
     }
   })();

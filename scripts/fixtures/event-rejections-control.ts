@@ -33,6 +33,7 @@ try {
   const failure = new Error("disabled");
   expected.add(failure);
   disabled.on("error", () => assert.fail("capture is disabled"));
+  // oxlint-disable-next-line typescript/no-misused-promises -- captureRejections semantics need an async listener.
   disabled.on("event", async () => { throw failure; });
   disabled.emit("event");
 
@@ -41,11 +42,13 @@ try {
   const listenerFailure = new Error("listener");
   expected.add(handlerFailure);
   let errorCalls = 0;
+  // oxlint-disable-next-line typescript/no-misused-promises -- a rejecting async error handler is the case under test.
   enabled.on("error", async error => {
     errorCalls++;
     assert.equal(error, listenerFailure);
     throw handlerFailure;
   });
+  // oxlint-disable-next-line typescript/no-misused-promises -- captureRejections routes this rejection to "error".
   enabled.on("event", async () => { throw listenerFailure; });
   enabled.emit("event");
   await new Promise(resolve => setTimeout(resolve, 20));

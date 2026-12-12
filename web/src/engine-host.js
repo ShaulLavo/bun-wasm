@@ -213,6 +213,8 @@ class Writer {
         return this.bigint(v);
       case "object":
         return this.object(v);
+      case "function":
+      case "symbol":
       default:
         return this.byte(T.UNDEFINED);
     }
@@ -1082,7 +1084,8 @@ class EngineHost {
       },
     };
     host.promiseThen = (promise, fulfilled, rejected) => attach(observePromise, promise, fulfilled, rejected);
-    Object.defineProperty(NativePromise.prototype, "then", { value: then, configurable: true, writable: true, enumerable: false });
+    // defineProperty returns the prototype object, not a pending promise.
+    void Object.defineProperty(NativePromise.prototype, "then", { value: then, configurable: true, writable: true, enumerable: false });
 
     // Statics whose result state is known at once. `this` stays the caller's
     // (subclasses); the constructor itself is not replaced, so promise

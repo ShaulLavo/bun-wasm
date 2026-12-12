@@ -57,7 +57,7 @@ const payloads = new Map<string, { raw: Uint8Array; zipped: Uint8Array; type: st
 function cleanup(): Promise<void> {
   return cleaning ??= (async () => {
     try { await (browser ?? await launching?.catch(() => undefined))?.close(); }
-    finally { server?.stop(true); }
+    finally { await server?.stop(true); }
   })();
 }
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => { void cleanup().finally(() => process.exit(1)); });

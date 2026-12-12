@@ -53,7 +53,7 @@ for (const workerUrl of workerUrls) for (const engine of ["quickjs", "jsc", "bro
     expect(launched.worker).toBe(workerUrl);
     expect(launched.request).toMatchObject({ engine, adapter: "bun", args: ["bun", "-e", "0"], env: { A: "1", PWD: "/work", BUNWASM_EXEC_PATH: "/bin/bun" } });
     expect(launched.request).not.toHaveProperty("moduleCache");
-    launched.cleanup!();
+    await launched.cleanup!();
     expect(deleted).toEqual([]);
   });
 }
@@ -322,7 +322,7 @@ for (const phase of ["success", "scope failure", "helper failure", "launch failu
   try {
     const launching = bunLauncher("quickjs", { runtime: scopedRuntime, workerUrl: "./worker.js", notificationWorkerUrl: "./notification-worker.js" })(context, launcherService);
     if (phase !== "success") await expect(launching).rejects.toThrow(phase);
-    else { await launching; launches[0]!.cleanup!(); launches[0]!.cleanup!(); }
+    else { await launching; await Promise.all([launches[0]!.cleanup!(), launches[0]!.cleanup!()]); }
     expect(events).toEqual(phase === "scope failure" || phase === "helper failure" ? ["root-release"] : ["helper-dispose", "root-release"]);
     if (phase !== "scope failure") expect(create.mock.calls[0]?.[0]).toMatchObject({ pathScope: scope });
   } finally { create.mockRestore(); await scopedRuntime.dispose(); }

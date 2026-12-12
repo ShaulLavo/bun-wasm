@@ -47,7 +47,8 @@ test("pending assertion cleanup preserves a caller's constructor replacement", a
   expect(observer.track(promise)).toBe(promise);
   expect(await promise).toBe(1);
   class Replacement extends Promise<unknown> {}
-  Object.defineProperty(promise, "constructor", { value: Replacement, configurable: true });
+  // defineProperty returns the same promise, already awaited above.
+  void Object.defineProperty(promise, "constructor", { value: Replacement, configurable: true });
   await observer.complete({ ok: true }, result => expect(result).toEqual({ ok: true }));
   expect(promise.constructor).toBe(Replacement);
 });

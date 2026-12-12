@@ -22,7 +22,8 @@ function observeSettlement(result: unknown, observe: (event: CallEvent) => void)
   // Side observation adds reactions and marks the original handled. Neither handler returns the observed value.
   try {
     if (!isSafeNativePromise(result)) return;
-    Promise.prototype.then.call(result,
+    // Both outcomes are handled; the derived promise never rejects.
+    void Promise.prototype.then.call(result,
       (value: unknown) => { notify(observe, { stage: "resolve", value }); },
       (value: unknown) => { notify(observe, { stage: "reject", value }); });
   } catch {}

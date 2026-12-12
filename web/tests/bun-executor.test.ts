@@ -27,7 +27,7 @@ let linkedInitializationFailure: Error | undefined;
 let linkedAllocatorCore: WebAssembly.Instance | undefined;
 let linkedDisposals = 0;
 let linkedSideReads = 0;
-mock.module(linkModulePath, () => ({ ...actualLink, instantiateLinkPlan(...args: Parameters<typeof actualLink.instantiateLinkPlan>) {
+await mock.module(linkModulePath, () => ({ ...actualLink, instantiateLinkPlan(...args: Parameters<typeof actualLink.instantiateLinkPlan>) {
   const group = actualLink.instantiateLinkPlan(...args);
   return { ...group, entry: linkedAllocatorCore ?? group.entry,
     libraries: linkedAllocatorCore ? group.libraries.map(library => ({ ...library, instance: { exports: {
@@ -44,19 +44,19 @@ mock.module(linkModulePath, () => ({ ...actualLink, instantiateLinkPlan(...args:
 // Test-only observation of Waffle's existing exported wait boundary. Production captures
 // Atomics.wait before guest code runs; changing that global must not affect it.
 let observeWait: typeof actualControl.controlWait | undefined;
-mock.module(controlModulePath, () => ({ ...actualControl,
+await mock.module(controlModulePath, () => ({ ...actualControl,
   controlWait: (...args: Parameters<typeof actualControl.controlWait>) =>
     (observeWait ?? actualControl.controlWait)(...args),
 }));
 // The guest-facing slot installation is replaced by a recorder; the executor's own wrappers are kept.
 const installed: Record<string, (...args: number[]) => number>[] = [];
-mock.module("../src/net/trampoline", () => ({ ...actualTrampoline,
+await mock.module("../src/net/trampoline", () => ({ ...actualTrampoline,
   installHostSlotsViaImport: (_instance: unknown, impls: Record<string, (...args: number[]) => number>) => { installed.push(impls); return null; } }));
 const startEngineHost = mock(async (_options: Record<string, unknown>): Promise<number> => 0);
-mock.module("../src/engine-host.js", () => ({ startEngineHost }));
+await mock.module("../src/engine-host.js", () => ({ startEngineHost }));
 const { createBunExecutor } = await import("../src/bun-executor");
 // Module mocks are process-wide in `bun test`: leave the real engine host for the other files.
-afterAll(() => { mock.module("../src/engine-host.js", () => actualEngineHost); mock.module("../src/net/trampoline", () => actualTrampoline); mock.module(controlModulePath, () => actualControl); mock.module(linkModulePath, () => actualLink); });
+afterAll(async () => { await mock.module("../src/engine-host.js", () => actualEngineHost); await mock.module("../src/net/trampoline", () => actualTrampoline); await mock.module(controlModulePath, () => actualControl); await mock.module(linkModulePath, () => actualLink); });
 
 async function run(options: Partial<Pick<RunRequest, "engine" | "adapter" | "slots" | "env" | "net" | "memoryTelemetry">> & { ready?: number; fetched?: string[]; onFetch?(): void; early?: "request" | "other" } = {}) {
   const connection = createFilesystemConnection();

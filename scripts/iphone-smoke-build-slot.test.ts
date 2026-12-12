@@ -199,7 +199,7 @@ test("an overlapping build cannot take the slot and failure releases it", async 
       expect(contender.exitCode).toBe(75);
       expect(existsSync(checkout)).toBe(true);
     } finally {
-      owner.stdin.end();
+      await owner.stdin.end();
       await owner.exited;
     }
     expect(owner.exitCode).toBe(24);
@@ -271,7 +271,7 @@ test.each([
       expect(existsSync(checkout)).toBe(false);
     } finally {
       if (!signaled) stopFixtureGroup(owner.pid);
-      owner.stdin.end();
+      await owner.stdin.end();
       await owner.exited;
     }
     rmSync(hook, { force: true });
@@ -302,7 +302,7 @@ exec "$SLOT_TEST_GIT" "$@"
       await waitForLine(owner.stderr, "cleanup ready");
       process.kill(-owner.pid, "SIGTERM");
     } finally {
-      owner.stdin.end();
+      await owner.stdin.end();
       await owner.exited;
     }
     expect(await owner.exited).toBe(143);

@@ -106,7 +106,8 @@ async function pendingWrite() {
   const writer = stream.getWriter();
   const writing = writer.write("one");
   let ready = false;
-  writer.ready.then(() => { ready = true; });
+  // Probe only: readiness is sampled after a tick and may legitimately stay pending.
+  void writer.ready.then(() => { ready = true; });
   await tick();
   check(!ready && !record.done && writer.desiredSize === 0, "observer changed backpressure");
   const closing = writer.close();

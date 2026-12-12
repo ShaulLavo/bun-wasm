@@ -1,6 +1,7 @@
 const order: string[] = [];
 process.nextTick(() => order.push("tick"));
-Promise.resolve().then(() => order.push("promise"));
+// Job-order probe: the promise job must stay queued beside the tick and microtask.
+void Promise.resolve().then(() => order.push("promise"));
 queueMicrotask(() => order.push("microtask"));
 setTimeout(() => console.log("job order", order.join(",")), 1);
 let rejections = 0;
@@ -8,7 +9,8 @@ process.on("unhandledRejection", reason => {
   if (reason !== "one rejection") throw new Error("rejection identity changed");
   rejections++;
 });
-Promise.reject("one rejection");
+// Deliberately unhandled: the unhandledRejection listener above must see it exactly once.
+void Promise.reject("one rejection");
 setTimeout(() => console.log("unhandled once", rejections), 2);
 function recurse(): number { return 1 + recurse(); }
 try { recurse(); } catch (error) { console.log("recursion", error instanceof RangeError); }

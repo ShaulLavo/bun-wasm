@@ -1507,7 +1507,8 @@
       if (this.#code !== null && !this.#channel.ended) this.#schedule();
       if (this.#code !== null && this.#channel.ended && !this.#finishing) {
         this.#finishing = true;
-        this.#drained.then(() => internal.realTimers.setImmediate(() => this.#finish()));
+        // The drain chain ends in its own catch handler.
+        void this.#drained.then(() => internal.realTimers.setImmediate(() => this.#finish()));
         progress = true;
       }
       return progress;

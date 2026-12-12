@@ -609,7 +609,8 @@
       const active = pending;
       pending = null;
       if (active) active.receive(request.body, request.trailers);
-      Promise.resolve()
+      // Activation failures are caught below; a throw from the final step stays an unhandled rejection.
+      void Promise.resolve()
         .then(() => {
           if (conn.closed) return false;
           const response = active ? active.response : handleRequest(request, conn, keepAlive);
@@ -853,7 +854,8 @@
       publish(topic, data) { return publish(String(topic), data); },
       subscriberCount(topic) { return Array.from(sockets).filter((socket) => socket.isSubscribed(topic)).length; },
       [Symbol.dispose]() {
-        server.stop(true);
+        // Forced stop settles synchronously and never rejects.
+        void server.stop(true);
       },
     };
 

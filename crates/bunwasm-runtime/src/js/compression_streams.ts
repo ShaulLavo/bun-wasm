@@ -181,7 +181,7 @@
           catch (error) { release(); errorReadable(error); throw error; }
           if (!full()) return run(input, false);
           return new Promise<void>((resolve, reject) => {
-            waiting = { go: () => run(input, false).then(resolve, reject), stop: reject };
+            waiting = { go: () => { void run(input, false).then(resolve, reject); }, stop: reject };
           });
         },
         close() {

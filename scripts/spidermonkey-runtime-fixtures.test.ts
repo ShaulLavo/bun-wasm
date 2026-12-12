@@ -161,11 +161,11 @@ finally:
     expect(fixtureProcessState(pid)).toBe("Z");
     expectFixtureTerminated(pid);
     expect(() => expectFixtureTerminated(child.pid)).toThrow();
-    child.stdin.end();
+    await child.stdin.end();
     expect(await child.exited).toBe(0);
     expect(fixtureProcessState(pid)).toBe("absent");
   } finally {
-    child.stdin.end();
+    await child.stdin.end();
     await child.exited;
     children.delete(child);
   }

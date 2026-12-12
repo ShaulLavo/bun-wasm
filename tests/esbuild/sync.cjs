@@ -33,4 +33,7 @@ try {
   });
   assert.equal(failures.length, 0, failures.join('\n'));
   console.log('esbuild synchronous APIs passed');
-} finally { esbuild.stop(); }
+} finally {
+  // Stopping the service only releases the child; this synchronous guest must not wait for it.
+  void esbuild.stop();
+}

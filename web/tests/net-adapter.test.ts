@@ -243,7 +243,8 @@ test("Bun helper publishes head and first body chunk before a cold cache reaches
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(encode("first adapter chunk"));
-      eof.promise.then(() => {
+      // eof never rejects; this closes the source whenever it resolves.
+      void eof.promise.then(() => {
         if (sourceClosed) return;
         sourceClosed = true;
         try { controller.close(); } catch { /* close raced with cancellation */ }

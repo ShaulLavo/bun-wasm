@@ -289,8 +289,8 @@ for (const engine of [chromium, webkit]) {
     } finally {
       await context.close().catch(() => {});
       rmSync(profile, { recursive: true, force: true });
-      server.stop(true);
-      tarballServer.stop(true);
+      await server.stop(true);
+      await tarballServer.stop(true);
     }
   }, 60_000);
 }

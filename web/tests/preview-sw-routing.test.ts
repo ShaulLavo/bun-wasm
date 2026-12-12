@@ -52,13 +52,13 @@ test("sw-routing isolates routes fail-closed, acks registrations, and injects ro
   // Register tab-a on ws-a:5173 and tab-b on pg-b:5173, verifying ack on MessagePort.
   const ackA = new MessageChannel();
   const ackAPromise = new Promise<any>((resolve) => { ackA.port1.onmessage = (e) => resolve(e.data); });
-  sw.message({ data: { type: "preview-register", route: "ws-a", port: 5173 }, source: clientA, ports: [ackA.port2] });
+  await sw.message({ data: { type: "preview-register", route: "ws-a", port: 5173 }, source: clientA, ports: [ackA.port2] });
   expect((await ackAPromise).type).toBe("preview-register-ack");
   ackA.port1.close();
 
   const ackB = new MessageChannel();
   const ackBPromise = new Promise<any>((resolve) => { ackB.port1.onmessage = (e) => resolve(e.data); });
-  sw.message({ data: { type: "preview-register", route: "pg-b", port: 5173 }, source: clientB, ports: [ackB.port2] });
+  await sw.message({ data: { type: "preview-register", route: "pg-b", port: 5173 }, source: clientB, ports: [ackB.port2] });
   expect((await ackBPromise).type).toBe("preview-register-ack");
   ackB.port1.close();
 
@@ -110,7 +110,7 @@ test("sw-routing translates pre-head end and headTimer expiry into 502 and sends
     claimTimeoutMs: 100,
   });
 
-  sw.message({ data: { type: "preview-register", route: "ws-1", port: 5173 }, source: client, ports: [] });
+  await sw.message({ data: { type: "preview-register", route: "ws-1", port: 5173 }, source: client, ports: [] });
 
   // Pre-head end must settle immediately with 502 instead of hanging forever.
   const preHeadEndRes = (await sw.fetch(new Request("https://example.test/__preview/r/ws-1/5173/"), ""))!;
@@ -170,9 +170,9 @@ test("Previews direct root-mode resolves ready immediately and formats routed UR
     originForPort: (port) => `http://p${port}.127.0.0.1.nip.io:8080`,
   });
   expect(await rootPreviews.ready).toBe("ready");
-  rootPreviews.dispose();
+  await rootPreviews.dispose();
 
   const routed = new Previews({ baseURL: "https://bun.waffleos.dev/", prefix: "__preview", route: "ws-demo" });
   expect(routed.url(5173, "/app?a=1")).toBe("https://bun.waffleos.dev/__preview/r/ws-demo/5173/app?a=1");
-  routed.dispose();
+  await routed.dispose();
 });

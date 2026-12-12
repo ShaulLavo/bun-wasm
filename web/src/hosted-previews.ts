@@ -486,7 +486,8 @@ export class HostedPreviews extends Previews {
     return closing;
   }
 
-  close(): Promise<void> {
-    return this.dispose();
+  // PreviewRouter.close is synchronous; callers that need to wait use dispose().
+  override close(): void {
+    void this.dispose().catch((error: unknown) => console.error("bun-wasm: hosted previews close failed", error));
   }
 }

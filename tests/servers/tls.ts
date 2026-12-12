@@ -358,7 +358,11 @@ function startupCommands(owner: () => Awaited<ReturnType<typeof startStartupGuar
   const lines = createInterface({ input: process.stdin });
   const done = new Promise<void>(resolve => {
     const audit = () => owner()?.drain().then(() => process.stdout.write(JSON.stringify({ plaintextBytes: owner()?.reset() }) + "\n")).catch(stop);
-    lines.on("line", line => line === "guard-audit" ? audit() : lines.close());
+    lines.on("line", line => {
+      // audit() reports its own failure through stop().
+      if (line === "guard-audit") void audit();
+      else lines.close();
+    });
     lines.once("close", () => { stop(); resolve(); });
   });
   return { done, close: () => lines.close() };

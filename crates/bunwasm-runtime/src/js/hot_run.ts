@@ -304,7 +304,8 @@
         if (!active(graph)) return operation;
         pendingImports.set(graph, (pendingImports.get(graph) ?? 0) + 1);
         const finish = () => finishImport(graph);
-        apply(promiseThen, operation, [finish, finish]);
+        // Both reactions are attached here; the derived promise is unused.
+        void apply(promiseThen, operation, [finish, finish]);
         return operation;
       },
       async prepare(name) {

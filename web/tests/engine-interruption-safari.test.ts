@@ -198,7 +198,7 @@ test("Safari refuses an occupied explicit port without touching the listener", a
   try {
     await expect(allocateSafariDriverPort(server.port!)).rejects.toThrow();
     expect(await (await fetch(`http://127.0.0.1:${server.port}`)).text()).toBe("owner");
-  } finally { server.stop(true); }
+  } finally { await server.stop(true); }
 });
 test("Safari accepts the task-created live driver as listener and rejects unrelated listeners", async () => {
   const owned = scope();

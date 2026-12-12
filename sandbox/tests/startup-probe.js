@@ -93,7 +93,8 @@
     complete = true;
     clearInterval(poll);
     clearInterval(uploads);
-    setTimeout(upload, 250);
+    // upload() catches its own failures.
+    setTimeout(() => { void upload(); }, 250);
   }
 
   function terminalText(term) {
@@ -228,6 +229,7 @@
     try { inspectFrame(); } catch {}
     if (params.get("playgroundRun") === "1") void runPlayground();
   }, 25);
-  const uploads = setInterval(upload, 1000);
+  // upload() catches its own failures.
+  const uploads = setInterval(() => { void upload(); }, 1000);
   setTimeout(() => { if (!complete) { stamp("timeout"); clearInterval(poll); clearInterval(uploads); void upload(); } }, 180000);
 })();

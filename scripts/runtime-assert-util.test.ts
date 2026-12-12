@@ -21,7 +21,8 @@ const originals = {
   assert: "28846dddf1a0b3c6cfbb0eb1279bba24e9ca7a99b54267c76604076a5e54b57f",
   // Re-pinned for isFunctionWithTag asking function_brands for the native placeholder (docs/bun-patches/node-utility-fragments.md).
   // Re-pinned for validateDefault checking array items with an index loop that keeps forEach's skipping of holes.
-  util: "46c79f63b144425d554df675d60bef4b75e2b479e11de879d4fc55d7e22afbb3",
+  // Re-pinned for the explicit no-op cases that make the primitive typeof switch exhaustive.
+  util: "b945d9b0e6a75d561e43a491ac5f257bf42d40f3430c32b56b93342428903b78",
 };
 
 function restoreCallTrackerDelta(text: string): string {

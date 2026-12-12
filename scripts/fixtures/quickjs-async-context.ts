@@ -19,7 +19,8 @@ function isBooleanArray(value: unknown): value is boolean[] {
 }
 function outside(label: string) {
   observe(label + ".sync", null);
-  Promise.resolve().then(() => observe(label + ".job", null));
+  // Queues an unrelated job to observe its context; awaiting it would change the measured order.
+  void Promise.resolve().then(() => observe(label + ".job", null));
 }
 function gate() {
   let release: (value: unknown) => void = () => { throw Error("gate not ready"); };
@@ -54,7 +55,8 @@ async function assimilation(id: string, outcome: string, returned: boolean) {
   const fn = new NativeAsyncFunction("operand", returned ? "return operand;" : "return await operand;");
   const pending = storage.run(id, () => fn(operand(id, outcome, trace)));
   outside(id + ".outside");
-  Promise.resolve().then(() => trace.push("marker"));
+  // Order marker: it must run as a separate job, not be awaited here.
+  void Promise.resolve().then(() => trace.push("marker"));
   try {
     assert(id + ".fulfilled", await pending === value && outcome === "fulfill");
   } catch (caught) {
@@ -82,7 +84,8 @@ async function nested() {
     observe("nested.call", "nested");
     storage.enterWith("nested.inner");
     resolve(operand("nested.inner", "fulfill", trace));
-    Promise.resolve().then(() => observe("nested.child.job", "nested.inner.getter"));
+    // Child job drained reentrantly below; it only records its context.
+    void Promise.resolve().then(() => observe("nested.child.job", "nested.inner.getter"));
     nativeDrain();
     observe("nested.after.reentrant.drain", "nested.inner.getter");
     storage.enterWith("nested.discard");
@@ -132,7 +135,8 @@ async function getterSemantics(kind: string) {
   const trace: string[] = [];
   let reads = 0;
   const promise = kind === "reject" ? Promise.reject(reason) : Promise.resolve(value);
-  Object.defineProperty(promise, "constructor", { get() {
+  // defineProperty returns the same promise, which the guarded await below observes.
+  void Object.defineProperty(promise, "constructor", { get() {
     reads++;
     trace.push("constructor");
     observe(kind + ".constructor.frame", "getter");
@@ -153,7 +157,8 @@ async function getterSemantics(kind: string) {
     trace.push("continuation");
   });
   outside(kind + ".outside");
-  Promise.resolve().then(() => trace.push("marker"));
+  // Order marker: it must run as a separate job, not be awaited here.
+  void Promise.resolve().then(() => trace.push("marker"));
   await pending;
   await 0;
   assert(kind + ".constructor.reads", reads === 1);
@@ -163,14 +168,16 @@ async function getterSemantics(kind: string) {
 function constructorThrow() {
   let reads = 0;
   const promise = Promise.resolve(value);
-  Object.defineProperty(promise, "constructor", { get() {
+  // defineProperty returns the same fulfilled promise; nothing is left pending.
+  void Object.defineProperty(promise, "constructor", { get() {
     reads++;
     observe("throw.constructor.frame", "getter.throw");
     assert("throw.constructor.receiver", this === promise);
     throw reason;
   } });
   storage.run("getter.throw", () => {
-    try { Promise.resolve(promise); }
+    // Promise.resolve must read the throwing constructor getter synchronously; its result is unused.
+    try { void Promise.resolve(promise); }
     catch (caught) { assert("throw.constructor.identity", caught === reason); }
   });
   assert("throw.constructor.reads", reads === 1);

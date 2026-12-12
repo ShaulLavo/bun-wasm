@@ -104,7 +104,8 @@ let constructorReads = 0;
 let thenReads = 0;
 const protocol = AsyncFunction("promise", "thenable", 'try { await promise; await thenable; } catch (e) { return e; }');
 const promise = Promise.resolve();
-Object.defineProperty(promise, "constructor", { get() { constructorReads++; return Promise; } });
+// defineProperty returns the same promise, which the protocol call below awaits.
+void Object.defineProperty(promise, "constructor", { get() { constructorReads++; return Promise; } });
 const thenable = { get then() { thenReads++; return (resolve: (value: number) => void) => resolve(1); } };
 await protocol(promise, thenable);
 assert.equal(constructorReads, 1);

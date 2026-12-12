@@ -226,7 +226,8 @@
     }
     #enqueue(operation, callback) {
       if (callback !== undefined && typeof callback !== "function") throw invalidArg("callback", "of type function", callback);
-      if (callback === undefined) return new Promise((resolve, reject) => this.#enqueue(operation, (error, result) => error ? reject(error) : resolve(result)));
+      // With a callback, #enqueue returns undefined; the void only satisfies the inferred return type.
+      if (callback === undefined) return new Promise((resolve, reject) => { void this.#enqueue(operation, (error, result) => error ? reject(error) : resolve(result)); });
       const buffered = operation === "read" && this.#index < this.#entries.length;
       if (this.#operations.length === 0 && (buffered || operation === "close")) {
         const { error, result } = this.#run(operation);

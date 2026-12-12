@@ -19,7 +19,7 @@ let ownedPort: number | undefined;
 function cleanup(): Promise<void> {
   return cleaning ??= (async () => {
     try { await (browser ?? await launching?.catch(() => undefined))?.close(); }
-    finally { server?.stop(true); }
+    finally { await server?.stop(true); }
   })();
 }
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void cleanup().finally(() => process.exit(1)); });

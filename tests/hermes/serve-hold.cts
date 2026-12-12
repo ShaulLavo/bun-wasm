@@ -11,6 +11,7 @@ const server = Bun.serve({
 console.log("listening", server.port);
 process.on("SIGINT", () => {
   console.log("stopping");
-  server.stop();
+  // The process exits immediately; stopping only releases the listener first.
+  void server.stop();
   process.exit(0);
 });

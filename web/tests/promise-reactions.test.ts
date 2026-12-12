@@ -10,7 +10,8 @@ test("reaction attachment restores configurable constructor and species descript
     const promise = Promise.resolve(1);
     const get = () => { reads++; throw new Error(`observed ${property}`); };
     const constructor = property === "species" ? { value: { get [Symbol.species]() { return get(); } }, configurable: true } : { get, configurable: true };
-    Object.defineProperty(promise, "constructor", constructor);
+    // defineProperty returns the same fulfilled promise, which is observed below.
+    void Object.defineProperty(promise, "constructor", constructor);
     const before = Object.getOwnPropertyDescriptor(promise, "constructor");
     const observed = observePromise(promise, value => assert.equal(value, 1));
     assert.deepEqual(Object.getOwnPropertyDescriptor(promise, "constructor"), before);
@@ -38,10 +39,11 @@ test("reaction attachment avoids a patched intrinsic species getter", async () =
 
 test("modifiable existing constructors work on locked or non-extensible promises", async () => {
   const writable = Promise.resolve(1);
-  Object.defineProperty(writable, "constructor", { value: {}, writable: true });
+  // defineProperty and preventExtensions return the same fulfilled promises, observed in the loop.
+  void Object.defineProperty(writable, "constructor", { value: {}, writable: true });
   const sealed = Promise.resolve(2);
-  Object.defineProperty(sealed, "constructor", { configurable: true, get() { throw new Error("getter"); } });
-  Object.preventExtensions(sealed);
+  void Object.defineProperty(sealed, "constructor", { configurable: true, get() { throw new Error("getter"); } });
+  void Object.preventExtensions(sealed);
   for (const promise of [writable, sealed]) {
     const before = Object.getOwnPropertyDescriptor(promise, "constructor");
     await observePromise(promise, () => undefined);
@@ -65,7 +67,8 @@ test("deleted intrinsic species is safe on frozen and non-extensible promises", 
 
 test("frozen intrinsic constructor is safe without temporary mutation", async () => {
   const promise = Promise.resolve(1);
-  Object.defineProperty(promise, "constructor", { value: Promise, writable: false, configurable: false });
+  // defineProperty returns the same fulfilled promise, which is observed below.
+  void Object.defineProperty(promise, "constructor", { value: Promise, writable: false, configurable: false });
   const before = Object.getOwnPropertyDescriptor(promise, "constructor");
   await observePromise(promise, value => assert.equal(value, 1));
   assert.deepEqual(Object.getOwnPropertyDescriptor(promise, "constructor"), before);
@@ -80,7 +83,8 @@ test("ordinary frozen promises need no constructor mutation", async () => {
 test("locked accessors report the browser limitation without invoking getters", () => {
   const promise = Promise.resolve(1);
   let reads = 0;
-  Object.defineProperty(promise, "constructor", { get() { reads++; throw new Error("user getter"); } });
+  // defineProperty returns the same fulfilled promise; observePromise must refuse it.
+  void Object.defineProperty(promise, "constructor", { get() { reads++; throw new Error("user getter"); } });
   assert.throws(() => observePromise(promise), /browser engine cannot observe.*non-configurable constructor accessor/i);
   assert.equal(reads, 0);
 });
@@ -90,8 +94,9 @@ test("native reactions retain rejection identity without reading public then", a
   const promise = Promise.reject(reason);
   const handled = nativeThen(promise, undefined, () => undefined);
   let reads = 0;
-  Object.defineProperty(promise, "constructor", { configurable: true, get() { reads++; throw new Error("constructor"); } });
-  Object.defineProperty(promise, "then", { get() { reads++; throw new Error("then"); } });
+  // defineProperty returns the same promise; `handled` already owns its rejection.
+  void Object.defineProperty(promise, "constructor", { configurable: true, get() { reads++; throw new Error("constructor"); } });
+  void Object.defineProperty(promise, "then", { get() { reads++; throw new Error("then"); } });
   await observePromise(promise, undefined, error => assert.equal(error, reason));
   await handled;
   assert.equal(reads, 0);
@@ -129,7 +134,8 @@ test("immutable unsafe species and frozen inherited constructors report zero get
   let reads = 0;
   const readOnly = Promise.resolve(1);
   const constructor = Object.freeze({ get [Symbol.species]() { reads++; throw new Error("species"); } });
-  Object.defineProperty(readOnly, "constructor", { value: constructor });
+  // defineProperty returns the same fulfilled promise; observePromise must refuse it.
+  void Object.defineProperty(readOnly, "constructor", { value: constructor });
   assert.throws(() => observePromise(readOnly), /read-only constructor with unsafe species/);
   const prototype = Object.freeze(Object.create(Promise.prototype, { constructor: { get() { reads++; throw new Error("inherited"); } } }));
   const locked = Object.preventExtensions(Object.setPrototypeOf(Promise.resolve(1), prototype));
@@ -144,7 +150,8 @@ test("a constructor proxy whose traps throw cannot escape reaction attachment", 
     getPrototypeOf() { throw new Error("prototype trap"); },
     get() { throw new Error("get trap"); },
   });
-  Object.defineProperty(promise, "constructor", { value: hostile, configurable: true, writable: true });
+  // defineProperty returns the same fulfilled promise, which is observed below.
+  void Object.defineProperty(promise, "constructor", { value: hostile, configurable: true, writable: true });
   const observed = observePromise(promise, value => assert.equal(value, 1));
   await observed;
   assert.equal(Object.getOwnPropertyDescriptor(promise, "constructor")?.value, hostile);

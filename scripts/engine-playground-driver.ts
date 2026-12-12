@@ -155,8 +155,9 @@ async function openPlaygroundContext(context: BrowserContext, child: Child, opti
       const request = compileRequest(child, "chromium", `${identity}/${++sequence}/${name}`);
       await options.compileObserver?.begin(page, request);
       let observation: unknown = null;
-      const result = await options.controls.run(page, playgroundCommand(child, workload.command), options.timeoutMs)
-        .finally(async () => { observation = await options.compileObserver?.end(page, request) ?? null; });
+      let result: Awaited<ReturnType<typeof options.controls.run>>;
+      try { result = await options.controls.run(page, playgroundCommand(child, workload.command), options.timeoutMs); }
+      finally { observation = await options.compileObserver?.end(page, request) ?? null; }
       assert.equal(result.code, 0, `guest exit ${result.code}: ${result.output}`);
       assert.ok(Number.isFinite(result.ms) && result.ms >= 0, "invalid command duration");
       workload.check(result.output);

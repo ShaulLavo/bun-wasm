@@ -415,6 +415,7 @@ try {
     case "races": for (const stage of ["queued", "before-load", "after-load", "before-wait", "in-wait"]) race(stage); break;
     case "worker-exit": await workerExit(); break;
     case "worker-failures": await workerFailures(); break;
+    case undefined:
     default: throw new Error("unknown fixture mode");
   }
   milestone(`passed:${process.argv[2]}:${process.version}`);

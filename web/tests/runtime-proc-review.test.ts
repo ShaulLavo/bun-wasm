@@ -10,11 +10,11 @@ import type { RunRequest, WorkerMessage } from "../src/worker";
 const outcomeModulePath = new URL("../proc/outcome.ts", import.meta.resolve("waffle/adapter/host")).pathname;
 const actualOutcome = { ...await import(outcomeModulePath) } as typeof import("waffle/adapter/host");
 let observeOutcome: typeof actualOutcome.readOutcome | undefined;
-mock.module(outcomeModulePath, () => ({ ...actualOutcome,
+await mock.module(outcomeModulePath, () => ({ ...actualOutcome,
   readOutcome: (...args: Parameters<typeof actualOutcome.readOutcome>) =>
     (observeOutcome ?? actualOutcome.readOutcome)(...args),
 }));
-afterAll(() => { mock.module(outcomeModulePath, () => actualOutcome); });
+afterAll(async () => { await mock.module(outcomeModulePath, () => actualOutcome); });
 
 const pause = (ms = 1) => new Promise<void>(resolve => setTimeout(resolve, ms));
 async function until(condition: () => boolean, label: string, milliseconds = 500) {
@@ -208,8 +208,11 @@ test("already-published background spawn survives root exit during lazy supervis
     // Attach rejection immediately: the assertion below, not an unhandled rejection, owns it.
     const outcome = admitted.then(() => null, error => error);
     await until(() => activating, "lazy activation begins");
-    state.parent.exit(0); state.broker.rootExit(0);
+    state.parent.exit(0);
+    // Root exit cannot finish until lazy activation does, so release activation before awaiting it.
+    const exiting = state.broker.rootExit(0);
     activation.resolve();
+    await exiting;
     expect(await outcome).toBeNull();
     await until(() => state.workers.some(worker => (worker.request?.runtimeProcess && workerProcessState(worker.request.runtimeProcess).pid === pid)), "independent background launch");
     expect((await state.broker.ready()).get(pid)?.result).toBeNull();

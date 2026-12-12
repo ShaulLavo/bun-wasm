@@ -53,7 +53,8 @@ try {
     assert.equal(handled, true);
     await caught.complete({ ok: true }, result => assert.deepEqual(result, { ok: true }));
     const stray = start();
-    stray.track(Promise.reject(reason));
+    // Deliberately unhandled: the observer, not this caller, must report it.
+    void stray.track(Promise.reject(reason));
     await stray.complete({ ok: true }, result => {
       assert.equal("error" in result, true);
       if ("error" in result) assert.equal(result.error, reason);
@@ -64,7 +65,8 @@ try {
   const reason = new Error("constructor inspection is not handling");
   const promise = inspected.track(Promise.reject(reason));
   void promise.constructor;
-  Promise.resolve(promise);
+  // Promise.resolve returns the same tracked promise; reading it must not count as handling.
+  void Promise.resolve(promise);
   await inspected.complete({ ok: true }, result => {
     assert.equal("error" in result, true);
     if ("error" in result) assert.equal(result.error, reason);
